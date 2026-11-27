@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 
@@ -23,6 +24,15 @@ class OwnedChunkPromotionScheduler {
         enum Phase {Reading,Draining,Retiring,CancelOnly} phase=Reading;
     };
 public:
+    // Optional, verified near-zone handoff. The owner may substitute a
+    // *CPU-parity-proved* private village result for an ordinary promotion.
+    // All outcomes use the exact owned readback and the existing CPU
+    // reservation; no renderer-only GPU snapshot becomes world authority.
+    // Rejected results are canceled, never silently replaced with unverified
+    // voxels from the original source in the same transaction.
+    enum class CertifiedResult : uint8_t {NotApplicable, Committed, Rejected};
+    using CertifiedCommit = std::function<CertifiedResult(const ClaimedGpuChunk&,
+        Stream::PromotionToken,const Stream::ResidentReadback&)>;
     static constexpr size_t probeBudget=64, reservationBudget=8;
     struct Result {
         bool accepted=false,recorded=false,committed=false,blocked=false;
@@ -59,7 +69,8 @@ public:
     Result pump(VkCommandBuffer cmd,uint32_t slot,const StreamBatch& batch,
                 const Gpu_World_Streaming::Window& window,int32_t dimension,
                 std::span<const ClaimedGpuChunk> candidates,const BlockScheduler& block,
-                const SkyScheduler& sky,bool admit=true,bool allowCpuRelight=false){
+                const SkyScheduler& sky,bool admit=true,bool allowCpuRelight=false,
+                const CertifiedCommit& certified={}){
         Result out;
         if(slot>=attempts_.size() || !stream_.currentStreamFrame(cmd,slot,batch) ||
            batch.streamRecordSerial==lastSerial_)return out;
@@ -90,8 +101,17 @@ public:
             auto snapshot=stream_.takeOwnedReadback(slot,a->token);
             if(!snapshot){out.blocked=true;continue;}
             if(a->phase==Attempt::Draining){a.reset();continue;}
-            if(ready(a->chunk) && stream_.residentReadbackQuiescent(*snapshot) &&
-               commitOwnedChunkPromotion(manager_,stream_,a->chunk,a->token,*snapshot,!exact(a->chunk.owner().key))){
+            CertifiedResult village=CertifiedResult::NotApplicable;
+            if(ready(a->chunk) && stream_.residentReadbackQuiescent(*snapshot) && certified)
+                village=certified(a->chunk,a->token,*snapshot);
+            // A rejected certified candidate must NOT fall through to the
+            // ordinary raw-source promotion: that would discard the village
+            // without ever notifying the CPU world of its structures.
+            const bool committed=village==CertifiedResult::Committed ||
+                (village==CertifiedResult::NotApplicable && ready(a->chunk) &&
+                 stream_.residentReadbackQuiescent(*snapshot) &&
+                 commitOwnedChunkPromotion(manager_,stream_,a->chunk,a->token,*snapshot,!exact(a->chunk.owner().key)));
+            if(committed){
                 a->phase=Attempt::Retiring;out.committed=true;retryOffset_=0;continue;
             }
             // Failed CPU pool/storage/identity validation: return authority to

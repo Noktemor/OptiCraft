@@ -29,7 +29,7 @@ inline bool compile_villages(std::span<const Village_Plan* const> plans,
                 int64_t x=int64_t(road.x)+dx-x0,y=int64_t(road.y)+dy-y0,z=int64_t(road.z)+dz-z0;
                 if(x<0||x>=32||z<0||z>=32||y<first||y>=last)continue;
                 if(roads.size()>=max_records-next.records().size())return false;
-                roads.push_back({int32_t(x),int32_t(y),int32_t(z),static_cast<Block_ID>(dy?Block_Types::Air:Block_Types::Cobblestone)});
+                roads.push_back({int32_t(x),int32_t(y),int32_t(z),static_cast<Block_ID>(dy?Block_Types::Air:Block_Types::Stone)});
             }
         }
         if(!roads.empty()){

@@ -49,7 +49,9 @@ void lightSeeds(uint word) {
 // No per-tree dispatch and no additional descriptors. Stage137 regular trees
 // use clipped candidate masks and test the immutable owner-local base.
 const uint treeInstanceOffset=131072u+11265u;
-const uint treeRangeOffset=treeInstanceOffset+512u;
+const uint treeInstanceLimit=1024u;
+const uint treeRangeOffset=treeInstanceOffset+treeInstanceLimit*4u;
+uint treeMarkerIndex(uint op){return (op&255u)|((op>>4u)&256u)|((op>>5u)&512u);}
 
 int signed16(uint x){return int(x<<16u)>>16;}
 ivec3 treeCoord(uint i){uint a=commands[treeRangeOffset+i],b=commands[treeRangeOffset+i+1u];return ivec3(signed16(a),signed16(a>>16u),signed16(b));}
@@ -79,10 +81,10 @@ uint selectTree(Candidate c,uint seed){uint s=0xffffffffu;int r=0;uint density=1
 }
 // Variant-only entries have union masks; legacy entries retain their CPU handle.
 void resolveTreeSelection(uint i){
-    if(i>=metaBase||metaBase>128u)return;
+    if(i>=metaBase||metaBase>treeInstanceLimit)return;
     uint off=blockBase+i*6u;
     uint instance=commands[off];
-    if(instance>=128u)return;
+    if(instance>=treeInstanceLimit)return;
     uint biome=commands[off+4u];
     uint address=treeInstanceOffset+instance*4u+3u;
     if(biome==0x80000000u){
@@ -102,10 +104,10 @@ void resolveTreeSelection(uint i){
     if(matches)commands[address]=selected;
 }
 void applyTree(uint op,uint group,inout uint b[2],uint base[2],inout uint m,inout uint count){
-    uint instance=treeInstanceOffset+4u*(op&127u), mask=(op>>8u)&15u;
+    uint instance=treeInstanceOffset+4u*treeMarkerIndex(op), mask=(op>>8u)&15u;
     ivec3 origin=ivec3(int(commands[instance]),int(commands[instance+1u]),int(commands[instance+2u]));
     uint handle=commands[instance+3u];
-    if(handle>=596u)return; // rejected GPU candidate, no ordered writes
+    if(handle>=597u)return; // rejected GPU candidate, no ordered writes
     uint begin=commands[treeRangeOffset+2u*handle],end=commands[treeRangeOffset+2u*handle+1u];
     // One lower_bound per owner, not four: the catalog is sorted by y,z,x.
     uint v=group*4u;

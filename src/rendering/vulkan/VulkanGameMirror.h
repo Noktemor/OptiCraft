@@ -23,6 +23,12 @@ public:
     void beginGameFrame();
     void setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight);
     void setMenuClear(const glm::vec3& color);
+    void setVignetteStrength(float strength){vignetteStrength_=strength;}
+    void setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye,
+                      const glm::vec3& right,const glm::vec3& up,
+                      const glm::vec3& sun,const glm::vec3& moon,
+                      float sunDarkness,float moonDarkness,float moonIllumination);
+    void setSceneLights(std::span<const ScenePointLight> lights){pointLights_.assign(lights.begin(),lights.end());}
     void submitUi(std::span<const UiVertex> vertices,bool blocks){ui_.append(vertices,blocks);}
     template<class Vertex> void submitItems(const std::vector<Vertex>& vertices){
         items_.clear();items_.reserve(vertices.size());
@@ -57,7 +63,9 @@ public:
     uint32_t workBudget() const {return scene_.workBudget();}
     DeviceMemoryUsage deviceMemoryUsage() const {return runtime_.deviceMemoryUsage();}
     uint32_t ownedCapacity()const noexcept{return scene_.ownedCapacity();}
+    int ownedCpuRadiusAtAttach()const noexcept{return scene_.ownedCpuRadiusAtAttach();}
     size_t ownedCount()const noexcept{return scene_.ownedCount();}
+    size_t ownedGenerationPending()const noexcept{return scene_.ownedGenerationPending();}
     bool ownedPressure()const noexcept{return scene_.ownedPressure();}
     double ownedQuotaMs()const noexcept{return scene_.ownedQuotaMs();}
     const auto& ownedGrants()const noexcept{return scene_.ownedGrants();}
@@ -79,10 +87,13 @@ private:
     UiBatch ui_;
     std::vector<ItemVertex> items_;
     std::vector<EntityDraw> entities_;
+    std::vector<ScenePointLight> pointLights_;
     glm::mat4 viewProjection_{1.f};
     WorldViewParams worldView_{};
     std::array<float,4> clear_{0.1f,0.1f,0.1f,1.f};
     bool drawWorld_=false;
+    float vignetteStrength_=0.0f;
+    SkyScreenBodies skyBodies_{};
 };
 
 } // namespace OptiCraft::Vulkan

@@ -27,8 +27,9 @@ public:
     enum class Poll {Idle, Pending, Ready, Rejected, OutputBusy};
     struct Stats {size_t queued=0,running=0,ready=0,failed=0,draining=0;};
 
-    OwnedWorldgenPreparationQueue(Chunk_Manager& manager,const World_Generator& generator)
+    OwnedWorldgenPreparationQueue(Chunk_Manager& manager,const World_Generator& generator,bool strictFp32=false)
         :manager_(manager),generator_(generator),dimension_(generator.get_dimension_id()),
+         strictFp32_(strictFp32),
          worker_([this]{run();}) {}
     OwnedWorldgenPreparationQueue(const OwnedWorldgenPreparationQueue&)=delete;
     OwnedWorldgenPreparationQueue& operator=(const OwnedWorldgenPreparationQueue&)=delete;
@@ -236,7 +237,7 @@ private:
                 for(size_t i=0;i<count;++i)ys.push_back(batch[i]->request.position.y);
                 const auto& p=batch[0]->request.position;
                 std::vector<Gpu_Owned_Worldgen_Input> levels;
-                if(generator_.prepare_owned_gpu_column(p.x,p.z,ys,levels) && levels.size()==count){
+                if(generator_.prepare_owned_gpu_column(p.x,p.z,ys,levels,strictFp32_) && levels.size()==count){
                     for(size_t i=0;i<count;++i)if(levels[i].x()==p.x && levels[i].z()==p.z && levels[i].y()==ys[i])
                         results[i]=std::make_unique<Gpu_Owned_Worldgen_Input>(std::move(levels[i]));
                 }
@@ -248,7 +249,7 @@ private:
                 }
                 const auto& p=batch[i]->request.position;
                 auto input=std::make_unique<Gpu_Owned_Worldgen_Input>();
-                if(generator_.prepare_owned_gpu_input(p.x,p.y,p.z,*input))results[i]=std::move(input);
+                if(generator_.prepare_owned_gpu_input(p.x,p.y,p.z,*input,strictFp32_))results[i]=std::move(input);
             }catch(...) {/* individual fallback */}
             {
                 std::lock_guard lock(mutex_);
@@ -267,6 +268,7 @@ private:
     Chunk_Manager& manager_;
     const World_Generator& generator_;
     const decltype(Request::dimension) dimension_;
+    const bool strictFp32_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::array<Slot,capacity> slots_{};

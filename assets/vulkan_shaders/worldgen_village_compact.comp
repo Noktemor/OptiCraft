@@ -1,0 +1,48 @@
+#version 450
+// Stage 163. A single workgroup performs a stable 1024-element inclusive scan.
+// The site output and indirect commands are both generated on the GPU.
+layout(local_size_x=256) in;
+const uint CAPACITY=1024u;
+const uint GROUPS_X=8u;  // Stage161: ceil(477 / 64)
+layout(std430,binding=0) readonly buffer AcceptedSites {ivec4 accepted[];};
+layout(std430,binding=1) writeonly buffer CompactSites {ivec4 sites[];};
+// Two tightly packed VkDispatchIndirectCommand structures (12 bytes each).
+layout(std430,binding=2) writeonly buffer Commands {uint words[6];};
+layout(std430,binding=3) writeonly buffer Statistics {uvec4 stats;};
+layout(push_constant) uniform Params {uint count;};
+shared uint scan[1024];
+shared uint scratch[1024];
+void main(){
+    uint lane=gl_LocalInvocationIndex;
+    // Every invocation owns 4 elements; positions 0..count-1 are initialized
+    // by Stage162's resolve phase. Slots beyond count are never accessed.
+    for(uint k=0u;k<4u;++k){
+        uint idx=lane*4u+k;
+        scan[idx]=(idx<count && count<=CAPACITY && accepted[idx].z>=60 && accepted[idx].z<=120)?1u:0u;
+    }
+    barrier();
+    // Inclusive Hillis-Steele scan, deterministic regardless of scheduling;
+    // separate read/write shared arrays prevent cross-workgroup data races.
+    for(uint offset=1u;offset<CAPACITY;offset*=2u){
+        for(uint k=0u;k<4u;++k){
+            uint idx=lane*4u+k;
+            uint value=scan[idx];
+            scratch[idx]=value+(idx>=offset?scan[idx-offset]:0u);
+        }
+        barrier();
+        for(uint k=0u;k<4u;++k){uint idx=lane*4u+k;scan[idx]=scratch[idx];}
+        barrier();
+    }
+    for(uint k=0u;k<4u;++k){
+        uint idx=lane*4u+k;
+        if(idx<count && count<=CAPACITY && accepted[idx].z>=60 && accepted[idx].z<=120){
+            sites[scan[idx]-1u]=accepted[idx];
+        }
+    }
+    if(lane==0u){
+        uint n=scan[CAPACITY-1u];
+        words[0]=GROUPS_X;words[1]=n;words[2]=1u;
+        words[3]=GROUPS_X;words[4]=n;words[5]=1u;
+        stats=uvec4(n,count,0u,0u);
+    }
+}

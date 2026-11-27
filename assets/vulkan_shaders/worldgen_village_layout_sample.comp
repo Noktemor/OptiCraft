@@ -1,0 +1,36 @@
+#version 450
+layout(local_size_x=64) in;
+const uint SLOTS=477u;
+struct Query {ivec4 base,front,back;};
+struct Tile {int chunk_x,chunk_z;uint slot,reserved;};
+layout(std430,binding=0) readonly buffer Queries {Query queries[];};
+layout(std430,binding=1) readonly buffer Tiles {Tile tiles[];};
+layout(std430,binding=2) readonly buffer Pixels {ivec2 pixels[];};
+layout(std430,binding=3) writeonly buffer Heights {int heights[];};
+layout(std430,binding=4) buffer Status {uint flags;};
+layout(push_constant) uniform Params {uint count,tile_count,atlas_capacity;};
+const int MISSING=(-2147483647);
+int floordiv32(int x){int q=x/32;return q-int(x<0&&q*32!=x);}
+int heightAt(ivec2 p){
+    int x=floordiv32(p.x),z=floordiv32(p.y),lo=0,hi=int(tile_count);
+    while(lo<hi){int m=lo+(hi-lo)/2;Tile t=tiles[m];
+        if(t.chunk_z<z||(t.chunk_z==z&&t.chunk_x<x))lo=m+1;else hi=m;
+    }
+    if(lo==int(tile_count))return MISSING;
+    Tile t=tiles[lo];
+    if(t.chunk_x!=x||t.chunk_z!=z||t.reserved!=0||t.slot>=atlas_capacity)return MISSING;
+    ivec2 c=ivec2(x,z)*32;
+    uint px=uint(p.x-c.x),pz=uint(p.y-c.y);
+    return pixels[t.slot*1024u+pz*32u+px].x;
+}
+void main(){
+    uint site=gl_GlobalInvocationID.y,slot=gl_GlobalInvocationID.x;
+    if(site>=count||count>1024u||slot>=SLOTS||atlas_capacity==0u||atlas_capacity>4096u||tile_count>atlas_capacity)return;
+    uint k=(site*SLOTS+slot)*5u;Query q=queries[site*SLOTS+slot];
+    if(q.base.z==0){for(uint j=0u;j<5u;++j)heights[k+j]=0;return;}
+    int a=heightAt(q.base.xy);
+    int b=0,c=0,d=0,e=0;
+    if(slot>=437u && q.base.z>=2){b=heightAt(q.front.xy);c=heightAt(q.front.zw);d=heightAt(q.back.xy);e=heightAt(q.back.zw);}
+    if(a==MISSING||b==MISSING||c==MISSING||d==MISSING||e==MISSING)atomicOr(flags,2u);
+    heights[k]=a;heights[k+1u]=b;heights[k+2u]=c;heights[k+3u]=d;heights[k+4u]=e;
+}

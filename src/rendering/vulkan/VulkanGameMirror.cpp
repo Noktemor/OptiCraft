@@ -65,7 +65,7 @@ void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& regis
 }
 
 void VulkanGameMirror::beginGameFrame(){
-    ui_.clear();items_.clear();entities_.clear();drawWorld_=false;clear_={0.1f,0.1f,0.1f,1.f};
+    ui_.clear();items_.clear();entities_.clear();pointLights_.clear();skyBodies_={};drawWorld_=false;clear_={0.1f,0.1f,0.1f,1.f};
 }
 void VulkanGameMirror::setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight){
     viewProjection_=gameOpenGlViewProjection;drawWorld_=true;clear_={sky.r,sky.g,sky.b,1.f};
@@ -74,6 +74,32 @@ void VulkanGameMirror::setWorld(const glm::mat4& gameOpenGlViewProjection,const 
     worldView_.fogColorStart={sky.r,sky.g,sky.b,fogEnd*0.70f};
     worldView_.fogEnd={fogEnd,sunDirection.x,sunDirection.y,sunDirection.z};
     worldView_.heldLight=heldLight;
+}
+void VulkanGameMirror::setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye,
+        const glm::vec3& right,const glm::vec3& up,
+        const glm::vec3& sun,const glm::vec3& moon,
+        float sunDarkness,float moonDarkness,float moonIllumination){
+    skyBodies_={};
+    auto project=[&](const glm::vec3& direction,float radius,std::array<float,4>& screen)->float{
+        // Same billboard distance/radius as the working OpenGL sky renderer.
+        const glm::vec3 center=eye+direction*400.0f;
+        const glm::vec4 clip=gameVp*glm::vec4(center,1.0f);
+        if(clip.w<=0.01f)return 0.0f;
+        const glm::vec2 p=glm::vec2(clip)/clip.w;
+        const glm::vec4 cx=gameVp*glm::vec4(center+right*radius,1.0f);
+        const glm::vec4 cy=gameVp*glm::vec4(center+up*radius,1.0f);
+        if(cx.w<=0.01f||cy.w<=0.01f)return 0.0f;
+        const glm::vec2 dx=glm::vec2(cx)/cx.w-p;
+        const glm::vec2 dy=glm::vec2(cy)/cy.w-p;
+        // Vulkan window has a positive-height viewport: its Y points down.
+        screen={p.x,-p.y,glm::length(dx),glm::length(dy)};
+        return glm::clamp((direction.y+0.06f)/0.12f,0.0f,1.0f);
+    };
+    const float sunVisible=project(sun,28.0f,skyBodies_.sun);
+    const float moonVisible=project(moon,20.0f,skyBodies_.moon);
+    skyBodies_.phases={sunVisible,glm::clamp(sunDarkness,0.0f,1.0f),
+                       moonVisible,glm::clamp(moonIllumination,-1.0f,1.0f)};
+    skyBodies_.extra[0]=glm::clamp(moonDarkness,0.0f,1.0f);
 }
 void VulkanGameMirror::setMenuClear(const glm::vec3& color){
     drawWorld_=false;ui_.clear();clear_={color.r,color.g,color.b,1.f};
@@ -90,7 +116,7 @@ void VulkanGameMirror::present() {
     const float* data = glm::value_ptr(vp);
     const auto frustum = GpuFrustum::fromVulkanViewProjection(data);
     std::copy_n(data,16,worldView_.vp.begin());
-    scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,clear_,ui_,items_,entities_);
+    scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,vignetteStrength_,skyBodies_,clear_,ui_,items_,entities_,pointLights_);
     runtime_.endFrame(frame);
 }
 

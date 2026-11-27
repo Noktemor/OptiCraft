@@ -16,6 +16,7 @@ struct Gpu_Owned_Column_Batch {
     Gpu_Base_Region region;
     std::shared_ptr<const Gpu_Cave_Dispatch::Packet> cave;
     std::vector<Gpu_Overlay_Work> overlays;
+    std::vector<std::vector<uint32_t>> fp32References; // empty for FP64
 
     static std::optional<Gpu_Owned_Column_Batch> build(std::span<const Gpu_Owned_Worldgen_Input> inputs){
         if(inputs.empty() || inputs.size()>Gpu_Base_Region::levels_reserved)return std::nullopt;
@@ -41,6 +42,12 @@ struct Gpu_Owned_Column_Batch {
             }
             if(input.cave()!=out.cave)out.cave.reset();
             out.region.data.insert(out.region.data.end(),r.begin()+Gpu_Base_Region::cave_offset,r.end());
+            if(!input.fp32Oracle().empty() && input.fp32Oracle().size()!=Gpu_Base_Region::voxels/2)
+                return std::nullopt;
+            if(out.fp32References.empty() && !input.fp32Oracle().empty() && !out.overlays.empty())
+                return std::nullopt;
+            if(!out.fp32References.empty() && input.fp32Oracle().empty())return std::nullopt;
+            if(!input.fp32Oracle().empty())out.fp32References.push_back(input.fp32Oracle());
             out.overlays.push_back(input.overlay());out.overlays.back().level=out.ys.size();out.ys.push_back(input.y());
         }
         return out;

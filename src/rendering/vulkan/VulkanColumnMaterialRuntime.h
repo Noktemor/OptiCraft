@@ -1,6 +1,9 @@
 #pragma once
 #include "rendering/vulkan/GpuColumnMaterialPlan.h"
 #include "rendering/vulkan/VulkanDeviceBuffer.h"
+#include "rendering/vulkan/VulkanVillageTileRuntime.h"
+#include "rendering/vulkan/VulkanVillageSamplerRuntime.h"
+#include "rendering/vulkan/VulkanVillageExecutionRuntime.h"
 #include <array>
 #include <filesystem>
 #include <memory>
@@ -47,6 +50,44 @@ public:
     // Optional compact hydrology: cached immutable CPU graph, local GPU resolve
     // and guarded material merge. No cold regional calculation here.
     void initializeRiver(const std::filesystem::path&);
+    // Optional Stage166 producer; recorder uses the already-resident terrain
+    // and resolved river buffers. Absence never disables material generation.
+    void initializeVillageTiles(const std::filesystem::path&);
+    bool submitVillageTile() noexcept; // only AFTER successful queue submit
+    bool completeVillageTile() noexcept; // only AFTER that submission fence
+    size_t villageTileCount() const noexcept;
+    using VillageReaderView=VulkanVillageTileRuntime::ReaderView;
+    // Optional Stage167 consumer bridge; same queue epoch ordering as tile
+    // producer. Fence is owned/signalled/checked by caller, never inferred.
+    std::optional<VillageReaderView> beginVillageTileRead(VkCommandBuffer);
+    bool submitVillageTileRead()noexcept;
+    bool completeVillageTileRead()noexcept;
+    bool cancelVillageTileRead()noexcept;
+    // Stage168: record the real site/layout samplers against the ACTIVE reader
+    // lease. Inputs and outputs must be valid GPU SSBOs throughout its fence.
+    // Site query phase 0 and layout query phase 0 are recorded by the caller;
+    // both sample passes are ON by default once village tiles initialize.
+    bool recordVillageSiteSamples(VkCommandBuffer,const VillageReaderView&,uint32_t count,
+        const VulkanVillageSamplerRuntime::SiteBuffers&) noexcept;
+    bool recordVillageLayoutSamples(VkCommandBuffer,const VillageReaderView&,uint32_t count,
+        const VulkanVillageSamplerRuntime::LayoutBuffers&) noexcept;
+    bool recordVillageLayoutSamplesIndirect(VkCommandBuffer,const VillageReaderView&,
+        const VulkanVillageSamplerRuntime::LayoutBuffers&,VkBuffer dispatchPair,
+        VkDeviceSize queryOffset=0) noexcept;
+    bool villageSamplersReady() const noexcept {return villageSampler_ && villageSampler_->ready();}
+    // Full seven-pass GPU village execution. All intermediate samples remain
+    // on GPU. Caller acquires a reader lease, records one batch, submits once,
+    // then completes both runtime and tile lease after that exact Vulkan fence.
+    bool recordVillageBatch(VkCommandBuffer,const VillageReaderView&,
+        std::span<const Gpu_Village_Sites::Cell>) noexcept;
+    bool villageExecutionReady()const noexcept{return villageExecution_ && villageExecution_->ready();}
+    VulkanVillageExecutionRuntime::Certificate villageBatchCertificate()const noexcept {
+        return villageExecution_ ? villageExecution_->lastCertificate() : VulkanVillageExecutionRuntime::Certificate{};
+    }
+    VulkanVillageExecutionRuntime::Output villageBatchOutput()const noexcept {
+        return villageExecution_ ? villageExecution_->output() : VulkanVillageExecutionRuntime::Output{};
+    }
+
     bool recordClimateRiverPrepared(VkCommandBuffer,int32_t x,int32_t z,std::span<const int32_t> levels,
                         int32_t minY,int32_t maxY,std::span<const uint32_t,10> oreIds,
                         uint64_t oreNodes,const Sources&,const Gpu_Layer_Dispatch::Push&,
@@ -81,6 +122,11 @@ private:
     VulkanDeviceBuffer riverCoarse_,riverGraph_,riverResolved_,riverStats_;
     std::shared_ptr<const Gpu_River_Dispatch::CompactPacket> riverCached_;
     bool riverUsed_=false;
+    std::unique_ptr<VulkanVillageTileRuntime> villageTiles_;
+    std::unique_ptr<VulkanVillageSamplerRuntime> villageSampler_;
+    std::unique_ptr<VulkanVillageExecutionRuntime> villageExecution_;
+    uint64_t villageEpoch_=0,villagePendingEpoch_=0;
+    bool villageReaderPending_=false;
     VkDescriptorPool cavePool_=VK_NULL_HANDLE;
     std::array<PassGpu,3> cavePasses_{};
     std::array<VulkanDeviceBuffer,3> caveTables_;

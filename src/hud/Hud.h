@@ -33,6 +33,13 @@ struct Hud_Debug_Stats {
     unsigned int seed;
     std::string generation_folder;
     size_t chunks_loaded;
+    // Vulkan owns GPU-only chunks that are deliberately absent from Chunk_Manager.
+    bool vulkan_gpu_world=false;
+    size_t gpu_owned_chunks=0,gpu_owned_capacity=0,gpu_mesh_pending=0,gpu_generation_pending=0;
+    uint64_t gpu_requested_window_slots=0; // potential GPU-only 32^3 sections
+    size_t gpu_visual_scan_position=0,gpu_visual_scan_total=0;
+    bool gpu_owned_pressure=false;
+    int cpu_render_radius=0,visual_render_radius=0,gpu_owned_cpu_radius_at_attach=0;
     float process_rss_mib = -1.0f; // Linux: process resident RAM, sampled once per second
     size_t chunks_rendered;
     size_t triangles_rendered;

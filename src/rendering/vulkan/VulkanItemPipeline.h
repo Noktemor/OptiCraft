@@ -12,11 +12,11 @@ static_assert(sizeof(ItemVertex)==36);
 class VulkanItemPipeline {
 public:
     ~VulkanItemPipeline(){shutdown();}
-    void initialize(VulkanFrameRuntime&,VkDescriptorSetLayout atlasLayout,std::span<const uint32_t> vs,std::span<const uint32_t> fs);
-    void initialize(VkPhysicalDevice,VkDevice,VkRenderPass,VkDescriptorSetLayout,std::span<const uint32_t>,std::span<const uint32_t>);
+    void initialize(VulkanFrameRuntime&,VkDescriptorSetLayout atlasLayout,VkDescriptorSetLayout sceneLightLayout,std::span<const uint32_t> vs,std::span<const uint32_t> fs);
+    void initialize(VkPhysicalDevice,VkDevice,VkRenderPass,VkDescriptorSetLayout,VkDescriptorSetLayout,std::span<const uint32_t>,std::span<const uint32_t>);
     void recreate(VkRenderPass,std::span<const uint32_t> vs,std::span<const uint32_t> fs);
     void prepare(const VulkanFrameRuntime::Frame&,std::span<const ItemVertex>);
-    void draw(const VulkanFrameRuntime::Frame&,VkDescriptorSet,const WorldViewParams&)const;
+    void draw(const VulkanFrameRuntime::Frame&,VkDescriptorSet,const WorldViewParams&,VkDescriptorSet sceneLights)const;
     void shutdown()noexcept;
     struct Stats {uint64_t sourceBytes=0,uploadBytes=0;bool indexed=false;};
     const Stats& stats()const noexcept{return stats_;}

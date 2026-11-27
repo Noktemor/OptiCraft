@@ -75,14 +75,15 @@ public:
     // Submitted work must still be polled; no new jobs during drain.
     void cancel(){for(size_t i=0;i<count_;++i)release(i);}
     bool cancel(uint64_t claim){for(size_t i=0;i<count_;++i)if(pending_[i]&&requests_[i].claim==claim){release(i);return true;}return false;}
-    Poll poll(std::optional<ClaimedGpuChunk>& output,std::array<uint32_t,32>* preview=nullptr){
+    Poll poll(std::optional<ClaimedGpuChunk>& output,std::array<uint32_t,32>* preview=nullptr,
+              std::weak_ptr<OverlaySnapshot>* villageWitness=nullptr){
         if(!busy())return Poll::Idle;
         if(output)return Poll::Backpressure;
         using Status=VulkanMaterialWorldgen::SnapshotPoll;
         try {
             if(phase_==Phase::Base){
                 std::vector<Gpu_Certified_Base> certs;
-                const auto status=backend_.poll_base_certificate(certs);
+                const auto status=backend_.poll_base_certificate(certs,batch_->fp32References);
                 if(status==Status::Pending)return Poll::Pending;
                 if(status!=Status::Ready)return fail();
                 auto routed=Gpu_Owned_Column_Certificates::route(*batch_,certs);
@@ -98,6 +99,9 @@ public:
                 if(!snapshot || !snapshot->ready){release(i);return Poll::Failed;}
                 if(!current(i)){release(i);return Poll::Rejected;}
                 const auto& req=requests_[i];
+                snapshot->villageChunk={req.position.x,req.position.y,req.position.z};
+                snapshot->villageWorldEpoch=Gpu_Village_Parity_Reference::world_token(
+                    batch_->identity.seed,batch_->identity.epoch,uint32_t(req.dimension));
                 LiveChunkPacket packet;
                 packet.position={static_cast<int32_t>(req.dimension),req.position.x,req.position.y,req.position.z};
                 packet.chunkInstance=req.claim;packet.blocksVersion=1;packet.meshVersion=1;packet.priority=priority_;
@@ -112,6 +116,7 @@ public:
                     for(size_t j=0;j<batch_->columns.size();++j)
                         if(batch_->columns[j].surface_height<top)(*preview)[j/32]|=1u<<(j%32);
                 }
+                if(villageWitness)*villageWitness=snapshot; // weak: cannot pin all far chunks
                 pending_[i]=false;output=std::move(owned);return Poll::Published;
             }
             while(cursor_<count_){

@@ -9,6 +9,7 @@
 
 #include "utils/configs/Config_Render.h"
 #include "utils/configs/Config_World.h"
+#include "world/chunks/Visual_Render_Distance.h"
 #include "core/app/Window.h"
 #include "world/logic/Logic_Manager.h"
 #include "world/logic/Fire_Simulation.h"
@@ -171,7 +172,9 @@ private:
     // Текущая дальность прорисовки в чанках. Стартует с Config::chunk_load_radius
     // и меняется из меню настроек.
     int m_difficulty{1};
-    int m_render_distance{Config::chunk_load_radius};
+    int m_render_distance{Config::chunk_load_radius}; // ordinary CPU draw distance
+    int m_visual_render_distance{Config::chunk_load_radius}; // extended Vulkan GPU draw distance
+    bool m_migrate_legacy_visual_distance = false;
     int m_flora_distance{Config::flora_render_distance_chunks};
     // Графика (меню настроек, options.txt). Значения по умолчанию совпадают с прежним видом игры.
     int m_vertical_distance_setting{0};
@@ -181,6 +184,7 @@ private:
     int m_vignette_level{Config::vignette_level_default};
     bool m_meshlet_renderer_enabled{false}; // Experimental per-meshlet GPU culling + MDI path.
     int m_gpu_backend_mode{-1}; // -1 Auto (safe NVIDIA), 0 Fast, 1 Compatibility
+    void apply_render_distances(); // separate CPU near zone and Vulkan visual GPU window
     void apply_vertical_distance();   // отдаёт эффективную высоту окна менеджеру чанков
     void apply_graphics_settings();   // отдаёт постобработку, виньетку и появление чанков рендереру/HUD
 
@@ -324,6 +328,11 @@ public:
     void set_difficulty(int value) { m_difficulty = value; save_options(); }
     int get_render_distance() const { return m_render_distance; }
     void set_render_distance(int chunks);
+    int get_visual_render_distance() const { return m_visual_render_distance; }
+    void set_visual_render_distance(int chunks);
+    int get_effective_visual_distance() const;
+    bool is_gpu_visual_render_available() const;
+
     // Дальность по высоте: 0 = «Авто» (считается от горизонтальной), иначе полуширина в чанках.
     int get_vertical_distance_setting() const { return m_vertical_distance_setting; }
     void set_vertical_distance_setting(int value);
@@ -442,7 +451,7 @@ public:
     void run_command(const std::string& line_without_slash);
 
     const std::string& get_generation_folder() const { return m_generation_folder; }
-    void toggle_generation_folder();
+    bool is_vulkan_renderer() const;
     Game_Mode get_world_game_mode() const { return m_game_mode; }
 };
 

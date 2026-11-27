@@ -1,0 +1,24 @@
+#version 450
+// Deterministic exclusive prefix across sites. Single tiny workgroup avoids
+// atomic append nondeterminism and preserves original road/house order.
+layout(local_size_x=1) in;
+layout(std430,binding=0) readonly buffer Counts {uint counts[];};
+layout(std430,binding=1) writeonly buffer Offsets {uint offsets[];};
+layout(std430,binding=2) writeonly buffer OutputStats {uvec4 outputStats;};
+layout(std430,binding=3) readonly buffer CompactStats {uvec4 compact;};
+layout(std430,binding=4) buffer Status {uint flags;};
+layout(push_constant) uniform Params {uint capacity;};
+void main(){
+    if(capacity==0u||capacity>128u||compact.x>capacity){
+        atomicOr(flags,4u);outputStats=uvec4(0u,0u,1u,0u);return;
+    }
+    uint prefix=0u,invalid=0u;
+    for(uint site=0u;site<capacity;++site){
+        offsets[site]=prefix;
+        uint n=counts[site];
+        if(n>477u||prefix>capacity*477u-n){invalid=1u;break;}
+        prefix+=n;
+    }
+    if(invalid!=0u)atomicOr(flags,4u);
+    outputStats=uvec4(prefix,compact.x,invalid,0u);
+}

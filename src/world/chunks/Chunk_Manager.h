@@ -100,6 +100,16 @@ private:
     // the entire render-distance square again (41x41 columns at 20 chunks).
     std::vector<Chunk_Column_Job> m_column_load_backlog;
     size_t m_column_load_backlog_cursor = 0;
+    // GPU-only requests have their own scan cursor: CPU worker saturation must
+    // never prevent the Vulkan producer from filling free owned slots.
+    std::vector<glm::ivec3> m_gpu_visual_backlog;
+    size_t m_gpu_visual_cursor = 0;
+    glm::ivec2 m_gpu_visual_center{std::numeric_limits<int>::min(),
+                                   std::numeric_limits<int>::min()};
+    int m_gpu_visual_center_y = std::numeric_limits<int>::min();
+    int m_gpu_visual_radius = -1, m_gpu_visual_cpu_radius = -1;
+    int m_gpu_visual_vertical_half = -1;
+    uint64_t m_gpu_visual_generation = 0;
     glm::ivec2 m_column_backlog_center{std::numeric_limits<int>::min(),
                                        std::numeric_limits<int>::min()};
     int m_column_backlog_radius = -1;
@@ -247,9 +257,11 @@ private:
     bool cpu_generation_excluded(const glm::ivec3& position) const;
     Gpu_Generation_Producer m_gpu_generation_producer;
     int m_gpu_generation_cpu_radius=6;
+    std::chrono::steady_clock::time_point m_next_gpu_visual_retry{};
     bool gpu_generation_candidate(const glm::ivec3& position) const;
     void prune_gpu_generation_claims(bool all_pending=false);
     void offer_gpu_generation(const glm::ivec3& position,Gpu_World_Streaming::Budget& budget);
+    void pump_gpu_visual_streaming();
     std::array<Promotion_Reservation,2> m_promotions{};
     // A wholesale CPU queue reset may leave workers holding old jobs that
     // can still write to disk. Until per-job authority is tracked, reject
@@ -402,6 +414,8 @@ private:
     int m_ring_cache_value = 0;
     // Осталась ли выгрузка, не уложившаяся в лимит кадра.
     bool m_unload_backlog = false;
+    // Defer one visual-backlog rebuild until the old CPU outer ring is drained.
+    bool m_gpu_cpu_handoff_dirty = false;
     // Чанки, для которых задача пересборки меша прямо сейчас в очереди/выполняется воркером —
     // не даём поставить вторую задачу поверх (бессмысленно дублирует работу).
     Chunk_Coord_Set m_pending_mesh_rebuilds;
@@ -570,6 +584,15 @@ private:
     void recompute_sky_lighting(const std::unordered_set<uint64_t>& changed_chunk_columns);
 
 public:
+    struct Visual_Block_Light {
+        std::array<float,4> center_radius{};    // world xyz, radius
+        std::array<float,4> color_intensity{};  // RGB, intensity
+    };
+    // Select a bounded number of nearest known block emitters; never scan all
+    // voxels or all loaded chunks per frame. Baked block-light remains present
+    // for emitters not in this camera-local list (including GPU-only chunks).
+    std::vector<Visual_Block_Light> collect_visual_block_lights(
+        const glm::vec3& eye, size_t max_lights=16) const;
     // Загружен ли чанк (нужен менеджеру посевов: вне загруженной зоны ничего не растёт).
     bool is_chunk_loaded(int cx, int cy, int cz) const;
     // Queue missing regional generation data without blocking the calling thread.
@@ -600,6 +623,8 @@ public:
     // новой границей выгружаются на следующем update_player_position, недостающие
     // ставятся в очередь генерации.
     void set_load_radius(int radius);
+    void set_gpu_generation_cpu_radius(int radius);
+    int gpu_generation_cpu_radius() const noexcept { return m_gpu_generation_cpu_radius; }
     int get_load_radius() const { return m_load_radius; }
     // Полуширина окна по высоте в чанках (Config::vertical_render_min..max). Меняется из настроек.
     void set_vertical_radius(int half);
@@ -735,6 +760,8 @@ public:
     void end_capture_region();
 
     size_t get_loaded_count() const { return m_chunks.size(); }
+    size_t gpu_visual_scan_count() const noexcept {return m_gpu_visual_backlog.size();}
+    size_t gpu_visual_scan_position() const noexcept {return m_gpu_visual_cursor;}
 
     // Для отладочного оверлея (F3+F4): сколько чанков сейчас в работе.
     struct Chunk_Work_Stats {

@@ -30,6 +30,7 @@
 #define VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT 16
 #define VK_PIPELINE_STAGE_HOST_BIT 64
 #define VK_ACCESS_HOST_READ_BIT 32
+#define VK_ACCESS_HOST_WRITE_BIT 64
 using VkDeviceSize=uint64_t;
 using VkResult=int;
 using VkBufferUsageFlags=uint32_t;
@@ -56,7 +57,7 @@ struct VkMemoryHeap {VkDeviceSize size=0;uint32_t flags=0;};
 struct VkPhysicalDeviceMemoryProperties {uint32_t memoryTypeCount=0;VkMemoryType memoryTypes[32]{};uint32_t memoryHeapCount=0;VkMemoryHeap memoryHeaps[16]{};};
 struct VkMemoryAllocateInfo {int sType;void* pNext=nullptr;VkDeviceSize allocationSize=0;uint32_t memoryTypeIndex=0;};
 struct VkMappedMemoryRange {int sType;void* pNext=nullptr;VkDeviceMemory memory=nullptr;VkDeviceSize offset=0,size=0;};
-struct VkPhysicalDeviceProperties {char pad[1000]{};struct {VkDeviceSize nonCoherentAtomSize=1;uint32_t maxStorageBufferRange=128*1024*1024;uint32_t maxPerStageDescriptorStorageBuffers=16,maxDescriptorSetStorageBuffers=16,maxComputeWorkGroupSize[3]{1024,1024,64},maxComputeWorkGroupCount[3]{65535,65535,65535},maxComputeWorkGroupInvocations=1024,maxPushConstantsSize=128,maxComputeSharedMemorySize=32768;VkDeviceSize minStorageBufferOffsetAlignment=256;} limits;};
+struct VkPhysicalDeviceProperties {char pad[1000]{};uint32_t deviceType=2;struct {VkDeviceSize nonCoherentAtomSize=1;uint32_t maxStorageBufferRange=128*1024*1024;uint32_t maxPerStageDescriptorStorageBuffers=16,maxDescriptorSetStorageBuffers=16,maxComputeWorkGroupSize[3]{1024,1024,64},maxComputeWorkGroupCount[3]{65535,65535,65535},maxComputeWorkGroupInvocations=1024,maxPushConstantsSize=128,maxComputeSharedMemorySize=32768;VkDeviceSize minStorageBufferOffsetAlignment=256;} limits;};
 struct VkBufferCopy {VkDeviceSize srcOffset=0,dstOffset=0,size=0;};
 struct VkMemoryBarrier {int sType;void* pNext=nullptr;VkAccessFlags srcAccessMask=0,dstAccessMask=0;};
 struct VkDrawIndirectCommand {uint32_t vertexCount,instanceCount,firstVertex,firstInstance;};
@@ -185,6 +186,10 @@ struct VkDescriptorBufferInfo{VkBuffer buffer=nullptr;VkDeviceSize offset=0,rang
 struct VkPushConstantRange{uint32_t stageFlags=0,offset=0,size=0;};
 struct VkPipelineLayoutCreateInfo{int sType;void* pNext=nullptr;uint32_t flags=0,setLayoutCount=0;const VkDescriptorSetLayout* pSetLayouts=nullptr;uint32_t pushConstantRangeCount=0;const VkPushConstantRange* pPushConstantRanges=nullptr;};
 struct VkShaderModuleCreateInfo{int sType;void* pNext=nullptr;uint32_t flags=0;size_t codeSize=0;const uint32_t* pCode=nullptr;};
+#define VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU 1
+#define VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU 2
+struct VkSpecializationMapEntry{uint32_t constantID=0,offset=0;size_t size=0;};
+struct VkSpecializationInfo{uint32_t mapEntryCount=0;const VkSpecializationMapEntry* pMapEntries=nullptr;size_t dataSize=0;const void* pData=nullptr;};
 struct VkPipelineShaderStageCreateInfo{int sType;void* pNext=nullptr;uint32_t flags=0,stage=0;VkShaderModule module=nullptr;const char* pName=nullptr;const void* pSpecializationInfo=nullptr;};
 struct VkComputePipelineCreateInfo{int sType;void* pNext=nullptr;uint32_t flags=0;VkPipelineShaderStageCreateInfo stage{};VkPipelineLayout layout=nullptr;VkPipeline basePipelineHandle=nullptr;int32_t basePipelineIndex=0;};
 extern "C" {

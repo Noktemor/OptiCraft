@@ -12,10 +12,17 @@
 // Ordered tree commands share the existing 4-voxel CSR owners. The bit 15
 // tag is reserved in metadata commands (ordinary metadata only uses 8 bits).
 // Each marker specifies one instance and clipped candidate/authorized lanes.
+// Stage158: markers use bits 0..7, 12, 14 for a 10-bit instance index;
+// bit 13 retains the deferred-air flag and bits 16..17 remain reserved.
 // Conditional markers test immutable base air during ordered GPU expansion.
 namespace Gpu_Tree_Overlay {
-constexpr uint32_t templates=576, structure_templates=5*4, total_templates=templates+structure_templates;
-constexpr uint32_t max_instances=128, max_records=1u<<20;
+// Persistent road footprint: 3x3 stone at y=0, followed by 4 air layers.
+// Reuse ordered structure markers so road/house overwrites preserve plan order.
+constexpr uint32_t templates=576, structure_templates=5*4, road_templates=1;
+constexpr uint32_t road_template=templates+structure_templates;
+constexpr uint32_t total_templates=road_template+road_templates;
+constexpr uint32_t max_instances=1024, max_records=1u<<20;
+static_assert(max_instances==1024); // 8 low bits + two disjoint upper bits
 constexpr uint32_t tag=0x80008000u;
 // Stage137: conditional markers and standalone writes test the immutable
 // base ID, never the result of earlier decoration commands in this owner.
@@ -90,10 +97,13 @@ inline bool valid_selections(std::span<const Selection> selections,std::span<con
 }
 
 constexpr bool marker(uint32_t w) noexcept {return (w&tag)==tag;}
-constexpr uint32_t index(uint32_t w) noexcept {return w&127u;}
+constexpr uint32_t index(uint32_t w) noexcept {
+    return (w&255u)|((w>>4u)&256u)|((w>>5u)&512u);
+}
 constexpr uint32_t lanes(uint32_t w) noexcept {return (w>>8u)&15u;}
 constexpr uint32_t encode(uint32_t group,uint32_t instance,uint32_t mask) noexcept {
-    return tag|(group<<18u)|(mask<<8u)|instance;
+    return tag|(group<<18u)|(mask<<8u)|(instance&255u)|
+           ((instance&256u)<<4u)|((instance&512u)<<5u);
 }
 inline bool valid(std::span<const Instance> instances) noexcept {
     if(instances.size()>max_instances)return false;
@@ -101,7 +111,7 @@ inline bool valid(std::span<const Instance> instances) noexcept {
     return true;
 }
 constexpr bool valid_marker(uint32_t w,size_t count) noexcept {
-    return marker(w) && !(w&0x00035080u) && lanes(w)!=0u && index(w)<count;
+    return marker(w) && !(w&0x00030000u) && lanes(w)!=0u && index(w)<count;
 }
 // Blocks expose signed local coordinates and a 16-bit ID. Without defer_air,
 // mask computation uses the original CPU predicate. With defer_air, masks
@@ -187,6 +197,51 @@ inline bool append_structure(std::vector<uint32_t>& words,std::vector<Instance>&
     for(auto g:touched)words.push_back(encode(g,i,masks[g]));
     return true;
 }
+// Specialized village-road compiler: the immutable template is 3x3x5, so its
+// footprint covers at most two four-voxel groups per Z row. Keep the exact
+// owner traversal order of append_structure (y, z, x-group), but avoid an
+// 8192-byte mask clear, catalog binary search, and per-road allocations.
+// Return false on unavailability so callers retain their original CPU loop.
+inline bool append_road(std::vector<uint32_t>& words,std::vector<Instance>& instances,
+                        std::span<const uint32_t> catalog,int64_t x,int64_t y,int64_t z,
+                        int minY,int maxY) {
+    CatalogRange r{};
+    if(!catalog_range(catalog,road_template,r)||r.stride!=3u||
+       r.end-r.begin!=3u*3u*5u*3u||instances.size()>=max_instances||
+       x < -32767||x>32767||y < -32767||y>32767||z < -32767||z>32767||
+       minY<0||maxY>31)return false;
+    if(minY>maxY)return true;
+    std::array<uint16_t,30> groups{};
+    std::array<uint8_t,30> masks{};
+    size_t n=0;
+    for(int dy=0;dy<=4;++dy){
+        const int64_t ly=y+dy;
+        if(ly<minY||ly>maxY)continue;
+        for(int dz=-1;dz<=1;++dz){
+            const int64_t lz=z+dz;
+            if(lz<0||lz>=32)continue;
+            for(int dx=-1;dx<=1;++dx){
+                const int64_t lx=x+dx;
+                if(lx<0||lx>=32)continue;
+                const uint16_t group=uint16_t(ly*256+lz*8+(lx>>2));
+                if(!n||groups[n-1]!=group){
+                    // Each road Y/Z row touches at most two X groups.
+                    if(n==groups.size())return false;
+                    groups[n]=group;masks[n]=0;++n;
+                }
+                masks[n-1]|=uint8_t(1u<<(lx&3));
+            }
+        }
+    }
+    if(!n)return true;
+    words.reserve(words.size()+n);
+    instances.reserve(instances.size()+1);
+    const auto index=uint32_t(instances.size());
+    instances.push_back({int32_t(x),int32_t(y),int32_t(z),road_template});
+    for(size_t i=0;i<n;++i)words.push_back(encode(groups[i],index,masks[i]));
+    return true;
+}
+
 // CPU fallback: same clipped lanes, ordering and explicit metadata semantics.
 inline bool expand_marker(uint32_t op,std::span<const Instance> instances,
                           std::span<const uint32_t> catalog,std::vector<uint32_t>& out,size_t limit) {

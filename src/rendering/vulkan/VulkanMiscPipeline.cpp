@@ -24,7 +24,7 @@ VkShaderModule shader(VkDevice device, std::span<const uint32_t> spirv) {
 } // namespace
 VulkanMiscPipeline::~VulkanMiscPipeline() { shutdown(); }
 void VulkanMiscPipeline::initialize(VkDevice device, VkRenderPass renderPass,
-                                    VkDescriptorSetLayout meshSetLayout,VkDescriptorSetLayout alphaLayout,
+                                    VkDescriptorSetLayout meshSetLayout,VkDescriptorSetLayout alphaLayout,VkDescriptorSetLayout sceneLightLayout,
                                     std::span<const uint32_t> vertexSpv,
                                     std::span<const uint32_t> fragmentSpv,
                                     bool depthAttachment) {
@@ -42,7 +42,7 @@ void VulkanMiscPipeline::initialize(VkDevice device, VkRenderPass renderPass,
         atlasInfo.bindingCount = 1; atlasInfo.pBindings = &binding;
         check(vkCreateDescriptorSetLayout(device_, &atlasInfo, nullptr, &atlasLayout_),
               "vkCreateDescriptorSetLayout(atlas)");
-        std::array<VkDescriptorSetLayout, 3> sets{meshSetLayout, atlasLayout_,alphaLayout};
+        std::array<VkDescriptorSetLayout, 4> sets{meshSetLayout, atlasLayout_,alphaLayout,sceneLightLayout};
         VkPushConstantRange camera{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(WorldViewParams)};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layoutInfo.setLayoutCount = uint32_t(sets.size()); layoutInfo.pSetLayouts = sets.data();
@@ -116,7 +116,7 @@ void VulkanMiscPipeline::recordDraws(VkCommandBuffer cmd, VkDescriptorSet meshSe
                                      VkDescriptorSet atlasSet,VkDescriptorSet alphaSet, const WorldViewParams& view,
                                      VkBuffer commands, VkDeviceSize offset, uint32_t count,
                                      bool alpha, bool multiDraw,
-                                     uint32_t maxIndirectCount) const {
+                                     uint32_t maxIndirectCount,VkDescriptorSet sceneLights) const {
     if (!count) return;
     if (!device_ || !cmd || !meshSet || !atlasSet || !commands ||
         offset % alignof(VkDrawIndirectCommand))
@@ -124,8 +124,8 @@ void VulkanMiscPipeline::recordDraws(VkCommandBuffer cmd, VkDescriptorSet meshSe
     if (count > (std::numeric_limits<VkDeviceSize>::max()-offset)/sizeof(VkDrawIndirectCommand))
         throw std::out_of_range("VulkanMiscPipeline: indirect offset overflow");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, alpha ? alpha_ : cutout_);
-    const VkDescriptorSet sets[3]{meshSet, atlasSet,alphaSet};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 3, sets, 0, nullptr);
+    const VkDescriptorSet sets[4]{meshSet, atlasSet,alphaSet,sceneLights};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 4, sets, 0, nullptr);
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(view), &view);
     if (multiDraw) {
         const uint32_t limit=std::max(1u,maxIndirectCount);

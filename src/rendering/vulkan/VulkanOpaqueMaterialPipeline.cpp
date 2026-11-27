@@ -22,7 +22,7 @@ VkShaderModule module(VkDevice device,std::span<const uint32_t> code){
 }
 void VulkanOpaqueMaterialPipeline::initialize(VkDevice device,VkRenderPass pass,
     VkDescriptorSetLayout atlasLayout,const VulkanChunkStreamGpu& stream,
-    const VulkanChunkMeshing& mesh,const VulkanMaterialTables& materials,
+    const VulkanChunkMeshing& mesh,const VulkanMaterialTables& materials,VkDescriptorSetLayout sceneLightLayout,
     std::span<const uint32_t> vertex,std::span<const uint32_t> fragment){
     if(device_||!device||!pass||!atlasLayout||!stream.opaqueSlots()||!mesh.opaqueFaces())
         throw std::invalid_argument("VulkanOpaqueMaterialPipeline invalid resources");
@@ -68,10 +68,10 @@ void VulkanOpaqueMaterialPipeline::initialize(VkDevice device,VkRenderPass pass,
             for(auto& w:writes)w.dstSet=set;
             vkUpdateDescriptorSets(device,uint32_t(writes.size()),writes.data(),0,nullptr);
         }
-        const std::array<VkDescriptorSetLayout,2> layouts{meshLayout_,atlasLayout};
+        const std::array<VkDescriptorSetLayout,3> layouts{meshLayout_,atlasLayout,sceneLightLayout};
         VkPushConstantRange camera{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(WorldViewParams)};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pl.setLayoutCount=2;pl.pSetLayouts=layouts.data();
+        pl.setLayoutCount=uint32_t(layouts.size());pl.pSetLayouts=layouts.data();
         pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&camera;
         checked(vkCreatePipelineLayout(device,&pl,nullptr,&layout_),"opaque material pipeline layout");
         vs=module(device,vertex);fs=module(device,fragment);

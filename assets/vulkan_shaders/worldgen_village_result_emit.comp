@@ -1,0 +1,35 @@
+#version 450
+// One workgroup per site. Each lane owns four consecutive slots; lane 0
+// computes a 128-lane exclusive prefix, then all lanes emit in stable order.
+layout(local_size_x=128) in;
+layout(std430,binding=0) readonly buffer Results {ivec4 results[];};
+layout(std430,binding=1) readonly buffer CompactStats {uvec4 compact;};
+layout(std430,binding=2) readonly buffer Offsets {uint offsets[];};
+layout(std430,binding=3) writeonly buffer Commands {ivec4 commands[];};
+layout(push_constant) uniform Params {uint capacity;};
+shared uint laneCount[128];
+shared uint lanePrefix[128];
+void main(){
+    uint site=gl_WorkGroupID.y,lane=gl_LocalInvocationIndex;
+    if(site>=capacity||capacity>128u||site>=compact.x)return;
+    uint count=0u;
+    for(uint k=0u;k<4u;++k){
+        uint slot=lane*4u+k;
+        if(slot<477u && results[site*477u+slot].w>0)count++;
+    }
+    laneCount[lane]=count;
+    barrier();
+    if(lane==0u){
+        uint prefix=0u;
+        for(uint i=0u;i<128u;++i){lanePrefix[i]=prefix;prefix+=laneCount[i];}
+    }
+    barrier();
+    uint destination=offsets[site]+lanePrefix[lane];
+    for(uint k=0u;k<4u;++k){
+        uint slot=lane*4u+k;
+        if(slot<477u){
+            ivec4 cmd=results[site*477u+slot];
+            if(cmd.w>0){commands[destination]=cmd;destination++;}
+        }
+    }
+}

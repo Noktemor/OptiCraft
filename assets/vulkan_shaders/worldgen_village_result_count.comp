@@ -1,0 +1,26 @@
+#version 450
+// A workgroup per accepted site, 128 lanes scanning up to 4 slots each.
+// Inactive entries are zero; each site gets exactly one deterministic count.
+layout(local_size_x=128) in;
+layout(std430,binding=0) readonly buffer Results {ivec4 results[];};
+layout(std430,binding=1) readonly buffer CompactStats {uvec4 compact;};
+layout(std430,binding=2) writeonly buffer Counts {uint counts[];};
+layout(push_constant) uniform Params {uint capacity;};
+shared uint localCounts[128];
+void main(){
+    uint site=gl_WorkGroupID.y,lane=gl_LocalInvocationIndex;
+    if(site>=capacity||capacity>128u)return;
+    if(site>=compact.x){if(lane==0u)counts[site]=0u;return;}
+    uint n=0u;
+    for(uint k=0u;k<4u;++k){
+        uint slot=lane*4u+k;
+        if(slot<477u && results[site*477u+slot].w>0)n++;
+    }
+    localCounts[lane]=n;
+    barrier();
+    if(lane==0u){
+        uint total=0u;
+        for(uint i=0u;i<128u;++i)total+=localCounts[i];
+        counts[site]=total;
+    }
+}

@@ -1,0 +1,75 @@
+#version 450
+layout(local_size_x=64) in;
+const uint MAX_CELLS=1024u;
+struct Cell {int cell_x,cell_z;uint seed;int sea_level;};
+struct Candidate {int x,z,radius,enabled;};
+layout(std430,binding=0) readonly buffer Cells {Cell cells[];};
+layout(std430,binding=1) buffer Candidates {Candidate candidates[];};
+layout(std430,binding=2) writeonly buffer Queries {ivec4 queries[];};
+// Per candidate, nine pairs (height, bool river) from the world terrain/river providers.
+layout(std430,binding=3) readonly buffer Responses {ivec2 responses[];};
+// x,z,radius,seed; binary identical to Stage161 Gpu_Village_Layout::Site.
+layout(std430,binding=4) writeonly buffer Accepted {ivec4 accepted[];};
+layout(push_constant) uniform Params {uint count,phase;};
+// SplitMix64 with 2x32-bit words; no shaderInt64 or float64 requirements.
+uvec2 add64(uvec2 a,uvec2 b){uint lo=a.x+b.x;return uvec2(lo,a.y+b.y+uint(lo<a.x));}
+uvec2 mul64(uvec2 a,uvec2 b){uint hi,lo;umulExtended(a.x,b.x,hi,lo);return uvec2(lo,hi+a.x*b.y+a.y*b.x);}
+uvec2 shr64(uvec2 a,uint n){if(n>=32u)return uvec2(a.y>>(n-32u),0u);return uvec2((a.x>>n)|(a.y<<(32u-n)),a.y>>n);}
+uvec2 mix64(uvec2 a){a=add64(a,uvec2(0x7f4a7c15u,0x9e3779b9u));a=mul64(a^shr64(a,30u),uvec2(0x1ce4e5b9u,0xbf58476du));a=mul64(a^shr64(a,27u),uvec2(0x133111ebu,0x94d049bbu));return a^shr64(a,31u);}
+uvec2 hash3(uint seed,int x,int z,uint salt){
+    uvec2 h=mix64(uvec2(seed^salt,0u));
+    h=mix64(h^uvec2(uint(x),0u));
+    uint v=uint(z);h=mix64(h^uvec2(v<<1u,v>>31u));
+    return h;
+}
+// `unit(h) = double(h>>11)/2^53` and `unit(h)<0.6` have exact integer equivalents.
+// The correctly rounded binary64 0.6 is 5404319552844595 / 2^53.
+bool chosen(uvec2 h){uvec2 v=shr64(h,11u);return v.y<0x00133333u||(v.y==0x00133333u&&v.x<0x33333333u);}
+// Reproduce C++ `int(unit(h)*range)` including binary64 rounding upward
+// into an *integer* at the rare upper edge of an interval. The product fits
+// 61 bits; all comparisons are exact even without float64/shaderInt64.
+int scaled(uvec2 h,uint range){
+    uvec2 product=mul64(shr64(h,11u),uvec2(range,0u));
+    uint whole=shr64(product,53u).x;
+    // Below integer whole+1, the binary64 half-ULP is
+    // 2^floor(log2(whole)) / 2^53 for whole>=1.
+    if(whole!=0u){
+        uint halfUlp=1u<<uint(findMSB(whole));
+        if((product.y&0x001fffffu)==0x001fffffu && product.x>=0u-halfUlp)++whole;
+    }
+    return int(whole);
+}
+const ivec2 RING[9]=ivec2[9](ivec2(0,0),ivec2(10,0),ivec2(-10,0),ivec2(0,10),ivec2(0,-10),ivec2(10,10),ivec2(-10,10),ivec2(10,-10),ivec2(-10,-10));
+void main(){
+    uint index=gl_GlobalInvocationID.x;
+    if(index>=count||count>MAX_CELLS||phase>1u)return;
+    Cell c=cells[index];
+    if(phase==0u){
+        Candidate candidate=Candidate(0,0,0,0);
+        if(c.cell_x>=-6710886&&c.cell_x<=6710885&&c.cell_z>=-6710886&&c.cell_z<=6710885&&c.sea_level>=-1024&&c.sea_level<=1024){
+            if(chosen(hash3(c.seed,c.cell_x,c.cell_z,0xca11u))){
+                candidate.x=c.cell_x*320+64+scaled(hash3(c.seed,c.cell_x,c.cell_z,0x7001u),192u);
+                candidate.z=c.cell_z*320+64+scaled(hash3(c.seed,c.cell_x,c.cell_z,0x7002u),192u);
+                candidate.radius=60+scaled(hash3(c.seed,c.cell_x,c.cell_z,0x7003u),60u);
+                candidate.enabled=1;
+            }
+        }
+        candidates[index]=candidate;
+        for(uint k=0u;k<9u;++k){ivec2 p=candidate.enabled!=0?ivec2(candidate.x,candidate.z)+RING[k]:ivec2(0);queries[index*9u+k]=ivec4(p,0,0);}
+        return;
+    }
+    Candidate cand=candidates[index];
+    ivec4 out_site=ivec4(0);
+    if(cand.enabled!=0){
+        int center=responses[index*9u].x;
+        bool ok=center>c.sea_level+2&&center<200;
+        int lo=center,hi=center;bool complete=center!=(-2147483647);
+        for(uint k=1u;k<9u;++k){
+            ivec2 r=responses[index*9u+k];lo=min(lo,r.x);hi=max(hi,r.x);
+            if(r.y!=0 || r.x==(-2147483647)){ok=false;complete=false;}
+        }
+        if(!complete || responses[index*9u].y!=0 || hi-lo>3)ok=false;
+        if(ok)out_site=ivec4(cand.x,cand.z,cand.radius,int(c.seed));
+    }
+    accepted[index]=out_site;
+}

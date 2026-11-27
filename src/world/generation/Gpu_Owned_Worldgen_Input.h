@@ -25,6 +25,7 @@ class Gpu_Owned_Worldgen_Input {
     std::array<Gpu_Material_Column,1024> columns_{};
     Gpu_Base_Region region_;
     Gpu_Overlay_Work overlay_;
+    std::vector<uint32_t> fp32Oracle_; // CPU reference, prepared off the render thread
     std::shared_ptr<const Gpu_Cave_Dispatch::Packet> cave_;
 public:
     int x() const noexcept {return x_;}
@@ -35,4 +36,5 @@ public:
     const auto& region() const noexcept {return region_;}
     const auto& cave() const noexcept {return cave_;}
     const auto& overlay() const noexcept {return overlay_;}
+    const auto& fp32Oracle() const noexcept {return fp32Oracle_;}
 };

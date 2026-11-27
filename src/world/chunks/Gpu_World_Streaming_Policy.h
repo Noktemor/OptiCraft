@@ -27,7 +27,10 @@ namespace Gpu_World_Streaming {
     }
     // Limit expensive storage/claim checks and accepted GPU jobs separately.
     struct Budget {
-        static constexpr size_t max_checks=8, max_admissions=2;
+        // Four same-column levels can now enter the bounded preparation queue
+        // in one load wave. Every attempt remains nonblocking, and the eight-
+        // slot worker queue still caps actual outstanding CPU preparation.
+        static constexpr size_t max_checks=16, max_admissions=4;
         size_t checks=0, admissions=0;
         constexpr bool available() const noexcept {return checks<max_checks && admissions<max_admissions;}
     };

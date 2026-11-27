@@ -1,0 +1,78 @@
+#version 450
+// Stage184: exactly one invocation owns four block/metadata voxels. The
+// filtered indices are CPU-compatible in order. No atomics, no staging of
+// village results to the host, and repeated writes retain last-writer wins.
+layout(local_size_x=64) in;
+layout(std430,binding=1) buffer Blocks {uint blocks[];};
+layout(std430,binding=2) buffer Metadata {uint metadata[];};
+layout(std430,binding=3) readonly buffer Commands {ivec4 commands[];};
+layout(std430,binding=4) readonly buffer Indices {uint indices[];};
+layout(std430,binding=5) readonly buffer Stats {uvec4 filtered;};
+layout(std430,binding=6) readonly buffer Catalog {ivec4 descriptors[12];ivec4 records[];};
+layout(std430,binding=7) writeonly buffer Changes {uint changes[];};
+layout(std430,binding=0) readonly buffer TileBins {uint counts[64];uint tileIndices[];};
+layout(push_constant) uniform Params {int originX,originY,originZ;uint capacity;};
+ivec2 inverseRot(ivec2 p,uint rot){
+    if(rot==1u)return ivec2(p.y,-p.x);
+    if(rot==2u)return -p;
+    if(rot==3u)return ivec2(-p.y,p.x);
+    return p;
+}
+bool lessKey(ivec3 a,ivec3 b){
+    return a.x<b.x||(a.x==b.x&&(a.y<b.y||(a.y==b.y&&a.z<b.z)));
+}
+void setVoxel(inout uint id,inout uint meta,uint value,uint rot,inout uint changesCount){
+    uint next=value&65535u,v=(value>>16u)&255u;
+    bool rotate=(value&0x1000000u)!=0u;
+    if(id!=next){id=next;meta=0u;changesCount++;}
+    if(next!=0u&&(v!=0u||rotate)){
+        if(rotate)v=(v&~3u)|((v+rot)&3u);
+        if(meta!=v){meta=v;changesCount++;}
+    }
+}
+void main(){
+    uint g=gl_GlobalInvocationID.x;
+    if(g>=8192u)return;
+    if(filtered.y!=0u||filtered.x>capacity||capacity>768u){changes[g]=0u;return;}
+    uint y=g>>8u;
+    uint words[2]=uint[2](blocks[2u*g],blocks[2u*g+1u]);
+    uint m=metadata[g],changed=0u;
+    // Four consecutive x voxels never cross an 8-block tile boundary.
+    uint tile=((y>>3u)*16u)+((((g*4u)>>5u)&31u)>>3u)*4u+(((g*4u)&31u)>>3u);
+    uint tileCount=min(counts[tile],768u);
+    for(uint lane=0u;lane<4u;++lane){
+        uint voxel=4u*g+lane,k=lane>>1u,shift=(lane&1u)*16u,metaShift=lane*8u;
+        uint id=(words[k]>>shift)&65535u;
+        uint meta=(m>>metaShift)&255u;
+        ivec3 loc=ivec3(int(voxel&31u),int(y),int((voxel>>5u)&31u));
+        ivec3 world=ivec3(originX,originY,originZ)+loc;
+        for(uint j=0u;j<tileCount;++j){
+            ivec4 cmd=commands[indices[tileIndices[tile*768u+j]]];
+            if(cmd.w==1){
+                ivec3 p=world-cmd.xyz;
+                if(abs(p.x)<=1&&abs(p.z)<=1&&p.y>=0&&p.y<=4)
+                    setVoxel(id,meta,p.y==0?5u:0u,0u,changed);
+                continue;
+            }
+            uint type=uint((cmd.w-2)/4),r=uint((cmd.w-2)%4);
+            ivec3 local=world-cmd.xyz;
+            ivec2 p=inverseRot(local.xz,r);
+            ivec3 q=ivec3(p.x,local.y,p.y);
+            ivec3 lo=descriptors[3u*type].xyz,hi=descriptors[3u*type+1u].xyz;
+            if(any(lessThan(q,lo))||any(greaterThan(q,hi)))continue;
+            ivec4 range=descriptors[3u*type+2u];
+            uint begin=uint(range.x),end=uint(range.y);
+            while(begin<end){uint mid=begin+(end-begin)/2u;
+                if(lessKey(records[mid].xyz,q))begin=mid+1u;else end=mid;
+            }
+            for(uint i=begin;i<uint(range.y);++i){
+                ivec4 v=records[i];
+                if(any(notEqual(v.xyz,q)))break;
+                setVoxel(id,meta,uint(v.w),r,changed);
+            }
+        }
+        words[k]=(words[k]&~(65535u<<shift))|(id<<shift);
+        m=(m&~(255u<<metaShift))|(meta<<metaShift);
+    }
+    blocks[2u*g]=words[0];blocks[2u*g+1u]=words[1];metadata[g]=m;changes[g]=changed;
+}

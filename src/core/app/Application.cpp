@@ -606,7 +606,7 @@ namespace {
 
             if (left_clicked(game)) {
                 const int w = Hud::get_widget_at(size.x, size.y, screen, cursor.x, cursor.y);
-                if (w >= 0) {
+                if (w >= 0 && screen.widgets[static_cast<size_t>(w)].enabled) {
                     switch (screen.widgets[static_cast<size_t>(w)].kind) {
                         case Hud_Widget_Kind::Slider: m_drag = w; break;
                         default: click_button(w); break;
@@ -614,6 +614,8 @@ namespace {
                 }
             }
 
+            if (m_drag >= 0 && (static_cast<size_t>(m_drag) >= screen.widgets.size() ||
+                                !screen.widgets[static_cast<size_t>(m_drag)].enabled)) m_drag=-1;
             if (m_drag >= 0) {
                 const std::vector<Hud_Rect> rects = Hud::get_widget_rects(size.x, size.y, screen);
                 const float t = Hud::get_slider_value_at(rects[static_cast<size_t>(m_drag)], cursor.x);
@@ -639,21 +641,21 @@ namespace {
         // Порядок виджетов: пары строк в две колонки, «Готово» — последней на всю ширину.
         // Дальность по Y: позиция 0 — «Авто», позиции 1..N — полуширина окна 2..12 чанков.
         static constexpr int k_idx_render = 0;
-        static constexpr int k_idx_vertical = 1;
-        static constexpr int k_idx_flora = 2;
-        static constexpr int k_idx_fade = 3;
-        static constexpr int k_idx_sensitivity = 4;
-        static constexpr int k_idx_aa = 5;
-        static constexpr int k_idx_grain = 6;
-        static constexpr int k_idx_vignette = 7;
-        static constexpr int k_idx_gui_scale = 8;
-        static constexpr int k_idx_language = 9;
-        static constexpr int k_idx_generation = 10;   // только внутри мира
+        static constexpr int k_idx_visual = 1;
+        static constexpr int k_idx_vertical = 2;
+        static constexpr int k_idx_flora = 3;
+        static constexpr int k_idx_fade = 4;
+        static constexpr int k_idx_sensitivity = 5;
+        static constexpr int k_idx_aa = 6;
+        static constexpr int k_idx_grain = 7;
+        static constexpr int k_idx_vignette = 8;
+        static constexpr int k_idx_gui_scale = 9;
+        static constexpr int k_idx_language = 10;
         static constexpr int k_idx_mode = 11;         // только внутри мира
-        static constexpr int k_idx_renderer = 12;     // экспериментальный GPU Meshlet путь
+        static constexpr int k_idx_renderer = 12;     // OpenGL-only meshlet renderer
         static constexpr int k_idx_difficulty = 13;
         static constexpr int k_idx_gpu_backend = 14;
-        int done_index() const { return in_game() ? 15 : 10; }
+        int done_index() const { return in_game() ? 15 : 11; }
 
         static constexpr int k_vertical_positions = Config::vertical_render_max - Config::vertical_render_min + 2;
 
@@ -670,11 +672,20 @@ namespace {
             screen.columns = 2;
             screen.last_full_width = true;
             screen.dirt_background = !in_game();
+            const bool vulkan = game.is_vulkan_renderer();
 
             const int rd = game.get_render_distance();
             screen.widgets.push_back(Hud_Widget::slider(tr("options.render_distance"), std::to_string(rd),
                 static_cast<float>(rd - Config::render_distance_min) /
                 static_cast<float>(Config::render_distance_max - Config::render_distance_min)));
+
+            // GPU-only outer ring. The slider starts at the ordinary draw
+            // radius; its minimum moves automatically when ordinary grows.
+            const int visual = game.get_visual_render_distance();
+            { auto w = Hud_Widget::slider(tr("options.visual_render_distance"), std::to_string(visual),
+                static_cast<float>(visual - rd) /
+                static_cast<float>(std::max(1, Config::render_distance_max - rd)));
+              w.enabled = game.is_gpu_visual_render_available(); screen.widgets.push_back(std::move(w)); }
 
             const int vs = game.get_vertical_distance_setting();
             const int vertical_pos = vs <= 0 ? 0 : vs - Config::vertical_render_min + 1;
@@ -685,13 +696,15 @@ namespace {
                 static_cast<float>(vertical_pos) / static_cast<float>(k_vertical_positions - 1)));
 
             const int fd = game.get_flora_distance();
-            screen.widgets.push_back(Hud_Widget::slider(tr("options.flora_distance"), std::to_string(fd),
-                static_cast<float>(fd - 2) / static_cast<float>(Config::flora_render_distance_max - 2)));
+            { auto w=Hud_Widget::slider(tr("options.flora_distance"), std::to_string(fd),
+                static_cast<float>(fd - 2) / static_cast<float>(Config::flora_render_distance_max - 2));
+              w.enabled=!vulkan; screen.widgets.push_back(std::move(w)); }
 
             const float fade = game.get_chunk_fade_seconds();
-            screen.widgets.push_back(Hud_Widget::slider(tr("options.fade"),
+            { auto w=Hud_Widget::slider(tr("options.fade"),
                 tr("options.seconds", {format_fixed(fade, 2)}),
-                (fade - Config::chunk_fade_seconds_min) / (Config::chunk_fade_seconds_max - Config::chunk_fade_seconds_min)));
+                (fade - Config::chunk_fade_seconds_min) / (Config::chunk_fade_seconds_max - Config::chunk_fade_seconds_min));
+              w.enabled=!vulkan; screen.widgets.push_back(std::move(w)); }
 
             const float sens = game.get_mouse_sensitivity();
             screen.widgets.push_back(Hud_Widget::slider(tr("options.sensitivity"),
@@ -699,11 +712,12 @@ namespace {
                 (sens - k_sens_min) / (k_sens_max - k_sens_min)));
 
             const int aa = game.get_aa_mode();
-            screen.widgets.push_back(Hud_Widget::button(tr("options.aa", {aa_name(aa)})));
+            screen.widgets.push_back(Hud_Widget::button(tr("options.aa", {aa_name(aa)}), !vulkan));
 
             const float grain = game.get_film_grain();
-            screen.widgets.push_back(Hud_Widget::slider(tr("options.grain"),
-                std::to_string(static_cast<int>(std::lround(grain * 100.0f))) + "%", grain));
+            { auto w=Hud_Widget::slider(tr("options.grain"),
+                std::to_string(static_cast<int>(std::lround(grain * 100.0f))) + "%", grain);
+              w.enabled=!vulkan; screen.widgets.push_back(std::move(w)); }
 
             screen.widgets.push_back(Hud_Widget::button(tr("options.vignette", {vignette_name(game.get_vignette_level())})));
 
@@ -713,20 +727,19 @@ namespace {
             screen.widgets.push_back(Hud_Widget::button(
                 tr("options.language", {Localization::get().get_language_display_name(Localization::get().get_language())})));
             if (in_game()) {
-                screen.widgets.push_back(Hud_Widget::button(tr("options.world", {game.get_generation_folder()})));
                 screen.widgets.push_back(Hud_Widget::button(
                     tr("options.mode", {tr(game.get_game_mode() == Game_Mode::Survival ? "mode.survival" : "mode.creative")})));
                 const std::string renderer_state = !game.is_meshlet_renderer_available()
                     ? tr("options.renderer_unavailable")
                     : tr(game.get_meshlet_renderer_enabled() ? "options.renderer_meshlet" : "options.renderer_standard");
-                screen.widgets.push_back(Hud_Widget::button(tr("options.renderer", {renderer_state})));
+                screen.widgets.push_back(Hud_Widget::button(tr("options.renderer", {renderer_state}), !vulkan));
                 screen.widgets.push_back(Hud_Widget::button(tr("options.difficulty", {tr(game.get_difficulty() == 0 ? "options.level_low" : game.get_difficulty() == 1 ? "options.level_mid" : "options.level_high")})));
                 const int backend = game.get_gpu_backend_mode();
                 const std::string backend_name = backend < 0
                     ? tr(game.is_gpu_compatibility_mode() ? "options.gpu_backend_auto_safe"
                                                              : "options.gpu_backend_auto_fast")
                     : tr(backend == 1 ? "options.gpu_backend_safe" : "options.gpu_backend_fast");
-                screen.widgets.push_back(Hud_Widget::button(tr("options.gpu_backend", {backend_name})));
+                screen.widgets.push_back(Hud_Widget::button(tr("options.gpu_backend", {backend_name}), !vulkan));
             }
             screen.widgets.push_back(Hud_Widget::button(tr("common.done")));
             return screen;
@@ -755,6 +768,12 @@ namespace {
                     game.set_render_distance(Config::render_distance_min +
                         static_cast<int>(std::lround(t * (Config::render_distance_max - Config::render_distance_min))));
                     break;
+                case k_idx_visual: {
+                    const int ordinary = game.get_render_distance();
+                    game.set_visual_render_distance(ordinary + static_cast<int>(std::lround(
+                        t * static_cast<float>(Config::render_distance_max - ordinary))));
+                    break;
+                }
                 case k_idx_vertical: {
                     const int pos = static_cast<int>(std::lround(t * static_cast<float>(k_vertical_positions - 1)));
                     game.set_vertical_distance_setting(pos <= 0 ? 0 : pos + Config::vertical_render_min - 1);
@@ -790,8 +809,6 @@ namespace {
                 game.set_vignette_level((game.get_vignette_level() + 1) % Config::vignette_level_count);
             } else if (index == k_idx_language) {
                 game.cycle_language();
-            } else if (in_game() && index == k_idx_generation) {
-                game.toggle_generation_folder();
             } else if (in_game() && index == k_idx_mode) {
                 game.on_inventory_closed();
                 game.toggle_game_mode();

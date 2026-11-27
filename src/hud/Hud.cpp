@@ -833,7 +833,7 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
 
     char buffer[128];
     std::vector<std::string> lines;
-    lines.emplace_back("OptiCraft 0.12 (Classic voxel engine)");
+    lines.emplace_back("OptiCraft 0.13.1 (Vulkan test 2)");
     std::snprintf(buffer, sizeof(buffer), "%.0f fps, %.2f ms", stats.fps, stats.frame_time_ms);
     lines.emplace_back(buffer);
     std::snprintf(buffer, sizeof(buffer), "Seed: %u  Gen: %s", stats.seed, stats.generation_folder.c_str());
@@ -841,9 +841,37 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
     // GPU cull counters report triangles submitted in draw commands, NOT triangles
     // visible as pixels after the hardware depth test. Both values can differ greatly
     // when the player looks at a nearby solid wall.
-    std::snprintf(buffer, sizeof(buffer), "Chunks: %zu / %zu  Submitted tris: %zu",
-                  stats.chunks_rendered, stats.chunks_loaded, stats.triangles_rendered);
+    if(stats.vulkan_gpu_world)
+        std::snprintf(buffer,sizeof(buffer),"CPU-visible: %zu / %zu  (GPU counted below)",
+                      stats.chunks_rendered,stats.chunks_loaded);
+    else
+        std::snprintf(buffer, sizeof(buffer), "Chunks: %zu / %zu  Submitted tris: %zu",
+                      stats.chunks_rendered, stats.chunks_loaded, stats.triangles_rendered);
     lines.emplace_back(buffer);
+    if(stats.vulkan_gpu_world){
+        std::snprintf(buffer,sizeof(buffer),"CPU chunks: %zu | GPU-only: %zu / %zu%s",
+                      stats.chunks_loaded,stats.gpu_owned_chunks,stats.gpu_owned_capacity,
+                      stats.gpu_owned_pressure?" [VRAM/queue pressure]":"");
+        lines.emplace_back(buffer);
+        std::snprintf(buffer,sizeof(buffer),"CPU radius: %d | Visual radius: %d | GPU gen pending: %zu | mesh: %zu",
+                      stats.cpu_render_radius,stats.visual_render_radius,
+                      stats.gpu_generation_pending,stats.gpu_mesh_pending);
+        lines.emplace_back(buffer);
+        if(stats.gpu_owned_cpu_radius_at_attach>0 &&
+           stats.gpu_owned_cpu_radius_at_attach!=stats.cpu_render_radius){
+            std::snprintf(buffer,sizeof(buffer),"GPU slot split fixed at CPU radius %d (reload world to rebudget)",
+                          stats.gpu_owned_cpu_radius_at_attach);
+            lines.emplace_back(buffer);
+        }
+        std::snprintf(buffer,sizeof(buffer),"GPU request scan: %zu / %zu | separate from CPU queue",
+                      stats.gpu_visual_scan_position,stats.gpu_visual_scan_total);
+        lines.emplace_back(buffer);
+        std::snprintf(buffer,sizeof(buffer),"Far GPU window: %llu requested sections | %s",
+                      static_cast<unsigned long long>(stats.gpu_requested_window_slots),
+                      stats.gpu_requested_window_slots>stats.gpu_owned_capacity?
+                          "limited by resident slots / streaming":"within resident slot limit");
+        lines.emplace_back(buffer);
+    }
     if (stats.process_rss_mib >= 0.0f) {
         std::snprintf(buffer, sizeof(buffer), "Process RAM: %.0f MiB", stats.process_rss_mib);
         lines.emplace_back(buffer);

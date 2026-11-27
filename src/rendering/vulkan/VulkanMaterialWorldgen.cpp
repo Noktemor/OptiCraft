@@ -1,8 +1,11 @@
 #include "rendering/vulkan/VulkanMaterialWorldgen.h"
 #include "rendering/vulkan/VulkanFrameRuntime.h"
 #include "world/generation/World_Generator.h"
+#include "world/generation/Gpu_Village_Batch_Plan.h"
+#include "world/generation/Structure_Pack.h"
 #include "world/generation/Gpu_Tree_Overlay_Catalog.h"
 #include "world/blocks/Block_Types.h"
+#include "world/generation/Gpu_Fp32_Material.h"
 #include "utils/configs/Config_World.h"
 #include "utils/logging/Logger.h"
 #include <filesystem>
@@ -42,21 +45,35 @@ VulkanMaterialWorldgen::~VulkanMaterialWorldgen(){
     if(layout_)vkDestroyDescriptorSetLayout(d,layout_,nullptr);
 }
 void VulkanMaterialWorldgen::initialize(const World_Generator& gen){
-    if(!runtime_.supportsShaderFloat64())throw std::runtime_error("shaderFloat64 unavailable");
     auto d=runtime_.device();auto p=runtime_.physicalDevice();
     VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(p,&props);
     if(props.limits.maxPerStageDescriptorStorageBuffers<7 || props.limits.maxDescriptorSetStorageBuffers<7)
         throw std::runtime_error("insufficient worldgen SSBO bindings");
     Gpu_Noise_Tables tables;
     if(!gen.export_gpu_noise_tables(tables)||tables.nodes.empty())throw std::runtime_error("worldgen noise tables unavailable");
-    const std::array<VkDeviceSize,7> sizes{sizeof(tables.permutation),sizeof(tables.gradients),tables.nodes.size()*sizeof(Gpu_Lattice_Node),sizeof(tables.starts),1024*sizeof(Gpu_Material_Column),(Gpu_Base_Region::levels_reserved+Gpu_Base_Region::words(9))*sizeof(uint32_t),(9*(voxels/2)+9)*sizeof(uint32_t)};
+    const bool fp64=runtime_.supportsShaderFloat64();
+    // Never upload FP64 structs to the FP32 shader: std430 member strides differ.
+    std::array<Gpu_Fp32_Material::Gradient,2048> gradients32{};
+    std::vector<Gpu_Fp32_Material::Node> nodes32;
+    if(!fp64 && !Gpu_Fp32_Material::encode(tables,gradients32,nodes32))
+        throw std::runtime_error("worldgen FP32 table conversion failed");
+    const std::array<VkDeviceSize,7> sizes{
+        sizeof(tables.permutation),fp64?sizeof(tables.gradients):sizeof(gradients32),
+        fp64?tables.nodes.size()*sizeof(Gpu_Lattice_Node):nodes32.size()*sizeof(Gpu_Fp32_Material::Node),
+        sizeof(tables.starts),
+        fp64?1024*sizeof(Gpu_Material_Column):1024*sizeof(Gpu_Fp32_Material::Column),
+        (Gpu_Base_Region::levels_reserved+Gpu_Base_Region::words(9))*sizeof(uint32_t),
+        (9*(voxels/2)+9)*sizeof(uint32_t)};
     std::array<VkDescriptorSetLayoutBinding,7> bindings{};
     for(uint32_t i=0;i<7;++i){
         if(sizes[i]>props.limits.maxStorageBufferRange)throw std::runtime_error("worldgen SSBO exceeds device limit");
         buffers_[i].create(p,d,sizes[i],VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|(i==6?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0u),VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
     }
-    buffers_[0].write(0,tables.permutation.data(),sizes[0]);buffers_[1].write(0,tables.gradients.data(),sizes[1]);buffers_[2].write(0,tables.nodes.data(),sizes[2]);buffers_[3].write(0,tables.starts.data(),sizes[3]);
+    buffers_[0].write(0,tables.permutation.data(),sizes[0]);
+    buffers_[1].write(0,fp64?static_cast<const void*>(tables.gradients.data()):static_cast<const void*>(gradients32.data()),sizes[1]);
+    buffers_[2].write(0,fp64?static_cast<const void*>(tables.nodes.data()):static_cast<const void*>(nodes32.data()),sizes[2]);
+    buffers_[3].write(0,tables.starts.data(),sizes[3]);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};li.bindingCount=7;li.pBindings=bindings.data();check(vkCreateDescriptorSetLayout(d,&li,nullptr,&layout_),"worldgen descriptor layout");
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,7};VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pi.maxSets=1;pi.poolSizeCount=1;pi.pPoolSizes=&ps;check(vkCreateDescriptorPool(d,&pi,nullptr,&descriptors_),"worldgen pool");
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};ai.descriptorPool=descriptors_;ai.descriptorSetCount=1;ai.pSetLayouts=&layout_;check(vkAllocateDescriptorSets(d,&ai,&set_),"worldgen descriptor set");
@@ -64,16 +81,18 @@ void VulkanMaterialWorldgen::initialize(const World_Generator& gen){
     for(uint32_t i=0;i<7;++i){info[i]={buffers_[i].buffer(),0,sizes[i]};writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};writes[i].dstSet=set_;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&info[i];}
     vkUpdateDescriptorSets(d,7,writes.data(),0,nullptr);
     VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Push)};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&layout_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pc;check(vkCreatePipelineLayout(d,&pl,nullptr,&pipelineLayout_),"worldgen pipeline layout");
-    std::filesystem::path path="assets/vulkan_shaders/worldgen_material.comp.spv";
+    const char* materialName=fp64?"worldgen_material.comp.spv":"worldgen_material_fp32.comp.spv";
+    std::filesystem::path path=std::filesystem::path("assets/vulkan_shaders")/materialName;
 #ifdef OPTICRAFT_VULKAN_SHADER_DIR
-    if(!std::filesystem::exists(path))path=std::filesystem::path(OPTICRAFT_VULKAN_SHADER_DIR)/"worldgen_material.comp.spv";
+    if(!std::filesystem::exists(path))path=std::filesystem::path(OPTICRAFT_VULKAN_SHADER_DIR)/materialName;
 #endif
     std::ifstream in(path,std::ios::binary|std::ios::ate);auto len=in.tellg();if(!in||len<=0||static_cast<size_t>(len)%4)throw std::runtime_error("worldgen SPIR-V missing");
     std::vector<uint32_t> spv(static_cast<size_t>(len)/4);in.seekg(0);if(!in.read(reinterpret_cast<char*>(spv.data()),static_cast<std::streamsize>(len)))throw std::runtime_error("worldgen SPIR-V read failed");
     VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=spv.size()*4;sm.pCode=spv.data();VkShaderModule module=VK_NULL_HANDLE;check(vkCreateShaderModule(d,&sm,nullptr,&module),"worldgen shader");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";auto result=vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline_);vkDestroyShaderModule(d,module,nullptr);check(result,"worldgen compute pipeline");
     initialize_commands();
-    LOG_INFO("Vulkan worldgen: FP64 material stage initialized");
+    LOG_INFO(fp64 ? "Vulkan worldgen: FP64 material stage initialized" :
+                    "Vulkan worldgen: FP32 guarded material stage initialized");
 }
 void VulkanMaterialWorldgen::initialize_commands(){
     if(pool_){
@@ -98,7 +117,7 @@ bool VulkanMaterialWorldgen::start_base_certificate(const World_Generator& gen,i
     return start_impl(gen,x,z,columns,ys,region,true,cave);
 }
 bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,bool certify,const Gpu_Cave_Dispatch::Packet* cave){
-    if(disabled_||submitted_||ys.empty()||ys.size()>9)return false;
+    if(disabled_||submitted_||villagePreviewSubmitted_||ys.empty()||ys.size()>9)return false;
     overlayCount_=0; overlaySky_=false; overlaySeeds_=false; overlayPropagated_=false;
     const bool base = !region.data.empty();
     if(base && region.data.size()!=Gpu_Base_Region::words(ys.size()))return false;
@@ -112,7 +131,14 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
     certifiedLevels_={};certifying_=false;
     try{
         if(!pipeline_)initialize(gen);
-        buffers_[4].write(0,columns.data(),sizeof(columns));buffers_[5].write(0,ys.data(),ys.size()*sizeof(int));
+        if(runtime_.supportsShaderFloat64())buffers_[4].write(0,columns.data(),sizeof(columns));
+        else {
+            std::array<Gpu_Fp32_Material::Column,1024> compact{};
+            if(!Gpu_Fp32_Material::safeOrigin(x,z) ||
+               !Gpu_Fp32_Material::encode(columns,compact))return false;
+            buffers_[4].write(0,compact.data(),sizeof(compact));
+        }
+        buffers_[5].write(0,ys.data(),ys.size()*sizeof(int));
         if(base)buffers_[5].write(Gpu_Base_Region::levels_reserved*sizeof(uint32_t),region.data.data(),region.data.size()*sizeof(uint32_t));
         Push push{x,z,static_cast<int32_t>(ys.size()),Config::world_min_y,Config::world_max_y,{uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),uint32_t(Block_Types::Rare_Mineral),uint32_t(Block_Types::Diamond_Ore),uint32_t(Block_Types::Gold_Ore),uint32_t(Block_Types::Copper_Ore),uint32_t(Block_Types::Lapis_Ore),uint32_t(Block_Types::Coal_Ore),uint32_t(Block_Types::Iron_Ore),uint32_t(Block_Types::Mossy_Stone)},uint32_t(certify)};
         if(certify){
@@ -132,12 +158,18 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         }
         if(timestamps_)vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps_,1);
-        check(vkEndCommandBuffer(cmd_),"worldgen end");check(vkResetFences(d,1,&fence_),"worldgen reset fence");VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&cmd_;started_=std::chrono::steady_clock::now();check(vkQueueSubmit(runtime_.graphicsQueue(),1,&si,fence_),"worldgen submit");submitted_=true;count_=ys.size();certifying_=certify;return true;
+        check(vkEndCommandBuffer(cmd_),"worldgen end");check(vkResetFences(d,1,&fence_),"worldgen reset fence");VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&cmd_;started_=std::chrono::steady_clock::now();check(vkQueueSubmit(runtime_.graphicsQueue(),1,&si,fence_),"worldgen submit");
+        // Record -> queue submit -> fence: only successful submissions may
+        // change a village tile from Reserved to Uploading.
+        if(nativeBase_)nativeColumn_.submitVillageTile();
+        submitted_=true;count_=ys.size();certifying_=certify;return true;
     }catch(const std::exception& e){LOG_WARN(std::string("Vulkan worldgen CPU fallback: ")+e.what());disabled_=true;return false;}
 }
 bool VulkanMaterialWorldgen::recordPreparedBase(const World_Generator& gen,int x,int z,std::span<const int32_t> levels,
                                                 std::span<const uint32_t,10> ids,const Gpu_Cave_Dispatch::Packet* cave){
-    if(nativeUnavailable_)return false;
+    // Native climate/cave/river passes still use the FP64 ABI. Keep the
+    // FP32 device on the prepared-base path until those passes are ported.
+    if(nativeUnavailable_ || !runtime_.supportsShaderFloat64())return false;
     try {
         if(!nativeInitialized_){
             std::filesystem::path dir="assets/vulkan_shaders";
@@ -190,12 +222,19 @@ bool VulkanMaterialWorldgen::recordPreparedBase(const World_Generator& gen,int x
                             // start a new priority-flood on the render thread.
                             auto packet=gen.gpu_compact_river_region(D::region_of_chunk(x),D::region_of_chunk(z),true);
                             if(packet){
-                                if(!riverInitialized_){
-                                    std::filesystem::path dir="assets/vulkan_shaders";
+                                std::filesystem::path dir="assets/vulkan_shaders";
 #ifdef OPTICRAFT_VULKAN_SHADER_DIR
-                                    if(!std::filesystem::exists(dir/"worldgen_material.comp.spv"))dir=OPTICRAFT_VULKAN_SHADER_DIR;
+                                if(!std::filesystem::exists(dir/"worldgen_material.comp.spv"))dir=OPTICRAFT_VULKAN_SHADER_DIR;
 #endif
+                                if(!riverInitialized_){
                                     nativeColumn_.initializeRiver(dir);riverInitialized_=true;
+                                }
+                                // Optional Stage166 atlas producer, enabled by default.
+                                // Unavailable SPIR-V/device limits must NOT
+                                // disable the existing river worldgen path.
+                                if(!villageTileUnavailable_&&!villageTileInitialized_){
+                                    try{nativeColumn_.initializeVillageTiles(dir);villageTileInitialized_=true;}
+                                    catch(const std::exception& e){villageTileUnavailable_=true;LOG_WARN(std::string("Vulkan village tile bridge unavailable: ")+e.what());}
                                 }
                                 if(nativeColumn_.recordClimateRiverPrepared(cmd_,x,z,levels,Config::world_min_y,Config::world_max_y,ids,
                                       buffers_[2].size()/sizeof(Gpu_Lattice_Node),sources,layer,std::move(packet),caveSource))return true;
@@ -216,6 +255,237 @@ bool VulkanMaterialWorldgen::recordPreparedBase(const World_Generator& gen,int x
         LOG_WARN(std::string("Vulkan native column fallback: ")+e.what());return false;
     }
 }
+bool VulkanMaterialWorldgen::start_village_near(const World_Generator& generator,int32_t chunkX,int32_t chunkZ){
+    const auto batch=Gpu_Village_Batch_Plan::near_chunk(chunkX,chunkZ,generator.get_seed(),
+                                                        World_Generator::sea_level());
+    return !batch.view().empty() && start_village_batch(batch.view());
+}
+bool VulkanMaterialWorldgen::start_village_batch(std::span<const Gpu_Village_Sites::Cell> cells){
+    if(disabled_ || submitted_ || villageBatchSubmitted_ || villagePreviewSubmitted_ || !nativeInitialized_ ||
+       !nativeColumn_.villageExecutionReady() || nativeColumn_.villageTileCount()==0 ||
+       cells.empty() || cells.size()>VulkanVillageExecutionRuntime::batch_capacity)return false;
+    Gpu_Village_Sites::Push checkPush{};
+    if(!Gpu_Village_Sites::prepare(cells,0,checkPush))return false;
+    // Previous Base/Overlay fences have been polled before submitted_ becomes
+    // false. Retiring its scratch result is safe only when the caller no longer
+    // leases any associated certified snapshot.
+    if(nativeColumn_.busy())nativeColumn_.retire();
+    auto d=runtime_.device();
+    bool reader=false,queueSubmitted=false;
+    try{
+        initialize_commands();
+        check(vkResetCommandBuffer(cmd_,0),"village reset command buffer");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(cmd_,&bi),"village begin command buffer");
+        const auto view=nativeColumn_.beginVillageTileRead(cmd_);
+        if(!view)return false;
+        reader=true;
+        if(!nativeColumn_.recordVillageBatch(cmd_,*view,cells)){
+            nativeColumn_.cancelVillageTileRead();return false;
+        }
+        check(vkEndCommandBuffer(cmd_),"village end command buffer");
+        check(vkResetFences(d,1,&fence_),"village reset fence");
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
+        check(vkQueueSubmit(runtime_.graphicsQueue(),1,&si,fence_),"village submit");
+        queueSubmitted=true;
+        submitted_=true;
+        if(!nativeColumn_.submitVillageTileRead()){
+            // Exact queue submission succeeded; defer all resource destruction
+            // until the known fence signals, even if the lease API rejects.
+            disabled_=true;return false;
+        }
+        villageBatchSubmitted_=true;
+        return true;
+    }catch(const std::exception& e){
+        if(reader&&!queueSubmitted)nativeColumn_.cancelVillageTileRead();
+        if(queueSubmitted){submitted_=true;disabled_=true;}
+        LOG_WARN(std::string("Vulkan village scheduler unavailable: ")+e.what());
+        return false;
+    }
+}
+VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_village_batch(
+        VulkanVillageExecutionRuntime::Certificate& certificate){
+    if(!villageBatchSubmitted_)return SnapshotPoll::Idle;
+    if(!submitted_)return SnapshotPoll::Failed;
+    auto result=vkGetFenceStatus(runtime_.device(),fence_);
+    if(result==VK_NOT_READY)return SnapshotPoll::Pending;
+    if(result!=VK_SUCCESS){disabled_=true;return SnapshotPoll::Failed;}
+    // This fence corresponds to the reader epoch recorded in start_village_batch.
+    submitted_=false;villageBatchSubmitted_=false;
+    if(!nativeColumn_.completeVillageTileRead())return SnapshotPoll::Failed;
+    certificate=nativeColumn_.villageBatchCertificate();
+    return certificate.valid?SnapshotPoll::Ready:SnapshotPoll::Failed;
+}
+
+bool VulkanMaterialWorldgen::start_village_overlay_preview(
+        const std::shared_ptr<OverlaySnapshot>& authoritative,
+        int32_t x,int32_t y,int32_t z,
+        const Gpu_Village_Parity_Reference::Reference* cpuExpected){
+    // Only a completed and matching Stage170 certificate may be rasterized.
+    // Keep the old buffer leased throughout queue submission and readback.
+    if(disabled_||submitted_||villageBatchSubmitted_||villagePreviewSubmitted_||
+       !authoritative||!authoritative->ready||!authoritative->ticket||
+       authoritative->device!=runtime_.device()||
+       authoritative->buffer.size()!=OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes||
+       !nativeColumn_.villageExecutionReady())return false;
+    const auto cert=nativeColumn_.villageBatchCertificate();
+    if(cpuExpected && (!authoritative->villageWorldEpoch ||
+       authoritative->villageChunk!=Gpu_Village_Parity_Reference::ChunkKey{x,y,z} ||
+       !cpuExpected->validFor({x,y,z},authoritative->ticket,
+                              authoritative->villageWorldEpoch)))return false;
+    const auto output=nativeColumn_.villageBatchOutput();
+    if(!cert.valid||!cert.epoch||cert.epoch!=output.epoch||!output.ordered_commands)
+        return false;
+    // An empty village is a cheap no-op, not a reason to allocate a new GPU
+    // chunk. All other jobs are low priority and must be explicitly requested.
+    if(cert.accepted_villages==0)return false;
+    try{
+        if(!villageOverlay_){
+            Gpu_Village_Overlay_Catalog::Pack catalog;
+            if(!Gpu_Village_Overlay_Catalog::build(Structure_Pack::instance(),catalog))return false;
+            auto fresh=std::make_unique<VulkanVillageOverlayRuntime>();
+            std::filesystem::path shaders="assets/vulkan_shaders";
+#ifdef OPTICRAFT_VULKAN_SHADER_DIR
+            if(!std::filesystem::exists(shaders/"worldgen_village_overlay_filter.comp.spv"))
+                shaders=OPTICRAFT_VULKAN_SHADER_DIR;
+#endif
+            fresh->initialize(runtime_.physicalDevice(),runtime_.device(),shaders,catalog);
+            villageOverlay_=std::move(fresh);
+        }
+        auto fresh=std::make_shared<OverlaySnapshot>();
+        fresh->device=runtime_.device();
+        fresh->villagePreviewOnly=true;
+        fresh->buffer.create(runtime_.physicalDevice(),fresh->device,
+            OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|
+              VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        initialize_commands();
+        if(cpuExpected){
+            // Do not mutate host memory bound to an already submitted GPU read.
+            // A new preview cannot begin until the shared worldgen fence retires.
+            if(!villageCpuExpected_){
+                villageCpuExpected_.create(runtime_.physicalDevice(),runtime_.device(),
+                    OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+            }
+            villageCpuExpected_.write(0,cpuExpected->packed.data(),
+                OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes);
+        }
+        check(vkResetCommandBuffer(cmd_,0),"village preview reset");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(cmd_,&bi),"village preview begin");
+        if(cpuExpected){
+            VkMemoryBarrier cpuReady{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            cpuReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+            cpuReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0,1,&cpuReady,0,nullptr,0,nullptr);
+        }
+        if(!villageOverlay_->record(cmd_,output,cert,x,y,z,
+                authoritative->buffer.buffer(),fresh->buffer.buffer(),
+                cpuExpected?villageCpuExpected_.buffer():VK_NULL_HANDLE))return false;
+        if(cpuExpected){
+            // A SECOND, host-side parity check reads actual private GPU output
+            // after the same fence. This transfer cannot publish the snapshot.
+            if(!villageOutputReadback_)
+                villageOutputReadback_.create(runtime_.physicalDevice(),runtime_.device(),
+                    OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes,
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+            VkMemoryBarrier toCopy{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            toCopy.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            toCopy.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&toCopy,0,nullptr,0,nullptr);
+            const VkBufferCopy full{0,0,OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes};
+            vkCmdCopyBuffer(cmd_,fresh->buffer.buffer(),villageOutputReadback_.buffer(),1,&full);
+            VkMemoryBarrier toHost{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            toHost.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            toHost.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                0,1,&toHost,0,nullptr,0,nullptr);
+        }
+        check(vkEndCommandBuffer(cmd_),"village preview end");
+        check(vkResetFences(runtime_.device(),1,&fence_),"village preview fence reset");
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
+        check(vkQueueSubmit(runtime_.graphicsQueue(),1,&si,fence_),"village preview submit");
+        // Only after successful submission can the source lease become active.
+        submitted_=true;villagePreviewSubmitted_=true;
+        villagePreviewEpoch_=cert.epoch;
+        villagePreviewOriginalTicket_=authoritative->ticket;
+        villageCpuWorldEpoch_=cpuExpected?cpuExpected->worldEpoch:0;
+        villagePreviewSource_=authoritative;villagePreviewTarget_=std::move(fresh);
+        if(!villageOverlay_->submitted(cert.epoch)){
+            disabled_=true;return false; // submitted resources remain fenced
+        }
+        return true;
+    }catch(const std::exception& e){
+        // A Vulkan failure after queue submission is fatal for this backend.
+        // No GPU-owned data is modified or published here.
+        LOG_WARN(std::string("Vulkan village preview fallback: ")+e.what());
+        if(!submitted_){
+            if(villageOverlay_ && villageOverlay_->inFlight()==false)
+                villageOverlay_->cancel(cert.epoch);
+            villagePreviewSource_.reset();villagePreviewTarget_.reset();
+            villagePreviewOriginalTicket_=0;villageCpuWorldEpoch_=0;
+        }else disabled_=true;
+        return false;
+    }
+}
+VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_village_overlay_preview(
+        std::shared_ptr<OverlaySnapshot>& unchanged,
+        VulkanVillageOverlayRuntime::Certificate& certificate){
+    unchanged.reset();
+    if(!villagePreviewSubmitted_)return SnapshotPoll::Idle;
+    if(!submitted_)return SnapshotPoll::Failed;
+    const auto status=vkGetFenceStatus(runtime_.device(),fence_);
+    if(status==VK_NOT_READY)return SnapshotPoll::Pending;
+    if(status!=VK_SUCCESS){disabled_=true;return SnapshotPoll::Failed;}
+    submitted_=false;villagePreviewSubmitted_=false;
+    certificate=villageOverlay_->completed(villagePreviewEpoch_);
+    villagePreviewEpoch_=0;
+    // A negative parity certificate MUST NOT be promoted or reused as a
+    // normal chunk source. The original authoritative snapshot is unchanged.
+    if(certificate.valid && villagePreviewSource_ && villagePreviewTarget_ &&
+       villagePreviewOriginalTicket_ && villagePreviewSource_->ready &&
+       villageCpuWorldEpoch_ && villagePreviewSource_->villageWorldEpoch==villageCpuWorldEpoch_ &&
+       villagePreviewSource_->ticket==villagePreviewOriginalTicket_){
+        villagePreviewTarget_->skyRoof=villagePreviewSource_->skyRoof;
+        villagePreviewTarget_->villageChunk=villagePreviewSource_->villageChunk;
+        villagePreviewTarget_->villageWorldEpoch=villagePreviewSource_->villageWorldEpoch;
+        villagePreviewTarget_->ticket=nextBaseTicket();
+        // A GPU-side equality certificate is necessary, but host-side
+        // word-for-word verification is mandatory before retaining a proof.
+        try{
+            Gpu_Village_Parity_Reference::Packed actual{},expected{};
+            villageOutputReadback_.read(0,actual.data(),sizeof(actual));
+            villageCpuExpected_.read(0,expected.data(),sizeof(expected));
+            Gpu_Village_Parity_Reference::Reference reference;
+            reference.chunk=villagePreviewTarget_->villageChunk;
+            reference.sourceTicket=villagePreviewOriginalTicket_;
+            reference.worldEpoch=villageCpuWorldEpoch_;
+            reference.cpuFinalized=true;
+            reference.packed=expected;
+            villagePreviewTarget_->villageReadbackProof=Gpu_Village_Readback_Proof::verify(
+                reference,villagePreviewTarget_->ticket,actual);
+        }catch(...){villagePreviewTarget_->villageReadbackProof.reset();}
+        villagePreviewTarget_->ready=bool(villagePreviewTarget_->ticket &&
+                                             villagePreviewTarget_->villageReadbackProof);
+        if(!villagePreviewTarget_->ready){
+            certificate.valid=false;
+            certificate.matches_cpu=false;
+        }else unchanged=villagePreviewTarget_;
+    }
+    villagePreviewTarget_.reset();villagePreviewSource_.reset();
+    villagePreviewOriginalTicket_=0;villageCpuWorldEpoch_=0;
+    return unchanged?SnapshotPoll::Ready:SnapshotPoll::Failed;
+}
+
 bool VulkanMaterialWorldgen::reserveOverlaySnapshot(bool required) {
     // Required snapshot mode is independent of the optional mirror cache toggle.
     const char* mode=std::getenv("OPTICRAFT_VULKAN_WORLDGEN_RESIDENT_REUSE");
@@ -233,13 +503,15 @@ bool VulkanMaterialWorldgen::reserveOverlaySnapshot(bool required) {
             fresh->device=runtime_.device();
             fresh->buffer.create(runtime_.physicalDevice(),fresh->device,
                 OverlaySnapshot::blockBytes+OverlaySnapshot::metaBytes,
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             entry=std::move(fresh);
         }
     } catch(const std::exception&) {return false;}
     entry->ready=false;
     entry->skyRoof={};
+    entry->villagePreviewOnly=false;
+    entry->villageChunk={};entry->villageWorldEpoch=0;
     entry->ticket=nextBaseTicket();
     if(!entry->ticket)return false;
     pendingOverlaySnapshot_=entry;
@@ -381,10 +653,11 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
             // Original base completed on this same queue. Explicit dependencies
             // expose the shader output and order overwrites of the overlay page.
             VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            before.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            before.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|
+                                 VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;
             before.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&before,0,nullptr,0,nullptr);
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|
+                VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&before,0,nullptr,0,nullptr);
             const VkBufferCopy copy{VkDeviceSize(certified?certified->level:work.reuse.level)*Gpu_Base_Reuse::words*4,0,Gpu_Base_Reuse::words*4};
             const auto source=certified&&nativeBase_?nativeColumn_.result().buffer:buffers_[6].buffer();
             vkCmdCopyBuffer(cmd_,source,overlayBuffers_[0].buffer(),1,&copy);
@@ -488,7 +761,7 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
     }catch(const std::exception& e){LOG_WARN(std::string("Vulkan overlay CPU fallback: ")+e.what());overlayDisabled_=true;pendingOverlaySnapshot_.reset();return false;}
 }
 bool VulkanMaterialWorldgen::poll(std::vector<uint32_t>& output,double& ms){
-    if(!submitted_||disabled_||snapshotOnly_||certifying_)return false;
+    if(!submitted_||disabled_||snapshotOnly_||certifying_||villageBatchSubmitted_)return false;
     auto r=vkGetFenceStatus(runtime_.device(),fence_);if(r==VK_NOT_READY)return false;if(r!=VK_SUCCESS){disabled_=true;return false;}submitted_=false;
     try{
         if(overlayCount_){
@@ -549,7 +822,8 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_overlay_snapsh
     return SnapshotPoll::Ready;
 }
 VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certificate(
-    std::vector<Gpu_Certified_Base>& result) {
+    std::vector<Gpu_Certified_Base>& result,
+    std::span<const std::vector<uint32_t>> fp32References) {
     if(!certifying_)return SnapshotPoll::Idle;
     if(disabled_||!submitted_)return SnapshotPoll::Failed;
     const auto status=vkGetFenceStatus(runtime_.device(),fence_);
@@ -559,6 +833,9 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
     try {
         std::array<uint32_t,9> counts{};
         if(nativeBase_){
+            // The exact Vulkan fence above has signalled. Read 4-byte pack
+            // status + existing parity stats, never the atlas' height pixels.
+            nativeColumn_.completeVillageTile();
             const auto nativeCounts=nativeColumn_.certificates();
             if(nativeCounts.size()!=count_)throw std::runtime_error("native column certificate count");
             std::copy(nativeCounts.begin(),nativeCounts.end(),counts.begin());
@@ -573,6 +850,29 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
                 climateReported_=true;
             }
         }else buffers_[6].read(count_*(voxels/2)*4,counts.data(),count_*4);
+        if(!runtime_.supportsShaderFloat64()){
+            // The old CPU generation is authoritative for legacy worlds.
+            // Verify EVERY packed block word, never rely on threshold guards
+            // or a 96-sample spot check to certify a GPU-only section.
+            // The reference was generated on the asynchronous prep worker.
+            if(fp32References.size()!=count_)throw std::runtime_error("FP32 oracle missing");
+            std::array<uint32_t,voxels/2> observed{};
+            for(size_t i=0;i<count_;++i){
+                const auto& expected=fp32References[i];
+                if(expected.size()!=observed.size())throw std::runtime_error("FP32 oracle shape");
+                const VkDeviceSize offset=i*observed.size()*sizeof(uint32_t);
+                buffers_[6].read(offset,observed.data(),sizeof(observed));
+                const auto report=Gpu_Fp32_Material::reconcile(observed,expected);
+                if(!report.valid)throw std::runtime_error("FP32 oracle invalid");
+                if(report.changed){
+                    // Host-visible output has completed its GPU fence. Replace
+                    // only mismatched base pages with the exact CPU reference.
+                    // Next overlay copy includes HOST_WRITE -> TRANSFER_READ.
+                    buffers_[6].write(offset,observed.data(),sizeof(observed));
+                }
+                counts[i]=voxels/64; // the retained bytes now match the oracle exactly
+            }
+        }
         std::vector<Gpu_Certified_Base> accepted;
         accepted.reserve(count_);
         const auto ticket=nextBaseTicket();

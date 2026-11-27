@@ -187,11 +187,11 @@ public:
     // Does not build a CPU Chunk or read back base IDs; light is a separate input.
     // On refusal, output is unchanged. May perform expensive CPU region generation.
     bool prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_z,
-                                 Gpu_Owned_Worldgen_Input& output) const;
+                                 Gpu_Owned_Worldgen_Input& output,bool fp32Oracle=false) const;
     // Share regional terrain preparation across up to nine distinct Y levels.
     // All-or-nothing output, in request order; each result is a standalone certified input.
     bool prepare_owned_gpu_column(int chunk_x,int chunk_z,const std::vector<int>& ys,
-                                  std::vector<Gpu_Owned_Worldgen_Input>& output) const;
+                                  std::vector<Gpu_Owned_Worldgen_Input>& output,bool fp32Oracle=false) const;
     bool owned_gpu_identity_current(const Gpu_Owned_Worldgen_Identity& identity) const;
     // Worker-only village pass: no terrain/base readback. Plan order matches the CPU overlay.
     bool export_gpu_village_overlay(int cx,int cy,int cz,Gpu_Template_Overlay::Packet& out) const;

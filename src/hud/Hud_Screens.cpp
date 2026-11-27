@@ -153,13 +153,24 @@ void Hud::draw_widget(const Hud_Widget& widget, const Hud_Rect& rect, bool hover
         break;
     }
     case Hud_Widget_Kind::Slider: {
+        if (!widget.enabled) {
+            draw_nine_slice("btn_off", rect.x, rect.y, rect.w, rect.h, 3.0f, scale);
+            std::string label = widget.label;
+            if (!widget.value_text.empty()) label += ": " + widget.value_text;
+            const float width = get_text_width(label, scale);
+            const float fit = width > 0.0f ? std::min(1.0f, (rect.w - 8.0f * scale) / width) : 1.0f;
+            draw_text_centered(label, rect.x + rect.w * 0.5f, text_y, scale * std::max(0.5f, fit), off_color);
+            break;
+        }
         draw_nine_slice("slider_track", rect.x, rect.y, rect.w, rect.h, 3.0f, scale);
         const float knob_w = 8.0f * scale;
         const float kx = rect.x + std::clamp(widget.value, 0.0f, 1.0f) * (rect.w - knob_w);
         draw_nine_slice(hovered ? "knob_hover" : "knob", kx, rect.y, knob_w, rect.h, 3.0f, scale);
         std::string text = widget.label;
         if (!widget.value_text.empty()) text += ": " + widget.value_text;
-        draw_text_centered(text, rect.x + rect.w * 0.5f, text_y, scale, hovered ? hover_color : white);
+        const float width = get_text_width(text, scale);
+        const float fit = width > 0.0f ? std::min(1.0f, (rect.w - 8.0f * scale) / width) : 1.0f;
+        draw_text_centered(text, rect.x + rect.w * 0.5f, text_y, scale * std::max(0.5f, fit), hovered ? hover_color : white);
         break;
     }
     case Hud_Widget_Kind::Field: {

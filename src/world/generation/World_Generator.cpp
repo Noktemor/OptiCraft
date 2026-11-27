@@ -1480,7 +1480,7 @@ bool World_Generator::owned_gpu_identity_current(const Gpu_Owned_Worldgen_Identi
 }
 
 bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_z,
-                                             Gpu_Owned_Worldgen_Input& output) const {
+                                             Gpu_Owned_Worldgen_Input& output,bool fp32Oracle) const {
     if (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground ||
         !m_noise_environment || !m_caves.gradients ||
         (m_dimension->caves && !m_cave_network) || (m_dimension->rivers && !m_river_network) ||
@@ -1517,6 +1517,15 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
             if(export_gpu_cave_packet(chunk_x,chunk_z,*packet))next.cave_=std::move(packet);
         }catch(const std::exception&){} // optional GPU producer; reference is retained
     }
+    if(fp32Oracle){
+        Chunk_Block_Grid cpu;
+        generate_prepared_chunk(prepared,0,cpu);
+        std::array<Block_ID,Gpu_Base_Region::voxels> unpacked{};
+        cpu.unpack(unpacked.data());
+        next.fp32Oracle_.resize(Gpu_Base_Region::voxels/2);
+        for(size_t v=0;v<next.fp32Oracle_.size();++v)
+            next.fp32Oracle_[v]=uint32_t(unpacked[v*2]) | (uint32_t(unpacked[v*2+1])<<16u);
+    }
     std::vector<uint32_t> commands;
     std::vector<Gpu_Tree_Overlay::Instance> trees;
     std::vector<Gpu_Tree_Overlay::Selection> selections;
@@ -1529,7 +1538,7 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
 }
 
 bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std::vector<int>& ys,
-                                              std::vector<Gpu_Owned_Worldgen_Input>& output) const {
+                                              std::vector<Gpu_Owned_Worldgen_Input>& output,bool fp32Oracle) const {
     if (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground ||
         !m_noise_environment || !m_caves.gradients ||
         (m_dimension->caves && !m_cave_network) || (m_dimension->rivers && !m_river_network) ||
@@ -1581,6 +1590,15 @@ bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std
         data.insert(data.end(),combined.data.begin(),combined.data.begin()+Gpu_Base_Region::cave_offset);
         auto begin=combined.data.begin()+Gpu_Base_Region::cave_offset+i*Gpu_Base_Region::cave_words;
         data.insert(data.end(),begin,begin+Gpu_Base_Region::cave_words);
+        if(fp32Oracle){
+            Chunk_Block_Grid cpu;
+            generate_prepared_chunk(prepared,i,cpu);
+            std::array<Block_ID,Gpu_Base_Region::voxels> unpacked{};
+            cpu.unpack(unpacked.data());
+            level.fp32Oracle_.resize(Gpu_Base_Region::voxels/2);
+            for(size_t v=0;v<level.fp32Oracle_.size();++v)
+                level.fp32Oracle_[v]=uint32_t(unpacked[v*2]) | (uint32_t(unpacked[v*2+1])<<16u);
+        }
         std::vector<uint32_t> commands;
         std::vector<Gpu_Tree_Overlay::Instance> trees;
         std::vector<Gpu_Tree_Overlay::Selection> selections;
@@ -2124,12 +2142,14 @@ void World_Generator::place_villages_in_chunk(Generation_Overlay& chunk) const {
                 plan->max_z < z0 || plan->min_z > z1 ||
                 plan->max_y < y0 || plan->min_y > y1) continue;
 
-            // Cobblestone road with 3-wide footprint. Smooth paths follow the
-            // sampled ground height; clear ordinary vegetation above the surface.
+            // Stone road with 3-wide footprint. The GPU ordered template
+            // covers all 45 writes per road tile; keep the exact CPU loop
+            // when the catalog or instance capacity is unavailable.
             for (const auto& road : plan->roads) {
                 if (road.x + 1 < x0 || road.x - 1 > x1 ||
                     road.z + 1 < z0 || road.z - 1 > z1 ||
                     road.y > y1 + 4 || road.y + 4 < y0) continue;
+                if (chunk.capture_road(road.x,road.y,road.z)) continue;
                 for (int dz = -1; dz <= 1; ++dz) {
                     const int wz = road.z + dz;
                     if (wz < z0 || wz > z1) continue;
@@ -2141,7 +2161,7 @@ void World_Generator::place_villages_in_chunk(Generation_Overlay& chunk) const {
                             if (wy < y0 || wy > y1 || wy < Config::world_min_y ||
                                 wy > Config::world_max_y) continue;
                             chunk.set_block(wx - x0, wy - y0, wz - z0,
-                                dy == 0 ? Block_Types::Cobblestone : Block_Types::Air);
+                                dy == 0 ? Block_Types::Stone : Block_Types::Air);
                         }
                     }
                 }
@@ -2249,6 +2269,17 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
 
     const int chunk_min_y = chunk.get_chunk_y() * Config::chunk_height;
     const int chunk_max_y = chunk_min_y + Config::chunk_height - 1;
+    std::optional<bool> village_occupied;
+    const auto in_village_territory = [&] {
+        if (!m_dimension->villages || !m_structures) return false;
+        if (!village_occupied) {
+            const auto cached=chunk.village_occupied_at(world_x,world_z,[&](int cx,int cz) {
+                return m_structures->village_in_cell(cx,cz);
+            });
+            village_occupied = cached ? *cached : bool(m_structures->village_territory_at(world_x,world_z));
+        }
+        return *village_occupied;
+    };
 
     // Единственная точка записи ограничивает декорацию текущим чанком. При этом anchor
     // вычисляется в мировых координатах, поэтому соседний чанк получит свою часть дерева,
@@ -2603,7 +2634,7 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
     if(nativeRule.species!=Gpu_Tree_Overlay::no_tree && terrain_height>=kSeaLevel && column.slope<=4.0){
         if(nativeRule.species!=6u && !regular_tree_candidate && !is_tree_anchor(world_x,world_z,m_seed,1))
             nativeTreeHandled=true;
-        else if(!m_dimension->villages || !m_structures->village_territory_at(world_x,world_z))
+        else if(!in_village_territory())
             nativeTreeHandled=chunk.capture_tree_candidate(uint32_t(biome),world_x,terrain_height,world_z,m_seed);
         else nativeTreeHandled=true;
     }
@@ -2656,7 +2687,7 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
             ? is_sparse_tree_anchor(world_x, world_z, m_seed)
             : is_tree_anchor(world_x, world_z, m_seed, anchor_radius) &&
               passes_tree_density(world_x, world_z, m_seed, tree_density)) &&
-        (!m_dimension->villages || !m_structures->village_territory_at(world_x, world_z))) {
+        (!in_village_territory())) {
         const auto setter = [&](int x, int y, int z, Block_Types type) {
             // Воксель вне этого чанка не меняется — полный get_block (колонка + шум) для него не нужен.
             const int lx = x - chunk.get_chunk_x() * Config::chunk_size;
@@ -2677,7 +2708,7 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
     }
 
     if (biome == Biome_Id::Desert && tree_roll == 0 &&
-        (!m_dimension->villages || !m_structures->village_territory_at(world_x, world_z))) {
+        (!in_village_territory())) {
         const auto setter = [&](int x, int y, int z, Block_Types type) {
             const int lx = x - chunk.get_chunk_x() * Config::chunk_size;
             const int ly = y - chunk_min_y;

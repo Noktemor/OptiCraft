@@ -48,19 +48,42 @@ int offsetOf(MiscSlot s,ivec3 p,bool meta) {
     return int(meta?s.source.y:s.source.x);
 }
 ivec3 local(ivec3 p){return (p+ivec3(32))%32;}
+// Resolve diagonal/corner queries through the resident slot graph. The old
+// single-neighbour wrap read the wrong page whenever TWO axes crossed 0/32.
+// Legacy direct-page descriptors only expose face word offsets; a missing
+// diagonal is unknown, not air from some unrelated page.
+uint outsideAxes(ivec3 p){
+    return uint(p.x<0||p.x>=32)+uint(p.y<0||p.y>=32)+uint(p.z<0||p.z>=32);
+}
 uint blockAt(MiscSlot s,ivec3 p){
-    if(!voxelIndirect(s.origin.w))return atBlock(offsetOf(s,p,false),local(p));
-    if(any(lessThan(p,ivec3(0)))||any(greaterThanEqual(p,ivec3(32)))){
-        int link=offsetOf(s,p,false);if(link<0)return 0u;s=slots[uint(link)];p=local(p);
+    if(!voxelIndirect(s.origin.w)){
+        if(outsideAxes(p)>1u)return 0u;
+        return atBlock(offsetOf(s,p,false),local(p));
+    }
+    // Traversal order is stable: x, then y, then z. All positions reached
+    // through the same physical neighbour regardless of the emitting cell.
+    for(int axis=0;axis<3;++axis){
+        if(p[axis]>=0 && p[axis]<32)continue;
+        int link=offsetOf(s,p,false);
+        if(link<0 || uint(link)>=uint(slots.length()))return 0u;
+        s=slots[uint(link)];
+        p[axis]=(p[axis]+32)%32;
     }
     uint idx=uint((p.y*32+p.z)*32+p.x);
     uint w=VOXEL_WORD(blocks,s.source.x,idx>>1u,s.origin.w,VOXEL_UNIFORM_BLOCK);
     return (w>>((idx&1u)*16u))&65535u;
 }
 uint metaAt(MiscSlot s,ivec3 p){
-    if(!voxelIndirect(s.origin.w))return atMeta(offsetOf(s,p,true),local(p));
-    if(any(lessThan(p,ivec3(0)))||any(greaterThanEqual(p,ivec3(32)))){
-        int link=offsetOf(s,p,false);if(link<0)return 0u;s=slots[uint(link)];p=local(p);
+    if(!voxelIndirect(s.origin.w)){
+        if(outsideAxes(p)>1u)return 0u;
+        return atMeta(offsetOf(s,p,true),local(p));
+    }
+    for(int axis=0;axis<3;++axis){
+        if(p[axis]>=0 && p[axis]<32)continue;
+        int link=offsetOf(s,p,false);
+        if(link<0 || uint(link)>=uint(slots.length()))return 0u;
+        s=slots[uint(link)];
+        p[axis]=(p[axis]+32)%32;
     }
     uint idx=uint((p.y*32+p.z)*32+p.x);
     uint w=VOXEL_WORD(metaWords,s.source.y,idx>>2u,s.origin.w,VOXEL_UNIFORM_META);
@@ -85,8 +108,63 @@ bool exposed(MiscSlot s,ivec3 p,uint self,uint face,uint kind) {
     uint adjacent=blockAt(s,p+DIRS[face]);
     if(adjacent==0u)return true;
     uint flags=materials[adjacent].flags;
-    if(kind==K_LIQUID || kind==K_ALPHA) return adjacent!=self && (flags&K_OCCLUDES)==0u;
+    if(kind==K_ALPHA) return adjacent!=self && (flags&K_OCCLUDES)==0u;
+    if(kind==K_LIQUID) return adjacent!=self && (flags&K_OCCLUDES)==0u;
     return (flags&K_OCCLUDES)==0u;
+}
+uint liquidHeightMeta(uint meta){
+    uint level=meta&7u;
+    // Same liquid level convention as the working OpenGL liquid mesher.
+    return ((meta&8u)!=0u||level==0u)?65535u:uint((8u-level)*65535u/9u);
+}
+uint liquidColumnHeight(MiscSlot s,ivec3 p,uint self){
+    if(blockAt(s,p)!=self)return 0u;
+    if(blockAt(s,p+ivec3(0,1,0))==self)return 65535u;
+    return liquidHeightMeta(metaAt(s,p));
+}
+void liquidCornerHeights(MiscSlot s,ivec3 p,uint self,out uvec4 heights){
+    // A separable [1,3,3,1] filter covers a two-voxel approach to a river
+    // drop; four corners reuse the SAME 5x5 block neighbourhood (25 reads,
+    // not 4x16 independent reads). Each physical corner has exactly the same
+    // stencil for all adjacent water cells, so no sub-voxel seams can form.
+    uint sampleHeight[25];
+    uint sampleValid[25];
+    for(int z=0;z<5;++z)for(int x=0;x<5;++x){
+        ivec3 q=p+ivec3(x-2,0,z-2);
+        uint block=blockAt(s,q);
+        uint i=uint(z*5+x);
+        sampleValid[i]=0u;
+        sampleHeight[i]=0u;
+        if(block==self){
+            sampleValid[i]=1u;
+            sampleHeight[i]=blockAt(s,q+ivec3(0,1,0))==self ?
+                65535u : liquidHeightMeta(metaAt(s,q));
+        }else if(block==0u && blockAt(s,q+ivec3(0,-1,0))==self){
+            // A one-block drop is a legitimate spill only if its rim touches
+            // water at THIS Y level. Never bend a shoreline merely because
+            // some lower, disconnected water happens to be two cells away.
+            bool rim=blockAt(s,q+ivec3(-1,0,0))==self ||
+                     blockAt(s,q+ivec3( 1,0,0))==self ||
+                     blockAt(s,q+ivec3(0,0,-1))==self ||
+                     blockAt(s,q+ivec3(0,0, 1))==self;
+            if(rim)sampleValid[i]=1u;
+        }
+        // Solid banks and unrelated liquids are excluded, not treated as
+        // low water that would pull the surface below a grass/dirt shoreline.
+    }
+    const uint kernel[4]=uint[4](1u,3u,3u,1u);
+    for(int corner=0;corner<4;++corner){
+        int cx=corner&1,cz=corner>>1;
+        uint sum=0u,weight=0u;
+        for(int z=0;z<4;++z)for(int x=0;x<4;++x){
+            uint i=uint((z+cz)*5+x+cx);
+            uint w=kernel[x]*kernel[z]*sampleValid[i];
+            sum+=sampleHeight[i]*w;
+            weight+=w;
+        }
+        heights[corner]=weight!=0u?(sum+weight/2u)/weight:
+            liquidColumnHeight(s,p,self);
+    }
 }
 uint boxHalfLo(uint face){return 0u;}
 // Each voxel produces its set of quads identically during count and emit.
@@ -207,12 +285,71 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
             }
         }
     }else if(kind==K_LIQUID){
-        // Source/falling: full block. Flowing fluid 1..7: lower surface.
-        uint level=meta&7u;
-        uint height=((meta&8u)!=0u||level==0u)?65535u:uint((8u-level)*65535u/8u);
+        // Deep, fully enclosed water does not need 25 neighbourhood samples.
+        uint visible=0u;
+        for(uint face=0u;face<6u;face++)
+            if(exposed(s,p,id,face,kind)) visible|=1u<<face;
+        // Missing diagonal GPU pages can make two adjacent chunks disagree
+        // about an edge's smoothed water height. Evaluate the boundary itself
+        // before suppressing a same-ID interior face.
+        bool atHorizontalEdge=p.x==0||p.x==31||p.z==0||p.z==31;
+        if(visible==0u && !atHorizontalEdge)return;
+        uvec4 heights;
+        liquidCornerHeights(s,p,id,heights);
+        // Identical physical X/Z corners on every face, independent of UV.
         for(uint face=0u;face<6u;face++){
-            if(!exposed(s,p,id,face,kind))continue;
-            add(job,s,slot,id,index,meta,kind,face,0u,FULL,height,height,height,height);
+            uint lo=0u,hi=FULL;
+            uint extendedFace=face;
+            if((visible&(1u<<face))==0u){
+                // Only check external horizontal chunk edges. Inside a chunk
+                // both cells see the same stencil and their shared edge is
+                // guaranteed to be continuous (no extra blended walls).
+                bool boundary=(face==0u&&p.x==31)||(face==1u&&p.x==0)||
+                    (face==4u&&p.z==31)||(face==5u&&p.z==0);
+                if(!boundary || !voxelIndirect(s.origin.w) ||
+                   blockAt(s,p+DIRS[face])!=id)continue;
+                ivec3 neighborPos=p+DIRS[face];
+                int nextSlot=offsetOf(s,neighborPos,false);
+                if(nextSlot<0 || uint(nextSlot)>=uint(slots.length()))continue;
+                // Reconstruct from the NEIGHBOR'S own graph, not ours. Only
+                // then can we detect a missing backward/diagonal halo link.
+                uvec4 other;
+                liquidCornerHeights(slots[uint(nextSlot)],local(neighborPos),id,other);
+                uint top0,top1,bottom0,bottom1;
+                if(face==0u){top0=heights.y;top1=heights.w;bottom0=other.x;bottom1=other.z;}
+                else if(face==1u){top0=heights.x;top1=heights.z;bottom0=other.y;bottom1=other.w;}
+                else if(face==4u){top0=heights.z;top1=heights.w;bottom0=other.x;bottom1=other.y;}
+                else {top0=heights.x;top1=heights.y;bottom0=other.z;bottom1=other.w;}
+                if(top0<=bottom0+16u && top1<=bottom1+16u)continue;
+                // 11-bit lower-edge levels share the box's otherwise-unused
+                // high bits. Bit 24 of the face word selects positive (0..1)
+                // lower edges, as opposed to the existing negative waterfall
+                // skirt. No extra vertex buffer and no extra descriptor set.
+                extendedFace|=0x01000000u;
+                lo|=((min(bottom0,top0)*2047u+32767u)/65535u)<<21u;
+                hi|=((min(bottom1,top1)*2047u+32767u)/65535u)<<21u;
+            }
+            // A one-block river step has water in the neighbouring cell at
+            // Y-1 but AIR at our Y. Extending the side only to local Y=0
+            // leaves a visible crack above that lower water's sloping top.
+            // Encode the two missing skirt depths into the unused upper 11
+            // bits of the packed box endpoints, without growing the quad ABI.
+            if((visible&(1u<<face))!=0u && face!=2u && face!=3u){
+                ivec3 next=p+DIRS[face];
+                if(blockAt(s,next)==0u && blockAt(s,next+ivec3(0,-1,0))==id){
+                    uvec4 lower;
+                    liquidCornerHeights(s,next+ivec3(0,-1,0),id,lower);
+                    uint first,second;
+                    if(face==0u){first=lower.x;second=lower.z;}
+                    else if(face==1u){first=lower.y;second=lower.w;}
+                    else if(face==4u){first=lower.x;second=lower.y;}
+                    else {first=lower.z;second=lower.w;}
+                    lo|=(((65535u-first)*2047u+32767u)/65535u)<<21u;
+                    hi|=(((65535u-second)*2047u+32767u)/65535u)<<21u;
+                }
+            }
+            add(job,s,slot,id,index,meta,kind,extendedFace,lo,hi,
+                heights.x,heights.y,heights.z,heights.w);
         }
     }else if(kind==K_ALPHA){
         for(uint face=0u;face<6u;face++){

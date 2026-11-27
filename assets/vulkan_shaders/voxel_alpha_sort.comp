@@ -2,17 +2,22 @@
 // Per-visible-chunk alpha and depth-writing indirect commands in one buffer.
 // The first half is back-to-front alpha, the second is front-to-back cutout.
 // Both reuse a single arena-indexed permutation without copying geometry.
-// Exact center-depth order up to 1024 blended quads; 32 depth bins beyond.
+// Exact center-depth order up to 1024 blended quads. On 1025..4096,
+// scatter into 32 ordered bins, then precisely sort each bounded bin in-place.
+// Above that budget (or if one bin exceeds shared capacity), retain bins.
 layout(local_size_x=64) in;
 layout(std430,binding=0) readonly buffer Commands {uvec4 draws[];};
 layout(std430,binding=1) readonly buffer Quads {uvec4 quads[];};
 struct Material {uint faceBase;uint metaStride;uint shape;uint flags;};
 layout(std430,binding=2) readonly buffer Materials {Material materials[];};
 layout(std430,binding=3) writeonly buffer PassCommands {uvec4 passDraws[];};
-layout(std430,binding=4) writeonly buffer Permutation {uint orderOut[];};
+layout(std430,binding=4) buffer Permutation {uint orderOut[];};
 // xyz: depth direction; w: enable cutout partition (0 = diagnostic legacy).
 layout(push_constant) uniform Params {vec4 direction;} pc;
 const uint CAP=1024u,BINS=32u,INVALID=0xffffffffu;
+// iGPU default is 2048 to avoid long per-chunk sort workgroups. Desktop
+// discrete GPUs may spend a larger budget on complex transparent water.
+layout(constant_id=1) const uint EXACT_LARGE_LIMIT=4096u;
 shared uint count,cutoutCursor;
 shared float keys[1024];
 shared uint indices[1024];
@@ -34,6 +39,25 @@ uint bin(float depth){
     return min(BINS-1u,uint(clamp((depth-lo)/max(hi-lo,0.0001),0.0,1.0)*float(BINS)));
 }
 bool before(float a,uint ia,float b,uint ib){return a>b||(a==b&&ia<ib);}
+// Stable descending order. Call only with a workgroup-uniform n.
+void sortShared(uint n,uint lane){
+    uint padded=1u;while(padded<n)padded<<=1u;
+    for(uint i=n+lane;i<padded;i+=64u){keys[i]=-3.402823e38;indices[i]=INVALID;}
+    barrier();
+    for(uint width=2u;width<=padded;width<<=1u)
+        for(uint stride=width>>1u;stride>0u;stride>>=1u){
+            for(uint i=lane;i<padded;i+=64u){
+                uint j=i^stride;if(j<=i)continue;
+                bool desc=(i&width)==0u;
+                if((desc&&before(keys[j],indices[j],keys[i],indices[i]))||
+                   (!desc&&before(keys[i],indices[i],keys[j],indices[j]))){
+                    float k=keys[i];uint idx=indices[i];
+                    keys[i]=keys[j];indices[i]=indices[j];keys[j]=k;indices[j]=idx;
+                }
+            }
+            barrier();
+        }
+}
 void main(){
     uint lane=gl_LocalInvocationID.x,job=gl_WorkGroupID.x;
     uvec4 raw=draws[job];
@@ -64,19 +88,7 @@ void main(){
     }
     if(count==0u)return;
     if(count<=CAP){
-        uint padded=1u;while(padded<count)padded<<=1u;
-        for(uint i=count+lane;i<padded;i+=64u){keys[i]=-3.402823e38;indices[i]=INVALID;}
-        barrier();
-        for(uint width=2u;width<=padded;width<<=1u)for(uint stride=width>>1u;stride>0u;stride>>=1u){
-            for(uint i=lane;i<padded;i+=64u){
-                uint j=i^stride;if(j<=i)continue;
-                bool desc=(i&width)==0u;
-                if((desc&&before(keys[j],indices[j],keys[i],indices[i]))||(!desc&&before(keys[i],indices[i],keys[j],indices[j]))){
-                    float k=keys[i];uint idx=indices[i];keys[i]=keys[j];indices[i]=indices[j];keys[j]=k;indices[j]=idx;
-                }
-            }
-            barrier();
-        }
+        sortShared(count,lane);
         for(uint i=lane;i<count;i+=64u)orderOut[raw.w+i]=indices[i];
     }else{
         if(lane<BINS){uint offset=0u;for(uint k=lane+1u;k<BINS;++k)offset+=histogram[k];cursor[lane]=offset;}
@@ -94,6 +106,27 @@ void main(){
                 uint pos=atomicAdd(cutoutCursor,1u);
                 orderOut[raw.w+count+pos]=idx;
             }
+        }
+    }
+    // Every bin already has the correct relative order against other bins.
+    // On medium-size water chunks we can now sort individual bins exactly,
+    // without increasing the Vulkan minimum 16-KiB shared-memory requirement.
+    // A dense waterfall that puts >1024 quads into one bin remains binned.
+    if(count>CAP && count<=EXACT_LARGE_LIMIT){
+        memoryBarrierBuffer();barrier();
+        for(int b=int(BINS)-1;b>=0;--b){
+            uint n=histogram[b];
+            if(n<=1u || n>CAP)continue;
+            uint offset=0u;
+            for(int higher=b+1;higher<int(BINS);++higher)offset+=histogram[higher];
+            for(uint j=lane;j<n;j+=64u){
+                uint idx=orderOut[raw.w+offset+j];
+                indices[j]=idx;keys[j]=key(idx);
+            }
+            barrier();
+            sortShared(n,lane);
+            for(uint j=lane;j<n;j+=64u)orderOut[raw.w+offset+j]=indices[j];
+            memoryBarrierBuffer();barrier();
         }
     }
 }

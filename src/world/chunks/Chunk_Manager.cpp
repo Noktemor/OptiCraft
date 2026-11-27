@@ -7,7 +7,10 @@
 #include "utils/configs/Config_World.h"
 #include "utils/profiling/Profiler.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "world/chunks/Visual_Render_Distance.h"
+#include "world/chunks/Gpu_Visual_Cpu_Retirement.h"
 #include "world/chunks/Chunk_Stream_Window.h"
+#include "world/chunks/Gpu_World_Distances.h"
 #include "world/generation/Gpu_Worldgen.h"
 #include "world/generation/Generation_Overlay.h"
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
@@ -2211,10 +2214,25 @@ void Chunk_Manager::set_load_radius(int radius) {
     if (clamped == m_load_radius) return;
     cancel_all_gpu_promotions();
     m_load_radius = clamped;
+    m_next_gpu_visual_retry = {};
+    m_gpu_cpu_handoff_dirty=false;
 
     // Сбрасываем запомненную позицию игрока, чтобы update_player_position на
     // следующем кадре гарантированно пересчитал и загрузку, и выгрузку под новый
     // радиус, а не решил, что "игрок не сменил чанк, делать нечего".
+    m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
+}
+
+void Chunk_Manager::set_gpu_generation_cpu_radius(int radius) {
+    const int clamped = Visual_Render_Distance::clamp(radius);
+    if (clamped == m_gpu_generation_cpu_radius) return;
+    m_gpu_generation_cpu_radius = clamped;
+    m_next_gpu_visual_retry = {};
+    m_gpu_cpu_handoff_dirty=false;
+    prune_gpu_generation_claims();
+    // The CPU/GPU boundary changed without moving the player. Rebuild the
+    // request window on the next update without invalidating resident chunks.
+    m_column_backlog_generation = 0;
     m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
 }
 
@@ -2289,6 +2307,54 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             if (a.chunk_x != b.chunk_x) return a.chunk_x < b.chunk_x;
             return a.chunk_z < b.chunk_z;
         });
+        // The CPU backlog can be blocked by its own inflight cap for seconds.
+        // Build a separate near-first GPU worklist once per view window. A
+        // generation-claim cancellation may rebuild the CPU list, but must NOT
+        // rewind this cursor and starve outer GPU columns indefinitely.
+        const bool gpu_window_changed =
+            m_gpu_visual_center.x != player_cx || m_gpu_visual_center.y != player_cz ||
+            m_gpu_visual_center_y != m_player_chunk_y ||
+            m_gpu_visual_radius != m_load_radius ||
+            m_gpu_visual_cpu_radius != m_gpu_generation_cpu_radius ||
+            m_gpu_visual_vertical_half != m_vertical_half ||
+            m_gpu_visual_generation != m_generation_id;
+        if(gpu_window_changed){
+            m_gpu_visual_center={player_cx,player_cz};
+            m_gpu_visual_center_y=m_player_chunk_y;
+            m_gpu_visual_radius=m_load_radius;
+            m_gpu_visual_cpu_radius=m_gpu_generation_cpu_radius;
+            m_gpu_visual_vertical_half=m_vertical_half;
+            m_gpu_visual_generation=m_generation_id;
+            m_gpu_visual_cursor=0;
+            m_next_gpu_visual_retry={};
+            m_gpu_visual_backlog.clear();
+            const auto window=gpu_world_window();
+            // Include CURRENTLY resident CPU chunks as well as missing ones.
+            // After reducing the ordinary radius, unload_distant() retires CPU
+            // mirrors gradually. A list built only from missing CPU chunks
+            // would permanently miss those newly released positions.
+            struct Prioritized {glm::ivec3 position;int priority;};
+            std::vector<Prioritized> candidates;
+            candidates.reserve(static_cast<size_t>(Gpu_World_Streaming::requestedGpuSlots(window)));
+            for(int cx=player_cx-m_load_radius;cx<=player_cx+m_load_radius;++cx)
+                for(int cz=player_cz-m_load_radius;cz<=player_cz+m_load_radius;++cz){
+                    const int ring=std::max(std::abs(cx-player_cx),std::abs(cz-player_cz));
+                    const int half=Chunk_Stream_Window::vertical_half(m_load_radius,m_vertical_half,ring);
+                    for(int cy=std::max(min_cy,m_player_chunk_y-half);
+                        cy<=std::min(max_cy,m_player_chunk_y+half);++cy){
+                        if(!Gpu_World_Streaming::candidate(window,cx,cy,cz) ||
+                           (!dimension_chunk_y_may_contain_terrain(m_world_generator,cy) &&
+                            std::abs(cy-m_player_chunk_y)>1))continue;
+                        candidates.push_back({{cx,cy,cz},chunk_job_priority(cx,cy,cz)});
+                    }
+                }
+            // Cache priorities so the sort does not repeatedly evaluate the
+            // velocity-adjusted score (thousands of comparisons per window).
+            std::stable_sort(candidates.begin(),candidates.end(),
+                [](const Prioritized& a,const Prioritized& b){return a.priority<b.priority;});
+            m_gpu_visual_backlog.reserve(candidates.size());
+            for(const auto& candidate:candidates)m_gpu_visual_backlog.push_back(candidate.position);
+        }
         m_column_load_backlog = std::move(columns);
     }
 
@@ -2298,7 +2364,10 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
     }
 
     size_t budget = cap - inflight;
-    Gpu_World_Streaming::Budget gpu_budget;
+    const auto gpu_window = gpu_world_window();
+    const auto gpu_region=m_vulkan_primary
+        ? Region_File::get(m_world_file.get_region_path(m_generation_folder))
+        : std::shared_ptr<Region_File>{};
     while (m_column_load_backlog_cursor < m_column_load_backlog.size() && budget > 0) {
         Chunk_Column_Job& column = m_column_load_backlog[m_column_load_backlog_cursor];
         if (column.chunks.empty()) {
@@ -2306,25 +2375,47 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             continue;
         }
 
-        // A vertical stack normally contains 5 or 9 chunks. When only a smaller
-        // budget remains, submit a prefix now and retain the rest for the next wave.
+        // CPU handles only the ordinary near radius (plus the one-chunk guard).
+        // Requests in the extended visual ring must be admitted by the GPU
+        // owner; a full GPU queue must NEVER redirect all those chunks to the
+        // CPU and defeat the purpose of the visual-distance slider.
         const size_t take = std::min(budget, column.chunks.size());
-        std::vector<Chunk_Job> batch;
-        batch.reserve(take);
-        batch.insert(batch.end(), column.chunks.begin(),
-                     column.chunks.begin() + static_cast<std::ptrdiff_t>(take));
-        // The producer can claim a bounded subset before the normal admission
-        // gate sees it. Refusals remain in this same CPU batch.
-        if (m_gpu_generation_producer && gpu_budget.available()) {
-            for (const auto& job:batch) {
-                if (!gpu_budget.available()) break;
-                offer_gpu_generation(job.position,gpu_budget);
+        std::vector<Chunk_Job> cpu_batch;
+        cpu_batch.reserve(take);
+        size_t consumed = 0;
+        for (; consumed < take; ++consumed) {
+            const auto& job = column.chunks[consumed];
+            const auto& p = job.position;
+            const bool gpu_ring = m_vulkan_primary &&
+                Gpu_World_Streaming::candidate(gpu_window,p.x,p.y,p.z);
+            if (!gpu_ring) {
+                cpu_batch.push_back(job);
+                continue;
             }
+            if (cpu_generation_excluded(p)) continue; // already claimed or promoting
+            // Never hand saved player edits to procedural GPU generation.
+            // The ordinary loader must restore them even in a far visual ring.
+            if (gpu_region && m_chunk_io->has_saved(gpu_region,Region_File::Key{p.x,p.y,p.z})) {
+                cpu_batch.push_back(job);
+                continue;
+            }
+            std::error_code ec;
+            const bool legacy = std::filesystem::exists(m_world_file.get_legacy_chunk_path(
+                p.x,p.y,p.z,m_generation_folder),ec);
+            if (!ec && legacy) {
+                cpu_batch.push_back(job);
+                continue;
+            }
+            // Unmodified far sections are handled by pump_gpu_visual_streaming()
+            // regardless of the CPU inflight cap. Never block the CPU loader
+            // behind a saturated GPU preparation queue.
+            continue;
         }
-        enqueue_chunk_column_load(column.chunk_x, column.chunk_z, batch);
+        if (consumed == 0) break;
+        if (!cpu_batch.empty()) enqueue_chunk_column_load(column.chunk_x,column.chunk_z,cpu_batch);
         column.chunks.erase(column.chunks.begin(),
-                            column.chunks.begin() + static_cast<std::ptrdiff_t>(take));
-        budget -= take;
+                            column.chunks.begin() + static_cast<std::ptrdiff_t>(consumed));
+        budget -= consumed;
         if (column.chunks.empty()) ++m_column_load_backlog_cursor;
     }
 
@@ -2337,42 +2428,69 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
 
 void Chunk_Manager::unload_distant(int center_cx, int center_cz, int max_distance) {
     OC_ZONE("ChunkMgr::unload_distant");
-    // Keep a one-chunk hysteresis band so a player crossing a chunk boundary
-    // does not immediately trigger an unload/reload cycle.
-    struct Far { glm::ivec3 key; int ring; };
+    // Two separate limits: visual distance determines what remains visible,
+    // ordinary distance determines what remains in CPU memory. Previously
+    // lowering ordinary distance left *all* old CPU chunks inside visual range,
+    // so it looked as though GPU generation worked only after CPU preloading.
+    struct Far { glm::ivec3 key; int ring; bool gpuHandoff=false; };
     auto farther = [](const Far& a, const Far& b) { return a.ring > b.ring; };
-
-    // In older builds every frame allocated a vector containing *all* distant
-    // chunks, then sorted it to remove only 24. At 70k resident chunks that
-    // produced enormous repeated allocations and extended the memory spike.
-    // Retain only the farthest k candidates in a bounded min-heap.
-    const size_t max_per_frame = m_chunks.size() > 20000 ? 192u : 32u;
+    const auto gpuWindow=gpu_world_window();
+    const bool gpuProducerAvailable=bool(m_gpu_generation_producer) && m_vulkan_primary &&
+        m_promotion_tracking_safe && m_promotion_storage_bound;
+    const auto region=gpuProducerAvailable
+        ? Region_File::get(m_world_file.get_region_path(m_generation_folder))
+        : std::shared_ptr<Region_File>{};
+    const size_t max_per_frame=m_chunks.size()>20000?192u:32u;
     std::vector<Far> farthest;
     farthest.reserve(max_per_frame);
-    size_t distant_count = 0;
-    m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr&) {
-        const int dx = std::abs(key.x - center_cx);
-        const int dz = std::abs(key.z - center_cz);
-        const int dy = std::abs(key.y - m_player_chunk_y);
-        const int ring_xz = std::max(dx, dz);
-        const int allowed_y = std::max(m_vertical_half, m_vertical_normal);
-        const int keep_y = Chunk_Stream_Window::vertical_half(max_distance, allowed_y, ring_xz) + 1;
-        if (dx <= max_distance && dz <= max_distance && dy <= keep_y) return;
+    size_t distant_count=0;
+    m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
+        const int64_t dx=Gpu_World_Streaming::axisDistance(key.x,center_cx);
+        const int64_t dz=Gpu_World_Streaming::axisDistance(key.z,center_cz);
+        const int64_t dy=Gpu_World_Streaming::axisDistance(key.y,m_player_chunk_y);
+        const int64_t ring_xz=std::max(dx,dz);
+        const int allowed_y=std::max(m_vertical_half,m_vertical_normal);
+        const int keep_y=Chunk_Stream_Window::vertical_half(max_distance,allowed_y,
+            int(std::min<int64_t>(ring_xz,max_distance+1)))+1;
+        const bool withinVisual=dx<=max_distance && dz<=max_distance && dy<=keep_y;
+        bool gpuHandoff=false;
+        if(withinVisual){
+            if(!gpuProducerAvailable || !gpu_generation_candidate(key))return;
+            // Saved data might contain player edits and must be restored by
+            // the CPU until a save-aware GPU import path is implemented.
+            const bool saved=region && m_chunk_io->has_saved(region,
+                Region_File::Key{key.x,key.y,key.z});
+            if(!Gpu_Visual_Cpu_Retirement::eligible(gpuWindow,key.x,key.y,key.z,
+                                                   gpuProducerAvailable,chunk->is_modified(),saved))return;
+            gpuHandoff=true;
+        }
         ++distant_count;
-        const Far candidate{key, std::max({dx, dz, dy * 4})};
-        if (farthest.size() < max_per_frame) {
+        const Far candidate{key,int(std::min<int64_t>(std::max({dx,dz,dy*4}),
+                    std::numeric_limits<int>::max())),gpuHandoff};
+        if(farthest.size()<max_per_frame){
             farthest.push_back(candidate);
-            std::push_heap(farthest.begin(), farthest.end(), farther);
-        } else if (candidate.ring > farthest.front().ring) {
-            std::pop_heap(farthest.begin(), farthest.end(), farther);
-            farthest.back() = candidate;
-            std::push_heap(farthest.begin(), farthest.end(), farther);
+            std::push_heap(farthest.begin(),farthest.end(),farther);
+        }else if(candidate.ring>farthest.front().ring){
+            std::pop_heap(farthest.begin(),farthest.end(),farther);
+            farthest.back()=candidate;
+            std::push_heap(farthest.begin(),farthest.end(),farther);
         }
     });
 
-    m_unload_backlog = distant_count > farthest.size();
-    for (const Far& far : farthest) {
-        unload_chunk(far.key.x, far.key.y, far.key.z);
+    m_unload_backlog=distant_count>farthest.size();
+    for(const Far& far:farthest){
+        // unload_chunk saves modified data and queues Vulkan stream eviction.
+        // This path is restricted to never-modified, never-saved CPU chunks.
+        unload_chunk(far.key.x,far.key.y,far.key.z);
+        m_gpu_cpu_handoff_dirty|=far.gpuHandoff;
+    }
+    // Once the stale CPU outer ring is drained, rebuild *once* to let GPU
+    // claim missing positions. Rebuilding a 48-chunk square on each of hundreds
+    // of per-frame retire batches would be extremely expensive.
+    if(m_gpu_cpu_handoff_dirty && !m_unload_backlog){
+        m_column_backlog_generation=0;
+        m_load_backlog=true;
+        m_gpu_cpu_handoff_dirty=false;
     }
 }
 
@@ -2421,6 +2539,7 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
         if (m_load_backlog && m_requested_chunks.size() < max_inflight_chunks() / 2) {
             load_around(m_player_chunk.x, m_player_chunk.y);
         }
+        pump_gpu_visual_streaming();
         rebuild_dirty_chunks();
         return;
     }
@@ -2441,6 +2560,7 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
     m_last_mesh_reprioritize_time = now;
     unload_distant(player_cx, player_cz, m_load_radius);
     load_around(player_cx, player_cz);
+    pump_gpu_visual_streaming();
     rebuild_dirty_chunks();
 }
 
@@ -2683,7 +2803,7 @@ bool Chunk_Manager::promotion_eligible(const glm::ivec3& p) {
 
 void Chunk_Manager::set_gpu_generation_producer(int cpu_radius,Gpu_Generation_Producer producer) {
     prune_gpu_generation_claims(true);
-    m_gpu_generation_cpu_radius=std::clamp(cpu_radius,Config::render_distance_min,Config::render_distance_max);
+    m_gpu_generation_cpu_radius=Visual_Render_Distance::clamp(cpu_radius);
     m_gpu_generation_producer=std::move(producer);
 }
 
@@ -2705,6 +2825,65 @@ void Chunk_Manager::prune_gpu_generation_claims(bool all_pending) {
         } else ++it;
     }
     if (changed) {m_column_backlog_generation=0;m_load_backlog=true;}
+}
+
+// Independent, bounded GPU-only admission. This intentionally runs every
+// player update even when all CPU worker slots are full. Only the CPU loader
+// restores saved chunks, and only the regular producer may claim unsaved ones.
+void Chunk_Manager::pump_gpu_visual_streaming() {
+    if(!m_vulkan_primary || !m_gpu_generation_producer || capture_active() ||
+       m_gpu_visual_backlog.empty() || m_stop_workers) return;
+    const auto now=std::chrono::steady_clock::now();
+    if(now < m_next_gpu_visual_retry) return;
+    const auto region=Region_File::get(m_world_file.get_region_path(m_generation_folder));
+    if(!region) {
+        m_next_gpu_visual_retry=now+std::chrono::milliseconds(100);
+        return;
+    }
+    Gpu_World_Streaming::Budget gpu_budget;
+    size_t scanned=0;
+    // Bound both expensive filesystem/claim checks AND cheap skips. At high
+    // visual radii the list can contain >10K entries; never scan all in a tick.
+    constexpr size_t max_scanned=96;
+    while(gpu_budget.available() && scanned++<max_scanned &&
+          m_gpu_visual_cursor<m_gpu_visual_backlog.size()) {
+        const glm::ivec3 p=m_gpu_visual_backlog[m_gpu_visual_cursor];
+        if(!gpu_generation_candidate(p) || is_chunk_loaded(p.x,p.y,p.z) ||
+           m_requested_chunks.contains(p.x,p.y,p.z) || cpu_generation_excluded(p)) {
+            ++m_gpu_visual_cursor;
+            continue;
+        }
+        // Saved modifications must stay authoritative even in the far ring.
+        if(m_chunk_io->has_saved(region,Region_File::Key{p.x,p.y,p.z})) {
+            ++m_gpu_visual_cursor;
+            continue;
+        }
+        std::error_code ec;
+        const bool legacy=std::filesystem::exists(m_world_file.get_legacy_chunk_path(
+            p.x,p.y,p.z,m_generation_folder),ec);
+        if(ec) {m_next_gpu_visual_retry=now+std::chrono::milliseconds(100);break;}
+        if(legacy) {++m_gpu_visual_cursor;continue;}
+        const auto admitted=gpu_budget.admissions;
+        const auto checked=gpu_budget.checks;
+        offer_gpu_generation(p,gpu_budget);
+        if(gpu_budget.admissions>admitted || cpu_generation_excluded(p)) {
+            ++m_gpu_visual_cursor;
+            m_next_gpu_visual_retry={};
+        } else if(gpu_budget.checks==checked) {
+            // Rejected by a permanent guard, not by the bounded producer.
+            ++m_gpu_visual_cursor;
+        } else {
+            // CPU preparation queue or GPU memory temporarily full. Retry
+            // this same position later, without spinning or shifting to CPU.
+            m_next_gpu_visual_retry=now+std::chrono::milliseconds(40);
+            break;
+        }
+    }
+    if(m_gpu_visual_cursor==m_gpu_visual_backlog.size()) {
+        // Revisit after evictions/cancellations without requiring movement.
+        m_gpu_visual_cursor=0;
+        m_next_gpu_visual_retry=now+std::chrono::milliseconds(250);
+    }
 }
 
 void Chunk_Manager::offer_gpu_generation(const glm::ivec3& position,Gpu_World_Streaming::Budget& budget) {
@@ -2887,7 +3066,15 @@ void Chunk_Manager::collect_finished_chunks() {
             !is_chunk_wanted(result.position)) {
             continue;
         }
-
+        // CPU work already running when the ordinary slider shrank must not
+        // resurrect unsaved procedural chunks in the GPU-only visual ring.
+        if(m_vulkan_primary && m_gpu_generation_producer &&
+           gpu_generation_candidate(result.position) && !result.chunk->is_modified()){
+            const auto region=Region_File::get(m_world_file.get_region_path(m_generation_folder));
+            const bool saved=region && m_chunk_io->has_saved(region,Region_File::Key{
+                result.position.x,result.position.y,result.position.z});
+            if(!saved){m_column_backlog_generation=0;m_load_backlog=true;continue;}
+        }
         register_arrived_chunk(std::move(result));
     }
 
@@ -3202,11 +3389,20 @@ void Chunk_Manager::clear() {
     m_requested_chunks.clear();
     m_column_load_backlog.clear();
     m_column_load_backlog_cursor = 0;
+    m_gpu_visual_backlog.clear();
+    m_gpu_visual_cursor=0;
+    m_gpu_visual_center={std::numeric_limits<int>::min(),std::numeric_limits<int>::min()};
+    m_gpu_visual_center_y=std::numeric_limits<int>::min();
+    m_gpu_visual_radius=-1;
+    m_gpu_visual_cpu_radius=-1;
+    m_gpu_visual_vertical_half=-1;
+    m_gpu_visual_generation=0;
     m_column_backlog_center = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
     m_column_backlog_radius = -1;
     m_column_backlog_vertical_half = -1;
     m_column_backlog_generation = 0;
     m_load_backlog = false;
+    m_gpu_cpu_handoff_dirty=false;
     m_pending_mesh_rebuilds.clear();
     m_mesh_rebuild_requeue.clear();
     m_light_sources.clear();
@@ -4685,6 +4881,8 @@ void Chunk_Manager::set_vulkan_worldgen(OptiCraft::Vulkan::VulkanFrameRuntime* r
         if(m_gpu_active && m_gpu_active->dispatched_vulkan){publish_gpu_batch(std::move(*m_gpu_active));m_gpu_active.reset();m_gpu_inflight.fetch_sub(1);}
     }
     m_vk_worldgen_runtime=runtime;
+    // Legacy CPU chunk path still uses FP64 sample parity; the independently
+    // verified GPU-only producer supports FP32 without changing old worlds.
     m_vk_worldgen_ready.store(runtime && runtime->supportsShaderFloat64());
 }
 #endif
@@ -5180,4 +5378,66 @@ std::vector<glm::ivec3> Chunk_Manager::take_unloaded_chunk_positions() {
     std::vector<glm::ivec3> unloaded;
     unloaded.swap(m_unloaded_since_last_query);
     return unloaded;
+}
+
+// Frame-local visual point lights. This lookup is intentionally read-only and
+// does not mutate the block-light BFS or mesh rebuild queues.
+std::vector<Chunk_Manager::Visual_Block_Light> Chunk_Manager::collect_visual_block_lights(
+        const glm::vec3& eye,size_t max_lights) const {
+    struct Candidate { Visual_Block_Light light;float score; };
+    std::vector<Candidate> nearest;
+    max_lights=std::min<size_t>(max_lights,16);
+    if(!max_lights)return {};
+    nearest.reserve(max_lights);
+    const auto& registry=Block_Registry::get_instance();
+    const uint8_t* emissions=registry.light_emission_table();
+    constexpr int search=32;
+    constexpr float maxDistanceSquared=40.f*40.f;
+    const int baseX=int(std::floor(eye.x)),baseY=int(std::floor(eye.y)),baseZ=int(std::floor(eye.z));
+    for(int cy=floor_div_chunk(baseY-search,Config::chunk_height);
+        cy<=floor_div_chunk(baseY+search,Config::chunk_height);++cy)
+        for(int cz=floor_div_chunk(baseZ-search,Config::chunk_size);
+            cz<=floor_div_chunk(baseZ+search,Config::chunk_size);++cz)
+            for(int cx=floor_div_chunk(baseX-search,Config::chunk_size);
+                cx<=floor_div_chunk(baseX+search,Config::chunk_size);++cx){
+                auto it=m_light_sources.find({cx,cy,cz});
+                if(it==m_light_sources.end())continue;
+                const Chunk* chunk=get_chunk(cx,cy,cz);
+                if(!chunk)continue;
+                const auto& indices=it->second;
+                // Lakes of lava can contain tens of thousands of emitters in
+                // one chunk: sample a deterministic bounded subset instead.
+                const size_t stride=std::max<size_t>(1,(indices.size()+255)/256);
+                for(size_t j=0;j<indices.size();j+=stride){
+                    const glm::ivec3 local=light_source_local(indices[j]);
+                    const glm::vec3 p{float(cx*Config::chunk_size+local.x)+0.5f,
+                        float(cy*Config::chunk_height+local.y)+0.5f,
+                        float(cz*Config::chunk_size+local.z)+0.5f};
+                    const glm::vec3 delta=p-eye;
+                    const float d2=glm::dot(delta,delta);
+                    if(d2>maxDistanceSquared)continue;
+                    const Block_ID id=static_cast<Block_ID>(chunk->get_block(local.x,local.y,local.z));
+                    const float level=float(emissions[id]);
+                    if(level<=0.f)continue;
+                    const auto type=static_cast<Block_Types>(id);
+                    glm::vec3 tint{1.f,0.82f,0.60f};
+                    if(type==Block_Types::Torch)tint={1.f,0.66f,0.34f};
+                    else if(type==Block_Types::Sun_Stone)tint={1.f,0.95f,0.78f};
+                    else if(type==Block_Types::Lava)tint={1.f,0.43f,0.18f};
+                    const float radius=std::clamp(level*0.90f+2.0f,4.0f,15.0f);
+                    const float strength=std::clamp(level/14.f,0.20f,1.f);
+                    const float score=strength/(1.f+0.035f*d2);
+                    if(nearest.size()==max_lights && score<=nearest.back().score)continue;
+                    Visual_Block_Light light{{p.x,p.y,p.z,radius},
+                        {tint.x,tint.y,tint.z,strength}};
+                    const auto pos=std::lower_bound(nearest.begin(),nearest.end(),score,
+                        [](const Candidate& a,float v){return a.score>v;});
+                    nearest.insert(pos,{light,score});
+                    if(nearest.size()>max_lights)nearest.pop_back();
+                }
+            }
+    std::vector<Visual_Block_Light> output;
+    output.reserve(nearest.size());
+    for(const auto& candidate:nearest)output.push_back(candidate.light);
+    return output;
 }

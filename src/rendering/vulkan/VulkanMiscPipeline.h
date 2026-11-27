@@ -19,7 +19,7 @@ public:
     VulkanMiscPipeline& operator=(const VulkanMiscPipeline&) = delete;
 
     void initialize(VkDevice device, VkRenderPass renderPass,
-                    VkDescriptorSetLayout meshSetLayout,VkDescriptorSetLayout alphaLayout,
+                    VkDescriptorSetLayout meshSetLayout,VkDescriptorSetLayout alphaLayout,VkDescriptorSetLayout sceneLightLayout,
                     std::span<const uint32_t> vertexSpv,
                     std::span<const uint32_t> fragmentSpv,
                     bool depthAttachment = true);
@@ -31,7 +31,7 @@ public:
     void recordDraws(VkCommandBuffer cmd, VkDescriptorSet meshSet,
                      VkDescriptorSet atlasSet,VkDescriptorSet alphaSet, const WorldViewParams& view,
                      VkBuffer commands, VkDeviceSize byteOffset, uint32_t count,
-                     bool alpha, bool deviceMultiDrawIndirect, uint32_t maxIndirectCount) const;
+                     bool alpha, bool deviceMultiDrawIndirect, uint32_t maxIndirectCount,VkDescriptorSet sceneLights) const;
     void shutdown(); // device must be idle with respect to this pipeline
     VkDescriptorSetLayout atlasSetLayout() const noexcept { return atlasLayout_; }
 private:

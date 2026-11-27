@@ -94,6 +94,121 @@ void VulkanColumnMaterialRuntime::initializeRiver(const std::filesystem::path& d
         makePass(riverPasses_[1],riverPool_,dir,"worldgen_river_column_merge.comp",0,4,4);
     }catch(...){destroyRiver();throw;}
 }
+void VulkanColumnMaterialRuntime::initializeVillageTiles(const std::filesystem::path& dir){
+    if(!device_||!physical_||busy_||villageTiles_||!climatePool_||!riverPool_)
+        throw std::logic_error("Village tile runtime lifetime");
+    // Build the optional producer only on the actual Vulkan device. CPU code
+    // does not upload its world height samples into the GPU atlas.
+    VkPhysicalDeviceProperties limits{};vkGetPhysicalDeviceProperties(physical_,&limits);
+    // Stage172: a 128-tile atlas can be smaller than the terrain footprint
+    // of one complete village (roads and houses are sampled beyond the site).
+    // Prefer 512 tiles (4 MiB) when one SSBO range can hold it, otherwise
+    // retain the original 128-tile 1 MiB fallback for small devices.
+    constexpr uint32_t expanded=512;
+    constexpr VkDeviceSize bytesPerTile=Gpu_Village_Terrain_Bridge::tile_pixels *
+        sizeof(Gpu_Village_Terrain_Bridge::Sample);
+    const uint32_t capacity=limits.limits.maxStorageBufferRange>=expanded*bytesPerTile ? expanded:128;
+    auto fresh=std::make_unique<VulkanVillageTileRuntime>(capacity);
+    fresh->initialize(physical_,device_,dir,capacity);
+    villageTiles_=std::move(fresh);
+    // Stage168 reader samplers are optional only when the physical device
+    // cannot support their buffers/shaders. Worldgen must remain functional.
+    try {
+        auto sampler=std::make_unique<VulkanVillageSamplerRuntime>();
+        sampler->initialize(physical_,device_,dir);
+        villageSampler_=std::move(sampler);
+        try {
+            auto execution=std::make_unique<VulkanVillageExecutionRuntime>();
+            execution->initialize(physical_,device_,dir);
+            villageExecution_=std::move(execution);
+        }catch(...){villageExecution_.reset();} // optional, never disable terrain
+    } catch (...) {villageSampler_.reset();villageExecution_.reset();}
+}
+bool VulkanColumnMaterialRuntime::submitVillageTile() noexcept {
+    if(!villageTiles_||villagePendingEpoch_||villageReaderPending_)return false;
+    if(villageTiles_->submitted(villageEpoch_+1)){
+        villagePendingEpoch_=++villageEpoch_;return true;
+    }
+    return false;
+}
+bool VulkanColumnMaterialRuntime::completeVillageTile() noexcept {
+    if(!villageTiles_||!villagePendingEpoch_||villageReaderPending_)return false;
+    bool source_match=false;
+    try {
+        // Only a FULL 1024/1024 match in both stages is allowed to enter the
+        // village atlas. Partial climate/river matches remain CPU-authoritative.
+        const auto climate=climateAccepted(),river=riverAccepted();
+        source_match=climate && river && *climate==1024 && *river==1024;
+    }catch(...){source_match=false;}
+    const bool published=villageTiles_->completed(villagePendingEpoch_,source_match);
+    villagePendingEpoch_=0;
+    return published&&source_match;
+}
+std::optional<VulkanColumnMaterialRuntime::VillageReaderView>
+VulkanColumnMaterialRuntime::beginVillageTileRead(VkCommandBuffer cmd){
+    if(!villageTiles_||villagePendingEpoch_||villageReaderPending_||busy_||!cmd)return std::nullopt;
+    auto view=villageTiles_->beginReader(villageEpoch_+1);
+    if(view){
+        villageTiles_->recordReaderBarriers(cmd);
+        if(villageSampler_)villageSampler_->beginLease(*view);
+    }
+    return view;
+}
+bool VulkanColumnMaterialRuntime::submitVillageTileRead()noexcept{
+    if(!villageTiles_||villagePendingEpoch_||villageReaderPending_)return false;
+    if(!villageTiles_->submittedReader(villageEpoch_+1))return false;
+    if(villageExecution_ && villageExecution_->recorded())
+        villageExecution_->submitted(villageEpoch_+1);
+    villagePendingEpoch_=++villageEpoch_;villageReaderPending_=true;return true;
+}
+bool VulkanColumnMaterialRuntime::completeVillageTileRead()noexcept{
+    if(!villageTiles_||!villagePendingEpoch_||!villageReaderPending_)return false;
+    // The exact reader fence has signalled. Only now may its 20-byte GPU
+    // certificate be read, and no descriptor set may be reused before this.
+    if(villageExecution_ && villageExecution_->inFlight())
+        villageExecution_->completed(villagePendingEpoch_);
+    const bool ok=villageTiles_->completedReader(villagePendingEpoch_);
+    if(ok){
+        if(villageSampler_)villageSampler_->endLease(villagePendingEpoch_);
+        villagePendingEpoch_=0;villageReaderPending_=false;
+    }
+    return ok;
+}
+bool VulkanColumnMaterialRuntime::cancelVillageTileRead()noexcept{
+    if(!villageTiles_||villagePendingEpoch_||villageReaderPending_)return false;
+    if(!villageTiles_->cancelReader())return false;
+    if(villageExecution_ && villageExecution_->recorded())
+        villageExecution_->cancel(villageEpoch_+1);
+    if(villageSampler_)villageSampler_->endLease(villageEpoch_+1);
+    ++villageEpoch_;return true;
+}
+bool VulkanColumnMaterialRuntime::recordVillageSiteSamples(VkCommandBuffer cmd,
+    const VillageReaderView& view,uint32_t count,
+    const VulkanVillageSamplerRuntime::SiteBuffers& buffers) noexcept {
+    return villageSampler_ && villageTiles_ && !villagePendingEpoch_ && !villageReaderPending_ &&
+           !busy_ && villageSampler_->recordSites(cmd,view,count,buffers);
+}
+bool VulkanColumnMaterialRuntime::recordVillageLayoutSamples(VkCommandBuffer cmd,
+    const VillageReaderView& view,uint32_t count,
+    const VulkanVillageSamplerRuntime::LayoutBuffers& buffers) noexcept {
+    return villageSampler_ && villageTiles_ && !villagePendingEpoch_ && !villageReaderPending_ &&
+           !busy_ && villageSampler_->recordLayout(cmd,view,count,buffers);
+}
+bool VulkanColumnMaterialRuntime::recordVillageLayoutSamplesIndirect(VkCommandBuffer cmd,
+    const VillageReaderView& view,const VulkanVillageSamplerRuntime::LayoutBuffers& buffers,
+    VkBuffer dispatchPair,VkDeviceSize queryOffset) noexcept {
+    return villageSampler_ && villageTiles_ && !villagePendingEpoch_ && !villageReaderPending_ &&
+           !busy_ && villageSampler_->recordLayoutIndirect(cmd,view,buffers,dispatchPair,queryOffset);
+}
+bool VulkanColumnMaterialRuntime::recordVillageBatch(VkCommandBuffer cmd,
+    const VillageReaderView& view,std::span<const Gpu_Village_Sites::Cell> cells) noexcept {
+    return villageTiles_ && villageSampler_ && villageExecution_ &&
+        !villagePendingEpoch_ && !villageReaderPending_ && !busy_ &&
+        villageExecution_->record(cmd,view,cells,*villageSampler_);
+}
+size_t VulkanColumnMaterialRuntime::villageTileCount()const noexcept {
+    return villageTiles_?villageTiles_->resident_count():0;
+}
 void VulkanColumnMaterialRuntime::destroyRiver() noexcept {
     for(auto& p:riverPasses_){if(p.pipeline)vkDestroyPipeline(device_,p.pipeline,nullptr);if(p.pipelineLayout)vkDestroyPipelineLayout(device_,p.pipelineLayout,nullptr);}
     if(riverPool_)vkDestroyDescriptorPool(device_,riverPool_,nullptr);
@@ -283,6 +398,14 @@ bool VulkanColumnMaterialRuntime::recordPlan(VkCommandBuffer cmd,const Plan& p,c
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pass.pipeline);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pass.pipelineLayout,0,1,&pass.set,0,nullptr);vkCmdPushConstants(cmd,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,step.pushBytes,push);vkCmdDispatch(cmd,step.x,step.y,step.z);
         barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT);
     }
+    // Stage166: native GPU tile pack is optional. It reads the SAME terrain
+    // and resolved river scratch as this column; it is intentionally placed
+    // after the river pass and before the fence readback. Recording never
+    // claims the tile is valid: certification happens after the queue fence.
+    if(climate && river && villageTiles_){
+        try {villageTiles_->record(cmd,p.base.x,p.base.z,terrain_.buffer(),riverResolved_.buffer());}
+        catch(...) {villageTiles_.reset();} // no commands are emitted before begin() succeeds
+    }
     const VkBufferCopy copy{p.certificateOffset,0,p.certificateBytes};vkCmdCopyBuffer(cmd,output_.buffer(),readback_.buffer(),1,&copy);
     if(climate){const VkBufferCopy stats{0,p.certificateBytes,4};vkCmdCopyBuffer(cmd,climateStats_.buffer(),readback_.buffer(),1,&stats);}
     if(river){const VkBufferCopy stats{0,p.certificateBytes+4,4};vkCmdCopyBuffer(cmd,riverStats_.buffer(),readback_.buffer(),1,&stats);}
@@ -311,6 +434,8 @@ std::optional<uint32_t> VulkanColumnMaterialRuntime::riverAccepted() const {
 }
 void VulkanColumnMaterialRuntime::shutdown() noexcept {
     if(!device_)return;
+    // Caller has already drained the worldgen queue fence.
+    villageExecution_.reset();villageSampler_.reset();villageTiles_.reset();villagePendingEpoch_=0;villageEpoch_=0;villageReaderPending_=false;
     destroyCave();destroyRiver();destroyClimate();
     for(auto& p:passes_){if(p.pipeline)vkDestroyPipeline(device_,p.pipeline,nullptr);if(p.pipelineLayout)vkDestroyPipelineLayout(device_,p.pipelineLayout,nullptr);}
     if(pool_)vkDestroyDescriptorPool(device_,pool_,nullptr);

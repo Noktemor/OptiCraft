@@ -16,7 +16,7 @@ public:
     ~VulkanOpaqueMaterialPipeline(){shutdown();}
     void initialize(VkDevice device,VkRenderPass renderPass,VkDescriptorSetLayout atlasLayout,
                     const VulkanChunkStreamGpu& stream,const VulkanChunkMeshing& mesh,
-                    const VulkanMaterialTables& materials,std::span<const uint32_t> vertex,
+                    const VulkanMaterialTables& materials,VkDescriptorSetLayout sceneLightLayout,std::span<const uint32_t> vertex,
                     std::span<const uint32_t> fragment);
     void shutdown()noexcept;
     VkPipeline pipeline()const noexcept{return pipeline_;}

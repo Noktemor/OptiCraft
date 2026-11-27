@@ -1018,7 +1018,7 @@ int main(int argc,char** argv){
         {fakeSpirv,fakeSpirv,fakeSpirv,fakeSpirv,fakeSpirv,fakeSpirv});
     VulkanOpaqueMaterialPipeline graphics;
     graphics.initialize(device,reinterpret_cast<VkRenderPass>(7),reinterpret_cast<VkDescriptorSetLayout>(8),
-        liveStream,liveMeshing,fullMaterials,fakeSpirv,fakeSpirv);
+        liveStream,liveMeshing,fullMaterials,reinterpret_cast<VkDescriptorSetLayout>(9),fakeSpirv,fakeSpirv);
     auto selectLive=[&](uint32_t frame){
         liveMeshing.selectVoxelFrame(frame);
         graphics.selectVoxelFrame(frame,liveStream.voxelEpoch(),liveStream.voxelBuffers(),liveStream.voxelSizes());
@@ -2038,8 +2038,8 @@ int main(int argc,char** argv){
     {
         const std::array<uint32_t,1> spv{0x07230203u};auto renderPass=reinterpret_cast<VkRenderPass>(4);
         auto atlasLayout=reinterpret_cast<VkDescriptorSetLayout>(5);
-        VulkanEntityPipeline entities;entities.initialize(physical,device,renderPass,atlasLayout,spv,spv);
-        VulkanItemPipeline items;items.initialize(physical,device,renderPass,atlasLayout,spv,spv);
+        VulkanEntityPipeline entities;entities.initialize(physical,device,renderPass,atlasLayout,reinterpret_cast<VkDescriptorSetLayout>(8),spv,spv);
+        VulkanItemPipeline items;items.initialize(physical,device,renderPass,atlasLayout,reinterpret_cast<VkDescriptorSetLayout>(8),spv,spv);
         VulkanFrameRuntime::Frame frame{};frame.cmd=cmd;frame.extent={800,600};frame.frameSlot=0;
         WorldViewParams view{};view.vp={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         auto frustum=GpuFrustum::fromVulkanViewProjection(view.vp.data());
@@ -2050,17 +2050,17 @@ int main(int argc,char** argv){
         // Entity texture upload uses the original atlas path. Reset counters
         // after this new test so the historical atlas checks stay independent.
         const auto oldCopies=atlasCopyCalls,oldBlits=atlasBlitRegions;
-        entities.prepare(frame,draws,frustum);watchGraphics=true;graphicsDraws.clear();entities.draw(frame,view);
+        entities.prepare(frame,draws,frustum);watchGraphics=true;graphicsDraws.clear();entities.draw(frame,view,reinterpret_cast<VkDescriptorSet>(9));
         assert(graphicsDraws.size()==3&&graphicsDraws[0].instances==1000&&graphicsDraws[1].instances==1000&&graphicsDraws[2].instances==1&&graphicsDraws[2].firstInstance==1000);
         assert(entities.stats().submitted==1002&&entities.stats().visible==1001&&entities.stats().culled==1&&entities.stats().drawCalls==3&&entities.stats().unbatchedDrawCalls==2001);
-        frame.frameSlot=1;entities.prepare(frame,{},frustum);graphicsDraws.clear();entities.draw(frame,view);assert(graphicsDraws.empty());
+        frame.frameSlot=1;entities.prepare(frame,{},frustum);graphicsDraws.clear();entities.draw(frame,view,reinterpret_cast<VkDescriptorSet>(9));assert(graphicsDraws.empty());
         ItemVertex v{},w{},x{},y{};w.x=1;x.x=x.y=1;y.y=1;
-        std::array<ItemVertex,6> quad{v,w,x,v,x,y};items.prepare(frame,quad);items.draw(frame,reinterpret_cast<VkDescriptorSet>(6),view);
+        std::array<ItemVertex,6> quad{v,w,x,v,x,y};items.prepare(frame,quad);items.draw(frame,reinterpret_cast<VkDescriptorSet>(6),view,reinterpret_cast<VkDescriptorSet>(9));
         assert(graphicsDraws.size()==1&&graphicsDraws[0].indexed&&graphicsDraws[0].count==6);
         assert(items.stats().sourceBytes==216&&items.stats().uploadBytes==168&&items.stats().indexed);
-        frame.frameSlot=0;graphicsDraws.clear();items.prepare(frame,std::span(quad).first(3));items.draw(frame,reinterpret_cast<VkDescriptorSet>(6),view);
+        frame.frameSlot=0;graphicsDraws.clear();items.prepare(frame,std::span(quad).first(3));items.draw(frame,reinterpret_cast<VkDescriptorSet>(6),view,reinterpret_cast<VkDescriptorSet>(9));
         assert(graphicsDraws.size()==1&&!graphicsDraws[0].indexed&&graphicsDraws[0].count==3);
-        items.prepare(frame,{});graphicsDraws.clear();items.draw(frame,reinterpret_cast<VkDescriptorSet>(6),view);assert(graphicsDraws.empty());
+        items.prepare(frame,{});graphicsDraws.clear();items.draw(frame,reinterpret_cast<VkDescriptorSet>(6),view,reinterpret_cast<VkDescriptorSet>(9));assert(graphicsDraws.empty());
         watchGraphics=false;atlasCopyCalls=oldCopies;atlasBlitRegions=oldBlits;
     }
     std::cout<<"Stage126 actual entity instancing + frustum, indexed item and empty-frame recording PASS (mock API)\n";

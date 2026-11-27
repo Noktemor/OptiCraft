@@ -1,0 +1,51 @@
+#version 450
+// Stage184: stable per-8x8x8 command bins. One invocation per tile; each
+// bin retains the exact relative ordering of the already-filtered commands.
+// 64 tiles * 768 maximum indices = 192 KiB, plus 256 bytes of counts.
+layout(local_size_x=1) in;
+layout(std430,binding=0) readonly buffer Commands {ivec4 commands[];};
+layout(std430,binding=1) readonly buffer FilterIndices {uint indices[];};
+layout(std430,binding=2) readonly buffer Stats {uvec4 filtered;};
+layout(std430,binding=3) readonly buffer Catalog {ivec4 descriptors[12];ivec4 records[];};
+layout(std430,binding=4) writeonly buffer TileBins {uint counts[64];uint tileIndices[];};
+layout(push_constant) uniform Params {int originX,originY,originZ;uint capacity;};
+ivec2 rot(ivec2 p,uint r){
+    if(r==1u)return ivec2(-p.y,p.x);
+    if(r==2u)return -p;
+    if(r==3u)return ivec2(p.y,-p.x);
+    return p;
+}
+bool overlapsTile(ivec4 c,ivec3 origin){
+    ivec3 lo,hi;
+    if(c.w==1){
+        lo=c.xyz+ivec3(-1,0,-1);hi=c.xyz+ivec3(1,4,1);
+    }else{
+        int type=(c.w-2)/4;uint r=uint((c.w-2)%4);
+        ivec3 a=descriptors[type*3].xyz,b=descriptors[type*3+1].xyz;
+        lo=ivec3(2147483647);hi=ivec3(-2147483647);
+        for(int x=0;x<2;++x)for(int z=0;z<2;++z){
+            ivec2 p=rot(ivec2(x==0?a.x:b.x,z==0?a.z:b.z),r);
+            ivec3 q=ivec3(p.x,x==0?a.y:b.y,p.y)+c.xyz;
+            lo=min(lo,q);hi=max(hi,q);
+        }
+    }
+    return all(lessThan(lo,origin+ivec3(8))) && all(greaterThanEqual(hi,origin));
+}
+void main(){
+    uint tile=gl_GlobalInvocationID.x;
+    if(tile>=64u)return;
+    counts[tile]=0u;
+    if(filtered.y!=0u||filtered.x>capacity||capacity>768u)return;
+    ivec3 origin=ivec3(originX+int(tile%4u)*8,
+                       originY+int(tile/16u)*8,
+                       originZ+int((tile/4u)%4u)*8);
+    uint count=0u;
+    for(uint i=0u;i<filtered.x;++i){
+        ivec4 c=commands[indices[i]];
+        if(c.w<1||c.w>17)continue;
+        if(!overlapsTile(c,origin))continue;
+        tileIndices[tile*768u+count]=i;
+        ++count;
+    }
+    counts[tile]=count;
+}

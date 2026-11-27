@@ -29,6 +29,15 @@ void VulkanAlphaSort::initialize(VulkanFrameRuntime& rt,const std::array<VkBuffe
         VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,16};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&layout_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pc;check(vkCreatePipelineLayout(device_,&pl,nullptr,&pipelineLayout_));
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=spv.size_bytes();mi.pCode=spv.data();VkShaderModule module=VK_NULL_HANDLE;check(vkCreateShaderModule(device_,&mi,nullptr,&module));
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
+        VkPhysicalDeviceProperties gpu{};
+        vkGetPhysicalDeviceProperties(rt.physicalDevice(),&gpu);
+        // Limit worst-case per-chunk frame cost on memory-bandwidth-bound iGPUs.
+        // No runtime shader branches or new storage; 16 KiB shader shared ABI
+        // stays unchanged across both device classes.
+        const uint32_t exactLimit=gpu.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU?2048u:4096u;
+        const VkSpecializationMapEntry specializationEntry{1u,0u,sizeof(exactLimit)};
+        const VkSpecializationInfo specialization{1u,&specializationEntry,sizeof(exactLimit),&exactLimit};
+        ci.stage.pSpecializationInfo=&specialization;
         auto result=vkCreateComputePipelines(device_,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline_);vkDestroyShaderModule(device_,module,nullptr);check(result);
     }catch(...){shutdown();throw;}
 }

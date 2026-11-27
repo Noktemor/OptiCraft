@@ -90,6 +90,39 @@ inline bool commitOwnedChunkPromotion(Chunk_Manager& manager,VulkanChunkStreamGp
         return commitResidentChunkPromotion(manager,token.cpuTicket,stream,snapshot,rebuildLight);
     });
 }
+// Controlled near-zone handoff of a verified village. The original resident
+// source is read back solely to validate ownership/promotion state; the BLOCKS
+// committed to CPU are reconstructed from the separately audited village
+// target. This is NOT the far GPU-only publication path. Call only after a
+// normal beginOwnedChunkPromotion + recordOwnedReadback + exact frame fence.
+// The existing Chunk_Manager registration handles CPU skylight, block light,
+// mesh invalidation, fluids and modified-chunk persistence. Failure keeps GPU
+// authority and the caller must cancel the promotion as usual.
+template<class Source,class Target>
+inline bool commitCertifiedVillagePromotion(
+    Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
+    const ClaimedGpuChunk& owner,VulkanChunkStreamGpu::PromotionToken token,
+    const VulkanChunkStreamGpu::ResidentReadback& sourceReadback,
+    const Source& sourceWitness,const Target& target) {
+    const auto key=owner.owner().key;
+    if(!claimedChunkCurrent(manager,owner) || token.source!=owner.owner() ||
+       sourceReadback.source.key!=key ||
+       !stream.residentReadbackQuiescent(sourceReadback) ||
+       !manager.world_generator())return false;
+    auto prepared=prepareCertifiedVillageChunk(sourceWitness,target,key,*manager.world_generator());
+    if(!prepared)return false;
+    manager.prepare_gpu_promotion_lighting(*prepared);
+    return stream.commitOwnedPromotion(token,sourceReadback,[&]{
+        return manager.commit_gpu_chunk_promotion(token.cpuTicket,std::move(prepared),[&]{
+            return claimedChunkCurrent(manager,owner) &&
+                   stream.residentReadbackQuiescent(sourceReadback) &&
+                   sourceWitness.ready && sourceWitness.ticket &&
+                   target.ready && target.villageReadbackProof &&
+                   target.villageReadbackProof->validFor(sourceWitness.villageChunk,
+                       sourceWitness.ticket,target.ticket,sourceWitness.villageWorldEpoch);
+        });
+    });
+}
 // Call only for reproducible or durably saved data; the stream remains protected
 // until record() acknowledges retirement. A promoted source uses the same ack.
 inline bool discardClaimedGpuChunk(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,

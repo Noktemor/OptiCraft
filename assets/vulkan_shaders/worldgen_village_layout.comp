@@ -1,0 +1,66 @@
+#version 450
+layout(local_size_x=64) in;
+const uint ROAD_SLOTS=109u, HOUSE_SLOTS=10u, FIRST_HOUSE=437u, SLOTS=477u;
+struct Site {int x,z,radius;uint seed;};
+struct Query {ivec4 base;ivec4 front;ivec4 back;};
+layout(std430,binding=0) readonly buffer Sites {Site sites[];};
+layout(std430,binding=1) buffer Queries {Query queries[];};
+layout(std430,binding=2) readonly buffer Heights {int heights[];};
+layout(std430,binding=3) writeonly buffer Results {ivec4 results[];};
+layout(push_constant) uniform Params {uint count,phase;};
+
+// Exact SplitMix64 using 32-bit operations, no shaderInt64 requirement.
+uvec2 add64(uvec2 a,uvec2 b){uint lo=a.x+b.x;return uvec2(lo,a.y+b.y+uint(lo<a.x));}
+uvec2 mul64(uvec2 a,uvec2 b){uint hi,lo;umulExtended(a.x,b.x,hi,lo);return uvec2(lo,hi+a.x*b.y+a.y*b.x);}
+uvec2 shr(uvec2 a,uint n){if(n>=32u)return uvec2(a.y>>(n-32u),0u);return uvec2((a.x>>n)|(a.y<<(32u-n)),a.y>>n);}
+uvec2 mix64(uvec2 a){a=add64(a,uvec2(0x7f4a7c15u,0x9e3779b9u));a=mul64(a^shr(a,30u),uvec2(0x1ce4e5b9u,0xbf58476du));a=mul64(a^shr(a,27u),uvec2(0x133111ebu,0x94d049bbu));return a^shr(a,31u);}
+uint mod64(uvec2 a,uint n){return ((a.y%n)*(((0xffffffffu%n)+1u)%n)+a.x%n)%n;}
+uvec2 randomAt(uint seed,ivec2 p,uint salt){uvec2 z=mix64(uvec2(uint(p.y),0u));return mix64(mix64(uvec2(seed^0x4c414745u,0x0056494cu))^mix64(uvec2(uint(p.x),0u))^uvec2(z.x<<1u,(z.y<<1u)|(z.x>>31u))^uvec2(salt,0u));}
+const ivec2 DIRS[4]=ivec2[4](ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1));
+int faceTowards(ivec2 d){if(d.y<0)return 0;if(d.x>0)return 1;if(d.y>0)return 2;return 3;}
+Query queryFor(Site s,uint slot){
+    Query q=Query(ivec4(0),ivec4(0),ivec4(0));
+    if(s.radius<60||s.radius>120||s.x<(-2147483647-1)+132||s.x>2147483647-132||s.z<(-2147483647-1)+132||s.z>2147483647-132)return q;
+    ivec2 center=ivec2(s.x,s.z);
+    if(slot==0u){q.base=ivec4(center,14,0);return q;} // Well, rotation 0
+    bool house=slot>=FIRST_HOUSE;
+    uint rel=house?slot-FIRST_HOUSE:slot-1u;
+    uint street=rel/(house?HOUSE_SLOTS:ROAD_SLOTS), k=rel%(house?HOUSE_SLOTS:ROAD_SLOTS);
+    ivec2 dir=DIRS[street], normal=ivec2(-dir.y,dir.x);
+    uvec2 h=randomAt(s.seed,center,street+100u);
+    int length=min(s.radius-12,29+int(mod64(shr(h,11u),uint(max(1,s.radius-37)))));
+    int bend=int(mod64(shr(h,35u),7u))-3;
+    int d=house?16+int(k/2u)*19:int(k);
+    if(house?d+11>=length:d>length)return q;
+    int lateral=d>25?bend*(d-25)/max(1,length-25):0;
+    ivec2 pos=center+dir*d+normal*lateral;
+    if(!house){q.base=ivec4(pos,1,0);return q;}
+    ivec2 side=normal*((k%2u)==0u?-1:1);
+    pos+=side*5;
+    ivec2 back=pos+side*9,width=dir*5;
+    uvec2 roll=randomAt(s.seed,pos,0xc011u);
+    int id=mod64(roll,11u)==0u?2:((roll.x&1u)==0u?1:0);
+    q.base=ivec4(pos,2+id*4+faceTowards(-side),0);
+    q.front=ivec4(pos+width,pos-width);q.back=ivec4(back+width,back-width);
+    return q;
+}
+void main(){
+    uint site=gl_GlobalInvocationID.y,slot=gl_GlobalInvocationID.x;
+    if(site>=count||count>1024u||slot>=SLOTS||phase>1u)return;
+    uint index=site*SLOTS+slot;
+    if(phase==0u){queries[index]=queryFor(sites[site],slot);return;}
+    Query q=queries[index];ivec4 result=ivec4(0);
+    if(q.base.z!=0){
+        int y=heights[index*5u],center=heights[site*SLOTS*5u];
+        if(y==(-2147483647)||center==(-2147483647)){results[index]=result;return;}
+        bool ok=slot==0u;
+        if(q.base.z==1)ok=y>=65&&abs(y-center)<=10;
+        else if(slot!=0u&&y>=66&&abs(y-center)<=7){
+            int a=heights[index*5u+1u],b=heights[index*5u+2u],c=heights[index*5u+3u],d=heights[index*5u+4u];
+            int lo=min(min(a,b),min(c,d)),hi=max(max(a,b),max(c,d));
+            ok=a!=(-2147483647)&&b!=(-2147483647)&&c!=(-2147483647)&&d!=(-2147483647)&&hi-lo<=3&&abs(hi-y)<=3;y=hi;
+        }
+        if(ok)result=ivec4(q.base.x,y,q.base.y,q.base.z);
+    }
+    results[index]=result;
+}

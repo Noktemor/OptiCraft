@@ -225,6 +225,9 @@ target_sources(${PROJECT_NAME} PRIVATE
         ${SRC_DIR}/world/generation/Structure_Placement.h
         ${SRC_DIR}/world/generation/Structure_Pack.h
         ${SRC_DIR}/world/generation/Village_Layout.h
+        ${SRC_DIR}/world/generation/Gpu_Village_Layout.h
+        ${SRC_DIR}/world/generation/Gpu_Village_Sites.h
+        ${SRC_DIR}/world/generation/Gpu_Village_Compact.h
         ${SRC_DIR}/world/generation/Structure_Adapters.h
         ${SRC_DIR}/world/blocks/Block_Interaction.h
         ${SRC_DIR}/world/chunks/Chunk.h
@@ -397,6 +400,14 @@ if(OPTICRAFT_VULKAN_CORE_TESTS)
     target_compile_features(OptiCraft_Vulkan_World_Policies_Tests PRIVATE cxx_std_20)
     target_include_directories(OptiCraft_Vulkan_World_Policies_Tests PRIVATE ${SRC_DIR})
     add_test(NAME VulkanWorldPolicies COMMAND OptiCraft_Vulkan_World_Policies_Tests)
+    add_executable(OptiCraft_Visual_Distance_Tests tools/tests/test_visual_render_distance.cpp)
+    target_compile_features(OptiCraft_Visual_Distance_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Visual_Distance_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVisualDistance COMMAND OptiCraft_Visual_Distance_Tests)
+    add_executable(OptiCraft_Gpu_Owned_Reserve_Tests tools/tests/test_gpu_owned_reserve.cpp)
+    target_compile_features(OptiCraft_Gpu_Owned_Reserve_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Gpu_Owned_Reserve_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanGpuOwnedReserve COMMAND OptiCraft_Gpu_Owned_Reserve_Tests)
     add_executable(OptiCraft_Vulkan_Entity_Batch_Tests tools/tests/test_vulkan_stage78_79.cpp ${SRC_DIR}/rendering/vulkan/GpuFrustum.cpp)
     target_compile_features(OptiCraft_Vulkan_Entity_Batch_Tests PRIVATE cxx_std_20)
     target_include_directories(OptiCraft_Vulkan_Entity_Batch_Tests PRIVATE ${SRC_DIR})
@@ -405,6 +416,103 @@ if(OPTICRAFT_VULKAN_CORE_TESTS)
     target_compile_features(OptiCraft_Vulkan_Column_Batch_Tests PRIVATE cxx_std_20)
     target_include_directories(OptiCraft_Vulkan_Column_Batch_Tests PRIVATE ${SRC_DIR})
     add_test(NAME VulkanColumnBatch COMMAND OptiCraft_Vulkan_Column_Batch_Tests)
+
+    # Stage169-171: self-contained Vulkan recorder lifetime/command tests.
+    # The mock SDK is used intentionally; no physical GPU or Vulkan driver
+    # is required for this ABI and fence-contract regression.
+    add_executable(OptiCraft_Village_Execution_Tests
+            tools/tests/test_vulkan_stage169_execution.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp)
+    target_include_directories(OptiCraft_Village_Execution_Tests PRIVATE
+            ${SRC_DIR} tools/tests/fake_vulkan)
+    add_test(NAME VulkanVillageExecution COMMAND OptiCraft_Village_Execution_Tests)
+    add_executable(OptiCraft_Village_Batch_Tests
+            tools/tests/test_vulkan_stage172_batch_plan.cpp)
+    target_compile_features(OptiCraft_Village_Batch_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Batch_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageBatch COMMAND OptiCraft_Village_Batch_Tests)
+    # Stage173: bounded, owner-thread, low-priority village probe scheduling.
+    add_executable(OptiCraft_Village_Streaming_Tests
+            tools/tests/test_vulkan_stage173_village_stream.cpp)
+    target_compile_features(OptiCraft_Village_Streaming_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Streaming_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageStreaming COMMAND OptiCraft_Village_Streaming_Tests)
+
+    # Stage179: streaming preview must never adopt a snapshot from a
+    # neighboring village cell, including the negative coordinate boundary.
+    add_executable(OptiCraft_Village_Preview_Target_Tests
+            tools/tests/test_vulkan_stage179_village_target.cpp)
+    target_compile_features(OptiCraft_Village_Preview_Target_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Preview_Target_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillagePreviewTarget COMMAND OptiCraft_Village_Preview_Target_Tests)
+
+    # Stage181: independent CPU-oracle packing and exact coordinate/ticket/epoch guards.
+    add_executable(OptiCraft_Village_Cpu_Reference_Tests
+            tools/tests/test_vulkan_stage181_reference.cpp)
+    target_compile_features(OptiCraft_Village_Cpu_Reference_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Cpu_Reference_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageCpuReference COMMAND OptiCraft_Village_Cpu_Reference_Tests)
+
+    # Stage187: exact GPU audit footprint / neighbor light invalidation and
+    # fail-closed CPU/GPU publication preflight (no Vulkan dependency).
+    add_executable(OptiCraft_Village_Change_Propagation_Tests
+            tools/tests/test_vulkan_stage187_change_propagation.cpp)
+    target_compile_features(OptiCraft_Village_Change_Propagation_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Change_Propagation_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageChangePropagation COMMAND OptiCraft_Village_Change_Propagation_Tests)
+
+    # Stage190: bounded neighbour invalidation plans for audited GPU edits.
+    add_executable(OptiCraft_Village_Change_Plan_Tests
+            tools/tests/test_vulkan_stage190_change_plan.cpp)
+    target_compile_features(OptiCraft_Village_Change_Plan_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Change_Plan_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageChangePlan COMMAND OptiCraft_Village_Change_Plan_Tests)
+
+    # Stage192-194: replay-safe, claim/ticket/epoch-bound GPU village publication
+    # transactions. No Vulkan or OpenGL runtime is needed for this proof test.
+    add_executable(OptiCraft_Village_Publication_Transaction_Tests
+            tools/tests/test_vulkan_stage192_publication_transaction.cpp)
+    target_compile_features(OptiCraft_Village_Publication_Transaction_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Publication_Transaction_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillagePublicationTransaction COMMAND OptiCraft_Village_Publication_Transaction_Tests)
+
+    # Stage195: no stale village probe may survive a changed chunk halo,
+    # upper sky occluder, stream revision gap or foreign dimension.
+    add_executable(OptiCraft_Village_Readback_Proof_Tests
+        tools/tests/test_vulkan_stage199_readback_proof.cpp)
+    target_compile_features(OptiCraft_Village_Readback_Proof_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Readback_Proof_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageReadbackProof COMMAND OptiCraft_Village_Readback_Proof_Tests)
+
+    add_executable(OptiCraft_Village_Source_Validity_Tests
+            tools/tests/test_vulkan_stage195_source_validity.cpp)
+    target_compile_features(OptiCraft_Village_Source_Validity_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Source_Validity_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME VulkanVillageSourceValidity COMMAND OptiCraft_Village_Source_Validity_Tests)
+
+    # Stage176: immutable real .struct catalog and exact GPU recorder/fence ABI.
+    add_executable(OptiCraft_Village_Overlay_Catalog_Tests
+            tools/tests/test_vulkan_stage176_overlay_catalog.cpp
+            ${SRC_DIR}/world/generation/Gpu_Village_Overlay_Catalog.cpp
+            ${SRC_DIR}/world/generation/Structure_Pack.cpp)
+    target_compile_features(OptiCraft_Village_Overlay_Catalog_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Overlay_Catalog_Tests PRIVATE
+            tools/tests/village_overlay_stub ${SRC_DIR})
+    add_test(NAME VulkanVillageOverlayCatalog COMMAND OptiCraft_Village_Overlay_Catalog_Tests)
+    set_tests_properties(VulkanVillageOverlayCatalog PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    add_executable(OptiCraft_Village_Overlay_Recorder_Tests
+            tools/tests/test_vulkan_stage176_overlay_recorder.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanVillageOverlayRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp)
+    target_compile_features(OptiCraft_Village_Overlay_Recorder_Tests PRIVATE cxx_std_20)
+    target_include_directories(OptiCraft_Village_Overlay_Recorder_Tests PRIVATE
+            tools/tests/fake_vulkan ${SRC_DIR})
+    add_test(NAME VulkanVillageOverlayRecorder COMMAND OptiCraft_Village_Overlay_Recorder_Tests)
 endif()
 
 if(OPTICRAFT_VULKAN)
@@ -429,10 +537,17 @@ if(OPTICRAFT_VULKAN)
                 ${SRC_DIR}/rendering/vulkan/VulkanAlphaSort.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanGameMirror.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanUiPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanVignettePipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanSkyPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanItemPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanEntityPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanColumnMaterialRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanVillageTileRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanVillageOverlayRuntime.cpp
+                ${SRC_DIR}/world/generation/Gpu_Village_Overlay_Catalog.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanMaterialTables.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanBlockAtlas.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanChunkStreamGpu.cpp
@@ -459,12 +574,12 @@ if(OPTICRAFT_VULKAN)
             set(OC_VK_SPV_DIR "${CMAKE_CURRENT_BINARY_DIR}/assets/vulkan_shaders")
             set(OC_VK_SPVS)
             foreach(shader
-                    worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_overlay.comp worldgen_light_propagate.comp worldgen_light_resident.comp voxel_misc_count.comp voxel_misc_emit.comp
+                    worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_material_fp32.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_village_layout.comp worldgen_village_sites.comp worldgen_village_compact.comp worldgen_village_tile_pack.comp worldgen_village_sites_sample.comp worldgen_village_layout_sample.comp worldgen_village_result_count.comp worldgen_village_result_offsets.comp worldgen_village_result_emit.comp worldgen_village_overlay_filter.comp worldgen_village_overlay_tile_bins.comp worldgen_village_overlay_apply.comp worldgen_village_snapshot_compare.comp worldgen_village_snapshot_audit.comp worldgen_overlay.comp worldgen_light_propagate.comp worldgen_light_resident.comp voxel_misc_count.comp voxel_misc_emit.comp
                     voxel_misc.vert voxel_misc.frag
                     voxel_textured.vert voxel_textured.frag
                     voxel_count.comp voxel_emit.comp voxel_finalize.comp
                     voxel_publish.comp voxel_cull.comp voxel_misc_cull.comp voxel_hiz.comp voxel_alpha_sort.comp
-                    voxel_debug.vert voxel_debug.frag ui.vert ui.frag item.vert item.frag entity.vert entity.frag)
+                    voxel_debug.vert voxel_debug.frag ui.vert ui.frag vignette.vert vignette.frag sky.frag item.vert item.frag entity.vert entity.frag)
                 set(input "${OC_VK_SHADER_DIR}/${shader}")
                 set(output "${OC_VK_SPV_DIR}/${shader}.spv")
                 add_custom_command(OUTPUT "${output}"

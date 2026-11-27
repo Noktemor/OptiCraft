@@ -49,6 +49,19 @@ inline std::vector<uint32_t> build_catalog(const Tree_Pack& pack,const Structure
             cursor+=uint32_t(sorted.size());out[h*2+1]=uint32_t(out.size());
         }
     }
+    // One immutable road tile is shared by every village and chunk. The GPU
+    // expands its exact 3x3x5 footprint, including air-clearing layers.
+    // Stable y,z,x order matches the old CPU road loop after CSR grouping.
+    constexpr uint32_t road_voxels=3u*3u*5u;
+    if(road_voxels>max_records-cursor)return {};
+    out[road_template*2u]=uint32_t(out.size());
+    for(int dy=0;dy<=4;++dy)for(int dz=-1;dz<=1;++dz)for(int dx=-1;dx<=1;++dx){
+        out.push_back(uint32_t(uint16_t(dx))|(uint32_t(uint16_t(dy))<<16u));
+        out.push_back(uint32_t(uint16_t(dz))|
+            (uint32_t(static_cast<Block_ID>(dy==0?Block_Types::Stone:Block_Types::Air))<<16u));
+        out.push_back(0u); // no explicit metadata (changed block ID resets it)
+    }
+    out[road_template*2u+1u]=uint32_t(out.size());
     return out;
 }
 inline std::span<const uint32_t> catalog_words(){

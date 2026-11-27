@@ -34,14 +34,20 @@ void main(){
     uint x=packedValue.x&31u, y=(packedValue.x>>5u)&31u, z=(packedValue.x>>10u)&31u;
     vec3 p=vec3(x,y,z);
     vec2 uv=corners[gl_VertexIndex];
-    if(face==0u || face==2u || face==5u)uv*=vec2(runLength,runHeight);
-    else uv*=vec2(runHeight,runLength);
+    // In all four cardinal directions atlas U runs horizontally and V
+    // vertically. The old +X and -Z branches swapped U/V (grass lay sideways).
+    // Greedy X/Z face records use (horizontal run, vertical run) or its
+    // transposition; orient the axis spans consistently with that contract.
+    // Face 3 (+Y) retains its original Z/X basis. For all vertical faces
+    // the U span is horizontal and the V span is vertical.
+    if(face==3u)uv*=vec2(runHeight,runLength);
+    else uv*=vec2(runLength,runHeight);
     vec3 offset;
     if(face==0u){offset=vec3(0,uv.y,uv.x);vNormal=vec3(-1,0,0);}
-    else if(face==1u){offset=vec3(1,uv.x,uv.y);vNormal=vec3(1,0,0);}
+    else if(face==1u){offset=vec3(1,uv.y,runLength-uv.x);vNormal=vec3(1,0,0);}
     else if(face==2u){offset=vec3(uv.x,0,uv.y);vNormal=vec3(0,-1,0);}
     else if(face==3u){offset=vec3(uv.y,1,uv.x);vNormal=vec3(0,1,0);}
-    else if(face==4u){offset=vec3(uv.y,uv.x,0);vNormal=vec3(0,0,-1);}
+    else if(face==4u){offset=vec3(runLength-uv.x,uv.y,0);vNormal=vec3(0,0,-1);}
     else {offset=vec3(uv.x,uv.y,1);vNormal=vec3(0,0,1);}
     // LOD2 may fill one missing voxel in a 2^3 cell. The packed XOR
     // offset points at a real representative voxel, independent of current

@@ -4,6 +4,8 @@
 #include "world/generation/Gpu_Worldgen_Data.h"
 #include "world/generation/Gpu_Overlay_Work.h"
 #include "rendering/vulkan/OverlaySnapshot.h"
+#include "rendering/vulkan/VulkanVillageOverlayRuntime.h"
+#include "world/generation/Gpu_Village_Parity_Reference.h"
 #include <array>
 #include <vector>
 #include <chrono>
@@ -31,7 +33,32 @@ public:
     // rejected levels must use normal CPU generation. No full base readback.
     bool start_base_certificate(const World_Generator&,int,int,const std::array<Gpu_Material_Column,1024>&,
                                 const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr);
-    SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>&);
+    SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>&,
+        std::span<const std::vector<uint32_t>> fp32References={});
+    // Stage170: bounded GPU-only village execution on the SAME queue and
+    // command/fence ownership as material worldgen; submit only when idle.
+    // This is a certified producer, not automatic mutation of saved chunks.
+    bool start_village_batch(std::span<const Gpu_Village_Sites::Cell> cells);
+    // Stage172: conservative cell around the chunk (one cell by default); GPU decides all site/layout content.
+    // Explicit opt-in; not an automatic gameplay replacement of the CPU world generator.
+    bool start_village_near(const World_Generator& generator,int32_t chunkX,int32_t chunkZ);
+    SnapshotPoll poll_village_batch(VulkanVillageExecutionRuntime::Certificate& certificate);
+    bool village_batch_busy()const noexcept{return villageBatchSubmitted_;}
+    // Stage181: compare against independently finalized CPU reference (when
+    // supplied). Without one this is ONLY a delta diagnostic, never parity.
+    // The reference ticket/epoch/key must match this source exactly.
+    bool start_village_overlay_preview(const std::shared_ptr<OverlaySnapshot>& authoritative,
+                                      int32_t chunkX,int32_t chunkY,int32_t chunkZ,
+                                      const Gpu_Village_Parity_Reference::Reference* cpuExpected=nullptr);
+    SnapshotPoll poll_village_overlay_preview(std::shared_ptr<OverlaySnapshot>& unchanged,
+                                   VulkanVillageOverlayRuntime::Certificate& certificate);
+    bool village_overlay_preview_busy()const noexcept{return villagePreviewSubmitted_;}
+    size_t village_tiles()const noexcept{return nativeColumn_.villageTileCount();}
+    bool village_execution_ready()const noexcept{return nativeColumn_.villageExecutionReady();}
+    VulkanVillageExecutionRuntime::Output village_batch_output()const noexcept {
+        return nativeColumn_.villageBatchOutput();
+    }
+
     bool start_overlay_certified(const Gpu_Overlay_Work&,const Gpu_Certified_Base&);
     SnapshotPoll poll_overlay_snapshot(std::shared_ptr<OverlaySnapshot>& result);
 
@@ -58,8 +85,18 @@ private:
     bool nativeInitialized_=false,nativeUnavailable_=false,nativeBase_=false;
     bool climateInitialized_=false,climateUnavailable_=false,climateReported_=false;
     bool riverInitialized_=false,riverUnavailable_=false,riverReported_=false;
+    bool villageTileInitialized_=false,villageTileUnavailable_=false;
     bool caveInitialized_=false,caveUnavailable_=false,caveReported_=false;
     bool certifying_=false;
+    bool villageBatchSubmitted_=false;
+    bool villagePreviewSubmitted_=false;
+    uint64_t villagePreviewEpoch_=0;
+    uint64_t villagePreviewOriginalTicket_=0;
+    std::unique_ptr<VulkanVillageOverlayRuntime> villageOverlay_;
+    std::shared_ptr<OverlaySnapshot> villagePreviewSource_,villagePreviewTarget_;
+    VulkanDeviceBuffer villageCpuExpected_;
+    VulkanDeviceBuffer villageOutputReadback_;
+    uint64_t villageCpuWorldEpoch_=0;
     std::array<Gpu_Certified_Base,9> certifiedLevels_{};
     bool reserveOverlaySnapshot(bool required);
     bool snapshotOnly_=false;

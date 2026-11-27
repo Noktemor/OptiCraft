@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#define SCENE_LIGHT_SET 3
 #include "dynamic_light.glsl"
 #include "voxel_address.glsl"
 layout(set=1,binding=0) uniform sampler2D atlas;
@@ -12,6 +13,7 @@ layout(constant_id=0) const int ALPHA_PASS=0;
 layout(location=0) out vec4 color;
 layout(location=5) in vec3 worldPosition;
 layout(push_constant) uniform Projection {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} projection;
+
 layout(location=6) in vec3 localPosition;
 layout(location=7) flat in uint chunkSlot;
 layout(location=8) flat in float alphaScale;
@@ -69,10 +71,13 @@ void main(){
     float block=float(packedLight&15u)/15.0;
     vec3 sun=projection.fogEnd.yzw;
     float direct=mix(1.0,mix(0.80,1.08,max(dot(normal,sun),0.0)),smoothstep(-0.12,0.10,sun.y));
-    float brightness=max(max(sky*projection.eyeAmbient.w,block)*direct,0.32);
+    vec3 lighting=worldLightResponse(sky,block,projection.eyeAmbient.w,direct);
     float faceShade=normal.y>0.9?1.0:normal.y<-0.9?0.5:0.7;
-    vec3 shade=faceShade*max(vec3(brightness),dynamicLight(worldPosition,normal,projection.eyeAmbient.xyz,projection.heldLight));
+    vec3 local=scenePointLighting(worldPosition,normal,block,projection.eyeAmbient.xyz);
+    vec3 held=dynamicLight(worldPosition,normal,projection.eyeAmbient.xyz,projection.heldLight);
+    vec3 shade=faceShade*max(min(lighting+0.40*local,vec3(1.55)),held);
     if(isBlended==0u && (kind&4u)==0u)shade*=ambientOcclusion(distance(worldPosition,projection.eyeAmbient.xyz));
-    color=vec4(mix(c.rgb*shade,projection.fogColorStart.rgb,
-        smoothstep(projection.fogColorStart.w,projection.fogEnd.x,distance(worldPosition,projection.eyeAmbient.xyz))),isBlended!=0u?c.a*alphaScale:1.0);
+    vec3 shaded=mix(c.rgb*shade,projection.fogColorStart.rgb,
+        smoothstep(projection.fogColorStart.w,projection.fogEnd.x,distance(worldPosition,projection.eyeAmbient.xyz)));
+    color=vec4(shaded,isBlended!=0u?c.a*alphaScale:1.0);
 }

@@ -10,10 +10,13 @@
 #include "rendering/vulkan/VulkanBlockAtlas.h"
 #include "rendering/vulkan/VulkanMaterialTables.h"
 #include "rendering/vulkan/VulkanUiPipeline.h"
+#include "rendering/vulkan/VulkanVignettePipeline.h"
+#include "rendering/vulkan/VulkanSkyPipeline.h"
 #include "rendering/vulkan/VulkanItemPipeline.h"
 #include "rendering/vulkan/VulkanEntityPipeline.h"
 #include "rendering/vulkan/MeshWorkBudget.h"
 #include "rendering/vulkan/WorldViewParams.h"
+#include "rendering/vulkan/VulkanSceneLights.h"
 #include "rendering/vulkan/StaticDrawCache.h"
 #include "rendering/vulkan/ResidentLightScheduler.h"
 #include "rendering/vulkan/OwnedWorldRuntime.h"
@@ -46,7 +49,7 @@ public:
                     const std::filesystem::path& atlasPng, Config config);
     void recordFrame(VulkanFrameRuntime& runtime,const VulkanFrameRuntime::Frame& frame,
                      const WorldViewParams& view,const GpuFrustum& frustum,
-                     bool drawWorld,const std::array<float,4>& clearColor,const UiBatch& ui,std::span<const ItemVertex> items,std::span<const EntityDraw> entities);
+                     bool drawWorld,float vignetteStrength,const SkyScreenBodies& skyBodies,const std::array<float,4>& clearColor,const UiBatch& ui,std::span<const ItemVertex> items,std::span<const EntityDraw> entities,std::span<const ScenePointLight> lights);
     VulkanGameChunkFeed::UploadSink uploadSink(){return stream_.uploadSink();}
     VulkanGameChunkFeed::EvictSink evictSink(){return stream_.evictSink();}
     VulkanGameChunkFeed::SnapshotLeaseSink snapshotLeaseSink(){return stream_.snapshotLeaseSink();}
@@ -74,7 +77,9 @@ public:
     uint32_t residentCount() const {return stream_.liveSlotCount();}
     uint32_t workBudget() const {return workBudget_.budget();}
     uint32_t ownedCapacity()const noexcept{return ownedWorld_?ownedWorld_->capacity():0;}
+    int ownedCpuRadiusAtAttach()const noexcept{return ownedWorld_?ownedWorld_->cpuRadiusAtAttach():0;}
     size_t ownedCount()const noexcept{return ownedWorld_?ownedWorld_->count():0;}
+    size_t ownedGenerationPending()const noexcept{return ownedWorld_?ownedWorld_->generationPending():0;}
     bool ownedPressure()const noexcept{return ownedWorld_ && ownedWorld_->pressure();}
     double ownedQuotaMs()const noexcept{return ownedWorld_?ownedWorkBudget_.quotaMs():0;}
     const auto& ownedGrants()const noexcept{return ownedGrants_;}
@@ -111,11 +116,14 @@ private:
     VulkanMaterialTables materials_;
     VulkanBlockAtlas atlas_;
     VulkanUiPipeline uiPipeline_;
+    VulkanVignettePipeline vignettePipeline_;
+    VulkanSkyPipeline skyPipeline_;
     VulkanItemPipeline itemPipeline_;
     VulkanEntityPipeline entityPipeline_;
     VulkanChunkMeshing meshing_;
     VulkanMiscPipeline miscPipeline_;
     VulkanOpaqueMaterialPipeline opaquePipeline_;
+    VulkanSceneLights sceneLights_;
     std::array<FrameIndirect,VulkanFrameRuntime::kFramesInFlight> indirect_{};
     VulkanHiZ hiz_;
     VulkanAlphaSort alphaSort_;

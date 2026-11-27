@@ -5,6 +5,7 @@
 #ifndef OPTICRAFT_CAMERA_H
 #define OPTICRAFT_CAMERA_H
 
+#include <algorithm>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -52,6 +53,8 @@ public:
     float get_pitch() const { return m_pitch; }
 
     // Настройки
+    void set_far_clip(float distance) { m_far = std::max(m_near + 1.0f, distance); }
+    float get_far_clip() const noexcept { return m_far; }
     void set_fov(float fov) { m_fov = fov; }
     void set_move_speed(float speed) { m_move_speed = speed; }
 };

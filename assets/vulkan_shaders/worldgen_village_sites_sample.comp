@@ -1,0 +1,34 @@
+#version 450
+layout(local_size_x=64) in;
+struct Candidate {int x,z,radius,enabled;};
+struct Tile {int chunk_x,chunk_z;uint slot,reserved;};
+layout(std430,binding=0) readonly buffer Queries {ivec4 queries[];};
+layout(std430,binding=1) readonly buffer Candidates {Candidate candidates[];};
+layout(std430,binding=2) readonly buffer Tiles {Tile tiles[];};
+layout(std430,binding=3) readonly buffer Pixels {ivec2 pixels[];};
+layout(std430,binding=4) writeonly buffer Responses {ivec2 responses[];};
+layout(std430,binding=5) buffer Status {uint flags;};
+layout(push_constant) uniform Params {uint count,tile_count,atlas_capacity;};
+const int MISSING=(-2147483647);
+int floordiv32(int x){int q=x/32;return q-int(x<0&&q*32!=x);}
+int findTile(ivec2 p){
+    int x=floordiv32(p.x),z=floordiv32(p.y);
+    int lo=0,hi=int(tile_count);
+    while(lo<hi){int m=lo+(hi-lo)/2;Tile t=tiles[m];
+        if(t.chunk_z<z||(t.chunk_z==z&&t.chunk_x<x))lo=m+1;else hi=m;
+    }
+    if(lo==int(tile_count))return -1;
+    Tile t=tiles[lo];return t.chunk_x==x&&t.chunk_z==z&&t.reserved==0&&t.slot<atlas_capacity?int(t.slot):-1;
+}
+void main(){
+    uint idx=gl_GlobalInvocationID.x;
+    if(idx>=count*9u||count>1024u||atlas_capacity==0u||atlas_capacity>4096u||tile_count>atlas_capacity)return;
+    if(candidates[idx/9u].enabled==0){responses[idx]=ivec2(0);return;}
+    ivec2 p=queries[idx].xy;int slot=findTile(p);
+    if(slot<0){responses[idx]=ivec2(MISSING,-1);atomicOr(flags,1u);return;}
+    ivec2 c=ivec2(floordiv32(p.x),floordiv32(p.y))*32;
+    uint x=uint(p.x-c.x),z=uint(p.y-c.y);
+    ivec2 pixel=pixels[uint(slot)*1024u+z*32u+x];
+    if(pixel.x==MISSING||pixel.y<0){atomicOr(flags,1u);}
+    responses[idx]=pixel;
+}

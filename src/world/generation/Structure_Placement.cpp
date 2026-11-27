@@ -24,7 +24,7 @@ uint64_t splitmix(uint64_t v) {
 }
 
 int floordiv(int a, int b) {
-    return a >= 0 ? a / b : -((-a + b - 1) / b);
+    return a >= 0 ? a / b : -static_cast<int>((-static_cast<int64_t>(a) + b - 1) / b);
 }
 
 // Равномерное число в [0, 1) из хэша.

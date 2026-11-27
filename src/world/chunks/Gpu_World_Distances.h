@@ -42,6 +42,20 @@ inline Zone zone(const Window& w,int x,int y,int z) noexcept {
     if(ring==int64_t(w.cpu_radius)+1)return Zone::Guard;
     return Zone::Gpu;
 }
+// The number of 32^3 far GPU-only sections requested by the visual window,
+// excluding the CPU zone and its one-column guard. This is an upper bound on
+// meaningful demand: saved chunks and terrain-suppressed Y levels use fewer.
+inline uint64_t requestedGpuSlots(const Window& w) noexcept {
+    if(!validWindow(w) || w.cpu_radius>=w.render_radius)return 0;
+    uint64_t count=0;
+    for(int ring=std::max(w.cpu_radius+2,0);ring<=w.render_radius;++ring){
+        const auto half=Chunk_Stream_Window::vertical_half(w.render_radius,w.vertical_half,ring);
+        const auto lo=std::max<int64_t>(Config::world_min_chunk_y,int64_t(w.y)-half);
+        const auto hi=std::min<int64_t>(Config::world_max_chunk_y,int64_t(w.y)+half);
+        if(hi>=lo)count+=uint64_t(hi-lo+1)*8ull*uint64_t(ring);
+    }
+    return count;
+}
 // Exact slot demand, without enumerating every Y chunk. Clamp to actual world height.
 inline uint64_t requestedSlots(const Window& w) noexcept {
     if(!validWindow(w))return 0;

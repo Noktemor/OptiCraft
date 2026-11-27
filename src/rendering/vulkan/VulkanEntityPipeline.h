@@ -10,11 +10,11 @@ namespace OptiCraft::Vulkan {
 class VulkanEntityPipeline {
 public:
     ~VulkanEntityPipeline(){shutdown();}
-    void initialize(VulkanFrameRuntime&,VkDescriptorSetLayout atlasLayout,std::span<const uint32_t>,std::span<const uint32_t>);
-    void initialize(VkPhysicalDevice,VkDevice,VkRenderPass,VkDescriptorSetLayout,std::span<const uint32_t>,std::span<const uint32_t>);
+    void initialize(VulkanFrameRuntime&,VkDescriptorSetLayout atlasLayout,VkDescriptorSetLayout sceneLightLayout,std::span<const uint32_t>,std::span<const uint32_t>);
+    void initialize(VkPhysicalDevice,VkDevice,VkRenderPass,VkDescriptorSetLayout,VkDescriptorSetLayout,std::span<const uint32_t>,std::span<const uint32_t>);
     void recreate(VkRenderPass,std::span<const uint32_t>,std::span<const uint32_t>);
     void prepare(const VulkanFrameRuntime::Frame&,std::span<const EntityDraw>,const GpuFrustum&);
-    void draw(const VulkanFrameRuntime::Frame&,const WorldViewParams&)const;
+    void draw(const VulkanFrameRuntime::Frame&,const WorldViewParams&,VkDescriptorSet sceneLights)const;
     void shutdown()noexcept;
     struct Stats {size_t submitted=0,visible=0,culled=0,drawCalls=0,unbatchedDrawCalls=0;};
     const Stats& stats()const noexcept{return stats_;}

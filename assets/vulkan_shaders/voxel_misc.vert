@@ -61,30 +61,51 @@ void main(){
         p=vec3(face==6u?uv.x:1.0-uv.x,uv.y,uv.x);
         normal=vec3(0,1,0); // two-sided flora pass
     }else{
-        uint axis=face>>1u;
-        uint u=(axis+1u)%3u,v=(axis+2u)%3u;
-        p=low;
-        p[axis]=(face&1u)==0u?high[axis]:low[axis];
-        p[u]=mix(low[u],high[u],uv.x);
-        p[v]=mix(low[v],high[v],uv.y);
+        // Direction order: +X,-X,+Y,-Y,+Z,-Z. Textures use U across
+        // the horizontal edge and V along height on ALL vertical faces.
+        // Positive/negative faces have opposite winding even with culling off.
+        if(face==0u)      p=vec3(high.x,mix(low.y,high.y,uv.y),mix(high.z,low.z,uv.x));
+        else if(face==1u) p=vec3(low.x,mix(low.y,high.y,uv.y),mix(low.z,high.z,uv.x));
+        else if(face==2u) p=vec3(mix(high.x,low.x,uv.x),high.y,mix(low.z,high.z,uv.y));
+        else if(face==3u) p=vec3(mix(low.x,high.x,uv.x),low.y,mix(low.z,high.z,uv.y));
+        else if(face==4u) p=vec3(mix(low.x,high.x,uv.x),mix(low.y,high.y,uv.y),high.z);
+        else              p=vec3(mix(high.x,low.x,uv.x),mix(low.y,high.y,uv.y),low.z);
         normal=vec3(0);
+        uint axis=face>>1u;
         normal[axis]=(face&1u)==0u?1.0:-1.0;
-        // Fluid top is affected by level metadata; the block below the surface
-        // remains opaque-free, while the upper faces follow the fluid height.
-        if((kind&8u)!=0u && p.y>0.0){
-            uint c=uint(uv.x>0.5)+2u*uint(uv.y>0.5);
-            uint packedValue=(c<2u)?b.z:b.w;
-            uint h=(packedValue>>(16u*(c&1u)))&65535u;
-            p.y=float(h)/65535.0;
+        // Fluid height indices are defined in PHYSICAL X/Z corner order,
+        // not in rotated UV order: 00,10,01,11. This is what makes one
+        // water surface continuous across all four cardinal orientations.
+        if((kind&8u)!=0u){
+            if(face==2u || (axis!=1u && p.y>=high.y-0.00001)){
+                uint c=uint(p.x>=0.5)+2u*uint(p.z>=0.5);
+                uint packedValue=(c<2u)?b.z:b.w;
+                uint h=(packedValue>>(16u*(c&1u)))&65535u;
+                p.y=float(h)/65535.0;
+            }else if(axis!=1u && p.y<=low.y+0.00001){
+                // For falling water, the opaque-free skirt can descend below
+                // the voxel to touch the top of the lower neighbour exactly.
+                // It uses the same 32-byte quad (high bits of packed lo/hi).
+                bool second=(face<2u)?p.z>=0.5:p.x>=0.5;
+                uint depth=((second?b.y:b.x)>>21u)&2047u;
+                // Side-to-side seal inside the same Y slice has a positive
+                // lower edge. The regular waterfall skirt descends to Y-1.
+                if((a.w&0x01000000u)!=0u)p.y+=float(depth)/2047.0;
+                else p.y-=float(depth)/2047.0;
+            }
         }
     }
+    // On the sides of liquid blocks, keep the V coordinate proportional to
+    // the actual Y position: sloping water is not stretched to a full tile.
+    vec2 textureUv=uv;
+    if((kind&8u)!=0u && face<6u && (face>>1u)!=1u)textureUv.y=clamp(p.y,0.0,1.0);
     uint uvFace=min(face,5u);
     FaceUv rect=faces[mat.faceBase+meta*mat.metaStride+uvFace];
-    if(rect.options.x!=0u) uv=vec2(uv.y,1.0-uv.x);
+    if(rect.options.x!=0u) textureUv=vec2(textureUv.y,1.0-textureUv.x);
     // Game atlas UVs are authored for OpenGL textures loaded with STB vertical
     // flip. Vulkan uploads the PNG unchanged; invert V at sampling instead of
     // performing a full-frame CPU pixel swizzle during startup.
-    texCoord=mix(rect.uv.xy,rect.uv.zw,uv);
+    texCoord=mix(rect.uv.xy,rect.uv.zw,textureUv);
     texCoord.y=1.0-texCoord.y;
     localPosition=cell+p;chunkSlot=a.x;
     worldPosition=vec3(slots[a.x].origin.xyz)+localPosition;

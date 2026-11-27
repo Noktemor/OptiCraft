@@ -1,0 +1,59 @@
+#version 450
+// Stage174: deterministic per-chunk command culling. One tiny workgroup owns
+// the ordered result list; preserves CPU's per-village roads -> buildings
+// sequence. The layout output puts the well before roads, hence two passes.
+layout(local_size_x=1) in;
+layout(std430,binding=0) readonly buffer Commands {ivec4 commands[];};
+layout(std430,binding=1) readonly buffer Summary {uvec4 summary;};
+layout(std430,binding=2) readonly buffer Offsets {uint offsets[];};
+layout(std430,binding=3) readonly buffer Catalog {ivec4 descriptors[12];ivec4 records[];};
+layout(std430,binding=4) writeonly buffer Indices {uint indices[];};
+layout(std430,binding=5) writeonly buffer Stats {uvec4 outStats;};
+layout(push_constant) uniform Params {int originX,originY,originZ;uint capacity;};
+ivec2 rot(ivec2 x,uint r){
+    if(r==1u)return ivec2(-x.y,x.x);
+    if(r==2u)return -x;
+    if(r==3u)return ivec2(x.y,-x.x);
+    return x;
+}
+bool overlaps(ivec4 c){
+    ivec3 lo,hi;
+    if(c.w==1){
+        lo=c.xyz+ivec3(-1,0,-1);hi=c.xyz+ivec3(1,4,1);
+    }else{
+        int t=(c.w-2)/4,r=(c.w-2)%4;
+        ivec3 a=descriptors[t*3].xyz,b=descriptors[t*3+1].xyz;
+        lo=ivec3(2147483647);hi=ivec3(-2147483647);
+        for(int x=0;x<2;++x)for(int z=0;z<2;++z){
+            ivec2 p=rot(ivec2(x==0?a.x:b.x,z==0?a.z:b.z),uint(r));
+            ivec3 q=ivec3(p.x,x==0?a.y:b.y,p.y)+c.xyz;
+            lo=min(lo,q);hi=max(hi,q);
+        }
+    }
+    ivec3 origin=ivec3(originX,originY,originZ);
+    return all(lessThan(lo,origin+ivec3(32)))&&all(greaterThanEqual(hi,origin));
+}
+void main(){
+    uint count=0u,flags=0u,total=summary.x,sites=summary.y;
+    if(capacity==0u||capacity>768u||sites>128u||total>128u*477u||summary.z!=0u){
+        outStats=uvec4(0u,1u,sites,total);return;
+    }
+    for(uint site=0u;site<sites;++site){
+        uint start=offsets[site];
+        uint end=(site+1u<sites)?offsets[site+1u]:total;
+        if(start>end||end>total){flags|=1u;break;}
+        for(uint phase=0u;phase<2u;++phase){
+            for(uint i=start;i<end;++i){
+                ivec4 c=commands[i];
+                if(c.w<1||c.w>17){flags|=1u;break;}
+                if((phase==0u)!=(c.w==1))continue;
+                if(!overlaps(c))continue;
+                if(count>=capacity){flags|=2u;break;}
+                indices[count++]=i;
+            }
+            if(flags!=0u)break;
+        }
+        if(flags!=0u)break;
+    }
+    outStats=uvec4(flags==0u?count:0u,flags,sites,total);
+}

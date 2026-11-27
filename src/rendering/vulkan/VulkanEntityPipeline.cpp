@@ -13,10 +13,10 @@ VkShaderModule makeShader(VkDevice device,std::span<const uint32_t> code){
     check(vkCreateShaderModule(device,&ci,nullptr,&shader),"Entity shader");return shader;
 }
 }
-void VulkanEntityPipeline::initialize(VulkanFrameRuntime& rt,VkDescriptorSetLayout atlasLayout,std::span<const uint32_t> vs,std::span<const uint32_t> fs){
-    initialize(rt.physicalDevice(),rt.device(),rt.renderPass(),atlasLayout,vs,fs);
+void VulkanEntityPipeline::initialize(VulkanFrameRuntime& rt,VkDescriptorSetLayout atlasLayout,VkDescriptorSetLayout sceneLightLayout,std::span<const uint32_t> vs,std::span<const uint32_t> fs){
+    initialize(rt.physicalDevice(),rt.device(),rt.renderPass(),atlasLayout,sceneLightLayout,vs,fs);
 }
-void VulkanEntityPipeline::initialize(VkPhysicalDevice physical,VkDevice device,VkRenderPass renderPass,VkDescriptorSetLayout atlasLayout,std::span<const uint32_t> vs,std::span<const uint32_t> fs){
+void VulkanEntityPipeline::initialize(VkPhysicalDevice physical,VkDevice device,VkRenderPass renderPass,VkDescriptorSetLayout atlasLayout,VkDescriptorSetLayout sceneLightLayout,std::span<const uint32_t> vs,std::span<const uint32_t> fs){
     if(device_||!physical||!device||!renderPass)throw std::invalid_argument("Invalid graphics pipeline device");
     device_=device;physical_=physical;
     (void)atlasLayout;
@@ -32,10 +32,10 @@ void VulkanEntityPipeline::initialize(VkPhysicalDevice physical,VkDevice device,
         VkDescriptorSetLayoutBinding imageBinding{0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
         dl.pBindings=&imageBinding;
         check(vkCreateDescriptorSetLayout(device_,&dl,nullptr,&atlasLayout_),"Entity texture layout");
-        const VkDescriptorSetLayout layouts[]{poseLayout_,atlasLayout_};
+        const VkDescriptorSetLayout layouts[]{poseLayout_,atlasLayout_,sceneLightLayout};
         VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(WorldViewParams)};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pl.setLayoutCount=2;pl.pSetLayouts=layouts;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&push;
+        pl.setLayoutCount=3;pl.pSetLayouts=layouts;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&push;
         check(vkCreatePipelineLayout(device_,&pl,nullptr,&layout_),"Entity pipeline layout");
         recreate(renderPass,vs,fs);
     }catch(...){shutdown();throw;}
@@ -123,7 +123,7 @@ void VulkanEntityPipeline::prepare(const VulkanFrameRuntime::Frame& frame,std::s
     }
     f.buffer.write(0,f.batch.poses.data(),bytes);
 }
-void VulkanEntityPipeline::draw(const VulkanFrameRuntime::Frame& frame,const WorldViewParams& view)const{
+void VulkanEntityPipeline::draw(const VulkanFrameRuntime::Frame& frame,const WorldViewParams& view,VkDescriptorSet sceneLights)const{
     const auto& batch=frames_.at(frame.frameSlot).batch;
     if(batch.runs.empty())return;
     const VkViewport vp{0,0,float(frame.extent.width),float(frame.extent.height),0,1};const VkRect2D sc{{0,0},frame.extent};
@@ -131,6 +131,7 @@ void VulkanEntityPipeline::draw(const VulkanFrameRuntime::Frame& frame,const Wor
     vkCmdBindPipeline(frame.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline_);
     const auto poseSet=frames_[frame.frameSlot].set;
     vkCmdBindDescriptorSets(frame.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,0,1,&poseSet,0,nullptr);
+    vkCmdBindDescriptorSets(frame.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout_,2,1,&sceneLights,0,nullptr);
     vkCmdPushConstants(frame.cmd,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(view),&view);
     const EntityAsset* active=nullptr;VkDescriptorSet texture=VK_NULL_HANDLE;
     for(const auto& e:batch.runs){auto it=assets_.find(e.asset.get());if(it==assets_.end())continue;

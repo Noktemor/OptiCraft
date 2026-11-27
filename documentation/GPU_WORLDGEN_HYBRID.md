@@ -93,3 +93,71 @@ Base mode: региональный заголовок содержит `water |
 **Протестировано:** Stage39 extracted Vulkan runtime mock под UBSan: descriptors, persistent buffers, dispatch, fence/readback, submit failure PASS; Stage35 extended queue mock: кредит, adoption, corruption/submit/sky fallback PASS; Stage37 extended production adoption 262144 block/meta comparisons, layer/heightmap/version parity, corrupted blocks/meta/count and length rejection PASS. Stage38 EGL shader regression 262144 comparisons, Stage37 CPU regression 524288 comparisons, Stage34 131072 voxels, Stage33 host adoption, 130277 CPU fastpaths PASS. Release CMake blocked by OPENGL_opengl_LIBRARY, OPENGL_glx_LIBRARY, OPENGL_INCLUDE_DIR. Native Vulkan/SPIR-V and full game launch not tested.
 
 **Осталось:** переходный проверочный путь добавляет вторую GPU submission, upload/readback и полное CPU сравнение; ускорение не заявляется, возможна регрессия. Максимум один уровень на колонку, существующий бюджет base worldgen действует. Планирование структур, освещение, resident arena output и GPU-only chunks остаются CPU/не реализованы. Нужны аппаратные проверки, после них устранение дополнительного обмена и parity replay в production.
+
+### Stage164: GPU tile bridge for village source queries
+
+`Gpu_Village_Terrain_Bridge.h` defines a sorted, unique 32x32 X/Z tile atlas for
+Stage162 site queries and Stage161 layout queries. A new compute packer reads
+**existing** FP64 terrain and compact river resolved columns; no CPU terrain
+sampling/readback is part of the bridge. River **or lake** blocks placement.
+Negative coordinates use floor division, not signed GLSL remainder. The
+`Status.flags` bits detect missing source tiles and invalid upstream buffers;
+a caller must not treat missing samples as authoritative village rejection.
+Full Vulkan runtime buffer ownership, tile residency and publication gating are
+not connected here; the current CPU world path remains unchanged.
+
+
+### Stage165: Sparse village atlas residency contract
+
+`Gpu_Village_Tile_Residency.h` manages bounded physical slots (up to 4096),
+copy-on-write updates, generation tickets, GPU write completion, explicit
+source certification (`certify(ticket,valid)`) and read leases.
+Active tile count and physical atlas capacity have distinct shader push fields.
+The immutable snapshot is sorted by `(chunk_z,chunk_x)` and records a reader
+completion epoch. Release/reuse occurs only after all writers and readers finish.
+An empty atlas reports missing input, never an authoritative rejection. C++
+timeline simulation (6000 steps, ASan/UBSan) and Mesa/EGL four distinct tile
+shader execution are available as tests. The live Vulkan renderer has not yet
+wired the coordinator to its command buffers/timeline semaphores; callers must
+provide GPU barriers, per-in-flight metadata buffers, and completion signals.
+
+The reusable Vulkan 1.2 barrier recorder is `VulkanVillageTileSynchronization.h` (7 dependency edges, mock-verified). It is not yet called by the game runtime.
+
+### Stage166: Live Vulkan producer for village terrain/hydrology tiles
+
+`VulkanVillageTileRuntime` now owns an actual device-local 128-slot atlas
+(128 x 1024 x 8 bytes = 1 MiB), a `worldgen_village_tile_pack.comp`
+compute pipeline, four storage-buffer descriptors, a device-local 4-byte
+`Status.flags`, and a 4-byte host-visible status readback. It is initialized
+**by default** as an optional companion of the existing native
+`VulkanColumnMaterialRuntime` climate + river pipeline. The recorder consumes
+`terrain_` from `worldgen_terrain.comp` and `riverResolved_` from
+`worldgen_river_column_resolve.comp` in that same column submission. No height
+or hydrology pixels cross the host. Queue-time command recording performs
+compute-to-compute, transfer-to-compute, compute-to-transfer, and transfer-to-host
+barriers. No second queue submission or extra GPU-to-CPU height copy is added.
+
+The Stage165 slot manager is controlled by `Gpu_Village_Tile_Submissions.h`:
+reservation happens during recording; it changes to `Uploading` only after
+`vkQueueSubmit` succeeds; `Status.flags` is read and publication attempted only
+after the exact `VulkanMaterialWorldgen` submission fence has signalled.
+The renderer's serial fence provides monotonic completion *epochs* for this
+one-in-flight producer; it is not advertised as a Vulkan timeline semaphore.
+A tile is published only when `flags == 0` **and both upstream climate and river
+parity counters are exactly 1024/1024**. Partial/missing parity is not
+accepted. Already-resident tiles avoid repacking; a bounded LRU reclaims
+unleased slots. A pipeline/device/SPIR-V failure only disables the optional
+village producer and leaves the existing CPU-authoritative worldgen intact.
+
+**Not implemented:** The published atlas is not yet consumed by the live Vulkan
+village site/layout/overlay passes. Reader descriptor snapshots, read fences,
+GPU terrain/river atlas epoch propagation, world/seed invalidation across
+reused renderer instances, and actual hardware Vulkan gameplay are still to
+be integrated/tested. The CPU `Structure_Placement` remains authoritative.
+
+**Validation:** 15/15 standalone Release CTests, including Stage166 fence-epoch
+coordinator and Vulkan command mock (descriptors, barriers, dispatch,
+status/certification), plus Stage157/160/161/162/163/164/165 GPU/CPU
+regressions under Mesa/EGL. The command mock does *not* replace real Vulkan
+validation layers. Full game CMake configuration is blocked in the test
+container because OpenGL headers/libraries are absent.

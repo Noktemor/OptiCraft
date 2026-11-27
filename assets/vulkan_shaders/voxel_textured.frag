@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#define SCENE_LIGHT_SET 2
 #include "dynamic_light.glsl"
 #include "voxel_address.glsl"
 layout(early_fragment_tests) in;
@@ -47,10 +48,10 @@ void lodSurface(out vec2 tile,out vec4 rect,out uint packedLight){
     if((mat.flags&1u)==0u){tile=vTileUv;rect=vAtlasRect;packedLight=vPackedLight;return;}
     FaceUv uv=faceUvs[mat.faceBase+meta*mat.metaStride+toBlockFace[face]];
     if(face==0u)tile=localPosition.zy;
-    else if(face==1u)tile=localPosition.yz;
+    else if(face==1u)tile=vec2(1.0-localPosition.z,localPosition.y);
     else if(face==2u)tile=localPosition.xz;
     else if(face==3u)tile=localPosition.zx;
-    else if(face==4u)tile=localPosition.yx;
+    else if(face==4u)tile=vec2(1.0-localPosition.x,localPosition.y);
     else tile=localPosition.xy;
     if(uv.options.x!=0u)tile=vec2(tile.y,1.0-tile.x);
     rect=uv.uv;rect.y=1.0-rect.y;rect.w=1.0-rect.w;
@@ -121,6 +122,7 @@ void smoothFaceLight(float range,inout vec2 light,out float ao){
     ao=mix(1.0,mix(mix(cornerAO[0],cornerAO[1],f.x),mix(cornerAO[2],cornerAO[3],f.x),f.y),fade);
 }
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
+
 void main(){
     // Explicit gradients avoid the implicit-derivative discontinuity at tile
     // repeats; mipmaps were built independently per atlas tile.
@@ -139,9 +141,12 @@ void main(){
     smoothFaceLight(range,light,ao);
     vec3 sun=camera.fogEnd.yzw;
     float direct=mix(1.0,mix(0.80,1.08,max(dot(vNormal,sun),0.0)),smoothstep(-0.12,0.10,sun.y));
-    float brightness=max(max(light.x*camera.eyeAmbient.w,light.y)*direct,0.32);
+    vec3 lighting=worldLightResponse(light.x,light.y,camera.eyeAmbient.w,direct);
     float faceShade=vNormal.y>0.9?1.0:vNormal.y<-0.9?0.5:0.7;
-    vec3 shade=faceShade*max(vec3(brightness),dynamicLight(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight))*ao;
-    outColor=vec4(mix(texel.rgb*shade,camera.fogColorStart.rgb,
-        smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range)),1.0);
+    vec3 directLighting=scenePointLighting(worldPosition,vNormal,light.y,camera.eyeAmbient.xyz);
+    vec3 held=dynamicLight(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight);
+    vec3 shade=faceShade*max(min(lighting+0.40*directLighting,vec3(1.55)),held)*ao;
+    vec3 shaded=mix(texel.rgb*shade,camera.fogColorStart.rgb,
+        smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range));
+    outColor=vec4(shaded,1.0);
 }

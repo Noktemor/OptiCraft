@@ -6,7 +6,10 @@
 #include "world/generation/Gpu_Tree_Overlay_Data.h"
 #include "world/generation/Gpu_Tree_Overlay_Catalog.h"
 #include "world/generation/Gpu_Tree_Coverage.h"
+#include "world/generation/Village_Territory_Window.h"
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 // Ordered, chunk-local placement commands. The generator evaluates all terrain
@@ -22,6 +25,7 @@ class Generation_Overlay {
     std::vector<Gpu_Tree_Overlay::Instance>* m_trees=nullptr;
     std::vector<Gpu_Tree_Overlay::Selection>* m_selections=nullptr;
     size_t m_native_candidates=0, m_native_candidate_words=0;
+    Village_Territory_Window m_village_window;
     static constexpr bool inside(int x, int y, int z) {
         return x >= 0 && x < 32 && y >= 0 && y < 32 && z >= 0 && z < 32;
     }
@@ -32,7 +36,7 @@ public:
     Generation_Overlay(int x, int y, int z, std::vector<uint32_t>& storage,
                        std::vector<Gpu_Tree_Overlay::Instance>* trees=nullptr,
                        std::vector<Gpu_Tree_Overlay::Selection>* selections=nullptr)
-        : m_x(x), m_y(y), m_z(z), m_words(storage), m_trees(trees),m_selections(selections) { m_words.clear(); if(m_trees)m_trees->clear(); if(m_selections)m_selections->clear(); }
+        : m_x(x), m_y(y), m_z(z), m_words(storage), m_trees(trees),m_selections(selections) { m_words.clear(); if(m_trees)m_trees->clear(); if(m_selections)m_selections->clear(); m_village_window.reset(x,z); }
     template<class Predicate>
     bool capture_tree(Tree_Type type,int x,int y,int z,uint64_t seed,Predicate&& allow,uint32_t biome=0xffffffffu,bool defer_air=false){
         if(!m_trees||Gpu_Tree_Overlay::catalog_words().empty())return false;
@@ -82,6 +86,18 @@ public:
         if(m_trees->size()>before){m_selections->push_back({uint32_t(before),x,z,seed,candidate_flag|biome});++m_native_candidates;m_native_candidate_words+=added;}
         return true;
     }
+    // One road centre replaces up to 45 CPU set_block operations. Failed
+    // admission leaves storage/instances unchanged and uses the old loop.
+    // World boundaries are clipped here; horizontal clipping is performed
+    // by the shared append_structure routine.
+    bool capture_road(int wx,int wy,int wz){
+        if(!m_trees)return false;
+        const int64_t ox=int64_t(m_x)*32,oy=int64_t(m_y)*32,oz=int64_t(m_z)*32;
+        const int first=int(std::max<int64_t>(0,int64_t(Config::world_min_y)-oy));
+        const int last=int(std::min<int64_t>(31,int64_t(Config::world_max_y)-oy));
+        return Gpu_Tree_Overlay::append_road(m_words,*m_trees,Gpu_Tree_Overlay::catalog_words(),
+            int64_t(wx)-ox,int64_t(wy)-oy,int64_t(wz)-oz,first,last);
+    }
     bool capture_structure(const Structure_Instance& inst){
         if(!m_trees||inst.custom_template||inst.rotation>3u||
             static_cast<uint32_t>(inst.template_id)>=Gpu_Tree_Overlay::structure_templates/4)return false;
@@ -91,6 +107,11 @@ public:
         return Gpu_Tree_Overlay::append_structure(m_words,*m_trees,Gpu_Tree_Overlay::catalog_words(),
             Gpu_Tree_Overlay::templates+static_cast<uint32_t>(inst.template_id)*4+inst.rotation,
             int64_t(inst.entrance_world_x)-ox,int64_t(inst.base_world_y)-oy,int64_t(inst.entrance_world_z)-oz,minY,maxY);
+    }
+    // One lazy site cache per overlay; no queries when a column has no tree.
+    template<class SiteLookup>
+    std::optional<bool> village_occupied_at(int x,int z,SiteLookup&& lookup) {
+        return m_village_window.at(x,z,std::forward<SiteLookup>(lookup));
     }
     int get_chunk_x() const { return m_x; }
     int get_chunk_y() const { return m_y; }

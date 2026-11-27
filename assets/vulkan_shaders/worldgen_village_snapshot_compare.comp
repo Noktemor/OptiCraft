@@ -1,0 +1,19 @@
+#version 450
+// Stage177: exact word-level comparison of two packed chunk snapshots.
+// Block words: [0, 16384); metadata words: [16384, 24576).
+// This pass NEVER writes source or destination voxel bytes.
+layout(local_size_x=256) in;
+layout(std430,binding=0) readonly buffer Before {uint beforeWords[];};
+layout(std430,binding=1) readonly buffer After {uint afterWords[];};
+layout(std430,binding=2) buffer Differences {
+    uint count,firstWord,blockWords,metadataWords;
+};
+void main(){
+    const uint i=gl_GlobalInvocationID.x;
+    if(i>=24576u)return;
+    if(beforeWords[i]==afterWords[i])return;
+    atomicAdd(count,1u);
+    atomicMin(firstWord,i);
+    if(i<16384u)atomicAdd(blockWords,1u);
+    else atomicAdd(metadataWords,1u);
+}
