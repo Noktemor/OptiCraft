@@ -16,7 +16,7 @@ struct Gpu_Owned_Column_Batch {
     Gpu_Base_Region region;
     std::shared_ptr<const Gpu_Cave_Dispatch::Packet> cave;
     std::vector<Gpu_Overlay_Work> overlays;
-    std::vector<std::vector<uint32_t>> fp32References; // empty for FP64
+    std::vector<std::vector<uint32_t>> fp32References; // full per-word CPU reference for both CPU and GPU materialization
 
     static std::optional<Gpu_Owned_Column_Batch> build(std::span<const Gpu_Owned_Worldgen_Input> inputs){
         if(inputs.empty() || inputs.size()>Gpu_Base_Region::levels_reserved)return std::nullopt;

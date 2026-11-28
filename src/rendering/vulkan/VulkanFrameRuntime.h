@@ -60,7 +60,6 @@ public:
     VkFormat colorFormat() const noexcept { return format_; }
     VkFormat depthFormat() const noexcept { return depthFormat_; }
     bool supportsMultiDrawIndirect() const noexcept { return multiDrawIndirect_; }
-    bool supportsShaderFloat64() const noexcept { return shaderFloat64_; }
     bool supportsIndirectCount() const noexcept { return indirectCount_; }
     const std::string& gpuName() const noexcept { return gpuName_; }
     DeviceMemoryUsage deviceMemoryUsage() const;
@@ -126,7 +125,6 @@ private:
     bool recreateRequested_ = false;
     bool multiDrawIndirect_ = false;
     bool indirectCount_ = false;
-    bool shaderFloat64_ = false;
     bool memoryBudgetSupported_=false;
     uint32_t memoryBudgetTick_=0;
     DeviceMemoryUsage memoryBudgetSample_{};

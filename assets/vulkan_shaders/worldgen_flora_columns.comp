@@ -1,0 +1,510 @@
+#version 450
+// Canonical FP32 OpenSimplex2S 2D, seeded permutation/gradient order.
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Permutations { int permutation[]; };
+layout(std430,binding=1) readonly buffer Gradients { vec4 gradients[]; };
+struct Lattice { vec4 delta; ivec4 offsets; };
+layout(std430,binding=2) readonly buffer Lattices { Lattice lattice[]; };
+struct Raw { float value[8]; };
+struct Terrain { float height,slope,temperature,humidity,continental,erosion,weirdness,mountain; };
+struct Layer {float height;uint biome,packed_layers,pad;};
+struct Profile {int river,top,water,bed,fall,lake;};
+layout(std430,binding=3) readonly buffer Layers {Layer layers[];};
+layout(std430,binding=4) readonly buffer Rivers {Profile profiles[];};
+layout(std430,binding=5) readonly buffer Caves {uint kinds[];};
+layout(std430,binding=6) writeonly buffer Records {uvec4 records[];};
+layout(push_constant) uniform Params {int origin_x,origin_z,offset_x,offset_z,min_y,max_y;uint seed;};
+const uint single_biome=0u,selected_biome=0u;
+#define WG_INT8 int[8]
+#define WG_FLOAT8 float[8]
+#define WG_FLOAT9 float[9]
+#define WG_LAYER_CONST const
+// Canonical binary32 CPU/GLSL arithmetic. Generated shader copies must match.
+float noise2d(int field,float x,float z) {
+    precise float s=0.366025403784439f*(x+z);
+    precise float xs=x+s, ys=z+s;
+    int xb=int(floor(xs)), yb=int(floor(ys));
+    precise float xsi=xs-float(xb), ysi=ys-float(yb);
+    int a=int(xsi+ysi);
+    int index=(a<<2) | (int(xsi-ysi/2.0f+1.0f-float(a)/2.0f)<<3)
+                     | (int(ysi-xsi/2.0f+1.0f-float(a)/2.0f)<<4);
+    precise float ssi=(xsi+ysi)*-0.211324865405187f;
+    precise float xi=xsi+ssi, yi=ysi+ssi, value=0.0f;
+    int base=field*2048;
+    for(int i=0;i<4;++i) {
+        Lattice c=lattice[index+i];
+        precise float dx=xi+c.delta.x, dy=yi+c.delta.y;
+        precise float attn=2.0f/3.0f-dx*dx-dy*dy;
+        if(attn<=0.0f) continue;
+        int px=(xb+c.offsets.x)&2047, py=(yb+c.offsets.y)&2047;
+        precise vec2 g=vec2(gradients[base+(permutation[base+px]^py)]);
+        precise float ext=g.x*dx+g.y*dy;
+        attn*=attn; value+=attn*attn*ext;
+    }
+    return value;
+}
+const int octaves[8]=WG_INT8(4,4,5,4,3,5,3,4);
+const float frequencies[8]=WG_FLOAT8(0.00055f,0.00075f,0.00022f,0.0018f,0.0009f,0.0022f,0.012f,0.00125f);
+float sampleField(int field,float x,float z) {
+    precise float frequency=frequencies[field], amp=1.0f, sum=0.0f, weight=0.0f;
+    for(int i=0;i<octaves[field];++i) {
+        sum+=noise2d(field,x*frequency,z*frequency)*amp;
+        weight+=amp;frequency*=2.0f;amp*=0.5f;
+    }
+    precise float result=sum/weight;return result;
+}
+// Canonical binary32 CPU/GLSL arithmetic. Generated shader copies must match.
+float expNegative(float x) {
+    // exp(-x), x>=0. Reduce by 128 and square seven times.
+    precise float r=-x/128.0f, term=1.0f, sum=1.0f;
+    for(int i=1;i<=16;++i) { term*=r/float(i);sum+=term; }
+    for(int i=0;i<7;++i) sum*=sum;
+    return sum;
+}
+float clamp01(float x) {{precise float result=clamp(x,0.0f,1.0f);return result;}}
+float normalized(float x) {{precise float result=clamp01(x*0.5f+0.5f);return result;}}
+float spread(float x) {
+    precise float t=(normalized(x)-0.5f)/(0.14f*1.41421356237f);
+    precise float term=t,sum=t;
+    for(int i=1;i<=48;++i) {term*=(-t*t)/float(i);sum+=term/float(2*i+1);}
+    {precise float result=clamp01(0.5f*(1.0f+1.1283791670955125739f*sum));return result;}
+}
+float smoothCurve(float a,float b,float x) {
+    precise float t=clamp01((x-a)/(b-a));{precise float result=t*t*(3.0f-2.0f*t);return result;}
+}
+const float knots[9]=WG_FLOAT9(-1.0f,-0.62f,-0.34f,-0.17f,-0.06f,0.10f,0.38f,0.70f,1.0f);
+const float elevations[9]=WG_FLOAT9(17.0f,33.0f,50.0f,59.5f,65.0f,71.0f,81.0f,93.0f,107.0f);
+float elevation(float c) {
+    if(c<=knots[0]) return elevations[0];
+    for(int i=1;i<9;++i) if(c<=knots[i])
+        {precise float result=elevations[i-1]+(elevations[i]-elevations[i-1])*smoothCurve(knots[i-1],knots[i],c);return result;}
+    return elevations[8];
+}
+float heightAt(Raw r,int low,int high) {
+    precise float c=clamp(r.value[2],-1.0f,1.0f), e=normalized(r.value[3]), m=normalized(r.value[7]);
+    precise float base=elevation(c), land=smoothCurve(-0.32f,0.02f,c), rugged=1.0f-smoothCurve(0.35f,0.85f,e);
+    precise float dist=(base-63.0f)/11.0f;
+    precise float shore=0.30f+0.70f*clamp01(1.0f-expNegative(dist*dist));
+    precise float hill=(9.0f+rugged*34.0f)*(0.30f+0.70f*land)*shore;
+    precise float gate=smoothCurve(0.50f,0.80f,m)*rugged*land*shore;
+    precise float detail=(2.5f+rugged*5.5f)*(0.35f+0.65f*land);
+    {precise float result=clamp(base+r.value[5]*hill+gate*235.0f+r.value[6]*detail,float(low)+1.0f,float(high));return result;}
+}
+Terrain reconstruct(Raw here,Raw east,Raw north,int low,int high) {
+    Terrain t;
+    t.height=heightAt(here,low,high);
+    t.slope=max(abs(heightAt(east,low,high)-t.height),abs(heightAt(north,low,high)-t.height));
+    t.temperature=spread(here.value[0]);t.humidity=spread(here.value[1]);
+    t.continental=clamp(here.value[2],-1.0f,1.0f);t.erosion=normalized(here.value[3]);
+    t.weirdness=normalized(here.value[4]);t.mountain=normalized(here.value[7]);
+    return t;
+}
+WG_LAYER_CONST float kSeaLevel=63.0f,kMountainHeight=118.0f,kHighMountainHeight=175.0f,kPlateauHeight=92.0f;
+WG_LAYER_CONST uint B_Alpine_Meadow=34u;
+WG_LAYER_CONST uint B_Aspen_Grove=28u;
+WG_LAYER_CONST uint B_Badlands=31u;
+WG_LAYER_CONST uint B_Beach=2u;
+WG_LAYER_CONST uint B_Beech_Forest=27u;
+WG_LAYER_CONST uint B_Cherry_Grove=26u;
+WG_LAYER_CONST uint B_Cold_Desert=32u;
+WG_LAYER_CONST uint B_Cold_Ocean=35u;
+WG_LAYER_CONST uint B_Coral_Reef=37u;
+WG_LAYER_CONST uint B_Count=39u;
+WG_LAYER_CONST uint B_Desert=9u;
+WG_LAYER_CONST uint B_Forest=4u;
+WG_LAYER_CONST uint B_High_Mountains=15u;
+WG_LAYER_CONST uint B_Ice_Fields=13u;
+WG_LAYER_CONST uint B_Jungle=7u;
+WG_LAYER_CONST uint B_Mangrove_Swamp=25u;
+WG_LAYER_CONST uint B_Meadow=29u;
+WG_LAYER_CONST uint B_Mountains=14u;
+WG_LAYER_CONST uint B_Mushroom_Fields=38u;
+WG_LAYER_CONST uint B_Ocean=0u;
+WG_LAYER_CONST uint B_Plains=3u;
+WG_LAYER_CONST uint B_Plateau=16u;
+WG_LAYER_CONST uint B_Savanna=8u;
+WG_LAYER_CONST uint B_Shallow_Water=1u;
+WG_LAYER_CONST uint B_Shrubland=30u;
+WG_LAYER_CONST uint B_Sky=19u;
+WG_LAYER_CONST uint B_Slime=17u;
+WG_LAYER_CONST uint B_Snowy_Taiga=33u;
+WG_LAYER_CONST uint B_Solar=18u;
+WG_LAYER_CONST uint B_Steppe=11u;
+WG_LAYER_CONST uint B_Stone_Desert=10u;
+WG_LAYER_CONST uint B_Swamp=24u;
+WG_LAYER_CONST uint B_Taiga=6u;
+WG_LAYER_CONST uint B_Temperate_Rainforest=23u;
+WG_LAYER_CONST uint B_Tundra=12u;
+WG_LAYER_CONST uint B_Warm_Ocean=36u;
+WG_LAYER_CONST uint M_Cloud_Stone=48u;
+WG_LAYER_CONST uint M_Dirt=2u;
+WG_LAYER_CONST uint M_Grass=1u;
+WG_LAYER_CONST uint M_Gravel=13u;
+WG_LAYER_CONST uint M_Ice=49u;
+WG_LAYER_CONST uint M_Mud=46u;
+WG_LAYER_CONST uint M_Red_Sand=12u;
+WG_LAYER_CONST uint M_Sand=4u;
+WG_LAYER_CONST uint M_Slime_Block=42u;
+WG_LAYER_CONST uint M_Snow_Block=14u;
+WG_LAYER_CONST uint M_Stone=5u;
+// lo/hi words, arithmetic modulo 2^64 (same as unsigned CPU hash).
+uvec2 multiply64(uvec2 a,uvec2 b) {
+    uint hi,lo; umulExtended(a.x,b.x,hi,lo);
+    return uvec2(lo,hi+a.x*b.y+a.y*b.x);
+}
+uvec2 shiftRight29(uvec2 v) { return uvec2((v.x>>29u)|(v.y<<3u),v.y>>29u); }
+uvec2 signedWords(int x) { return uvec2(uint(x),x<0 ? 0xffffffffu : 0u); }
+int surfaceRoll(int x,int z,uint s) {
+    uvec2 h=uvec2(s,0u);
+    h^=multiply64(signedWords(x),uvec2(0x85EBCA87u,0x9E3779B1u));
+    h^=multiply64(signedWords(z),uvec2(0x27D4EB4Fu,0xC2B2AE3Du));
+    h^=uvec2(0x9E3779F9u,0x165667B1u); // salt=1
+    h^=shiftRight29(h);
+    h=multiply64(h,uvec2(0x1CE4E5B9u,0xBF58476Du));
+    h.x^=h.y; // h ^= h >> 32
+    return int(((h.y%100u)*96u+h.x%100u)%100u); // 2^32 mod 100 = 96
+}
+bool nearOcean(Terrain column) {return column.height<kSeaLevel+6.0f || column.continental < -0.14f;}
+uint classify(Terrain column) {
+    if (single_biome != 0u) return selected_biome;
+    float h = column.height;
+    float t = column.temperature;
+    float wet = column.humidity;
+    float rugged = 1.0f - smoothCurve(0.35f, 0.85f, column.erosion);
+    float relief = column.mountain;
+    float weird = column.weirdness;
+    if (h < kSeaLevel - 16.0f) {
+        if (t < 0.25f) return B_Cold_Ocean;
+        if (t > 0.64f && wet > 0.57f && h > kSeaLevel - 34.0f)
+            return B_Coral_Reef;
+        if (t > 0.62f) return B_Warm_Ocean;
+        return B_Ocean;
+    }
+    if (h < kSeaLevel - 1.0f) {
+        if (t < 0.25f) return B_Cold_Ocean;
+        if (t > 0.64f && wet > 0.57f && h > kSeaLevel - 34.0f)
+            return B_Coral_Reef;
+        if (t > 0.62f) return B_Warm_Ocean;
+        return B_Shallow_Water;
+    }
+    if (h <= kSeaLevel + 3.0f && column.slope < 2.6f) return B_Beach;
+    if (rugged > 0.40f && h >= kHighMountainHeight) return B_High_Mountains;
+    if (rugged > 0.40f && h >= kMountainHeight) return B_Mountains;
+    if (rugged < 0.40f && h >= kPlateauHeight && relief > 0.55f)
+        return B_Plateau;
+    if (h >= 103.0f && h < kMountainHeight && relief > 0.52f && t < 0.58f)
+        return B_Alpine_Meadow;
+    bool lowland = h <= kSeaLevel + 17.0f;
+    if (lowland && nearOcean(column) && column.slope < 1.7f && wet > 0.74f) {
+        if (t > 0.66f) return B_Mangrove_Swamp;
+        if (t > 0.30f && t < 0.78f) return B_Swamp;
+    }
+    if (weird > 0.84f && wet > 0.66f && t > 0.30f && t < 0.72f)
+        return B_Mushroom_Fields;
+    if (t > 0.72f && wet < 0.30f) {
+        if (weird > 0.58f) return B_Badlands;
+        return B_Desert;
+    }
+    if (t > 0.78f && wet < 0.43f && weird > 0.48f) return B_Stone_Desert;
+    if (t > 0.67f && wet > 0.78f) return B_Jungle;
+    if (t > 0.66f && wet >= 0.38f && wet <= 0.67f) return B_Savanna;
+    if (t > 0.67f && wet > 0.67f) return B_Temperate_Rainforest;
+    if (t < 0.12f) return B_Ice_Fields;
+    if (t < 0.24f && wet < 0.40f) return B_Tundra;
+    if (t < 0.32f && wet > 0.48f) return B_Snowy_Taiga;
+    if (t < 0.30f && wet < 0.28f) return B_Cold_Desert;
+    if (t < 0.40f && wet > 0.56f) return B_Taiga;
+    if (t > 0.40f && t < 0.70f && wet > 0.80f) return B_Temperate_Rainforest;
+    if (t > 0.42f && t < 0.72f && wet > 0.54f && wet <= 0.80f && weird > 0.70f)
+        return B_Cherry_Grove;
+    if (t > 0.42f && t < 0.68f && wet > 0.59f && h > 78.0f && relief > 0.35f)
+        return B_Beech_Forest;
+    if (t > 0.28f && t < 0.47f && wet > 0.34f && wet < 0.70f)
+        return B_Aspen_Grove;
+    if (floor(column.height) >= kSeaLevel && floor(column.height) <= kSeaLevel + 14 &&
+        column.continental < 0.30f && wet > 0.80f && t >= 0.55f && t <= 0.95f &&
+        column.erosion >= 0.35f && column.erosion <= 0.75f && weird > 0.45f && nearOcean(column))
+        return B_Slime;
+    if (wet > 0.73f && t > 0.28f && t < 0.62f) return B_Forest;
+    if (t > 0.58f && wet < 0.39f) return B_Steppe;
+    if (wet < 0.36f) return B_Shrubland;
+    if (wet > 0.60f && column.slope < 1.8f) return B_Meadow;
+    if (wet < 0.51f) return B_Plains;
+    return B_Plains;
+}
+uint surfaceBlock(Terrain column,uint biome,int world_x,int world_z) {
+    int chance = surfaceRoll(world_x, world_z, seed);
+    float h = column.height;
+    if (h < kSeaLevel - 1.0f) {
+        if (h >= kSeaLevel - 5.0f) return M_Sand;
+        if (h >= kSeaLevel - 14.0f) return chance < 70 ? M_Sand : M_Gravel;
+        if (h >= kSeaLevel - 30.0f) return chance < 55 ? M_Gravel : M_Stone;
+        return chance < 25 ? M_Gravel : M_Stone;
+    }
+    switch (biome) {
+        case B_Beach:
+            if (column.temperature < 0.25f) return M_Gravel;
+            return chance < 92 ? M_Sand : M_Gravel;
+        case B_Desert:
+        case B_Cold_Desert:
+            return chance < 82 ? M_Sand : M_Red_Sand;
+        case B_Badlands:
+            return chance < 82 ? M_Red_Sand : M_Stone;
+        case B_Swamp:
+        case B_Mangrove_Swamp:
+            return M_Mud;
+        case B_Stone_Desert:
+        case B_Mountains:
+        case B_High_Mountains:
+        case B_Solar:
+            if (h > 150.0f && column.temperature < 0.55f) return M_Snow_Block;
+            return M_Stone;
+        case B_Ice_Fields:
+            return chance < 65 ? M_Snow_Block : M_Ice;
+        case B_Tundra:
+        case B_Snowy_Taiga:
+            return chance < 75 ? M_Snow_Block : M_Grass;
+        case B_Cold_Ocean:
+            return chance < 58 ? M_Gravel : M_Stone;
+        case B_Alpine_Meadow:
+        case B_Meadow:
+        case B_Cherry_Grove:
+        case B_Beech_Forest:
+        case B_Aspen_Grove:
+        case B_Temperate_Rainforest:
+        case B_Mushroom_Fields:
+            return M_Grass;
+        case B_Steppe:
+        case B_Savanna:
+        case B_Shrubland:
+            return chance < 35 ? M_Red_Sand : M_Grass;
+        case B_Slime:
+            return M_Slime_Block;
+        case B_Sky:
+            return M_Cloud_Stone;
+        default:
+            if (column.slope > 6.0f) return M_Stone;
+            return M_Grass;
+    }
+}
+uint mantleBlock(Terrain column,uint biome) {
+    switch (biome) {
+            case B_Beach:
+            case B_Desert:
+            case B_Cold_Desert:
+                return M_Sand;
+            case B_Badlands:
+                return M_Red_Sand;
+            case B_Swamp:
+            case B_Mangrove_Swamp:
+                return M_Mud;
+            case B_Ocean:
+            case B_Shallow_Water:
+                return column.height >= kSeaLevel - 14.0f
+                     ? M_Sand : M_Gravel;
+            case B_Mountains:
+            case B_High_Mountains:
+            case B_Plateau:
+            case B_Alpine_Meadow:
+            case B_Stone_Desert:
+            case B_Solar:
+                return M_Stone;
+            case B_Sky:
+                return M_Cloud_Stone;
+            default:
+                return M_Dirt;
+        }
+}
+
+Raw floraRaw(int x,int z){Raw raw;for(int f=0;f<8;++f)raw.value[f]=sampleField(f,float(x),float(z));return raw;}
+uint floraBiome(int x,int z){Terrain t=reconstruct(floraRaw(x,z),floraRaw(x+1,z),floraRaw(x,z+1),min_y,max_y);return classify(t);}
+#define WG_FLORA_CONST const
+#define WG_FLORA_ARRAY uint[]
+#define WG_INOUT(T) inout T
+// Shared flora decisions. Preserve production RNG draws, prefilters and IDs.
+uvec2 floraMul(uvec2 a,uvec2 b){uint hi,lo;umulExtended(a.x,b.x,hi,lo);return uvec2(lo,hi+a.x*b.y+a.y*b.x);}
+uvec2 floraSigned(int x){return uvec2(uint(x),x<0?0xffffffffu:0u);}
+uvec2 floraShift(uvec2 a,uint n){return n>=32u?uvec2(a.y>>(n-32u),0u):uvec2((a.x>>n)|(a.y<<(32u-n)),a.y>>n);}
+uvec2 floraHash(int x,int z,uint seed,uint salt){
+ uvec2 h=uvec2(seed,0u)^floraMul(floraSigned(x),uvec2(0x85ebca87u,0x9e3779b1u))^floraMul(floraSigned(z),uvec2(0x27d4eb4fu,0xc2b2ae3du))^floraMul(uvec2(salt,0u),uvec2(0x9e3779f9u,0x165667b1u));
+ h^=floraShift(h,29u);h=floraMul(h,uvec2(0x1ce4e5b9u,0xbf58476du));h.x^=h.y;return h;
+}
+uint floraMod(uvec2 h,uint n){uint base=((0xffffffffu%n)+1u)%n;return ((h.y%n)*base+h.x%n)%n;}
+WG_FLORA_CONST uint F_M_Air=0u;
+WG_FLORA_CONST uint F_M_Azure_Bluet=446u;
+WG_FLORA_CONST uint F_M_Blue_Orchid=198u;
+WG_FLORA_CONST uint F_M_Bog_Grass=197u;
+WG_FLORA_CONST uint F_M_Cactus=191u;
+WG_FLORA_CONST uint F_M_Carrot_Crop_3=69u;
+WG_FLORA_CONST uint F_M_Cattail=189u;
+WG_FLORA_CONST uint F_M_Cornflower=440u;
+WG_FLORA_CONST uint F_M_Dead_Bush=199u;
+WG_FLORA_CONST uint F_M_Dry_Bush=192u;
+WG_FLORA_CONST uint F_M_Fern=30u;
+WG_FLORA_CONST uint F_M_Flower=31u;
+WG_FLORA_CONST uint F_M_Grass=1u;
+WG_FLORA_CONST uint F_M_Gravel=13u;
+WG_FLORA_CONST uint F_M_Ice=49u;
+WG_FLORA_CONST uint F_M_Lilac=444u;
+WG_FLORA_CONST uint F_M_Moss=32u;
+WG_FLORA_CONST uint F_M_Mushroom=33u;
+WG_FLORA_CONST uint F_M_Orange_Tulip=441u;
+WG_FLORA_CONST uint F_M_Oxeye_Daisy=445u;
+WG_FLORA_CONST uint F_M_Pink_Tulip=442u;
+WG_FLORA_CONST uint F_M_Red_Sand=12u;
+WG_FLORA_CONST uint F_M_Reed=190u;
+WG_FLORA_CONST uint F_M_Rose=9u;
+WG_FLORA_CONST uint F_M_Sand=4u;
+WG_FLORA_CONST uint F_M_Slime_Block=42u;
+WG_FLORA_CONST uint F_M_Slime_Grass=41u;
+WG_FLORA_CONST uint F_M_Snow_Block=14u;
+WG_FLORA_CONST uint F_M_Tall_Grass=10u;
+WG_FLORA_CONST uint F_M_Water=7u;
+WG_FLORA_CONST uint F_M_White_Tulip=443u;
+WG_FLORA_CONST uint F_M_Wild_Farmland=61u;
+WG_FLORA_CONST uint F_M_Wildflower=200u;
+WG_FLORA_CONST uint F_B_Alpine_Meadow=34u;
+WG_FLORA_CONST uint F_B_Aspen_Grove=28u;
+WG_FLORA_CONST uint F_B_Badlands=31u;
+WG_FLORA_CONST uint F_B_Beach=2u;
+WG_FLORA_CONST uint F_B_Beech_Forest=27u;
+WG_FLORA_CONST uint F_B_Cherry_Grove=26u;
+WG_FLORA_CONST uint F_B_Cold_Desert=32u;
+WG_FLORA_CONST uint F_B_Cold_Ocean=35u;
+WG_FLORA_CONST uint F_B_Coral_Reef=37u;
+WG_FLORA_CONST uint F_B_Count=39u;
+WG_FLORA_CONST uint F_B_Desert=9u;
+WG_FLORA_CONST uint F_B_Forest=4u;
+WG_FLORA_CONST uint F_B_Birch_Forest=5u;
+WG_FLORA_CONST uint F_B_High_Mountains=15u;
+WG_FLORA_CONST uint F_B_Ice_Fields=13u;
+WG_FLORA_CONST uint F_B_Jungle=7u;
+WG_FLORA_CONST uint F_B_Mangrove_Swamp=25u;
+WG_FLORA_CONST uint F_B_Meadow=29u;
+WG_FLORA_CONST uint F_B_Mountains=14u;
+WG_FLORA_CONST uint F_B_Mushroom_Fields=38u;
+WG_FLORA_CONST uint F_B_Ocean=0u;
+WG_FLORA_CONST uint F_B_Plains=3u;
+WG_FLORA_CONST uint F_B_Plateau=16u;
+WG_FLORA_CONST uint F_B_Savanna=8u;
+WG_FLORA_CONST uint F_B_Shallow_Water=1u;
+WG_FLORA_CONST uint F_B_Shrubland=30u;
+WG_FLORA_CONST uint F_B_Sky=19u;
+WG_FLORA_CONST uint F_B_Slime=17u;
+WG_FLORA_CONST uint F_B_Snowy_Taiga=33u;
+WG_FLORA_CONST uint F_B_Solar=18u;
+WG_FLORA_CONST uint F_B_Steppe=11u;
+WG_FLORA_CONST uint F_B_Stone_Desert=10u;
+WG_FLORA_CONST uint F_B_Swamp=24u;
+WG_FLORA_CONST uint F_B_Taiga=6u;
+WG_FLORA_CONST uint F_B_Temperate_Rainforest=23u;
+WG_FLORA_CONST uint F_B_Tundra=12u;
+WG_FLORA_CONST uint F_B_Warm_Ocean=36u;
+
+uvec2 floraMix(uvec2 h){h=floraMul(h^floraShift(h,30u),uvec2(0x1ce4e5b9u,0xbf58476du));h=floraMul(h^floraShift(h,27u),uvec2(0x133111ebu,0x94d049bbu));return h^floraShift(h,31u);}
+uint floraRandom(WG_INOUT(uvec2) state){uint lo=state.x+0x7f4a7c15u;state=uvec2(lo,state.y+0x9e3779b9u+uint(lo<state.x));return floraMix(state).y;}
+uint floraRoll(WG_INOUT(uvec2) state){uint lo,hi;do{uint value=floraRandom(state);umulExtended(value,1000u,hi,lo);}while(lo<296u);return hi;}
+bool floraAnchor(int x,int z,uint seed){uvec2 self=floraHash(x,z,seed,9u);for(int dz=-1;dz<=1;++dz)for(int dx=-1;dx<=1;++dx){if(dx==0&&dz==0)continue;uvec2 other=floraHash(x+dx,z+dz,seed,9u);if(other.y>self.y||(other.y==self.y&&other.x>=self.x))return false;}return true;}
+// Use an explicit signed remainder; GLSL negative % is not portable.
+int floraDiv(int x,int d){int q=x/d;return q-((x-q*d<0)?1:0);}
+bool floraSparse(int x,int z,uint seed){int cx=floraDiv(x,60),cz=floraDiv(z,60);uvec2 h=floraHash(cx,cz,seed,0x5c1fu);return h.y%100u<40u&&x==cx*60+25+int(floraMod(h,11u))&&z==cz*60+25+int(floraMod(floraShift(h,16u),11u));}
+uint floraPlant(uint biome,uint roll){
+ uint frequency=0u,flora=0u;
+    switch (biome) {
+        case F_B_Jungle:
+            frequency = 58; flora = (roll % 3 == 0) ? F_M_Fern : F_M_Bog_Grass; break;
+        case F_B_Temperate_Rainforest:
+            frequency = 48; flora = ((roll & 1u)!=0u) ? F_M_Fern : F_M_Moss; break;
+        case F_B_Forest:
+        case F_B_Beech_Forest:
+        case F_B_Birch_Forest:
+            frequency = 44;
+            if (roll % 3 != 0) flora = F_M_Tall_Grass;
+            else {
+                const uint flowers[7]=WG_FLORA_ARRAY(
+                    F_M_Rose, F_M_Flower, F_M_Orange_Tulip,
+                    F_M_Pink_Tulip, F_M_White_Tulip,
+                    F_M_Lilac, F_M_Oxeye_Daisy);
+                flora = flowers[(roll / 3) % 7];
+            }
+            break;
+        case F_B_Aspen_Grove:
+        case F_B_Taiga:
+        case F_B_Snowy_Taiga:
+        case F_B_Tundra:
+            frequency = 58; flora = F_M_Fern; break;
+        case F_B_Cherry_Grove:
+        case F_B_Meadow:
+        case F_B_Alpine_Meadow:
+            frequency = 78;
+            {
+                const uint meadow_flowers[8]=WG_FLORA_ARRAY(
+                    F_M_Wildflower, F_M_Flower, F_M_Cornflower,
+                    F_M_Pink_Tulip, F_M_Lilac, F_M_Azure_Bluet,
+                    F_M_White_Tulip, F_M_Orange_Tulip);
+                flora = meadow_flowers[roll % 8];
+            }
+            break;
+        case F_B_Plains:
+        case F_B_Steppe:
+        case F_B_Savanna:
+            frequency = 90;
+            flora = ((roll & 1u)!=0u) ? F_M_Tall_Grass :
+                ((roll % 5 == 0) ? F_M_Cornflower : F_M_Wildflower);
+            break;
+        case F_B_Swamp:
+        case F_B_Mangrove_Swamp:
+            frequency = 72;
+            flora = (roll % 4 == 0) ? F_M_Cattail
+                   : (roll % 4 == 1) ? F_M_Reed : F_M_Bog_Grass;
+            break;
+        case F_B_Mushroom_Fields:
+            frequency = 70; flora = ((roll & 1u)!=0u) ? F_M_Mushroom : F_M_Blue_Orchid; break;
+        case F_B_Desert:
+        case F_B_Cold_Desert:
+        case F_B_Badlands:
+            frequency = 20; flora = F_M_Dead_Bush; break;
+        case F_B_Shrubland:
+            frequency = 24; flora = F_M_Dry_Bush; break;
+        case F_B_Slime:
+            frequency = 55; flora = F_M_Slime_Grass; break;
+        default: break;
+    }
+
+ return roll<frequency?flora:0u;
+}
+// Height, ordinary plant ID, wild-carrot flag, cactus length.
+uvec4 floraRecord(int x,int z,uint seed,int height,uint biome,uint surface,int high){
+ uvec4 result=uvec4(uint(height),0u,0u,0u);
+ uvec2 random=floraHash(x,z,seed,2u);uint roll=floraRoll(random),treeRoll=floraRoll(random);
+ bool carrotCandidate=false;
+ if(roll>=90u)for(int i=0;i<5&&!carrotCandidate;++i){int dx=i==1?1:i==2?-1:0,dz=i==3?1:i==4?-1:0;
+  uvec2 h=floraHash(x-dx,z-dz,seed,77u);if(floraMod(h,1000u)>=1u)continue;
+  uvec2 shifted=floraShift(h,12u);uint lo=shifted.x+uint(i)*7u;shifted.y+=uint(lo<shifted.x);shifted.x=lo;
+  if(i!=0&&floraMod(shifted,100u)>=55u)continue;carrotCandidate=true;
+ }
+ if(roll>=90u&&!carrotCandidate&&treeRoll!=0u&&!floraAnchor(x,z,seed)&&!floraSparse(x,z,seed))return result;
+ if(height<63||height>high-20||surface==F_M_Air||surface==F_M_Water||surface==F_M_Snow_Block||surface==F_M_Ice||surface==F_M_Slime_Block||surface==F_M_Gravel)return result;
+ if((surface==F_M_Sand||surface==F_M_Red_Sand)&&biome!=F_B_Desert&&biome!=F_B_Cold_Desert&&biome!=F_B_Badlands)return result;
+ result.y=floraPlant(biome,roll);
+ if(surface==F_M_Grass&&(biome==F_B_Plains||biome==F_B_Forest||biome==F_B_Birch_Forest||biome==F_B_Steppe)){
+  for(int i=0;i<5;++i){int dx=i==1?1:i==2?-1:0,dz=i==3?1:i==4?-1:0;
+   uint h=floraHash(x-dx,z-dz,seed,77u).x;if(h%1000u>=1u)continue;
+   uint center=i==0?biome:floraBiome(x-dx,z-dz);
+   bool plains=center==F_B_Plains||center==F_B_Steppe,forest=center==F_B_Forest||center==F_B_Birch_Forest;
+   if(!plains&&!forest)continue;if(forest&&(h/1000u)%3u!=0u)continue;
+   if(i!=0&&((h>>12u)+uint(i)*7u)%100u>=55u)continue;result.z=1u;result.y=0u;break;
+  }
+ }
+ if((biome==F_B_Desert||biome==F_B_Cold_Desert||biome==F_B_Badlands)&&(surface==F_M_Sand||surface==F_M_Red_Sand)&&floraMod(floraHash(x,z,seed,0xcac7u),83u)==0u)
+  result.w=1u+floraMod(floraHash(x,z,seed,0xca72u),3u);
+ return result;
+}
+
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=1024u)return;
+ Layer layer=layers[i];int h=int(floor(layer.height));uint surface=layer.packed_layers&65535u;
+ Profile river=profiles[(offset_z+int(i/32u))*256+offset_x+int(i%32u)];
+ if(river.river!=0&&h>river.bed){if(h<=river.water)surface=7u;else if(h<=river.top)surface=0u;}
+ if(surface!=0u&&surface!=7u&&h>=-150&&h<=130){uint index=uint(h+150)*1024u+i,kind=(kinds[index/8u]>>((index%8u)*4u))&15u;if(kind!=0u)surface=(kind==2u||kind==4u)?7u:0u;}
+ records[i]=floraRecord(origin_x+int(i%32u),origin_z+int(i/32u),seed,h,layer.biome,surface,max_y);
+}

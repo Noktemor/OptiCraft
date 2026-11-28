@@ -11,7 +11,7 @@ struct Gpu_Layer_Dispatch {
     static constexpr uint32_t columns=Gpu_Climate_Dispatch::columns;
     static constexpr uint32_t groups=Gpu_Climate_Dispatch::terrain_groups;
     struct Push { int32_t origin_x,origin_z; uint32_t seed,single_biome,selected_biome; };
-    struct alignas(8) Layer { double height; uint32_t biome,packed_layers; };
+    struct alignas(16) Layer { float height; uint32_t biome,packed_layers,pad=0; };
     static constexpr uint32_t pack(uint16_t surface,uint16_t mantle) noexcept {
         return uint32_t(surface)|(uint32_t(mantle)<<16u);
     }
@@ -25,9 +25,9 @@ struct Gpu_Layer_Dispatch {
     // integral height and an infinitesimally higher height have equal floor,
     // but different ceil(height-4), so floor alone is not sufficient.
     static bool matches(std::span<const Layer> gpu,std::span<const Layer> cpu,
-                        uint32_t biome_count,uint32_t block_count,double tolerance=1e-9) {
+                        uint32_t biome_count,uint32_t block_count,double tolerance=0.001) {
         if(gpu.size()!=columns || cpu.size()!=columns || !biome_count || !block_count ||
-           !std::isfinite(tolerance) || tolerance<0 || tolerance>1e-7) return false;
+           !std::isfinite(tolerance) || tolerance<0 || tolerance>0.01) return false;
         auto valid=[&](const Layer& l) {
             return std::isfinite(l.height) && l.biome<biome_count &&
                    (l.packed_layers&0xffffu)<block_count && (l.packed_layers>>16u)<block_count &&
@@ -44,5 +44,5 @@ struct Gpu_Layer_Dispatch {
 };
 static_assert(sizeof(Gpu_Layer_Dispatch::Push)==20);
 static_assert(sizeof(Gpu_Layer_Dispatch::Layer)==16);
-static_assert(offsetof(Gpu_Layer_Dispatch::Layer,biome)==8);
-static_assert(offsetof(Gpu_Layer_Dispatch::Layer,packed_layers)==12);
+static_assert(offsetof(Gpu_Layer_Dispatch::Layer,biome)==4);
+static_assert(offsetof(Gpu_Layer_Dispatch::Layer,packed_layers)==8);

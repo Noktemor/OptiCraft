@@ -5,7 +5,7 @@ helper=Path(__file__).with_name('test_vulkan_stage90_93_climate.py').read_text()
 exec(helper[:helper.index('# Use production C++ export')],globals())
 # Overlay uses std430 in its push layout; adapt only that declaration.
 shader=(ROOT/'assets/vulkan_shaders/worldgen_overlay.comp').read_bytes()
-shader=re.sub(rb'layout\(push_constant,std430\) uniform Params \{.*?\};',b'uniform uint taskCount;uniform uint blockBase;uniform uint metaBase;',shader,flags=re.S)
+shader=re.sub(rb'layout\(push_constant,std430\) uniform Params \{.*?\};',b'uniform uint taskCount;uniform uint blockBase;uniform uint metaBase;uniform uint nativeFloraOffset;uniform int nativeOriginY,nativeOriginX,nativeOriginZ;uniform uint nativeVillageOffset;',shader,flags=re.S)
 s=create(0x91B9);src=C.c_char_p(shader);source(s,1,C.byref(src),None);compile_(s);ok=i();getsh(s,0x8B81,C.byref(ok))
 if not ok.value:
  log=C.create_string_buffer(8192);getlog(s,len(log),None,log);raise RuntimeError(log.value.decode())

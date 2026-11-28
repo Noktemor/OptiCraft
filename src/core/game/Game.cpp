@@ -889,6 +889,7 @@ bool Game::create_world(const std::string& name, const std::string& seed_text, G
     st.dimension = dimension;
     st.biome = biome;
     st.seed = seed_from_text(trim(seed_text));
+    st.generation_algorithm = 4; // shared binary32 OpenSimplex2S material contract
     st.game_mode = mode == Game_Mode::Survival ? "survival" : "creative";
     st.last_played = now_string();
 
@@ -1042,6 +1043,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position) {
     m_world_generator = std::make_unique<World_Generator>(m_generation_folder, m_world_settings.seed,
                                                         dimension_from_name(m_world_settings.dimension));
     m_world_generator->set_biome(biome_from_name(m_world_settings.biome));
+    m_world_generator->set_generation_algorithm(m_world_settings.generation_algorithm);
     m_mobs.set_biome_lookup([this](int x, int y, int z) { return m_world_generator->get_biome_name(x, y, z); });
     m_block_interaction_ptr = std::make_unique<Block_Interaction>();
     m_crops_ptr = std::make_unique<Crop_Manager>();
@@ -1644,6 +1646,7 @@ void Game::reload_world(const std::string& generation_folder) {
     m_world_generator = std::make_unique<World_Generator>(generation_folder, m_world_settings.seed,
                                                         dimension_from_name(m_world_settings.dimension));
     m_world_generator->set_biome(biome_from_name(m_world_settings.biome));
+    m_world_generator->set_generation_algorithm(m_world_settings.generation_algorithm);
     m_mobs.set_biome_lookup([this](int x, int y, int z) { return m_world_generator->get_biome_name(x, y, z); });
     m_chunk_manager_ptr = std::make_unique<Chunk_Manager>();
     m_chunk_manager_ptr->set_vulkan_primary(m_window_ptr->is_vulkan());

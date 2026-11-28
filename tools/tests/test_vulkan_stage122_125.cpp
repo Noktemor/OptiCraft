@@ -21,7 +21,7 @@ int main(){
  assert(p.bytes[size_t(P::Resource::InputWords)]==22539*4&&p.certificateOffset==9*65536&&p.certificateBytes==36);
  assert(p.certificateOffset+p.certificateBytes==p.bytes[size_t(P::Resource::Output)]);
  for(unsigned i=0;i<p.stepCount;++i){auto& s=p.steps[i];assert(s.barrierAfter);for(unsigned j=0;j<s.bindingCount;++j)assert(p.bytes[size_t(s.bindings[j].resource)]);}
- for(int k=0;k<10;++k){auto bad=l;switch(k){case 0:bad.fp64=false;break;case 1:bad.groupsX=4607;break;case 2:bad.groupsY=8;break;case 3:bad.localX=63;break;case 4:bad.invocations=63;break;case 5:bad.perStageStorage=6;break;case 6:bad.setStorage=6;break;case 7:bad.pushBytes=63;break;case 8:bad.storageRange=1024;break;case 9:bad.offsetAlignment=0;break;}assert(!make(bad)&&p.stepCount==4);}
+ for(int k=0;k<10;++k){auto bad=l;switch(k){case 0:bad.fp32=false;break;case 1:bad.groupsX=4607;break;case 2:bad.groupsY=8;break;case 3:bad.localX=63;break;case 4:bad.invocations=63;break;case 5:bad.perStageStorage=6;break;case 6:bad.setStorage=6;break;case 7:bad.pushBytes=63;break;case 8:bad.storageRange=1024;break;case 9:bad.offsetAlignment=0;break;}assert(!make(bad)&&p.stepCount==4);}
  assert(!make(l,{},I::Region{0,0}));batch[1].sea=62;assert(!make(l));batch[1].sea=63;
  batch[2]=batch[1];assert(!make(l));batch[2]={32,0,63,0,0};
  auto dup=ys;dup[8]=dup[0];assert(!make(l,dup));dup=ys;dup[8]=INT32_MIN;assert(!make(l,dup));

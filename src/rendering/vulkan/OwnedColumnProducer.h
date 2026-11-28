@@ -102,6 +102,9 @@ public:
                 snapshot->villageChunk={req.position.x,req.position.y,req.position.z};
                 snapshot->villageWorldEpoch=Gpu_Village_Parity_Reference::world_token(
                     batch_->identity.seed,batch_->identity.epoch,uint32_t(req.dimension));
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
+                backend_.audit_generated_chunk(*world_,req.position.x,req.position.y,req.position.z);
+#endif
                 LiveChunkPacket packet;
                 packet.position={static_cast<int32_t>(req.dimension),req.position.x,req.position.y,req.position.z};
                 packet.chunkInstance=req.claim;packet.blocksVersion=1;packet.meshVersion=1;packet.priority=priority_;
@@ -117,6 +120,7 @@ public:
                         if(batch_->columns[j].surface_height<top)(*preview)[j/32]|=1u<<(j%32);
                 }
                 if(villageWitness)*villageWitness=snapshot; // weak: cannot pin all far chunks
+                if(worldgenParityAuditEnabled())LOG_INFO("Worldgen GPU publication chunk="+std::to_string(req.position.x)+","+std::to_string(req.position.y)+","+std::to_string(req.position.z));
                 pending_[i]=false;output=std::move(owned);return Poll::Published;
             }
             while(cursor_<count_){

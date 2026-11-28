@@ -135,7 +135,7 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     f=Path(d)/'base.cpp'; f.write_text(pre+actual+post)
     exe=Path(d)/'base'
-    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=1','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 backend=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()
 manager=(root/'src/world/chunks/Chunk_Manager.cpp').read_text()

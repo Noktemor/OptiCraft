@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x=64) in;
+struct Query {ivec4 base,front,back;};
+layout(std430,binding=0) readonly buffer Queries {Query queries[];};
+layout(std430,binding=1) readonly buffer Atlas {int atlas[];};
+layout(std430,binding=2) writeonly buffer Heights {int heights[];};
+layout(std430,binding=3) buffer Status {uint error;};
+layout(push_constant) uniform Params {int x,z;};
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=4u*477u*5u)return;
+ Query q=queries[i/5u];if(q.base.z==0){heights[i]=-2147483647;return;}
+ uint lane=i%5u;if(lane!=0u&&(i/5u)%477u<437u){heights[i]=0;return;}
+ ivec2 p=lane==0u?q.base.xy:lane==1u?q.front.xy:lane==2u?q.front.zw:lane==3u?q.back.xy:q.back.zw;
+ p-=ivec2(x,z);
+ if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,ivec2(896)))){heights[i]=-2147483647;atomicOr(error,2u);return;}
+ heights[i]=atlas[p.y*896+p.x];
+}

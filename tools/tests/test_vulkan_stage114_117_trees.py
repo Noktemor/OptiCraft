@@ -79,7 +79,7 @@ compact=gl.program('worldgen_tree_compact.comp',b'uniform uint count; uniform in
 # Compile the actual live shader, using its std430 push-constant spelling.
 import re
 code=(ROOT/'assets/vulkan_shaders/worldgen_overlay.comp').read_bytes()
-code=re.sub(rb'layout\(push_constant,std430\) uniform Params \{.*?\};',b'uniform uint taskCount,blockBase,metaBase;',code,flags=re.S)
+code=re.sub(rb'layout\(push_constant,std430\) uniform Params \{.*?\};',b'uniform uint taskCount,blockBase,metaBase,nativeFloraOffset;uniform int nativeOriginY,nativeOriginX,nativeOriginZ;uniform uint nativeVillageOffset;',code,flags=re.S)
 sh=gl.create(0x91B9);src=C.c_char_p(code);gl.source(sh,1,C.byref(src),None);gl.compile_(sh)
 ok=gl.i();gl.getsh(sh,0x8B81,C.byref(ok))
 if not ok.value:

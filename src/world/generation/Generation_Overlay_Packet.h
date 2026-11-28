@@ -1,5 +1,6 @@
 #pragma once
 #include "world/generation/Gpu_Tree_Overlay_Data.h"
+#include "world/generation/Gpu_Native_Flora.h"
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -62,7 +63,7 @@ struct Generation_Overlay_Packet {
         size_t n=0;
         for(const auto task:tasks){
             bool hasTemplate=false;
-            for(size_t j=task.begin;j<task.end;++j)if(Gpu_Tree_Overlay::marker(commands[j])||Gpu_Tree_Overlay::air_write(commands[j])){hasTemplate=true;break;}
+            for(size_t j=task.begin;j<task.end;++j)if(Gpu_Native_Flora::marker(commands[j])||Gpu_Tree_Overlay::marker(commands[j])||Gpu_Tree_Overlay::air_write(commands[j])){hasTemplate=true;break;}
             if(hasTemplate){
                 auto begin=uint32_t(next.size());
                 next.insert(next.end(),commands.begin()+task.begin,commands.begin()+task.end);

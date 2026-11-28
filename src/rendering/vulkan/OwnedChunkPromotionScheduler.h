@@ -112,6 +112,7 @@ public:
                  stream_.residentReadbackQuiescent(*snapshot) &&
                  commitOwnedChunkPromotion(manager_,stream_,a->chunk,a->token,*snapshot,!exact(a->chunk.owner().key)));
             if(committed){
+                if(worldgenParityAuditEnabled()){const auto k=a->chunk.owner().key;LOG_INFO("Worldgen GPU->CPU committed chunk="+std::to_string(k.x)+","+std::to_string(k.y)+","+std::to_string(k.z));}
                 a->phase=Attempt::Retiring;out.committed=true;retryOffset_=0;continue;
             }
             // Failed CPU pool/storage/identity validation: return authority to

@@ -11,8 +11,8 @@
 struct Gpu_Climate_Tables {
     static constexpr size_t fields=8, period=2048, lattice_count=32;
     enum Field : size_t { Temperature, Humidity, Continental, Erosion, Weirdness, Terrain, Detail, Mountain };
-    struct alignas(16) Gradient { double x,y; };
-    struct alignas(16) Lattice { double dx,dy; int32_t x,y,pad0,pad1; };
+    struct alignas(16) Gradient { float x,y,pad0=0,pad1=0; };
+    struct alignas(16) Lattice { float dx,dy,pad0=0,pad1=0; int32_t x,y,pad2=0,pad3=0; };
     std::array<int32_t,fields*period> permutation{};
     std::array<Gradient,fields*period> gradient{};
     std::array<Lattice,lattice_count> lattice{};
@@ -25,14 +25,14 @@ struct Gpu_Climate_Tables {
         Gpu_Climate_Tables candidate;
         for(size_t i=0;i<lattice_count;++i) {
             auto* p=env->LOOKUP_2D[i]; if(!p) return false;
-            candidate.lattice[i]={p->dx,p->dy,p->xsv,p->ysv,0,0};
+            candidate.lattice[i]={float(p->dx),float(p->dy),0,0,p->xsv,p->ysv,0,0};
         }
         for(size_t f=0;f<fields;++f) for(size_t i=0;i<period;++i) {
             const auto k=f*period+i;
             const auto p=field[f]->perm[i];
             if(p<0 || p>=int(period)) return false;
             candidate.permutation[k]=p;
-            candidate.gradient[k]={field[f]->permGrad2[i].dx,field[f]->permGrad2[i].dy};
+            candidate.gradient[k]={float(field[f]->permGrad2[i].dx),float(field[f]->permGrad2[i].dy),0,0};
         }
         out=candidate; return true;
     }
@@ -55,16 +55,16 @@ struct Gpu_Climate_Dispatch {
         if(x < -limit || z < -limit || x+32 > limit || z+32 > limit) return false;
         out={int32_t(x),int32_t(z)};return true;
     }
-    struct alignas(8) Raw { double value[8]; };
+    struct alignas(4) Raw { float value[8]; };
     struct alignas(8) Terrain {
-        double height, slope, temperature, humidity, continental, erosion, weirdness, mountain;
+        float height, slope, temperature, humidity, continental, erosion, weirdness, mountain;
     };
     // Diagnostic parity only: no ownership certificate. Every sample must
     // be finite and close, and floor(height) must agree exactly.
     static bool matches(std::span<const Terrain> gpu,std::span<const Terrain> cpu,
-                        double tolerance=1e-9) {
+                        double tolerance=0.001) {
         if(gpu.size()!=columns || cpu.size()!=columns || !std::isfinite(tolerance) ||
-           tolerance<0 || tolerance>1e-7) return false;
+           tolerance<0 || tolerance>0.01) return false;
         for(size_t i=0;i<columns;++i) {
             const auto& a=gpu[i];const auto& b=cpu[i];
             const std::array<double,8> av{a.height,a.slope,a.temperature,a.humidity,a.continental,a.erosion,a.weirdness,a.mountain};
@@ -77,4 +77,4 @@ struct Gpu_Climate_Dispatch {
     }
 };
 static_assert(sizeof(Gpu_Climate_Dispatch::RawPush)==8 && sizeof(Gpu_Climate_Dispatch::TerrainPush)==8);
-static_assert(sizeof(Gpu_Climate_Dispatch::Raw)==64 && sizeof(Gpu_Climate_Dispatch::Terrain)==64);
+static_assert(sizeof(Gpu_Climate_Dispatch::Raw)==32 && sizeof(Gpu_Climate_Dispatch::Terrain)==32);

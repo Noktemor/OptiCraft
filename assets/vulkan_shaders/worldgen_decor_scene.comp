@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x=1) in;
+layout(std430,binding=0) readonly buffer Sky {ivec4 sky[];};
+layout(std430,binding=1) readonly buffer Glow {ivec4 glow[];};
+layout(std430,binding=2) readonly buffer Trees {ivec4 trees[];};
+layout(std430,binding=3) readonly buffer Ocean {uvec4 ocean[];};
+layout(std430,binding=4) readonly buffer Flora {uvec4 flora[];};
+layout(std430,binding=5) buffer Scene {uint count,error,pad,pad2;uvec2 anchors[];};
+layout(push_constant) uniform Params {int first_y,last_y;};
+void main(){count=0u;error=0u;pad=0u;pad2=0u;
+ for(int x=0;x<48;++x)for(int z=0;z<48;++z){uint i=uint(z*48+x),flags=0u;
+  ivec4 s=sky[i*4u];if(first_y<=650&&last_y>=200&&s.x>=200&&s.x<=s.y)flags|=1u;
+  ivec4 g=glow[i*32u];if(g.x<g.y)flags|=2u;
+  if(trees[i].y>=0)flags|=16u;
+  int ox=x-6,oz=z-6;if(ox>=0&&oz>=0&&ox<36&&oz<36&&ocean[oz*36+ox].y!=0u)flags|=4u;
+  if(x>=8&&x<40&&z>=8&&z<40){uvec4 f=flora[(z-8)*32+x-8];if(f.y!=0u||f.z!=0u)flags|=8u;if(f.w!=0u)flags|=32u;}
+  if(flags!=0u)anchors[count++]=uvec2(i,flags);
+ }
+}

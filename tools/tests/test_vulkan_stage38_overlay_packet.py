@@ -15,12 +15,14 @@ helper = (Path(__file__).with_name('test_vulkan_stage14.py')).read_text()
 exec(helper[:helper.index('def ',helper.index('err=gl('))], globals())
 text = (root/'assets/vulkan_shaders/worldgen_overlay.comp').read_text()
 text = re.sub(r'layout\(push_constant,std430\) uniform Params \{.*?\};',
-              'uniform uint taskCount, blockBase, metaBase;', text, flags=re.S)
+              'uniform uint taskCount, blockBase, metaBase, nativeFloraOffset; uniform int nativeOriginY,nativeOriginX,nativeOriginZ;uniform uint nativeVillageOffset;', text, flags=re.S)
 sh=create(0x91B9); raw=C.c_char_p(text.encode()); source(sh,1,C.byref(raw),None);compile_(sh)
 ok=i();getsh(sh,0x8B81,C.byref(ok))
 if not ok.value:
     log=C.create_string_buffer(8192);getlog(sh,len(log),None,log);raise RuntimeError(log.value.decode())
-prog=newprog();attach(prog,sh);link(prog);getpr(prog,0x8B82,C.byref(ok));assert ok.value
+prog=newprog();attach(prog,sh);link(prog);getpr(prog,0x8B82,C.byref(ok))
+if not ok.value:
+    getProgramLog=gl('glGetProgramInfoLog',None,[u,i,C.POINTER(i),C.c_void_p]);log=C.create_string_buffer(16384);getProgramLog(prog,len(log),None,log);raise RuntimeError(log.value.decode())
 use(prog)
 u1ui=gl('glUniform1ui',None,[i,u]); delete=gl('glDeleteBuffers',None,[i,C.POINTER(u)])
 def pack(a): return struct.pack('<%dI'%len(a),*a)

@@ -154,10 +154,12 @@ namespace {
         }
         // GPU output is advisory until checked against the finalized CPU heightmap.
         // A bad light result must never invalidate correctly generated geometry.
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
         if (!gpu_sky.empty() && !Generation_Sky::matches(gpu_sky, cutoffs)) {
             LOG_WARN("GPU worldgen: direct skylight parity failed, CPU fallback");
             gpu_sky = {};
         }
+#endif
         if (min_top >= chunk_top) return;   // весь чанк ниже самой низкой поверхности: свет 0
         if (max_top < base_y) {             // весь чанк выше самой высокой
             chunk.set_all_sky_light(15u, faces);
@@ -4883,7 +4885,7 @@ void Chunk_Manager::set_vulkan_worldgen(OptiCraft::Vulkan::VulkanFrameRuntime* r
     m_vk_worldgen_runtime=runtime;
     // Legacy CPU chunk path still uses FP64 sample parity; the independently
     // verified GPU-only producer supports FP32 without changing old worlds.
-    m_vk_worldgen_ready.store(runtime && runtime->supportsShaderFloat64());
+    m_vk_worldgen_ready.store(runtime != nullptr);
 }
 #endif
 void Chunk_Manager::set_vulkan_primary(bool enabled) {

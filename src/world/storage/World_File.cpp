@@ -135,6 +135,7 @@ bool World_File::load(World_Settings& settings) const {
         std::istreambuf_iterator<char>()
     };
 
+    settings.generation_algorithm = 1; // absent in existing saves
     bool parsed_any_field = false;
     if (const auto name = read_string_field(contents, "name")) {
         settings.name = *name;
@@ -149,6 +150,10 @@ bool World_File::load(World_Settings& settings) const {
         parsed_any_field = true;
     }
 
+    if (const auto algorithm = read_uint32_field(contents,"generation_algorithm")) {
+        if (*algorithm != 1u && *algorithm != 2u && *algorithm != 3u && *algorithm != 4u) return false;
+        settings.generation_algorithm = *algorithm;
+    }
     if (const auto dim = read_string_field(contents, "dimension")) settings.dimension = *dim;
     if (const auto biome = read_string_field(contents, "biome")) settings.biome = *biome;
     if (const auto mode = read_string_field(contents, "game_mode")) settings.game_mode = *mode;
@@ -188,6 +193,7 @@ bool World_File::save(const World_Settings& settings) const {
          << "  \"name\": \"" << escape_json(settings.name) << "\",\n"
          << "  \"generation_folder\": \"" << escape_json(settings.generation_folder) << "\",\n"
          << "  \"seed\": " << settings.seed << ",\n"
+         << "  \"generation_algorithm\": " << settings.generation_algorithm << ",\n"
          << "  \"dimension\": \"" << escape_json(settings.dimension) << "\",\n"
          << "  \"biome\": \"" << escape_json(settings.biome) << "\",\n"
          << "  \"game_mode\": \"" << escape_json(settings.game_mode) << "\",\n"

@@ -48,7 +48,7 @@ def adapt(src):
 def shader(path):
     text=expand(path)
     if path.name=='worldgen_material.comp':
-        text=re.sub(r'layout\(push_constant, std430\) uniform Params \{.*?\};', 'uniform int uChunkX,uChunkZ,uChunkCount,uWorldMinY,uWorldMaxY; uniform uint uBlocks[10]; uniform uint uCertify;',text,flags=re.S)
+        text=re.sub(r'layout\(push_constant, std430\) uniform Params \{.*?\};', 'uniform int uChunkX,uChunkZ,uChunkCount,uWorldMinY,uWorldMaxY; uniform uint uBlocks[10]; uniform uint uCertify; uniform uint uWorldSeed; uniform uint uGenerationAlgorithm;',text,flags=re.S)
     else:text=adapt(text)
     sh=create({'.comp':0x91B9,'.vert':0x8B31,'.frag':0x8B30}[path.suffix]); raw=C.c_char_p(text.encode());source(sh,1,C.byref(raw),None);compile_(sh)
     ok=i();getsh(sh,0x8B81,C.byref(ok))

@@ -1,0 +1,15 @@
+#version 450
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Columns {ivec2 ranges[];};
+layout(std430,binding=1) buffer Blocks {uint blocks[];};
+layout(std430,binding=2) readonly buffer Levels {int ys[];};
+layout(push_constant) uniform Params {uint count,grass,cloud;int max_y;};
+bool solid(uint c,int y){if(y<200||y>max_y)return false;for(uint j=0u;j<19u;++j){ivec2 r=ranges[c*19u+j];if(y>=r.x&&y<=r.y)return true;}return false;}
+void main(){uint word=gl_GlobalInvocationID.x;if(count==0u||count>9u||word>=count*16384u)return;
+ uint level=word/16384u,voxel=(word%16384u)*2u,c=voxel%1024u;int y=ys[level]*32+int(voxel/1024u);
+ if(y<200||y>max_y)return;
+ uint pair=blocks[word];for(uint lane=0u;lane<2u;++lane)if(solid(c+lane,y)){
+  uint id=solid(c+lane,y+1)?cloud:grass,shift=lane*16u;pair=(pair&~(65535u<<shift))|(id<<shift);
+ }
+ blocks[word]=pair;
+}

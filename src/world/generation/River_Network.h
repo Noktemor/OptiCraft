@@ -56,6 +56,7 @@ public:
     Column column_at(int world_x, int world_z) const;
     River_Kind kind_at(int world_x, int world_y, int world_z) const;
     void clear_cache() const;
+    void use_fp32_contract(bool enabled);
     // Async chunk scheduling API: probe without waiting, then warm on a preparation worker.
     bool region_ready_at(int world_x, int world_z) const;
     void prewarm_region_at(int world_x, int world_z) const;
@@ -74,6 +75,7 @@ private:
     std::shared_ptr<const Region> fetch_region(int rx, int rz) const;
     std::shared_ptr<Region> build_region(int rx, int rz, Gpu_River_Dispatch::Packet* capture = nullptr) const;
 
+    bool m_fp32=false;
     uint32_t m_seed;
     int m_sea_level;
     Height_Fn m_height;

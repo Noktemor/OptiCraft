@@ -13,6 +13,7 @@ struct World_Settings {
     std::string name{"Default World"};
     std::string generation_folder{"Classic"};
     std::uint32_t seed{Config::seed};
+    std::uint32_t generation_algorithm{1}; // 1=legacy OpenSimplex2S; 2=fixed value noise; 3=quality-preserving OpenSimplex2S with FP32 GPU/CPU audit; 4=shared FP32 OpenSimplex2S
     std::string dimension{"overworld"};  // имя из Dimension.h (get_dimension_info)
     std::string biome{"Plains"};         // имя биома (biome_name), для измерения single_biome*
     std::string game_mode{"creative"};   // "creative" | "survival"

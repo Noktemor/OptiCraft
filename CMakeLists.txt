@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(OptiCraft VERSION 0.13.1)
 
+option(OPTICRAFT_WORLDGEN_PARITY_AUDIT "Compare every GPU-generated chunk with CPU and count mismatches" OFF)
+# Release never contains the CPU oracle, even if a stale cache enables the option.
+add_compile_definitions($<$<AND:$<BOOL:${OPTICRAFT_WORLDGEN_PARITY_AUDIT}>,$<NOT:$<CONFIG:Release>>>:OPTICRAFT_WORLDGEN_PARITY_AUDIT=1>)
+
 # =============== Настройки ===============
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -543,6 +547,7 @@ if(OPTICRAFT_VULKAN)
                 ${SRC_DIR}/rendering/vulkan/VulkanEntityPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanColumnMaterialRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanRegionalWorldgen.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanVillageTileRuntime.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
@@ -572,9 +577,11 @@ if(OPTICRAFT_VULKAN)
         if(OPTICRAFT_GLSLANG_VALIDATOR)
             set(OC_VK_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets/vulkan_shaders")
             set(OC_VK_SPV_DIR "${CMAKE_CURRENT_BINARY_DIR}/assets/vulkan_shaders")
+            find_package(Python3 COMPONENTS Interpreter REQUIRED)
             set(OC_VK_SPVS)
             foreach(shader
-                    worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_material_fp32.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_village_layout.comp worldgen_village_sites.comp worldgen_village_compact.comp worldgen_village_tile_pack.comp worldgen_village_sites_sample.comp worldgen_village_layout_sample.comp worldgen_village_result_count.comp worldgen_village_result_offsets.comp worldgen_village_result_emit.comp worldgen_village_overlay_filter.comp worldgen_village_overlay_tile_bins.comp worldgen_village_overlay_apply.comp worldgen_village_snapshot_compare.comp worldgen_village_snapshot_audit.comp worldgen_overlay.comp worldgen_light_propagate.comp worldgen_light_resident.comp voxel_misc_count.comp voxel_misc_emit.comp
+                    worldgen_dimension.comp
+                    worldgen_village_cells.comp worldgen_village_probe_plan.comp worldgen_village_probe_resolve.comp worldgen_village_layout_atlas.comp worldgen_village_compose_local.comp worldgen_decor_trees.comp worldgen_decor_glowwood.comp worldgen_decor_scene.comp worldgen_decor_columns.comp worldgen_decor_rivers.comp worldgen_decor_cave_stamps.comp worldgen_decor_cave_prepare.comp worldgen_decor_cave_carve.comp worldgen_decor_cave_resolve.comp worldgen_ocean_columns.comp worldgen_flora_columns.comp worldgen_sky_columns.comp worldgen_sky_decor.comp worldgen_sky_apply.comp worldgen_river_smooth_fp32.comp worldgen_cave_prepare.comp worldgen_cave_carve_generated.comp worldgen_region_height.comp worldgen_river_graph.comp worldgen_cave_stamps.comp worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_village_layout.comp worldgen_village_sites.comp worldgen_village_compact.comp worldgen_village_tile_pack.comp worldgen_village_sites_sample.comp worldgen_village_layout_sample.comp worldgen_village_result_count.comp worldgen_village_result_offsets.comp worldgen_village_result_emit.comp worldgen_village_overlay_filter.comp worldgen_village_overlay_tile_bins.comp worldgen_village_overlay_apply.comp worldgen_village_snapshot_compare.comp worldgen_village_snapshot_audit.comp worldgen_overlay.comp worldgen_light_propagate.comp worldgen_light_resident.comp voxel_misc_count.comp voxel_misc_emit.comp
                     voxel_misc.vert voxel_misc.frag
                     voxel_textured.vert voxel_textured.frag
                     voxel_count.comp voxel_emit.comp voxel_finalize.comp
@@ -582,6 +589,14 @@ if(OPTICRAFT_VULKAN)
                     voxel_debug.vert voxel_debug.frag ui.vert ui.frag vignette.vert vignette.frag sky.frag item.vert item.frag entity.vert entity.frag)
                 set(input "${OC_VK_SHADER_DIR}/${shader}")
                 set(output "${OC_VK_SPV_DIR}/${shader}.spv")
+                if(shader STREQUAL "worldgen_dimension.comp")
+                    add_custom_command(OUTPUT "${output}"
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${OC_VK_SPV_DIR}"
+                        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_dimension_shader.py"
+                            "${OPTICRAFT_GLSLANG_VALIDATOR}" "${input}" "${output}"
+                        DEPENDS "${input}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_dimension_shader.py"
+                        VERBATIM)
+                else()
                 add_custom_command(OUTPUT "${output}"
                         COMMAND ${CMAKE_COMMAND} -E make_directory "${OC_VK_SPV_DIR}"
                         COMMAND ${OPTICRAFT_GLSLANG_VALIDATOR} -V --target-env vulkan1.2
@@ -592,10 +607,36 @@ if(OPTICRAFT_VULKAN)
                             "${OC_VK_SHADER_DIR}/dynamic_light.glsl"
                             "${OC_VK_SHADER_DIR}/voxel_address.glsl"
                         VERBATIM)
+                endif()
                 list(APPEND OC_VK_SPVS "${output}")
             endforeach()
             add_custom_target(OptiCraft_Vulkan_Shaders DEPENDS ${OC_VK_SPVS})
             add_dependencies(OptiCraft_VulkanBackend OptiCraft_Vulkan_Shaders)
+            option(OPTICRAFT_VULKAN_DEVICE_TESTS "Run tests requiring a Vulkan compute device" OFF)
+            if(OPTICRAFT_VULKAN_DEVICE_TESTS)
+                enable_testing()
+                add_executable(OptiCraft_Vulkan_Column_Device_Tests tools/tests/test_vulkan_column_device.cpp)
+                target_link_libraries(OptiCraft_Vulkan_Column_Device_Tests PRIVATE OptiCraft_VulkanBackend)
+                target_include_directories(OptiCraft_Vulkan_Column_Device_Tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex)
+                add_test(NAME VulkanColumnDevice COMMAND OptiCraft_Vulkan_Column_Device_Tests "${OC_VK_SPV_DIR}")
+                set_tests_properties(VulkanColumnDevice PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+                add_executable(OptiCraft_Vulkan_Regional_Device_Tests tools/tests/test_vulkan_regional_device.cpp)
+                target_link_libraries(OptiCraft_Vulkan_Regional_Device_Tests PRIVATE OptiCraft_VulkanBackend)
+                target_include_directories(OptiCraft_Vulkan_Regional_Device_Tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex)
+                add_test(NAME VulkanRegionalDevice COMMAND OptiCraft_Vulkan_Regional_Device_Tests "${OC_VK_SPV_DIR}")
+                set_tests_properties(VulkanRegionalDevice PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+                # Host-side regression: autonomous preparation may emit GPU
+                # owners, but must never query CPU procedural decorations.
+                find_package(Python3 COMPONENTS Interpreter QUIET)
+                if(Python3_Interpreter_FOUND)
+                    add_test(NAME WorldgenNativeSceneHost
+                        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_native_scene_host.py")
+                    set_tests_properties(WorldgenNativeSceneHost PROPERTIES TIMEOUT 60)
+                endif()
+
+
+            endif()
+
             # Link the real Game to the Vulkan world-frame consumer only when
             # the full SDK and shader compiler are available. The existing
             # Primary Vulkan world/UI path; legacy GL resource context and fallback remain.
@@ -616,3 +657,16 @@ endif()
 # The game stream adapter consumes pure core serialization, not Vulkan API
 # calls. Keep its code available even when no Vulkan SDK is installed.
 target_link_libraries(${PROJECT_NAME} PRIVATE OptiCraft_VulkanCore)
+
+# Test assertions contain setup calls in existing transaction tests. Keep them
+# active in the optimized audit profile; production targets retain NDEBUG.
+get_property(OC_LOCAL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(oc_target IN LISTS OC_LOCAL_TARGETS)
+    if(oc_target MATCHES "_Tests$")
+        if(MSVC)
+            target_compile_options(${oc_target} PRIVATE /UNDEBUG)
+        else()
+            target_compile_options(${oc_target} PRIVATE -UNDEBUG)
+        endif()
+    endif()
+endforeach()

@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <string_view>
 #include "rendering/vulkan/VulkanAllocationLedger.h"
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -171,7 +173,11 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     for (VkPhysicalDevice gpu : devices) {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(gpu, &properties);
-        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+        // Explicit software-device override for headless integration tests.
+        // Normal selection continues to exclude CPU Vulkan implementations.
+        const char* software=std::getenv("OPTICRAFT_VULKAN_ALLOW_SOFTWARE");
+        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU &&
+            !(software && std::string_view(software)=="1")) continue;
         if (VK_VERSION_MAJOR(properties.apiVersion) < 1 ||
             (VK_VERSION_MAJOR(properties.apiVersion) == 1 && VK_VERSION_MINOR(properties.apiVersion) < 2))
             continue;
@@ -251,8 +257,6 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     VkPhysicalDeviceFeatures enabled{};
     enabled.drawIndirectFirstInstance = VK_TRUE;
     enabled.multiDrawIndirect = bestFeatures.multiDrawIndirect;
-    enabled.shaderFloat64 = bestFeatures.shaderFloat64;
-    shaderFloat64_ = enabled.shaderFloat64 == VK_TRUE;
     VkPhysicalDeviceVulkan12Features supported12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported.pNext = &supported12;

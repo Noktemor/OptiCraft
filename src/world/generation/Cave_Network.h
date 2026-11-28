@@ -18,6 +18,7 @@
 
 #include "world/generation/Region_Cache.h"
 #include "world/generation/Gpu_Cave_Data.h"
+#include "world/generation/Gpu_Worldgen_Data.h"
 
 #include <cstdint>
 #include <functional>
@@ -63,6 +64,9 @@ public:
 
     // Для тестов и инструментов: сбросить кэш регионов (результат не меняется).
     void clear_cache() const;
+    void use_fp32_contract(bool enabled);
+    bool export_gpu_noise_tables(Gpu_Noise_Tables&) const;
+    bool export_gpu_tables(Gpu_Cave_Dispatch::Tables& out) const;
     // Async chunk scheduling API: probe without waiting, then warm on a preparation worker.
     bool region_ready_at(int world_x, int world_z) const;
     // Empty means the required region is not cached and ready; never builds or waits.
@@ -78,6 +82,8 @@ public:
     struct Region;
 
 private:
+    bool m_fp32=false;
+    void build_fp32_region(Region&) const;
     std::shared_ptr<const Region> fetch_region(int rx, int rz) const;
 
     uint64_t m_id;                 // уникальный id экземпляра для thread_local кэша
@@ -90,7 +96,7 @@ private:
     void* m_grad = nullptr;        // OpenSimplexGradients*
 
     std::shared_ptr<const Gpu_Cave_Dispatch::RegionStamps> fetch_gpu_stamps(int rx,int rz) const;
-    bool export_gpu_tables(Gpu_Cave_Dispatch::Tables& out) const;
+
     mutable Region_Cache<Gpu_Cave_Dispatch::RegionStamps> m_gpu_stamps;
     mutable Region_Cache<Region> m_regions;   // LRU без замка на построение
 };

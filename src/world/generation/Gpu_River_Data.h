@@ -13,7 +13,7 @@ struct Gpu_River_Dispatch {
     static constexpr uint32_t window_groups=cells/local_size, region_groups=columns/local_size;
     static constexpr int32_t no_fall=std::numeric_limits<int32_t>::min();
     struct Push { int32_t sea; };
-    struct SmoothPush { uint32_t axis; }; // 0 = X (int heights), 1 = Z (double intermediate)
+    struct SmoothPush { uint32_t axis; }; // 0 = X (int heights), 1 = Z (float intermediate)
     struct BridgePush { uint32_t offset_x,offset_z; };
     struct ColumnPush {int32_t sea;uint32_t offset_x,offset_z;};
     static constexpr uint32_t column_resolved_width=40, column_resolved_cells=1600;

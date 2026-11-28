@@ -202,7 +202,7 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     f=Path(d)/'validation.cpp';f.write_text(pre+types+post+methods+main)
     exe=Path(d)/'validation'
-    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-pthread','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=1','-std=c++20','-Wall','-Wextra','-Werror','-pthread','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 pump=extract(manager,'void Chunk_Manager::pump_gpu_worldgen()','\nvoid Chunk_Manager::disk_reader_loop()')
 worker=extract(manager,'void Chunk_Manager::worker_loop(bool mesh_dedicated)','// Cache eviction or a concurrent cache reset')

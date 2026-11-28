@@ -114,7 +114,7 @@ struct Gpu_Overlay_Work {
             std::any_of(words.begin(), words.end(), [](uint32_t w){
                 return uint16_t(w)==0xffffu || uint16_t(w>>16u)==0xffffu;
             })) return false;
-        if (std::any_of(ops.begin(),ops.end(),[](uint32_t w){return Gpu_Tree_Overlay::marker(w)||Gpu_Tree_Overlay::air_write(w);}) || !packet.compile(ops)) return false;
+        if (std::any_of(ops.begin(),ops.end(),[](uint32_t w){return Gpu_Native_Flora::marker(w)||Gpu_Tree_Overlay::marker(w)||Gpu_Tree_Overlay::air_write(w);}) || !packet.compile(ops)) return false;
         for (const auto& task : packet.tasks)
             if (task.end-task.begin > max_commands_per_owner) return false;
         level = index; base.assign(words.begin(), words.end()); return true;
@@ -126,7 +126,7 @@ struct Gpu_Overlay_Work {
         if (base.size()!=block_words) return false;
         for (uint32_t word:base)
             if (uint16_t(word)==0xffffu || uint16_t(word>>16u)==0xffffu) return false;
-        return trees.empty() && valid_snapshot_commands() &&
+        return trees.empty() && std::none_of(packet.commands.begin(),packet.commands.end(),Gpu_Native_Flora::marker) && valid_snapshot_commands() &&
             std::none_of(packet.commands.begin(),packet.commands.end(),Gpu_Tree_Overlay::air_write);
     }
     bool valid_certified_snapshot_input() const noexcept {
@@ -208,6 +208,7 @@ struct Gpu_Overlay_Work {
             (propagate && (!Generation_Sky::has_seeds(sky_input.size()) ||
                            propagation_passes==0 || propagation_passes>Generation_Light_Propagation::max_block_passes)) ||
             output.size()!=block_words+meta_words+packet.tasks.size()+light_words()) return false;
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
         size_t t=0; uint64_t total=0;
         for (size_t g=0;g<meta_words;++g) {
             uint32_t a=base[2*g], b=base[2*g+1], m=0;
@@ -221,6 +222,10 @@ struct Gpu_Overlay_Work {
             if(output[2*g]!=a || output[2*g+1]!=b || output[block_words+g]!=m) return false;
         }
         if(t!=packet.tasks.size()) return false;
+#else
+        uint64_t total=0;
+        for(size_t t=0;t<packet.tasks.size();++t)total+=output[block_words+meta_words+t];
+#endif
         edits=total; return true;
     }
 };

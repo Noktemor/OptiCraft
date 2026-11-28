@@ -1,3 +1,15 @@
+Current V4 dimension support, measurements and the CLion audit profile are described
+in [README](../README.md). The historical environment-only
+audit has been replaced by `GPU-Parity-Intel`; Release contains no CPU parity oracle.
+
+> **Stage 215:** новые миры используют `generation_algorithm=3`, сохраняющий классический OpenSimplex2S и поблочную CPU-сверку GPU FP32. Старые `1` и `2` не изменены. См. Stage 215.
+
+> Актуальный Vulkan V4 runtime: Stage 220 — GPU-декорации и верхний Overworld. Ниже описан первоначальный гибридный OpenGL-путь.
+
+> **Stage 213–214:** новый детерминированный integer-генератор **материалов** для `generation_algorithm=2`; старый режим сохранён. См. Stage 213–214. Ниже сохранены исторические описания.
+
+> **Актуально для Stage 212:** GPU worldgen использует только FP32; ниже сохранена история экспериментальных FP64 этапов. Текущий контракт, тесты и ограничения: `STAGE_212_UNIFIED_GPU_FP32.md`.
+
 # OptiCraft — гибридная GPU-генерация (экспериментальный этап 1)
 
 ## Зачем и что перенесено

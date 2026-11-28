@@ -546,7 +546,7 @@ int main(){
 with tempfile.TemporaryDirectory() as td:
     t=Path(td);shader=t/'assets/vulkan_shaders/worldgen_overlay.comp.spv';shader.parent.mkdir(parents=True);shader.write_bytes(b'\x03\x02\x23\x07');(shader.parent/'worldgen_light_propagate.comp.spv').write_bytes(shader.read_bytes())
     f=t/'test.cpp';f.write_text(pre+start_methods+methods+main)
-    subprocess.run(['g++','-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(root/'src'),'-I',str(root/'tools/tests/fake_vulkan'),'-I',str(root/'external/opensimplex'),str(f),'-o',str(t/'test')],check=True)
+    subprocess.run(['g++','-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=1','-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(root/'src'),'-I',str(root/'tools/tests/fake_vulkan'),'-I',str(root/'external/opensimplex'),str(f),'-o',str(t/'test')],check=True)
     subprocess.run([str(t/'test')],cwd=t,check=True)
 
 assert "baseTicket_=0; // a new dispatch" in src and "i==6?VK_BUFFER_USAGE_TRANSFER_SRC_BIT" in src

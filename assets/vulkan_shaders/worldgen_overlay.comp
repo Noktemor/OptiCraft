@@ -11,6 +11,8 @@ layout(push_constant,std430) uniform Params {
     uint taskCount;
     uint blockBase;
     uint metaBase;
+    uint nativeFloraOffset;int nativeOriginY;
+    uint nativeVillageOffset;int nativeOriginX,nativeOriginZ;
 };
 // Mode uses disjoint reserved tails: command capacity + input, change capacity
 // + output. One invocation owns a z,x column; block words are read-only here.
@@ -79,6 +81,12 @@ uint selectTree(Candidate c,uint seed){uint s=0xffffffffu;int r=0;uint density=1
  }
  return s==0xffffffffu?s:s*36u+variant(c.x,c.z,s,seed);
 }
+bool nativeVillageTerritory(int x,int z){
+ if(nativeVillageOffset==0u)return false;
+ for(uint i=0u;i<4u;++i){uint off=nativeVillageOffset+4u+i*4u;int r=int(commands[off+2u]);if(r<=0)continue;
+  int dx=x-int(commands[off]),dz=z-int(commands[off+1u]);if(abs(dx)>r||abs(dz)>r)continue;if(dx*dx+dz*dz<=r*r)return true;
+ }return false;
+}
 // Variant-only entries have union masks; legacy entries retain their CPU handle.
 void resolveTreeSelection(uint i){
     if(i>=metaBase||metaBase>treeInstanceLimit)return;
@@ -94,7 +102,7 @@ void resolveTreeSelection(uint i){
     }
     if((biome&0xffffff00u)==0x80000100u){
         Candidate c=Candidate(int(commands[off+1u]),0,int(commands[off+2u]),biome&255u,1u,1u,0u,0u);
-        uint selected=selectTree(c,commands[off+3u]);
+        uint selected=nativeVillageTerritory(c.x,c.z)?0xffffffffu:selectTree(c,commands[off+3u]);
         commands[address]=selected;commands[off+5u]=0x40000000u|(selected&65535u);return;
     }
     Candidate c=Candidate(int(commands[off+1u]),0,int(commands[off+2u]),biome,1u,1u,uint(biome==9u),0u);
@@ -130,6 +138,161 @@ void applyTree(uint op,uint group,inout uint b[2],uint base[2],inout uint m,inou
         }}
     }
 }
+// Ordered ocean anchor. Predicates read the immutable procedural base, while
+// repeated decorations retain their original x/z placement order.
+void applyNativeSky(uint op,uint group,inout uint b[2],uint base[2],inout uint metadata,inout uint changed){
+ if(nativeVillageOffset==0u||nativeOriginY+31<200||nativeOriginY>650)return;
+ uint anchor=op&4095u;if(anchor>=2304u)return;
+ uint off=nativeVillageOffset+12836u+anchor*16u;
+ ivec2 origin=ivec2(int(anchor%48u)-8,int(anchor/48u)-8);
+ for(uint lane=0u;lane<4u;++lane){uint voxel=group*4u+lane,k=lane/2u,bs=(lane&1u)*16u,ms=lane*8u;
+  if(((base[k]>>bs)&65535u)!=0u)continue;
+  int y=nativeOriginY+int(voxel/1024u);ivec2 delta=ivec2(int(voxel&31u),int((voxel>>5u)&31u))-origin;
+  uint id=(b[k]>>bs)&65535u;
+  for(uint segment=0u;segment<4u;++segment){uint r=off+segment*4u;int low=int(commands[r]),high=int(commands[r+1u]);if(low>high)continue;
+   uint next=id,flags=commands[r+3u];
+   if(nativeOriginY+31>=high+1&&nativeOriginY<=high+16){
+    uint handle=commands[r+2u];ivec3 point=ivec3(delta.x,y-high,delta.y);
+    uint begin=commands[treeRangeOffset+handle*2u],end=commands[treeRangeOffset+handle*2u+1u],a=begin,e=end;
+    while(a<e){uint mid=a+((e-a)/2u/2u)*2u;if(keyLess(treeCoord(mid),point))a=mid+2u;else e=mid;}
+    for(uint i=a;i<end;i+=2u){if(any(notEqual(treeCoord(i),point)))break;uint value=commands[treeRangeOffset+i+1u]>>16u;if(value!=id){id=value;metadata&=~(255u<<ms);++changed;}}
+    if((flags&1u)!=0u&&all(equal(delta,ivec2(0)))&&y==high+1)next=195u;else next=id;
+   }
+   if(nativeOriginY<=low-1&&nativeOriginY+31>=low-12&&all(equal(delta,ivec2(0)))&&y<low&&y>=low-int(flags>>8u))next=194u;
+   if(next!=id){id=next;metadata&=~(255u<<ms);++changed;}
+  }
+  b[k]=(b[k]&~(65535u<<bs))|(id<<bs);
+ }
+}
+void applyNativeOcean(uint op,uint group,inout uint b[2],uint base[2],inout uint metadata,inout uint changed){
+ if(nativeVillageOffset==0u)return;
+ uint anchor=op&2047u;if(anchor>=1296u)return;
+ uint off=nativeVillageOffset+7652u+anchor*4u;
+ int h=int(commands[off]);uint biome=commands[off+1u];
+ if(biome==0u||h+1<nativeOriginY||h+1>nativeOriginY+31)return;
+ biome-=1u;uvec2 hash=uvec2(commands[off+2u],commands[off+3u]);
+ bool reef=biome==37u&&h>=29,shallow=h>=49,warm=biome==36u||shallow;
+ int length=reef?2:(warm?4+int(mod64(shr(hash,20u),12u)):5+int(mod64(shr(hash,20u),10u)));
+ ivec2 origin=ivec2(int(anchor%36u)-2,int(anchor/36u)-2);
+ const ivec2 ring[6]=ivec2[6](ivec2(1,0),ivec2(-1,0),ivec2(0,1),ivec2(0,-1),ivec2(1,1),ivec2(-1,-1));
+ for(uint lane=0u;lane<4u;++lane){
+  uint voxel=group*4u+lane,k=lane/2u,bs=(lane&1u)*16u,ms=lane*8u;
+  if(((base[k]>>bs)&65535u)!=7u)continue;
+  ivec2 delta=ivec2(int(voxel&31u),int((voxel>>5u)&31u))-origin;
+  int y=nativeOriginY+int(voxel/1024u),dy=y-h;if(y>=63||dy<1)continue;
+  uint id=0u;
+  if(reef){
+   if(all(equal(delta,ivec2(0)))&&dy==1)id=184u;
+   for(int j=0;j<6;++j)if(all(equal(delta,ring[j]))){if(dy==1)id=j%3==0?186u:j%3==1?185u:187u;if(j%2==0&&dy==2)id=187u;}
+   if(all(equal(delta,ivec2(0)))&&dy==2&&mod64(shr(hash,8u),3u)==0u)id=188u;
+   if(all(equal(delta,ivec2(2,0)))&&dy==1&&shallow&&mod64(shr(hash,16u),3u)==0u)id=183u;
+  }else{
+   if(all(equal(delta,ivec2(0)))&&dy<=length)id=182u;
+   if(warm&&all(equal(delta,ivec2(1,0)))&&dy==1&&mod64(shr(hash,8u),4u)==0u)id=183u;
+  }
+  if(id==0u)continue;
+  uint next=(b[k]&~(65535u<<bs))|(id<<bs);if(next!=b[k]){b[k]=next;metadata&=~(255u<<ms);++changed;}
+ }
+}
+void applyNativeVillage(uint group,inout uint b[2],inout uint metadata,inout uint changed){
+ if(nativeOriginY>240||nativeOriginY+32<43)return;
+ if(nativeVillageOffset==0u||commands[nativeVillageOffset+1u]!=0u)return;
+ uint total=commands[nativeVillageOffset];if(total>1908u)return;
+ for(uint lane=0u;lane<4u;++lane){
+  uint voxel=group*4u+lane,k=lane/2u,bs=(lane&1u)*16u,ms=lane*8u;
+  ivec3 world=ivec3(nativeOriginX+int(voxel&31u),nativeOriginY+int(voxel/1024u),nativeOriginZ+int((voxel>>5u)&31u));
+  uint id=(b[k]>>bs)&65535u,meta=(metadata>>ms)&255u;
+  for(uint j=0u;j<total;++j){uint off=nativeVillageOffset+20u+j*4u;ivec3 origin=ivec3(commands[off],commands[off+1u],commands[off+2u]);uint code=commands[off+3u];ivec3 p=world-origin;
+   if(code==1u){if(abs(p.x)<=1&&abs(p.z)<=1&&p.y>=0&&p.y<=4){uint next=p.y==0?5u:0u;if(id!=next){id=next;meta=0u;++changed;}}continue;}
+   if(code<2u||code>21u)continue;
+   uint handle=576u+code-2u,begin=commands[treeRangeOffset+handle*2u],end=commands[treeRangeOffset+handle*2u+1u];
+   // Catalog entries are already rotated and pivot-relative, in y,z,x order.
+   uint a=begin,e=end;
+   while(a<e){uint mid=a+((e-a)/3u/2u)*3u;if(keyLess(treeCoord(mid),p))a=mid+3u;else e=mid;}
+   for(uint i=a;i<end;i+=3u){ivec3 q=treeCoord(i);if(any(notEqual(q,p)))break;
+    uint next=commands[treeRangeOffset+i+1u]>>16u;if(id!=next){id=next;meta=0u;++changed;}
+    uint value=commands[treeRangeOffset+i+2u];if((value&256u)!=0u){uint nextMeta=value&255u;if(meta!=nextMeta)++changed;meta=nextMeta;}
+   }
+  }
+  b[k]=(b[k]&~(65535u<<bs))|(id<<bs);metadata=(metadata&~(255u<<ms))|(meta<<ms);
+ }
+}
+void applyNativePlant(uint op,uint group,inout uint b[2],uint base[2],inout uint metadata,inout uint changed){
+ uint lane=(op>>16u)&3u,voxel=group*4u+lane,col=voxel&1023u,off=nativeFloraOffset+col*4u;
+ int y=nativeOriginY+int(voxel/1024u),h=int(commands[off]);uint id=0xffffffffu;bool cactus=(op&65535u)==0x1000u;
+ if(cactus){if(y>h&&y<=h+int(commands[off+3u]))id=191u;}
+ else if(commands[off+2u]!=0u){if(y==h)id=61u;else if(y==h+1)id=69u;}
+ else if(y==h+1&&commands[off+1u]!=0u)id=commands[off+1u];
+ // Plants use block_in_column's ground predicate, which can overwrite a
+ // sky-island voxel. Cacti use get_block's immutable complete-base Air test.
+ uint original=(base[lane/2u]>>((lane&1u)*16u))&65535u;
+ if(id==0xffffffffu||(cactus&&original!=0u))return;
+ uint k=lane/2u,shift=(lane&1u)*16u,next=(b[k]&~(65535u<<shift))|(id<<shift);
+ if(next!=b[k]){b[k]=next;metadata&=~(255u<<(lane*8u));++changed;}
+}
+void applyNativeGroundTree(uint anchor,uint group,inout uint b[2],uint base[2],inout uint metadata,inout uint changed){
+ uint off=nativeVillageOffset+49700u+anchor*4u,handle=commands[off+1u];int h=int(commands[off]);
+ if(handle>=576u||h>nativeOriginY+31||h+44<nativeOriginY)return;
+ ivec2 origin=ivec2(int(anchor%48u)-8,int(anchor/48u)-8);
+ uint begin=commands[treeRangeOffset+handle*2u],end=commands[treeRangeOffset+handle*2u+1u];
+ for(uint lane=0u;lane<4u;++lane){uint voxel=group*4u+lane,k=lane/2u,bs=(lane&1u)*16u,ms=lane*8u;
+  if(commands[off+2u]==0u&&((base[k]>>bs)&65535u)!=0u)continue;
+  ivec3 point=ivec3(int(voxel&31u)-origin.x,nativeOriginY+int(voxel/1024u)-h,int((voxel>>5u)&31u)-origin.y);
+  uint a=begin,e=end;while(a<e){uint mid=a+((e-a)/2u/2u)*2u;if(keyLess(treeCoord(mid),point))a=mid+2u;else e=mid;}
+  for(uint i=a;i<end;i+=2u){if(any(notEqual(treeCoord(i),point)))break;uint id=commands[treeRangeOffset+i+1u]>>16u,next=(b[k]&~(65535u<<bs))|(id<<bs);
+   if(next!=b[k]){b[k]=next;metadata&=~(255u<<ms);++changed;}
+  }
+ }
+}
+uint glowRandom(inout uvec2 state){uint lo=state.x+0x7f4a7c15u;state=uvec2(lo,state.y+0x9e3779b9u+uint(lo<state.x));return mix64(state).y;}
+void glowAssign(uint value,inout uint id,inout uint meta,inout uint changed){if(value!=id){id=value;meta=0u;++changed;}}
+void applyNativeGlowwood(uint anchor,uint group,inout uint b[2],uint base[2],inout uint metadata,inout uint changed){
+ if(nativeOriginY>130||nativeOriginY+31< -150)return;
+ ivec2 origin=ivec2(int(anchor%48u)-8,int(anchor/48u)-8);
+ int gx=int((group*4u)&31u),gz=int(((group*4u)>>5u)&31u);
+ if(abs(gz-origin.y)>4||gx>origin.x+4||gx+3<origin.x-4)return;
+ uint off=nativeVillageOffset+58916u+anchor*128u;
+ for(uint lane=0u;lane<4u;++lane){uint voxel=group*4u+lane,k=lane/2u,bs=(lane&1u)*16u,ms=lane*8u;
+  if(((base[k]>>bs)&65535u)!=0u)continue;
+  int dx=int(voxel&31u)-origin.x,dz=int((voxel>>5u)&31u)-origin.y,y=nativeOriginY+int(voxel/1024u);
+  uint id=(b[k]>>bs)&65535u,meta=(metadata>>ms)&255u;
+  for(uint segment=0u;segment<32u;++segment){uint r=off+segment*4u;int floorY=int(commands[r]),ceiling=int(commands[r+1u]);if(ceiling-floorY<10)break;
+   if(y<floorY-1||y>=ceiling)continue;
+   int bottom=floorY+1,top=ceiling-1,h=top-bottom+1;
+   if(dx==0&&dz==0&&y>=bottom&&y<=top)glowAssign(176u,id,meta,changed);
+   int stride=max(3,h/5);uvec2 rng=uvec2(commands[r+2u],commands[r+3u]);
+   for(int level=bottom+2,tier=0;level<top-1;level+=stride,++tier){int reach=tier%2==0?3:2;
+    for(int d=0;d<4;++d){int ax=int(d==0)-int(d==1),az=int(d==2)-int(d==3),bx=ax*reach,bz=az*reach;
+     for(int j=1;j<=reach;++j)if(dx==ax*j&&dz==az*j&&y==level+int(j>2))glowAssign(176u,id,meta,changed);
+     if(abs(dx-bx)<=1&&abs(dz-bz)<=1&&y==level+1)glowAssign(177u,id,meta,changed);
+     int hang=1+int(glowRandom(rng)%4u);
+     if(dx==bx&&dz==bz&&y<level&&y>=level-hang)glowAssign(y==level-hang?35u:177u,id,meta,changed);
+    }
+    if((tier&1)==0&&abs(dx)<=1&&abs(dz)<=1&&y==level+2){glowAssign(177u,id,meta,changed);if(dx==0&&dz==0)glowAssign(193u,id,meta,changed);}
+   }
+   if(y==top-1&&dx*dx+dz*dz<=5)glowAssign(177u,id,meta,changed);
+   if(y==top&&dx==0&&dz==0)glowAssign(193u,id,meta,changed);
+  }
+  b[k]=(b[k]&~(65535u<<bs))|(id<<bs);metadata=(metadata&~(255u<<ms))|(meta<<ms);
+ }
+}
+void applyNativeScene(uint group,inout uint b[2],uint base[2],inout uint metadata,inout uint changed){
+ if(nativeVillageOffset==0u)return;
+ uint off=nativeVillageOffset+353828u,total=commands[off];if(total>2304u||commands[off+1u]!=0u)return;
+ for(uint i=0u;i<total;++i){uint anchor=commands[off+4u+i*2u],flags=commands[off+5u+i*2u];if(anchor>=2304u)continue;
+  int x=int(anchor%48u)-8,z=int(anchor/48u)-8;
+  if((flags&1u)!=0u)applyNativeSky(0x80003000u|anchor,group,b,base,metadata,changed);
+  if((flags&2u)!=0u)applyNativeGlowwood(anchor,group,b,base,metadata,changed);
+  if((flags&4u)!=0u&&x>=-2&&x<34&&z>=-2&&z<34)applyNativeOcean(0x80002000u|uint((z+2)*36+x+2),group,b,base,metadata,changed);
+  bool local=x>=0&&x<32&&z>=0&&z<32&&int((group*4u)>>5u&31u)==z&&int(group*4u&31u)/4==x/4;
+  uint plantOp=uint(x&3)<<16u;
+  if((flags&8u)!=0u&&local)applyNativePlant(plantOp|0x80000800u,group,b,base,metadata,changed);
+  if((flags&16u)!=0u)applyNativeGroundTree(anchor,group,b,base,metadata,changed);
+  if((flags&32u)!=0u&&local)applyNativePlant(plantOp|0x80001000u,group,b,base,metadata,changed);
+ }
+ applyNativeVillage(group,b,metadata,changed);
+}
+
 // One workgroup, bounded material-independent palette. All lanes probe
 // the same order and never remove entries. Overflow means unknown.
 shared uint roofIds[8];
@@ -153,7 +316,14 @@ void roofPalette(){
     if(lane==0u){
         const uint offset=8192u+1024u+3u*8192u;
         uint count=0u;
-        for(uint i=0u;i<8u;++i){changes[offset+1u+i]=roofIds[i];count+=uint(roofIds[i]!=0xffffffffu);}
+        changes[offset+1u]=roofIds[0];count+=uint(roofIds[0]!=0xffffffffu);
+        changes[offset+2u]=roofIds[1];count+=uint(roofIds[1]!=0xffffffffu);
+        changes[offset+3u]=roofIds[2];count+=uint(roofIds[2]!=0xffffffffu);
+        changes[offset+4u]=roofIds[3];count+=uint(roofIds[3]!=0xffffffffu);
+        changes[offset+5u]=roofIds[4];count+=uint(roofIds[4]!=0xffffffffu);
+        changes[offset+6u]=roofIds[5];count+=uint(roofIds[5]!=0xffffffffu);
+        changes[offset+7u]=roofIds[6];count+=uint(roofIds[6]!=0xffffffffu);
+        changes[offset+8u]=roofIds[7];count+=uint(roofIds[7]!=0xffffffffu);
         changes[offset]=roofOverflow!=0u?0u:count;
     }
 }
@@ -172,6 +342,11 @@ void main() {
     uint m = metadata[mi], count = 0u;
     for (uint i = begin; i < end; ++i) {
         uint op = commands[i];
+        if((op&0x8000ffffu)==0x80003fffu){applyNativeScene(group,b,base,m,count);continue;}
+        if((op&0x8000f000u)==0x80003000u){applyNativeSky(op,group,b,base,m,count);continue;}
+        if((op&0x8000f800u)==0x80002000u){applyNativeOcean(op,group,b,base,m,count);continue;}
+        if((op&0x8000ffffu)==0x80000400u){applyNativeVillage(group,b,m,count);continue;}
+        if((op&0x8000ffffu)==0x80000800u||(op&0x8000ffffu)==0x80001000u){applyNativePlant(op,group,b,base,m,count);continue;}
         if((op&0x80008000u)==0x80008000u){applyTree(op,group,b,base,m,count);continue;}
         uint lane = (op >> 16u) & 3u;
         uint ms = lane*8u, mm = 255u << ms;

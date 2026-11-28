@@ -1,0 +1,101 @@
+#version 450
+// Bounded GPU priority flood + accumulation + connected basins. No CPU graph.
+// Each dispatch advances at most budget actions, keeping long regions resumable.
+// Order is (filled height, cell index), neighbours NW,N,NE,W,E,SW,S,SE.
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Heights {int height[];};
+layout(std430,binding=1) readonly buffer Smooth {float smoothHeight[];};
+struct Cell {float filled;int parent,area,basin;};
+layout(std430,binding=2) buffer Cells {Cell cells[];};
+// N heap indices, N flood-order indices, N basin-stack indices.
+layout(std430,binding=3) coherent volatile buffer Scratch {int scratch[];};
+struct Basin {float spill,bottom;int inflow;float level;};
+layout(std430,binding=4) buffer Basins {Basin basins[];};
+layout(std430,binding=5) buffer State {uint phase,heapSize,visited,cursor,stackSize,basinCount,error,done;};
+struct GraphCell {int area,lake,level;};
+layout(std430,binding=6) writeonly buffer Graph {GraphCell graph[];};
+layout(push_constant) uniform Params {int width,sea;uint budget,reset;};
+const int dx[8]=int[8](-1,0,1,-1,1,-1,0,1);
+const int dz[8]=int[8](-1,-1,-1,0,0,1,1,1);
+// BEGIN SHARED LAKE
+#define WG_INLINE
+#define WG_FLOAT_BITS floatBitsToUint
+#define WG_BITS_FLOAT uintBitsToFloat
+WG_INLINE float riverLakeLevel(float spill,float bottom,int inflow){
+ if(inflow<400)return -1e30f;
+ precise float value=float(inflow)/400.0f;
+ uint bits=WG_FLOAT_BITS(value);
+ int exponent=int((bits>>23u)&255u)-127;
+ precise float mantissa=WG_BITS_FLOAT((bits&0x7fffffu)|0x3f800000u);
+ precise float t=(mantissa-1.0f)/(mantissa+1.0f),square=t*t,term=t,sum=t;
+ for(int i=3;i<=19;i+=2){term*=square;sum+=term/float(i);}
+ precise float logarithm=float(exponent)+sum*2.8853900817779268f;
+ precise float depth=1.5f*(1.0f+logarithm);
+ precise float result=bottom+min(spill-bottom,depth);return result;
+}
+// END SHARED LAKE
+int count(){return width*width;}
+bool lessCell(int a,int b){return cells[a].filled<cells[b].filled || (cells[a].filled==cells[b].filled && a<b);}
+void pushHeap(int cell){
+ uint i=heapSize;heapSize=i+1u;
+ if(i>=uint(count())){error=1u;return;}
+ while(i>0u){uint p=(i-1u)/2u;if(!lessCell(cell,scratch[p]))break;scratch[i]=scratch[p];i=p;}
+ scratch[i]=cell;
+}
+void popHeap(){
+ scratch[count()+int(visited)]=scratch[0];memoryBarrierBuffer();heapSize=heapSize-1u;int last=scratch[heapSize];uint i=0u;
+ while(i*2u+1u<heapSize){uint c=i*2u+1u;if(c+1u<heapSize && lessCell(scratch[c+1u],scratch[c]))++c;
+ if(!lessCell(scratch[c],last))break;scratch[i]=scratch[c];i=c;}
+ if(heapSize>0u)scratch[i]=last;return;
+}
+int neighbor(int c,int d){int x=c%width+dx[d],z=c/width+dz[d];return x<0||z<0||x>=width||z>=width?-1:z*width+x;}
+bool wetBasin(int c){return height[c]>sea && cells[c].filled>smoothHeight[c]+0.5;}
+void main(){
+ if(width<2||width>1024)return;
+ uint i=gl_GlobalInvocationID.x;int n=count();
+ if(reset!=0u){
+  if(i<uint(n))cells[i]=Cell(0.0,-1,1,-1);
+  if(i==0u){phase=0u;heapSize=0u;visited=0u;cursor=0u;stackSize=0u;basinCount=0u;error=0u;done=0u;}
+  return;
+ }
+ if(i!=0u||done!=0u||error!=0u)return;
+ for(uint step=0u;step<budget && done==0u && error==0u;++step){
+  if(phase==0u){
+   if(cursor==uint(n)){phase=1u;cursor=0u;continue;}
+   int c=int(cursor++),x=c%width,z=c/width;
+   if(isnan(smoothHeight[c])||isinf(smoothHeight[c])){error=2u;continue;}
+   if(height[c]<=sea||x==0||z==0||x==width-1||z==width-1){cells[c].parent=-2;cells[c].filled=smoothHeight[c];pushHeap(c);}
+  }else if(phase==1u){
+   if(heapSize==0u){if(visited!=uint(n)){error=3u;continue;}phase=2u;cursor=visited;continue;}
+   popHeap();memoryBarrierBuffer();int c=scratch[n+int(visited)];visited=visited+1u;
+   for(int d=0;d<8;++d){int v=neighbor(c,d);if(v<0||cells[v].parent!=-1)continue;
+    cells[v].parent=c;cells[v].filled=max(smoothHeight[v],cells[c].filled);pushHeap(v);}
+  }else if(phase==2u){
+   if(cursor==0u){phase=3u;continue;}
+   cursor=cursor-1u;int c=scratch[n+int(cursor)],p=cells[c].parent;if(p>=0)cells[p].area+=cells[c].area;
+  }else if(phase==3u){
+   if(stackSize>0u){
+    stackSize=stackSize-1u;int c=scratch[2*n+int(stackSize)],b=cells[c].basin;
+    basins[b].bottom=min(basins[b].bottom,smoothHeight[c]);
+    for(int d=0;d<8;++d){int v=neighbor(c,d);if(v<0||cells[v].basin!=-1||!wetBasin(v)||cells[v].filled!=basins[b].spill)continue;
+     cells[v].basin=b;scratch[2*n+int(stackSize)]=v;stackSize=stackSize+1u;}
+   }else{
+    if(cursor==uint(n)){phase=4u;cursor=0u;continue;}
+    int c=int(cursor++);if(cells[c].basin!=-1||!wetBasin(c))continue;
+    int b=int(basinCount++);basins[b]=Basin(cells[c].filled,smoothHeight[c],0,-1e30);cells[c].basin=b;scratch[2*n+int(stackSize)]=c;stackSize=stackSize+1u;
+   }
+  }else if(phase==4u){
+   if(cursor==uint(n)){phase=5u;cursor=0u;continue;}
+   int c=int(cursor++),p=cells[c].parent;
+   if(p>=0){int b=cells[p].basin;if(b>=0 && cells[c].basin!=b)basins[b].inflow+=cells[c].area;}
+  }else if(phase==5u){
+   if(cursor==basinCount){phase=6u;cursor=0u;continue;}
+   int b=int(cursor++);if(basins[b].inflow<400)continue;
+   basins[b].level=riverLakeLevel(basins[b].spill,basins[b].bottom,basins[b].inflow);
+  }else if(phase==6u){
+   if(cursor==uint(n)){done=1u;continue;}
+   int c=int(cursor++),b=cells[c].basin;bool lake=b>=0 && smoothHeight[c]<basins[b].level;
+   graph[c]=GraphCell(cells[c].area,lake?1:0,lake?int(floor(basins[b].level)):0);
+  }else{error=4u;}
+ }
+}

@@ -9,7 +9,7 @@
 #include <vector>
 
 // FP32 wire ABI for the material-only Vulkan compute pass. These values are
-// converted before upload; the legacy FP64 ABI stays untouched for old worlds.
+// converted before upload. CPU worldgen remains the reference for old saves.
 namespace Gpu_Fp32_Material {
 struct alignas(16) Gradient { float x,y,z,w; };
 struct alignas(16) Node {

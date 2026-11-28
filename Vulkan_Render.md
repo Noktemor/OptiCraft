@@ -1888,3 +1888,16 @@ No changes to world saves, block IDs, on-GPU meshing contracts or shader ABI.
 CPU-чанки, после освобождения они допускаются по отдельному GPU cursor. F3
 показывает прогресс scan и CPU-радиус, при котором фиксировался Vulkan reserve.
 Сохранения и GPU-мешинг не менялись. Аппаратная проверка остаётся обязательной.
+
+## Stage 212 — единственный GPU Worldgen FP32 ABI
+
+См. `documentation/STAGE_212_UNIFIED_GPU_FP32.md`. Все `worldgen_*.comp` переведены на FP32; FP64 материальный GPU путь удалён. Независимая CPU-сверка базовых блоков сохранена для старых миров. Native device-local output копируется в host readback и исправляется до передачи в Overlay. Аппаратный Vulkan/SPIR-V запуск ещё не проверен.
+
+
+## Stage 215 — quality-preserving OpenSimplex2S material worldgen
+
+- Fresh worlds use `generation_algorithm=3`; existing V1/V2 worlds retain their saved algorithm.
+- V3 CPU material selection is identical to V1 OpenSimplex2S, using unchanged thresholds and biome-dependent mantle/ore logic; terrain, rivers, caves and structures remain unchanged.
+- V3 Vulkan/OpenGL continue using FP32 OpenSimplex shaders (no required GPU FP64) and exhaustive CPU oracle / pre-publish reconciliation. The V2 integer value-noise kernel is preserved exclusively for V2 saves.
+- GPU noise threshold uncertainty checks are restricted to thresholds relevant at the current ore depth. This reduces unnecessary CPU fallback while retaining the exhaustive oracle; a smaller fallback count does not imply parity without the oracle.
+- Verified with the real C library, GLSL under Mesa/EGL, all 43 Vulkan worldgen compute shaders and the existing fixed V2 pipeline. Native SPIR-V compilation, full game build and physical GPU benchmarking remain open.

@@ -1,5 +1,7 @@
 #pragma once
+#include "world/generation/World_Generator.h"
 #include "rendering/vulkan/ResidentChunkPromotion.h"
+#include "rendering/vulkan/WorldgenParityAudit.h"
 #include "world/chunks/Chunk_Manager.h"
 
 namespace OptiCraft::Vulkan {

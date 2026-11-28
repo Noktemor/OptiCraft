@@ -1,0 +1,11 @@
+#version 450
+layout(local_size_x=64) in;
+struct Cell {int x,z;uint seed;int sea;};
+layout(std430,binding=0) writeonly buffer Cells {Cell cells[];};
+layout(push_constant) uniform Params {int x,z,sea;uint seed;};
+int fd(int x,int d){int q=x/d;return q-int(x-q*d<0);}
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=4u)return;
+ int x0=fd(x-140,320),x1=fd(x+171,320),z0=fd(z-140,320),z1=fd(z+171,320),width=x1-x0+1;
+ int cx=x0+int(i)%width,cz=z0+int(i)/width;
+ cells[i]=Cell(cz<=z1?cx:2147483647,cz,seed,sea);
+}

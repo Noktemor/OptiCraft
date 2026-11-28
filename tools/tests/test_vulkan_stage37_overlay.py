@@ -163,5 +163,5 @@ with tempfile.TemporaryDirectory() as d:
             + cut(cpp, 'void Chunk::finish_generation(', 'std::unique_ptr<Chunk> Chunk::from_resident_words(')
             + cut(cpp, 'void Chunk::set_meta(', 'uint8_t Chunk::get_light(') + main)
     (tmp/'test.cpp').write_text(code)
-    subprocess.run(['g++','-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(tmp),'-I',str(root/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],check=True)
+    subprocess.run(['g++','-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=1','-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(tmp),'-I',str(root/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],check=True)
     subprocess.run([str(tmp/'test')],check=True)

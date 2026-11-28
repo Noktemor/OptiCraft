@@ -7,7 +7,7 @@
 #include <span>
 #include <type_traits>
 
-// Stage164: direct GPU SSBO bridge from the already generated 32x32 FP64
+// Stage164: direct GPU SSBO bridge from the already generated 32x32 FP32
 // climate/terrain columns and 40x40 compact hydrology resolve to village
 // site/layout sample responses. Lakes count as river-blocked sites, as in River_Network.
 // The regional hydrology graph is STILL CPU-owned.

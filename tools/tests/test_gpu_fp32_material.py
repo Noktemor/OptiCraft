@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import re
 root=Path(__file__).resolve().parents[2]
-shader=(root/'assets/vulkan_shaders/worldgen_material_fp32.comp').read_text()
+shader=(root/'assets/vulkan_shaders/worldgen_material.comp').read_text()
 assert not re.search(r'\b(?:double|dvec[234])\b|\b\d+\.\d+lf\b',shader)
 for fragment in (
     'vec4 gradients[2048]', 'vec4 delta', 'int exact_height_floor',
@@ -16,10 +16,8 @@ for fragment in (
     'shared uint laneMaterial[64]',
 ):
     assert fragment in shader, fragment
-legacy=(root/'assets/vulkan_shaders/worldgen_material.comp').read_text()
-assert 'dvec3' in legacy and 'double' in legacy
 runtime=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()
-for frag in ('worldgen_material_fp32.comp.spv','Gpu_Fp32_Material::encode',
+for frag in ('worldgen_material.comp.spv','Gpu_Fp32_Material::encode',
              'Gpu_Fp32_Material::reconcile', 'VK_ACCESS_HOST_WRITE_BIT',
              'fp32References.size()!=count_', 'vkGetFenceStatus'):
     assert frag in runtime,frag

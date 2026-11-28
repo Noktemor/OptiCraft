@@ -3,6 +3,7 @@
 #include "utils/configs/Config_World.h"
 #include "world/blocks/Block_Types.h"
 #include "world/generation/Generation_Overlay_Packet.h"
+#include "world/generation/Gpu_Native_Flora.h"
 #include "world/generation/Gpu_Tree_Overlay_Data.h"
 #include "world/generation/Gpu_Tree_Overlay_Catalog.h"
 #include "world/generation/Gpu_Tree_Coverage.h"
@@ -21,6 +22,7 @@
 class Generation_Overlay {
     static_assert(Config::chunk_size == 32 && Config::chunk_height == 32);
     int m_x, m_y, m_z;
+    bool m_native_scene=false;
     std::vector<uint32_t>& m_words;
     std::vector<Gpu_Tree_Overlay::Instance>* m_trees=nullptr;
     std::vector<Gpu_Tree_Overlay::Selection>* m_selections=nullptr;
@@ -35,8 +37,14 @@ class Generation_Overlay {
 public:
     Generation_Overlay(int x, int y, int z, std::vector<uint32_t>& storage,
                        std::vector<Gpu_Tree_Overlay::Instance>* trees=nullptr,
-                       std::vector<Gpu_Tree_Overlay::Selection>* selections=nullptr)
-        : m_x(x), m_y(y), m_z(z), m_words(storage), m_trees(trees),m_selections(selections) { m_words.clear(); if(m_trees)m_trees->clear(); if(m_selections)m_selections->clear(); m_village_window.reset(x,z); }
+                       std::vector<Gpu_Tree_Overlay::Selection>* selections=nullptr,bool native_scene=false)
+        : m_x(x), m_y(y), m_z(z), m_native_scene(native_scene),m_words(storage), m_trees(trees),m_selections(selections) { m_words.clear(); if(m_trees)m_trees->clear(); if(m_selections)m_selections->clear(); m_village_window.reset(x,z); }
+    bool capture_native_scene(){
+        if(!m_native_scene)return false;
+        m_words.reserve(8192);
+        for(uint32_t group=0;group<8192;++group)m_words.push_back((group<<18u)|Gpu_Native_Flora::scene_tag);
+        return true;
+    }
     template<class Predicate>
     bool capture_tree(Tree_Type type,int x,int y,int z,uint64_t seed,Predicate&& allow,uint32_t biome=0xffffffffu,bool defer_air=false){
         if(!m_trees||Gpu_Tree_Overlay::catalog_words().empty())return false;
@@ -138,6 +146,7 @@ public:
 // Shared placement order for CPU and GPU finalization.
 template<class Generator>
 void collect_generation_overlay(const Generator& generator, Generation_Overlay& overlay) {
+    if(overlay.capture_native_scene())return;
     const int x0 = overlay.get_chunk_x() * Config::chunk_size;
     const int z0 = overlay.get_chunk_z() * Config::chunk_size;
     if (generator.may_decorate_chunk(overlay.get_chunk_x(), overlay.get_chunk_y(), overlay.get_chunk_z())) {

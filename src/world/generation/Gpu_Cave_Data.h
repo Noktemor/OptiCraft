@@ -15,7 +15,7 @@ struct Gpu_Cave_Dispatch {
     static constexpr uint32_t mask_words=height*side, kind_words=mask_words*4;
     static constexpr uint32_t max_stamps=65535, resolve_groups=(kind_words+63)/64;
     enum : uint32_t { Network=0, Shaft=1, Sealed=2, Flooded=3 };
-    struct alignas(8) Stamp { double x,y,z,rxz,ry; uint32_t type,pad; };
+    struct alignas(16) Stamp { float x,y,z,rxz,ry; uint32_t type,pad,pad2=0; };
     static constexpr uint32_t pack_groups=32;
     struct PackPush { int32_t chunk_y; uint32_t level; };
     static bool make_pack(int chunk_y,uint32_t level,uint32_t levels,PackPush& out) {
@@ -23,8 +23,8 @@ struct Gpu_Cave_Dispatch {
         out={chunk_y,level};return true;
     }
     struct Push { int32_t origin_x,origin_z,sea; uint32_t count; };
-    struct alignas(16) Gradient { double x,y; };
-    struct alignas(16) Lattice { double dx,dy; int32_t x,y,pad0,pad1; };
+    struct alignas(16) Gradient { float x,y,pad0=0,pad1=0; };
+    struct alignas(16) Lattice { float dx,dy,pad0=0,pad1=0; int32_t x,y,pad2=0,pad3=0; };
     struct Tables {
         std::array<int32_t,2048> permutation;
         std::array<Gradient,2048> gradient;
@@ -93,7 +93,7 @@ struct Gpu_Cave_Dispatch {
         return true;
     }
 };
-static_assert(sizeof(Gpu_Cave_Dispatch::Stamp)==48 && offsetof(Gpu_Cave_Dispatch::Stamp,type)==40);
+static_assert(sizeof(Gpu_Cave_Dispatch::Stamp)==32 && offsetof(Gpu_Cave_Dispatch::Stamp,type)==20);
 static_assert(sizeof(Gpu_Cave_Dispatch::Push)==16);
 static_assert(sizeof(Gpu_Cave_Dispatch::PackPush)==8 && sizeof(Gpu_Cave_Dispatch::Gradient)==16 && sizeof(Gpu_Cave_Dispatch::Lattice)==32);
 

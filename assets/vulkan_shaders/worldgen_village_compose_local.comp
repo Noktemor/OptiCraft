@@ -1,0 +1,15 @@
+#version 450
+layout(local_size_x=1) in;
+layout(std430,binding=0) readonly buffer Results {ivec4 results[];};
+layout(std430,binding=1) readonly buffer Sites {ivec4 sites[];};
+layout(std430,binding=2) buffer Output {uvec4 summary;ivec4 accepted[4];ivec4 commands[];};
+layout(std430,binding=3) readonly buffer Status {uint error;};
+layout(push_constant) uniform Params {int x,z;};
+void main(){uint count=0u;for(int site=0;site<4;++site){accepted[site]=sites[site];for(int phase=0;phase<2;++phase)for(int slot=0;slot<477;++slot){
+ ivec4 c=results[site*477+slot];if(c.w==0||((phase==0)!=(c.w==1)))continue;
+ // Loose horizontal bound only; exact template clipping happens per voxel.
+ int radius=c.w==1?1:70;
+ if(c.x+radius<x||c.x-radius>x+31||c.z+radius<z||c.z-radius>z+31)continue;
+ if(count>=1908u){summary=uvec4(count,4u|error,4u,0u);return;}commands[count++]=c;
+ }}summary=uvec4(count,error,4u,0u);
+}

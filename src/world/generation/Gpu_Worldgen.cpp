@@ -1,5 +1,6 @@
 #include "world/generation/Gpu_Worldgen.h"
 #include "world/generation/World_Generator.h"
+#include "world/generation/Gpu_Fp32_Material.h"
 #include "world/blocks/Block_Types.h"
 #include "utils/logging/Logger.h"
 #include <glad/gl.h>
@@ -90,16 +91,21 @@ bool Gpu_Worldgen::initialize(const World_Generator& generator) {
         m_disabled = true;
         return false;
     }
+    std::array<Gpu_Fp32_Material::Gradient,2048> gradients{};
+    std::vector<Gpu_Fp32_Material::Node> nodes;
+    if (!Gpu_Fp32_Material::encode(tables,gradients,nodes)) {
+        shutdown();m_disabled=true;return false;
+    }
     m_static_buffers[0] = make_buffer(0, tables.permutation.data(),
         sizeof(tables.permutation), GL_STATIC_DRAW);
-    m_static_buffers[1] = make_buffer(1, tables.gradients.data(),
-        sizeof(tables.gradients), GL_STATIC_DRAW);
-    m_static_buffers[2] = make_buffer(2, tables.nodes.data(),
-        tables.nodes.size() * sizeof(Gpu_Lattice_Node), GL_STATIC_DRAW);
+    m_static_buffers[1] = make_buffer(1, gradients.data(),
+        sizeof(gradients), GL_STATIC_DRAW);
+    m_static_buffers[2] = make_buffer(2, nodes.data(),
+        nodes.size() * sizeof(Gpu_Fp32_Material::Node), GL_STATIC_DRAW);
     m_static_buffers[3] = make_buffer(3, tables.starts.data(),
         sizeof(tables.starts), GL_STATIC_DRAW);
     m_column_buffer = make_buffer(4, nullptr,
-        Config::chunk_size * Config::chunk_size * sizeof(Gpu_Material_Column), GL_STREAM_DRAW);
+        Config::chunk_size * Config::chunk_size * sizeof(Gpu_Fp32_Material::Column), GL_STREAM_DRAW);
     m_levels_buffer = make_buffer(5, nullptr, 9 * sizeof(int), GL_STREAM_DRAW);
     m_output_buffer = make_buffer(6, nullptr,
         9 * Config::chunk_size * Config::chunk_size * Config::chunk_height * sizeof(uint32_t),
@@ -112,7 +118,7 @@ bool Gpu_Worldgen::initialize(const World_Generator& generator) {
         return false;
     }
     m_initialized = true;
-    LOG_INFO("GPU worldgen: FP64 OpenSimplex2S material backend initialized");
+    LOG_INFO("GPU worldgen: unified FP32 OpenSimplex2S material backend initialized");
     return true;
 }
 
@@ -120,9 +126,12 @@ bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chun
     const std::array<Gpu_Material_Column, Config::chunk_size * Config::chunk_size>& columns,
     const std::vector<int>& chunk_ys) {
     if (busy() || chunk_ys.empty() || chunk_ys.size() > 9 || !initialize(generator)) return false;
+    std::array<Gpu_Fp32_Material::Column,1024> compact{};
+    if (!Gpu_Fp32_Material::safeOrigin(chunk_x,chunk_z) ||
+        !Gpu_Fp32_Material::encode(columns,compact))return false;
     m_count = chunk_ys.size();
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_column_buffer);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(columns), columns.data());
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(compact), compact.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_levels_buffer);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, chunk_ys.size() * sizeof(int), chunk_ys.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -138,6 +147,9 @@ bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chun
     set_i("uChunkX", chunk_x);
     set_i("uChunkZ", chunk_z);
     set_i("uChunkCount", static_cast<int>(chunk_ys.size()));
+    set_i("uGenerationAlgorithm", int(generator.get_generation_algorithm()));
+    if(const GLint loc=glGetUniformLocation(m_program,"uWorldSeed");loc>=0)
+        glUniform1ui(loc,generator.get_seed());
     set_i("uWorldMinY", Config::world_min_y);
     set_i("uWorldMaxY", Config::world_max_y);
     const GLuint blocks[10] = {

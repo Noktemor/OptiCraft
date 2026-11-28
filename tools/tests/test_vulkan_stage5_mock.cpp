@@ -1967,7 +1967,7 @@ int main(int argc,char** argv){
         columnDispatches.clear();auto wrong=src;wrong[size_t(P::Resource::InputWords)].bytes-=4;
         assert(!runtime.recordPrepared(cmd,0,0,ys,-256,1024,ids,32,wrong)&&columnDispatches.empty());
         assert(runtime.recordPrepared(cmd,0,0,ys,-256,1024,ids,32,src));
-        assert(columnDispatches.size()==1&&columnDispatches[0].x==1024&&columnDispatches[0].pushBytes==64);
+        assert(columnDispatches.size()==1&&columnDispatches[0].x==1024&&columnDispatches[0].pushBytes==72);
         const auto& bindings=descriptorState.at(columnDispatches[0].set)->bindings;
         assert(bindings.at(4).buffer==src[size_t(P::Resource::Columns)].buffer);
         assert(bindings.at(5).buffer==src[size_t(P::Resource::InputWords)].buffer);
@@ -1982,7 +1982,7 @@ int main(int argc,char** argv){
         layer.origin_x=0;
         assert(runtime.recordClimatePrepared(cmd,0,0,ys,-256,1024,ids,32,src,layer));
         assert(columnDispatches.size()==5);
-        const std::array<uint32_t,5> dispatchX{18,16,16,16,1024},pushBytes{8,8,20,4,64},bindingCount{4,2,2,6,7};
+        const std::array<uint32_t,5> dispatchX{18,16,16,16,1024},pushBytes{8,8,20,4,72},bindingCount{4,2,2,6,7};
         for(size_t i=0;i<5;++i){const auto& d=columnDispatches[i];assert(d.x==dispatchX[i]&&d.y==1&&d.z==1&&d.pushBytes==pushBytes[i]);assert(descriptorState.at(d.set)->bindings.size()==bindingCount[i]);}
         const auto& merge=descriptorState.at(columnDispatches[3].set)->bindings;
         const auto& base=descriptorState.at(columnDispatches[4].set)->bindings;

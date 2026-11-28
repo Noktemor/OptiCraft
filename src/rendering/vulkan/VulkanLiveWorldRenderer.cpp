@@ -402,7 +402,8 @@ void VulkanLiveWorldRenderer::attachWorld(Chunk_Manager& manager){
        !stream_.indirectVoxelPages() || !OwnedWorldRuntime::reservedCapacity(residentCapacity()) ||
        !manager.world_generator())return;
     const auto& dim=manager.world_generator()->get_dimension();
-    if(dim.terrain!=Terrain_Mode::Noise || !dim.ground)return;
+    const std::array<int,1> probe{0};
+    if((dim.terrain!=Terrain_Mode::Noise || !dim.ground) && !manager.world_generator()->autonomous_base_supported(probe))return;
     const auto reserve=OwnedWorldRuntime::reservedCapacity(
         residentCapacity(),manager.gpu_generation_cpu_radius());
     // Voxel arena soft admission limit, not total VRAM: includes retired voxel buffers.

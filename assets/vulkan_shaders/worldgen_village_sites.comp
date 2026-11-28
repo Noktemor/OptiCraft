@@ -22,7 +22,7 @@ uvec2 hash3(uint seed,int x,int z,uint salt){
     uint v=uint(z);h=mix64(h^uvec2(v<<1u,v>>31u));
     return h;
 }
-// `unit(h) = double(h>>11)/2^53` and `unit(h)<0.6` have exact integer equivalents.
+// `unit(h) = float(h>>11)/2^53` and `unit(h)<0.6` have exact integer equivalents.
 // The correctly rounded binary64 0.6 is 5404319552844595 / 2^53.
 bool chosen(uvec2 h){uvec2 v=shr64(h,11u);return v.y<0x00133333u||(v.y==0x00133333u&&v.x<0x33333333u);}
 // Reproduce C++ `int(unit(h)*range)` including binary64 rounding upward

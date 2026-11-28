@@ -1,0 +1,37 @@
+#version 450
+layout(local_size_x=1) in;
+struct Candidate {int x,z,radius,enabled;};
+layout(std430,binding=0) buffer Candidates {Candidate candidates[];};
+layout(std430,binding=1) readonly buffer Queries {ivec4 queries[];};
+layout(std430,binding=2) writeonly buffer Responses {ivec2 responses[];};
+layout(std430,binding=3) writeonly buffer Dispatch {uint args[];};
+layout(std430,binding=4) readonly buffer Atlas {int heights[];};
+layout(std430,binding=5) buffer Status {uint error;};
+struct DecorColumn {float height,slope;uint biome,surface;};
+layout(std430,binding=6) readonly buffer Columns {DecorColumn columns[];};
+layout(push_constant) uniform Params {int x,z,region_x,region_z,sea;};
+int fd(int x,int d){int q=x/d;return q-int(x-q*d<0);}
+void main(){
+ bool needed[9];for(int k=0;k<9;++k)needed[k]=false;
+ for(int c=0;c<4;++c){Candidate a=candidates[c];
+  if(a.enabled!=0&&(a.x+a.radius<x-20||a.x-a.radius>x+51||a.z+a.radius<z-20||a.z-a.radius>z+51)){candidates[c].enabled=0;a.enabled=0;}
+  int lo=2147483647,hi=-2147483647;
+  if(a.enabled!=0){
+   for(int q=0;q<9;++q){ivec2 point=queries[c*9+q].xy-ivec2(region_x-320,region_z-320);
+    if(any(lessThan(point,ivec2(0)))||any(greaterThanEqual(point,ivec2(896)))){atomicOr(error,1u);a.enabled=0;break;}
+    int h=heights[point.y*896+point.x];lo=min(lo,h);hi=max(hi,h);
+    if(q==0&&(h<=sea+2||h>=200)){a.enabled=0;break;}
+   }
+   if(hi-lo>3)a.enabled=0;candidates[c].enabled=a.enabled;
+  }
+  for(int q=0;q<9;++q){int index=c*9+q;responses[index]=ivec2(-2147483647,0);if(a.enabled==0)continue;
+   ivec2 point=queries[index].xy;int rx=fd(point.x,256)-region_x/256+1,rz=fd(point.y,256)-region_z/256+1;
+   if(rx>=0&&rx<3&&rz>=0&&rz<3)needed[rz*3+rx]=true;
+  }
+ }
+ for(int i=0;i<2304;++i)if((columns[i].surface&0x60000u)!=0u){
+  int wx=x+i%48-8,wz=z+i/48-8,rx=fd(wx,256)-region_x/256+1,rz=fd(wz,256)-region_z/256+1;
+  if(rx<0||rx>=3||rz<0||rz>=3){atomicOr(error,16u);continue;}needed[rz*3+rx]=true;
+ }
+ for(int k=0;k<9;++k)for(int type=0;type<3;++type){uint off=uint((k*3+type)*3);args[off]=(needed[k]&&k!=4)?(type==0?583u:type==1?9216u:1u):0u;args[off+1u]=1u;args[off+2u]=1u;}
+}

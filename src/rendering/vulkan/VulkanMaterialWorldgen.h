@@ -1,4 +1,5 @@
 #pragma once
+#include "rendering/vulkan/VulkanRegionalWorldgen.h"
 #include "rendering/vulkan/VulkanDeviceBuffer.h"
 #include "rendering/vulkan/VulkanColumnMaterialRuntime.h"
 #include "world/generation/Gpu_Worldgen_Data.h"
@@ -60,6 +61,9 @@ public:
     }
 
     bool start_overlay_certified(const Gpu_Overlay_Work&,const Gpu_Certified_Base&);
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
+    void audit_generated_chunk(const World_Generator&,int x,int y,int z);
+#endif
     SnapshotPoll poll_overlay_snapshot(std::shared_ptr<OverlaySnapshot>& result);
 
     // Owner-thread lease query. No allocation or fence wait. A false result
@@ -82,12 +86,18 @@ private:
     bool recordPreparedBase(const World_Generator&,int x,int z,std::span<const int32_t> levels,
                             std::span<const uint32_t,10> ids,const Gpu_Cave_Dispatch::Packet*);
     VulkanColumnMaterialRuntime nativeColumn_;
+    VulkanRegionalWorldgen regional_;
+    bool regionalInitialized_=false,autonomousBase_=false,specializedBase_=false;
+    std::vector<VkCommandBuffer> regionalSegments_;
+    VkCommandBuffer submitRegionalSegment(VkCommandBuffer);
+    bool recordAutonomousBase(const World_Generator&,int,int,std::span<const int32_t>,std::span<const uint32_t,10>);
     bool nativeInitialized_=false,nativeUnavailable_=false,nativeBase_=false;
     bool climateInitialized_=false,climateUnavailable_=false,climateReported_=false;
     bool riverInitialized_=false,riverUnavailable_=false,riverReported_=false;
     bool villageTileInitialized_=false,villageTileUnavailable_=false;
     bool caveInitialized_=false,caveUnavailable_=false,caveReported_=false;
     bool certifying_=false;
+    bool fixedVersionCertified_=false;
     bool villageBatchSubmitted_=false;
     bool villagePreviewSubmitted_=false;
     uint64_t villagePreviewEpoch_=0;
@@ -113,6 +123,7 @@ private:
     VkPipeline overlayPipeline_=VK_NULL_HANDLE;
     VkPipeline propagationPipeline_=VK_NULL_HANDLE;
     bool overlayPropagated_=false;
+    uint32_t nativeFloraOffset_=0,nativeVillageOffset_=0;
     size_t overlayCount_=0;
     bool overlaySky_=false;
     bool overlaySeeds_=false;

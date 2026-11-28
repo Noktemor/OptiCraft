@@ -5,6 +5,7 @@
 #include "rendering/vulkan/VulkanVillageSamplerRuntime.h"
 #include "rendering/vulkan/VulkanVillageExecutionRuntime.h"
 #include <array>
+#include "world/generation/Gpu_Dimension_Data.h"
 #include <filesystem>
 #include <memory>
 
@@ -26,12 +27,16 @@ public:
         uint64_t oreNodes;
         std::optional<Plan::Input::Region> river;
         std::span<const Gpu_Cave_Dispatch::BatchColumn> cave;
+        uint32_t seed=0,algorithm=1;
     };
     VulkanColumnMaterialRuntime()=default;
     ~VulkanColumnMaterialRuntime(){shutdown();}
     VulkanColumnMaterialRuntime(const VulkanColumnMaterialRuntime&)=delete;
     VulkanColumnMaterialRuntime& operator=(const VulkanColumnMaterialRuntime&)=delete;
-    void initialize(VkPhysicalDevice,VkDevice,bool fp64,const std::filesystem::path& shaderDir);
+    void initialize(VkPhysicalDevice,VkDevice,const std::filesystem::path& shaderDir);
+    // Specialized dimensions: immutable seeded tables and layer definitions only.
+    bool recordDimension(VkCommandBuffer,const std::filesystem::path&,const Gpu_Dimension_Data&,
+                         int x,int z,std::span<const int32_t> levels,const Dimension_Info&,uint32_t seed);
     // Sources: Layers, optional RiverProfiles/CaveKinds, four ore tables.
     // Writable Columns/InputWords/Output are internally allocated and must NOT
     // be supplied. No commands or descriptor writes on rejected requests.
@@ -40,7 +45,7 @@ public:
     // slices in the legacy ABI. No Layers/RiverProfiles/CaveKinds supplied.
     bool recordPrepared(VkCommandBuffer,int32_t x,int32_t z,std::span<const int32_t> levels,
                         int32_t minY,int32_t maxY,std::span<const uint32_t,10> oreIds,
-                        uint64_t oreNodes,const Sources&);
+                        uint64_t oreNodes,const Sources&,uint32_t seed=0,uint32_t algorithm=1);
     // Optional, world-lifetime climate tables and pipelines. An unavailable
     // climate path leaves the Stage129 Base-only recorder usable.
     void initializeClimate(const Gpu_Climate_Tables&,const std::filesystem::path&);
@@ -112,6 +117,8 @@ private:
     VkDescriptorPool pool_=VK_NULL_HANDLE;Plan::Limits limits_{};
     std::array<PassGpu,4> passes_{};
     VulkanDeviceBuffer columns_,words_,output_,readback_;
+    PassGpu dimensionPass_{};VkDescriptorPool dimensionPool_=VK_NULL_HANDLE;
+    VulkanDeviceBuffer dimensionTables_,dimensionLevels_,dimensionShapes_;
     VkDescriptorPool climatePool_=VK_NULL_HANDLE;
     std::array<PassGpu,4> climatePasses_{};
     std::array<VulkanDeviceBuffer,3> climateTables_;

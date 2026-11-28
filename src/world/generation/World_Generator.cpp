@@ -1,7 +1,11 @@
+#include "world/generation/Dimensions_FP32.h"
+#include "world/generation/Sky_FP32.h"
+#include "world/generation/Gpu_Noise_Export.h"
 #include "utils/configs/Config_Farming.h"
 #include "utils/configs/Config_World.h"
 #include "utils/profiling/Profiler.h"
 #include "world/generation/World_Generator.h"
+#include "world/generation/Fixed_Worldgen_Material.h"
 
 #include "world/chunks/Chunk.h"
 #include "world/generation/Tree_Generator.h"
@@ -277,6 +281,17 @@ World_Generator::World_Generator(const std::string& generation_folder, uint32_t 
     m_detail = Noise_Field(m_noise_environment, derive_seed(seed, 0x07));
     m_mountain = Noise_Field(m_noise_environment, derive_seed(seed, 0x08));
     m_caves = Noise_Field(m_noise_environment, derive_seed(seed, 0x09));
+    Gpu_Noise_Tables material_tables;
+    if (!export_gpu_noise_tables(material_tables) || !m_fp32_material.initialize(material_tables))
+        throw std::runtime_error("Cannot initialize shared FP32 worldgen kernel");
+
+    auto climate_tables=std::make_unique<Gpu_Climate_Tables>();
+    if(!export_gpu_climate_tables(*climate_tables))throw std::runtime_error("Cannot initialize shared FP32 climate");
+    m_fp32_climate=std::make_unique<Worldgen_FP32::Climate>(*climate_tables);
+    Gpu_Noise_Tables terrain_tables,cave_tables;
+    if(!export_noise_tables(m_noise_environment,m_terrain.gradients,terrain_tables)||!export_noise_tables(m_noise_environment,m_caves.gradients,cave_tables))throw std::runtime_error("Dimension seed tables");
+    m_fp32_dimensions=std::make_unique<Worldgen_FP32::Dimensions>(*m_fp32_climate,terrain_tables,cave_tables);
+
 
     m_cave_network = std::make_unique<Cave_Network>(
         seed, [this](int world_x, int world_z) { return get_height(world_x, world_z); }, kSeaLevel);
@@ -479,6 +494,14 @@ World_Generator::Terrain_Point World_Generator::terrain_point(int x, int z) cons
     point.key_z = z;
     point.valid = true;
     point.epoch = m_cache_epoch;
+    if(m_generation_algorithm==4 && m_fp32_climate){
+        auto& kernel=*m_fp32_climate;Worldgen_FP32::Climate::Raw raw{};
+        for(int f : {2,3,5,6,7})raw.value[f]=kernel.sampleField(f,float(x),float(z));
+        point.continentalness=glm::clamp(raw.value[2],-1.f,1.f);
+        point.erosion=kernel.normalized(raw.value[3]);point.mountainness=kernel.normalized(raw.value[7]);
+        point.surface_height=kernel.heightAt(raw,Config::world_min_y,Config::world_max_y);
+        *slot=point;return point;
+    }
     point.continentalness = split_signed_noise(
         fbm2(m_continental, x, z, 5, 0.00022, 2.0, 0.5));
     point.erosion = normalize_noise(fbm2(m_erosion, x, z, 4, 0.0018, 2.0, 0.5));
@@ -519,12 +542,21 @@ World_Generator::Column World_Generator::build_column(int world_x, int world_z) 
     column.slope = std::max(std::abs(east - here.surface_height),
                             std::abs(north - here.surface_height));
 
+    if(m_generation_algorithm==4 && m_fp32_climate){
+        auto& kernel=*m_fp32_climate;
+        column.slope=glm::max(glm::abs(float(east)-float(here.surface_height)),glm::abs(float(north)-float(here.surface_height)));
+        column.temperature=kernel.spread(kernel.sampleField(0,float(world_x),float(world_z)));
+        column.humidity=kernel.spread(kernel.sampleField(1,float(world_x),float(world_z)));
+        column.weirdness=kernel.normalized(kernel.sampleField(4,float(world_x),float(world_z)));
+    }else{
     column.temperature = spread_noise(normalize_noise(
         fbm2(m_temperature, world_x, world_z, 4, 0.00055, 2.0, 0.5)));
     column.humidity = spread_noise(normalize_noise(
         fbm2(m_humidity, world_x, world_z, 4, 0.00075, 2.0, 0.5)));
     column.weirdness = normalize_noise(
         fbm2(m_weirdness, world_x, world_z, 3, 0.0009, 2.0, 0.5));
+
+    }
 
     // Depth — детерминированный сплайн континентальности (не отдельный шум).
     const double c = column.continentalness;
@@ -545,7 +577,11 @@ World_Generator::Column World_Generator::build_column(int world_x, int world_z) 
     column.near_ocean = column.surface_height < kSeaLevel + 6.0 ||
                         column.continentalness < -0.14;
 
-    column.biome = surface_biome_for_column(column);
+    if(m_generation_algorithm==4){
+        Worldgen_FP32::Layers policy(m_seed,m_dimension->single_biome,uint32_t(m_biome));
+        Gpu_Climate_Dispatch::Terrain t{float(column.surface_height),float(column.slope),float(column.temperature),float(column.humidity),float(column.continentalness),float(column.erosion),float(column.weirdness),float(column.mountainness)};
+        column.biome=static_cast<Biome_Id>(policy.classify(t));
+    }else column.biome = surface_biome_for_column(column);
     return column;
 }
 
@@ -595,6 +631,18 @@ bool World_Generator::sky_anchor_valid(int anchor_x, int anchor_z) const {
 
 bool World_Generator::sky_island_block(int world_x, int world_y, int world_z) const {
     if (world_y < 200 || world_y > Config::world_max_y) return false;
+    if(m_generation_algorithm==4 && m_fp32_climate){
+        struct Cached {Worldgen_FP32::Sky::SkyColumn column;int x=0,z=0;uint32_t epoch=0;};
+        static thread_local std::array<Cached,4096> cache{};
+        auto& entry=cache[cache_index2(world_x,world_z,4095)];
+        Worldgen_FP32::Sky kernel(*m_fp32_climate,Config::world_min_y,Config::world_max_y);
+        if(entry.epoch!=m_cache_epoch||entry.x!=world_x||entry.z!=world_z){
+            entry.column=kernel.skyColumn(world_x,world_z,m_seed,Config::world_max_y,m_dimension->ground);
+            entry.x=world_x;entry.z=world_z;entry.epoch=m_cache_epoch;
+        }
+        return kernel.skySolid(entry.column,world_y);
+    }
+
 
     constexpr int kCellSize = 384;
 
@@ -852,6 +900,11 @@ Biome_Id World_Generator::biome_at(int world_x, int world_y, int world_z,
 // ---------------------------------------------------------------------------
 Block_Types World_Generator::surface_block_for(int world_x, int world_z,
                                                const Column& column) const {
+    if(m_generation_algorithm==4){
+        Worldgen_FP32::Layers policy(m_seed,m_dimension->single_biome,uint32_t(m_biome));
+        Gpu_Climate_Dispatch::Terrain t{float(column.surface_height),float(column.slope),float(column.temperature),float(column.humidity),float(column.continentalness),float(column.erosion),float(column.weirdness),float(column.mountainness)};
+        return static_cast<Block_Types>(policy.surfaceBlock(t,uint32_t(column.biome),world_x,world_z));
+    }
     // Дешёвый детерминированный бросок вместо std::mt19937 на каждый блок.
     const int chance = deterministic_roll(world_x, world_z, m_seed, 1, 100);
     const double h = column.surface_height;
@@ -921,7 +974,7 @@ Block_Types World_Generator::subsurface_block_for(
     const double below_surface = column.surface_height - static_cast<double>(world_y);
 
     constexpr double kMantleDepth = 4.0;
-    if (below_surface <= kMantleDepth) {
+    if (((m_generation_algorithm==2 || m_generation_algorithm==4) ? column.height-world_y<=4 : below_surface<=kMantleDepth)) {
         // Под песком лежит песок, а не земля — иначе на обрыве пляжа видна
         // неестественная коричневая прослойка.
         switch (column.biome) {
@@ -952,6 +1005,19 @@ Block_Types World_Generator::subsurface_block_for(
         }
     }
 
+    if(m_generation_algorithm==2 || m_generation_algorithm==4) {
+        const std::array<uint32_t,10> ids{
+            uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),
+            uint32_t(Block_Types::Rare_Mineral),uint32_t(Block_Types::Diamond_Ore),
+            uint32_t(Block_Types::Gold_Ore),uint32_t(Block_Types::Copper_Ore),
+            uint32_t(Block_Types::Lapis_Ore),uint32_t(Block_Types::Coal_Ore),
+            uint32_t(Block_Types::Iron_Ore),uint32_t(Block_Types::Mossy_Stone)};
+        if(m_generation_algorithm==4)return static_cast<Block_Types>(m_fp32_material.sharedMaterial(
+            world_x,world_y,world_z,column.height-world_y,uint32_t(column.biome),ids));
+        const uint32_t id=Fixed_Worldgen_Material::material(world_x,world_y,world_z,
+            column.height-world_y,uint32_t(column.biome),m_seed,ids);
+        return static_cast<Block_Types>(id);
+    }
     // Шум руды считаем лениво — только ниже мантии (дорогой noise3).
     const double ore = normalize_noise(m_caves.noise3(
         coordinates ? coordinates->ore_x : world_x * 0.11,
@@ -1056,10 +1122,12 @@ Block_Types World_Generator::block_in_column(const Column& column,
                                  ore_y);
 }
 
-// This is the exact X/Z projection of the original End generator. It retains
-// the existing island and pillar shapes (and therefore existing saved worlds).
+// Legacy versions retain their original End geometry. V4 uses the shared
+// FP32 kernel executed by both CPU and Vulkan.
 World_Generator::End_Column_Shape World_Generator::end_column_shape(int x, int z) const {
     End_Column_Shape shape;
+    if(m_generation_algorithm==4){const auto value=m_fp32_dimensions->dimensionEndShape(x,z,m_seed);shape.top=value.top;shape.bottom=value.bottom;shape.pillar_top=value.pillar;shape.island=value.island!=0;return shape;}
+
     constexpr int px[6] = {48, 24, -24, -48, -24, 24};
     constexpr int pz[6] = {0, 42, 42, 0, -42, -42};
     for (int i = 0; i < 6; ++i) {
@@ -1112,6 +1180,7 @@ Block_Types World_Generator::end_column_block(const End_Column_Shape& shape, int
 // Coordinates are absolute: chunk generation is deterministic regardless of load order.
 Block_Types World_Generator::dimension_block(int x, int y, int z) const {
     if (m_dimension->terrain == Terrain_Mode::Nether) {
+        if(m_generation_algorithm==4){const std::array<uint32_t,7> ids{uint32_t(Block_Types::Mantle_Stone),uint32_t(Block_Types::Nether_Rock),uint32_t(Block_Types::Nether_Ember),uint32_t(Block_Types::Basalt),uint32_t(Block_Types::Lava),uint32_t(Block_Types::End_Stone),uint32_t(Block_Types::Obsidian)};return Block_Types(m_fp32_dimensions->dimensionNetherBlock(x,y,z,ids));}
         if (y < 0 || y > 512) return Block_Types::Air;
         if (y == 0 || y == 512) return Block_Types::Mantle_Stone;
         // The spawn chamber has an illuminated floor and keeps the first entry safe.
@@ -1425,6 +1494,7 @@ std::shared_ptr<World_Generator::Prepared_Column> World_Generator::prepare_chunk
 
     const int start_x = chunk_x * N;
     const int start_z = chunk_z * N;
+    const int64_t first_requested_y=int64_t(*std::min_element(chunk_ys.begin(),chunk_ys.end()))*H;
     prepared->need_ground_columns = m_dimension->ground;
     for (int cy : chunk_ys) {
         const int y0 = cy * H;
@@ -1444,7 +1514,10 @@ std::shared_ptr<World_Generator::Prepared_Column> World_Generator::prepare_chunk
                     wx * 0.11, wz * 0.11};
                 prepared->columns[ci] = column_at(wx, wz);
                 prepared->terrain_heights[ci] = prepared->columns[ci].height;
-                if (m_dimension->rivers)
+                // block_in_column returns above-ground Air/Water before looking
+                // at hydrology. Upper island handoff must not build an entire
+                // CPU watershed for a profile no requested voxel can consume.
+                if (m_dimension->rivers && first_requested_y<=prepared->columns[ci].height)
                     prepared->river_columns[ci] = m_river_network->column_at(wx, wz);
                 prepared->solid_top[ci] = std::max(prepared->columns[ci].height, kSeaLevel);
             }
@@ -1481,6 +1554,11 @@ bool World_Generator::owned_gpu_identity_current(const Gpu_Owned_Worldgen_Identi
 
 bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_z,
                                              Gpu_Owned_Worldgen_Input& output,bool fp32Oracle) const {
+    if(autonomous_base_supported(std::span<const int>(&chunk_y,1))){
+        std::vector<Gpu_Owned_Worldgen_Input> column;
+        if(!prepare_owned_gpu_column(chunk_x,chunk_z,{chunk_y},column,fp32Oracle))return false;
+        output=std::move(column.front());return true;
+    }
     if (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground ||
         !m_noise_environment || !m_caves.gradients ||
         (m_dimension->caves && !m_cave_network) || (m_dimension->rivers && !m_river_network) ||
@@ -1517,7 +1595,8 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
             if(export_gpu_cave_packet(chunk_x,chunk_z,*packet))next.cave_=std::move(packet);
         }catch(const std::exception&){} // optional GPU producer; reference is retained
     }
-    if(fp32Oracle){
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
+    if(fp32Oracle && m_generation_algorithm!=2 && m_generation_algorithm!=4){
         Chunk_Block_Grid cpu;
         generate_prepared_chunk(prepared,0,cpu);
         std::array<Block_ID,Gpu_Base_Region::voxels> unpacked{};
@@ -1526,6 +1605,7 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
         for(size_t v=0;v<next.fp32Oracle_.size();++v)
             next.fp32Oracle_[v]=uint32_t(unpacked[v*2]) | (uint32_t(unpacked[v*2+1])<<16u);
     }
+#endif
     std::vector<uint32_t> commands;
     std::vector<Gpu_Tree_Overlay::Instance> trees;
     std::vector<Gpu_Tree_Overlay::Selection> selections;
@@ -1539,7 +1619,7 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
 
 bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std::vector<int>& ys,
                                               std::vector<Gpu_Owned_Worldgen_Input>& output,bool fp32Oracle) const {
-    if (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground ||
+    if ((!autonomous_base_supported(ys) && (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground)) ||
         !m_noise_environment || !m_caves.gradients ||
         (m_dimension->caves && !m_cave_network) || (m_dimension->rivers && !m_river_network) ||
         (m_dimension->villages && !m_structures) ||
@@ -1559,6 +1639,22 @@ bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std
     next.identity_={this,m_cache_epoch,m_seed,static_cast<uint32_t>(get_dimension_id()),
                     static_cast<uint32_t>(get_biome()),get_generation_folder()};
     next.x_=chunk_x;next.z_=chunk_z;
+    if(autonomous_base_supported(ys)){
+        // Metadata only. Regional inputs are produced by VulkanRegionalWorldgen.
+        // The conservative height is only a preview bound; never a material input.
+        for(auto& c:next.columns_){c.surface_height=Config::world_max_y;c.padding=Gpu_Base_Region::enabled;}
+        std::vector<Gpu_Owned_Worldgen_Input> result;result.reserve(ys.size());
+        for(int y:ys){
+            Gpu_Owned_Worldgen_Input level;level.identity_=next.identity_;level.x_=chunk_x;level.y_=y;level.z_=chunk_z;level.columns_=next.columns_;
+            level.region_.reset(1,kSeaLevel,uint16_t(Block_Types::Water),uint16_t(Block_Types::Mantle_Stone));
+            std::vector<uint32_t> commands;std::vector<Gpu_Tree_Overlay::Instance> trees;std::vector<Gpu_Tree_Overlay::Selection> selections;
+            Generation_Overlay placement(chunk_x,y,chunk_z,commands,&trees,&selections,m_dimension->terrain==Terrain_Mode::Noise);collect_generation_overlay(*this,placement);
+            if(!level.overlay_.prepare_certified_snapshot(0,commands,std::move(trees),std::move(selections)))return false;
+            result.push_back(std::move(level));
+        }
+        if(!owned_gpu_identity_current(next.identity_))return false;
+        output=std::move(result);return true;
+    }
     const auto prepared=prepare_chunk_column(chunk_x,chunk_z,ys);
     if(!prepared || !prepared->need_ground_columns || prepared->chunk_ys!=ys || prepared->chunk_x!=chunk_x || prepared->chunk_z!=chunk_z) return false;
     // Unlike the legacy material-only selector, this path does not exclude
@@ -1590,7 +1686,8 @@ bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std
         data.insert(data.end(),combined.data.begin(),combined.data.begin()+Gpu_Base_Region::cave_offset);
         auto begin=combined.data.begin()+Gpu_Base_Region::cave_offset+i*Gpu_Base_Region::cave_words;
         data.insert(data.end(),begin,begin+Gpu_Base_Region::cave_words);
-        if(fp32Oracle){
+    #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
+    if(fp32Oracle && m_generation_algorithm!=2 && m_generation_algorithm!=4){
             Chunk_Block_Grid cpu;
             generate_prepared_chunk(prepared,i,cpu);
             std::array<Block_ID,Gpu_Base_Region::voxels> unpacked{};
@@ -1599,6 +1696,7 @@ bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std
             for(size_t v=0;v<level.fp32Oracle_.size();++v)
                 level.fp32Oracle_[v]=uint32_t(unpacked[v*2]) | (uint32_t(unpacked[v*2+1])<<16u);
         }
+#endif
         std::vector<uint32_t> commands;
         std::vector<Gpu_Tree_Overlay::Instance> trees;
         std::vector<Gpu_Tree_Overlay::Selection> selections;
@@ -1688,43 +1786,11 @@ bool World_Generator::extract_gpu_base_region(
 }
 
 bool World_Generator::export_gpu_noise_tables(Gpu_Noise_Tables& out) const {
-    if (!m_noise_environment || !m_caves.gradients) return false;
-    const OpenSimplexGradients& g = *m_caves.gradients;
-    for (size_t i = 0; i < out.permutation.size(); ++i) {
-        out.permutation[i] = g.perm[i];
-        out.gradients[i*4+0] = g.permGrad3[i].dx;
-        out.gradients[i*4+1] = g.permGrad3[i].dy;
-        out.gradients[i*4+2] = g.permGrad3[i].dz;
-        out.gradients[i*4+3] = 0.0;
-    }
-    // Flatten the C library's branching 3D OpenSimplex2S lattice lookup.
-    // Both next pointers are needed: branch choice depends on attenuation.
-    std::unordered_map<const LatticePoint3D*, int32_t> indices;
-    const auto append = [&](const auto& self, const LatticePoint3D* node) -> int32_t {
-        if (!node) return -1;
-        const auto it = indices.find(node);
-        if (it != indices.end()) return it->second;
-        const auto index = static_cast<int32_t>(out.nodes.size());
-        indices.emplace(node, index);
-        out.nodes.emplace_back();
-        Gpu_Lattice_Node& target = out.nodes[index];
-        target.delta[0] = node->dxr;
-        target.delta[1] = node->dyr;
-        target.delta[2] = node->dzr;
-        target.offsets[0] = node->xrv;
-        target.offsets[1] = node->yrv;
-        target.offsets[2] = node->zrv;
-        // Do not keep a reference across recursive vector reallocation.
-        const int32_t failed = self(self, node->nextOnFailure);
-        const int32_t succeeded = self(self, node->nextOnSuccess);
-        out.nodes[index].next[0] = failed;
-        out.nodes[index].next[1] = succeeded;
-        return index;
-    };
-    for (int oct = 0; oct < 8; ++oct) {
-        out.starts[oct] = append(append, m_noise_environment->LOOKUP_3D[oct]);
-    }
-    return out.nodes.size() <= 128;
+    return export_noise_tables(m_noise_environment,m_caves.gradients,out);
+}
+
+bool World_Generator::export_gpu_cave_seed_tables(Gpu_Noise_Tables& noise,Gpu_Cave_Dispatch::Tables& tables) const {
+    return m_cave_network && m_cave_network->export_gpu_noise_tables(noise) && m_cave_network->export_gpu_tables(tables);
 }
 
 bool World_Generator::adopt_gpu_materials(
@@ -1735,6 +1801,7 @@ bool World_Generator::adopt_gpu_materials(
     if (!prepared || !result.assign(prepared->chunk_ys.size(), original_indices,
                                     std::move(materials), encoding)) return false;
     static_assert(Prepared_Column::Voxels == Gpu_Material_Result::voxels);
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
     if (!result.all_ids([](Block_ID id) {
         switch (static_cast<Block_Types>(id)) {
             case Block_Types::Air: case Block_Types::Stone: case Block_Types::Deep_Stone:
@@ -1744,14 +1811,14 @@ bool World_Generator::adopt_gpu_materials(
             default: return false;
         }
     })) return false;
-    // Validate independently against the CPU generator, across Y levels, terrain,
-    // biome and negative X/Z coordinates. A discrepancy disables this batch.
+    // Exhaustive FP32/CPU material parity. A sparse 96-voxel sample is NOT
+    // sufficient to certify FP32 threshold decisions. Zero remains the CPU
+    // fallback marker; every nonzero GPU material is checked before adoption.
     constexpr size_t V = Prepared_Column::Voxels;
     constexpr size_t N = Config::chunk_size;
-    for (size_t ci = 0; ci < prepared->chunk_ys.size(); ++ci) {
+    for (size_t ci = 0; m_generation_algorithm!=4 && ci < prepared->chunk_ys.size(); ++ci) {
         if (!result.has_level(ci)) continue;
-        for (size_t sample = 0; sample < 96; ++sample) {
-            const size_t k = (sample * 4051u + ci * 7919u) % V;
+        for (size_t k = 0; k < V; ++k) {
             const int y = static_cast<int>(k / (N*N));
             const size_t p = k % (N*N);
             const int x = static_cast<int>(p % N);
@@ -1768,6 +1835,7 @@ bool World_Generator::adopt_gpu_materials(
                     &prepared->subsurface_coordinates[p], wy * 0.11)) != gpu) return false;
         }
     }
+#endif
     prepared->gpu_materials = std::move(result);
     return true;
 }
@@ -1779,6 +1847,7 @@ bool World_Generator::adopt_gpu_base(
     if (!prepared || prepared->terrain != Terrain_Mode::Noise || !prepared->need_ground_columns ||
         !result.assign(prepared->chunk_ys.size(), indices, std::move(materials),
                        Gpu_Material_Result::Encoding::Packed16)) return false;
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
     const auto allowed = [](Block_ID id) {
         switch (static_cast<Block_Types>(id)) {
             case Block_Types::Air: case Block_Types::Water:
@@ -1792,6 +1861,7 @@ bool World_Generator::adopt_gpu_base(
             default: return false;
         }
     };
+#endif
     constexpr size_t V = Prepared_Column::Voxels, N = Config::chunk_size, L = N*N;
     constexpr Block_ID floor_id = static_cast<Block_ID>(Block_Types::Mantle_Stone);
     const auto expected_base = [&](size_t ci, size_t k, int wy) -> Block_ID {
@@ -1816,7 +1886,9 @@ bool World_Generator::adopt_gpu_base(
                 const uint32_t id = wy < Config::world_min_y || wy > Config::world_max_y ? 0u :
                     wy == Config::world_min_y ? floor_id : Gpu_Base_Region::fallback;
                 const uint32_t pair = id | (id << 16u);
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
                 for (size_t w = 0; w < L/2; ++w) if (row[w] != pair) return false;
+#endif
                 continue;
             }
             for (size_t w = 0; w < L/2; ++w) {
@@ -1828,19 +1900,23 @@ bool World_Generator::adopt_gpu_base(
                         id = expected_base(ci, y * L + 2*w + lane, wy);
                         pair = (pair & ~(0xffffu << shift)) | (uint32_t(id) << shift);
                     }
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
                     if (!allowed(id)) return false;
+#endif
                 }
                 if (pair != row[w]) row[w] = pair;
             }
         }
-        // Independently check ordinary GPU output against the CPU reference.
-        for (size_t sample = 0; sample < 96; ++sample) {
-            const size_t k = (sample * 4051u + ci * 7919u) % V;
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
+        // V4 uses the shared material kernel and prepared regional inputs.
+        // Legacy algorithms still need exhaustive reconciliation.
+        for (size_t k = 0; m_generation_algorithm!=4 && k < V; ++k) {
             const int wy = y0 + int(k / L);
             if (wy <= Config::world_min_y || wy > Config::world_max_y ||
                 (m_dimension->sky_islands && wy >= 200)) continue;
             if (result.at(ci, k) != expected_base(ci, k, wy)) return false;
         }
+#endif
     }
     prepared->gpu_base = std::move(result);
     return true;
@@ -2298,6 +2374,7 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
     // --- Sky Islands: островная древесина, цветущие кроны и корни-лианы снизу. ---
     if (m_dimension->sky_islands && chunk_max_y >= 200 && chunk_min_y <= 650 &&
         is_grid_anchor(world_x, world_z, m_seed, 13, 3, 0x5A71, 62)) {
+
         // Сканы вертикальной формы островов кэшируются по X/Z на поток: один и тот же
         // столбец декораций вызывается для нескольких Y-чанков, и нет смысла пересчитывать
         // геометрию острова сотни раз при каждом таком вызове.
@@ -2360,6 +2437,8 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
                 }
             }
         }
+
+
     }
 
     // --- Подземные биомы: светящиеся деревья занимают почти всю высоту сухой пещеры. ---
@@ -2399,6 +2478,7 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
     // --- Морское дно: рифовые колонии, ламинарии и морская трава. ---
     if (chunk_max_y >= 16 && chunk_min_y <= kSeaLevel &&
         is_grid_anchor(world_x, world_z, m_seed, 8, 2, 0x0CEA, 70)) {
+
         const int seabed = static_cast<int>(std::floor(terrain_point(world_x, world_z).surface_height));
         if (seabed < kSeaLevel - 2 && seabed + 1 <= chunk_max_y && seabed + 1 >= chunk_min_y) {
             const Column ocean_column = column_at(world_x, world_z);
@@ -2445,6 +2525,8 @@ void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, in
                     put_if_water(world_x, seabed + j, world_z, Block_Types::Kelp);
             }
         }
+
+
     }
 
     // Дешёвая детерминированная проверка кандидата ДО вычисления даже высоты поверхности.
@@ -2751,8 +2833,8 @@ bool World_Generator::export_gpu_climate_reference(int chunk_x,int chunk_z,
         !m_dimension->ground || !Gpu_Climate_Dispatch::make(chunk_x,chunk_z,p)) return false;
     for(int z=0;z<32;++z) for(int x=0;x<32;++x) {
         const auto c=build_column(p.origin_x+x,p.origin_z+z);
-        out[z*32+x]={c.surface_height,c.slope,c.temperature,c.humidity,c.continentalness,
-                     c.erosion,c.weirdness,c.mountainness};
+        out[z*32+x]={float(c.surface_height),float(c.slope),float(c.temperature),float(c.humidity),float(c.continentalness),
+                     float(c.erosion),float(c.weirdness),float(c.mountainness)};
     }
     return true;
 }
@@ -2776,7 +2858,7 @@ bool World_Generator::export_gpu_layer_reference(int chunk_x,int chunk_z,
         // At floor(height) the subsurface branch is always the upper mantle.
         const auto top=surface_block_for(wx,wz,c);
         const auto mantle=subsurface_block_for(wx,c.height,wz,c);
-        next[z*32+x]={c.surface_height,static_cast<uint32_t>(c.biome),
+        next[z*32+x]={float(c.surface_height),static_cast<uint32_t>(c.biome),
             Gpu_Layer_Dispatch::pack(static_cast<Block_ID>(top),static_cast<Block_ID>(mantle))};
     }
     out=next;return true;

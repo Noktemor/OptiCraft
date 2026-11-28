@@ -1,3 +1,4 @@
+#include "rendering/vulkan/WorldgenParityAudit.h"
 #include "rendering/vulkan/VulkanMaterialWorldgen.h"
 #include "rendering/vulkan/VulkanFrameRuntime.h"
 #include "world/generation/World_Generator.h"
@@ -20,8 +21,8 @@ namespace {
 void check(VkResult r,const char* msg){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(msg)+": "+std::to_string(r));}
 constexpr size_t voxels=Config::chunk_size*Config::chunk_size*Config::chunk_height;
 static_assert(voxels==32768 && Config::chunk_size==32);
-struct Push {int32_t x,z,count,minY,maxY;uint32_t ids[10];uint32_t certify;};
-static_assert(sizeof(Push)==64);
+struct Push {int32_t x,z,count,minY,maxY;uint32_t ids[10];uint32_t certify;uint32_t seed;uint32_t algorithm;};
+static_assert(sizeof(Push)==72);
 // Unique across runtime recreation/backend switches; zero means no reuse.
 uint64_t nextBaseTicket() noexcept {
     static std::atomic<uint64_t> serial{0};
@@ -51,28 +52,27 @@ void VulkanMaterialWorldgen::initialize(const World_Generator& gen){
         throw std::runtime_error("insufficient worldgen SSBO bindings");
     Gpu_Noise_Tables tables;
     if(!gen.export_gpu_noise_tables(tables)||tables.nodes.empty())throw std::runtime_error("worldgen noise tables unavailable");
-    const bool fp64=runtime_.supportsShaderFloat64();
-    // Never upload FP64 structs to the FP32 shader: std430 member strides differ.
+    // All Vulkan material shaders consume the same FP32 std430 ABI.
     std::array<Gpu_Fp32_Material::Gradient,2048> gradients32{};
     std::vector<Gpu_Fp32_Material::Node> nodes32;
-    if(!fp64 && !Gpu_Fp32_Material::encode(tables,gradients32,nodes32))
+    if(!Gpu_Fp32_Material::encode(tables,gradients32,nodes32))
         throw std::runtime_error("worldgen FP32 table conversion failed");
     const std::array<VkDeviceSize,7> sizes{
-        sizeof(tables.permutation),fp64?sizeof(tables.gradients):sizeof(gradients32),
-        fp64?tables.nodes.size()*sizeof(Gpu_Lattice_Node):nodes32.size()*sizeof(Gpu_Fp32_Material::Node),
+        sizeof(tables.permutation),sizeof(gradients32),
+        nodes32.size()*sizeof(Gpu_Fp32_Material::Node),
         sizeof(tables.starts),
-        fp64?1024*sizeof(Gpu_Material_Column):1024*sizeof(Gpu_Fp32_Material::Column),
+        1024*sizeof(Gpu_Fp32_Material::Column),
         (Gpu_Base_Region::levels_reserved+Gpu_Base_Region::words(9))*sizeof(uint32_t),
         (9*(voxels/2)+9)*sizeof(uint32_t)};
     std::array<VkDescriptorSetLayoutBinding,7> bindings{};
     for(uint32_t i=0;i<7;++i){
         if(sizes[i]>props.limits.maxStorageBufferRange)throw std::runtime_error("worldgen SSBO exceeds device limit");
-        buffers_[i].create(p,d,sizes[i],VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|(i==6?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0u),VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        buffers_[i].create(p,d,sizes[i],VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|(i==6?(VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT):0u),VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
     }
     buffers_[0].write(0,tables.permutation.data(),sizes[0]);
-    buffers_[1].write(0,fp64?static_cast<const void*>(tables.gradients.data()):static_cast<const void*>(gradients32.data()),sizes[1]);
-    buffers_[2].write(0,fp64?static_cast<const void*>(tables.nodes.data()):static_cast<const void*>(nodes32.data()),sizes[2]);
+    buffers_[1].write(0,gradients32.data(),sizes[1]);
+    buffers_[2].write(0,nodes32.data(),sizes[2]);
     buffers_[3].write(0,tables.starts.data(),sizes[3]);
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};li.bindingCount=7;li.pBindings=bindings.data();check(vkCreateDescriptorSetLayout(d,&li,nullptr,&layout_),"worldgen descriptor layout");
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,7};VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pi.maxSets=1;pi.poolSizeCount=1;pi.pPoolSizes=&ps;check(vkCreateDescriptorPool(d,&pi,nullptr,&descriptors_),"worldgen pool");
@@ -81,7 +81,7 @@ void VulkanMaterialWorldgen::initialize(const World_Generator& gen){
     for(uint32_t i=0;i<7;++i){info[i]={buffers_[i].buffer(),0,sizes[i]};writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};writes[i].dstSet=set_;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&info[i];}
     vkUpdateDescriptorSets(d,7,writes.data(),0,nullptr);
     VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Push)};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&layout_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pc;check(vkCreatePipelineLayout(d,&pl,nullptr,&pipelineLayout_),"worldgen pipeline layout");
-    const char* materialName=fp64?"worldgen_material.comp.spv":"worldgen_material_fp32.comp.spv";
+    const char* materialName="worldgen_material.comp.spv";
     std::filesystem::path path=std::filesystem::path("assets/vulkan_shaders")/materialName;
 #ifdef OPTICRAFT_VULKAN_SHADER_DIR
     if(!std::filesystem::exists(path))path=std::filesystem::path(OPTICRAFT_VULKAN_SHADER_DIR)/materialName;
@@ -91,8 +91,7 @@ void VulkanMaterialWorldgen::initialize(const World_Generator& gen){
     VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=spv.size()*4;sm.pCode=spv.data();VkShaderModule module=VK_NULL_HANDLE;check(vkCreateShaderModule(d,&sm,nullptr,&module),"worldgen shader");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";auto result=vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline_);vkDestroyShaderModule(d,module,nullptr);check(result,"worldgen compute pipeline");
     initialize_commands();
-    LOG_INFO(fp64 ? "Vulkan worldgen: FP64 material stage initialized" :
-                    "Vulkan worldgen: FP32 guarded material stage initialized");
+    LOG_INFO("Vulkan worldgen: unified FP32 material stage initialized");
 }
 void VulkanMaterialWorldgen::initialize_commands(){
     if(pool_){
@@ -125,14 +124,15 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
     // No overlay submission may be active here (submitted_ guard above).
     // Retire the old native page only after its last consumer fence drained.
     if(nativeColumn_.busy())nativeColumn_.retire();
+    regional_.retire();autonomousBase_=false;specializedBase_=false;
     nativeBase_=false;
     baseTicket_=0; // a new dispatch may overwrite the retained material output
     baseMode_=base;
-    certifiedLevels_={};certifying_=false;
+    certifiedLevels_={};certifying_=false;fixedVersionCertified_=false;
     try{
         if(!pipeline_)initialize(gen);
-        if(runtime_.supportsShaderFloat64())buffers_[4].write(0,columns.data(),sizeof(columns));
-        else {
+        if(!regionalSegments_.empty()){vkFreeCommandBuffers(runtime_.device(),pool_,uint32_t(regionalSegments_.size()),regionalSegments_.data());regionalSegments_.clear();}
+        {
             std::array<Gpu_Fp32_Material::Column,1024> compact{};
             if(!Gpu_Fp32_Material::safeOrigin(x,z) ||
                !Gpu_Fp32_Material::encode(columns,compact))return false;
@@ -140,13 +140,38 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
         }
         buffers_[5].write(0,ys.data(),ys.size()*sizeof(int));
         if(base)buffers_[5].write(Gpu_Base_Region::levels_reserved*sizeof(uint32_t),region.data.data(),region.data.size()*sizeof(uint32_t));
-        Push push{x,z,static_cast<int32_t>(ys.size()),Config::world_min_y,Config::world_max_y,{uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),uint32_t(Block_Types::Rare_Mineral),uint32_t(Block_Types::Diamond_Ore),uint32_t(Block_Types::Gold_Ore),uint32_t(Block_Types::Copper_Ore),uint32_t(Block_Types::Lapis_Ore),uint32_t(Block_Types::Coal_Ore),uint32_t(Block_Types::Iron_Ore),uint32_t(Block_Types::Mossy_Stone)},uint32_t(certify)};
+        Push push{x,z,static_cast<int32_t>(ys.size()),Config::world_min_y,Config::world_max_y,{uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),uint32_t(Block_Types::Rare_Mineral),uint32_t(Block_Types::Diamond_Ore),uint32_t(Block_Types::Gold_Ore),uint32_t(Block_Types::Copper_Ore),uint32_t(Block_Types::Lapis_Ore),uint32_t(Block_Types::Coal_Ore),uint32_t(Block_Types::Iron_Ore),uint32_t(Block_Types::Mossy_Stone)},uint32_t(certify),gen.get_seed(),gen.get_generation_algorithm()};
         if(certify){
             for(size_t i=0;i<ys.size();++i)certifiedLevels_[i]={0,uint32_t(i),x,ys[i],z};
         }
         auto d=runtime_.device();check(vkResetCommandBuffer(cmd_,0),"worldgen reset command");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;check(vkBeginCommandBuffer(cmd_,&bi),"worldgen begin");
         if(timestamps_){vkCmdResetQueryPool(cmd_,timestamps_,0,2);vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,timestamps_,0);}
-        nativeBase_=certify&&recordPreparedBase(gen,x,z,ys,push.ids,cave);
+        autonomousBase_=certify && gen.autonomous_base_supported(ys);
+        if(autonomousBase_){
+            if(!recordAutonomousBase(gen,x,z,ys,push.ids))throw std::runtime_error("Autonomous base recording failed");
+            nativeBase_=true;
+        }else nativeBase_=certify && gen.get_generation_algorithm()!=2 && gen.get_generation_algorithm()!=4 &&
+                    recordPreparedBase(gen,x,z,ys,push.ids,cave);
+        if(nativeBase_){
+            // The CPU oracle always checks the SAME bytes that Overlay will
+            // consume. Native device-local output is copied to the stable
+            // host-visible material page before the fence; no stale Base data.
+            const auto source=nativeColumn_.result();
+            const VkDeviceSize bytes=VkDeviceSize(ys.size())*(voxels/2)*sizeof(uint32_t);
+            if(!source.buffer||source.bytes<bytes)throw std::runtime_error("native FP32 output size");
+            VkMemoryBarrier toTransfer{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            toTransfer.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+            toTransfer.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&toTransfer,0,nullptr,0,nullptr);
+            VkBufferCopy copy{0,0,bytes};
+            vkCmdCopyBuffer(cmd_,source.buffer,buffers_[6].buffer(),1,&copy);
+            VkMemoryBarrier toHost{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            toHost.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            toHost.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT,0,1,&toHost,0,nullptr,0,nullptr);
+        }
         if(!nativeBase_){
             if(certify){
                 // Only the legacy path needs a host certificate clear. Native
@@ -162,21 +187,67 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
         // Record -> queue submit -> fence: only successful submissions may
         // change a village tile from Reserved to Uploading.
         if(nativeBase_)nativeColumn_.submitVillageTile();
-        submitted_=true;count_=ys.size();certifying_=certify;return true;
-    }catch(const std::exception& e){LOG_WARN(std::string("Vulkan worldgen CPU fallback: ")+e.what());disabled_=true;return false;}
+        submitted_=true;count_=ys.size();certifying_=certify;fixedVersionCertified_=certify && (gen.get_generation_algorithm()==2 || gen.get_generation_algorithm()==4);return true;
+    }catch(const std::exception& e){
+        // Earlier bounded submissions can already be executing when a later
+        // recording fails. Drain them before any fallback can reuse storage.
+        if(!regionalSegments_.empty())vkQueueWaitIdle(runtime_.graphicsQueue());
+        LOG_WARN(std::string("Vulkan worldgen CPU fallback: ")+e.what());disabled_=true;return false;}
 }
+VkCommandBuffer VulkanMaterialWorldgen::submitRegionalSegment(VkCommandBuffer current){
+    auto device=runtime_.device();
+    // Allocate before submitting so allocation refusal leaves no untracked job.
+    VkCommandBuffer next{};VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool=pool_;allocation.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;allocation.commandBufferCount=1;
+    check(vkAllocateCommandBuffers(device,&allocation,&next),"worldgen segment allocation");
+    regionalSegments_.push_back(current);
+    check(vkEndCommandBuffer(current),"worldgen segment end");
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&current;
+    check(vkQueueSubmit(runtime_.graphicsQueue(),1,&submit,VK_NULL_HANDLE),"worldgen segment submit");
+    cmd_=next;VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(vkBeginCommandBuffer(next,&begin),"worldgen segment begin");
+    return next;
+}
+bool VulkanMaterialWorldgen::recordAutonomousBase(const World_Generator& gen,int x,int z,std::span<const int32_t> levels,std::span<const uint32_t,10> ids){
+    std::filesystem::path dir="assets/vulkan_shaders";
+#ifdef OPTICRAFT_VULKAN_SHADER_DIR
+    if(!std::filesystem::exists(dir/"worldgen_material.comp.spv"))dir=OPTICRAFT_VULKAN_SHADER_DIR;
+#endif
+    if(!nativeInitialized_){nativeColumn_.initialize(runtime_.physicalDevice(),runtime_.device(),dir);nativeInitialized_=true;}
+    if(gen.get_dimension().terrain!=Terrain_Mode::Noise){
+        Gpu_Dimension_Data data;if(!gen.export_gpu_dimension_tables(data))return false;
+        specializedBase_=true;
+        return nativeColumn_.recordDimension(cmd_,dir,data,x,z,levels,gen.get_dimension(),gen.get_seed());
+    }
+    if(!regionalInitialized_){
+        auto climate=std::make_unique<Gpu_Climate_Tables>();Gpu_Noise_Tables cave;Gpu_Cave_Dispatch::Tables cave2D;
+        if(!gen.export_gpu_climate_tables(*climate)||!gen.export_gpu_cave_seed_tables(cave,cave2D))return false;
+        regional_.initialize(runtime_.physicalDevice(),runtime_.device(),dir,*climate,cave,cave2D);regionalInitialized_=true;
+    }
+    regional_.configure(gen.get_dimension(),uint32_t(gen.get_biome()));
+    regional_.setSubmissionBoundary([this](VkCommandBuffer current){return submitRegionalSegment(current);});
+    const auto [first,last]=std::minmax_element(levels.begin(),levels.end());regional_.setDecorationInterval(*first*32,*last*32+31);
+    auto region=[](int c){int q=c/8;return (q-(c<0&&c%8!=0?1:0))*256;};
+    if(!regional_.record(cmd_,region(x),region(z),x*32,z*32,gen.get_seed(),63,Config::world_min_y,Config::world_max_y,gen.get_seed()))return false;
+    using R=VulkanColumnMaterialRuntime;R::Sources sources{};
+    const R::Resource resources[]{R::Resource::OrePermutation,R::Resource::OreGradients,R::Resource::OreLattice,R::Resource::OreOctants};
+    for(size_t i=0;i<4;++i)sources[size_t(resources[i])]={buffers_[i].buffer(),0,buffers_[i].size(),buffers_[i].size()};
+    std::array<uint32_t,10> blocks;std::copy(ids.begin(),ids.end(),blocks.begin());
+    if(worldgenParityAuditEnabled())LOG_INFO("Worldgen autonomous GPU dispatch column="+std::to_string(x)+","+std::to_string(z)+" levels="+std::to_string(levels.size()));
+    return regional_.recordBase(cmd_,nativeColumn_,levels,blocks,uint32_t(Block_Types::Water),uint32_t(Block_Types::Mantle_Stone),buffers_[2].size()/sizeof(Gpu_Fp32_Material::Node),sources);
+}
+
 bool VulkanMaterialWorldgen::recordPreparedBase(const World_Generator& gen,int x,int z,std::span<const int32_t> levels,
                                                 std::span<const uint32_t,10> ids,const Gpu_Cave_Dispatch::Packet* cave){
-    // Native climate/cave/river passes still use the FP64 ABI. Keep the
-    // FP32 device on the prepared-base path until those passes are ported.
-    if(nativeUnavailable_ || !runtime_.supportsShaderFloat64())return false;
+    // Unified FP32 native path; unsupported passes fall back to prepared inputs.
+    if(nativeUnavailable_)return false;
     try {
         if(!nativeInitialized_){
             std::filesystem::path dir="assets/vulkan_shaders";
 #ifdef OPTICRAFT_VULKAN_SHADER_DIR
             if(!std::filesystem::exists(dir/"worldgen_material.comp.spv"))dir=OPTICRAFT_VULKAN_SHADER_DIR;
 #endif
-            nativeColumn_.initialize(runtime_.physicalDevice(),runtime_.device(),runtime_.supportsShaderFloat64(),dir);
+            nativeColumn_.initialize(runtime_.physicalDevice(),runtime_.device(),dir);
             nativeInitialized_=true;
         }
         using R=VulkanColumnMaterialRuntime;using Resource=R::Resource;
@@ -188,7 +259,7 @@ bool VulkanMaterialWorldgen::recordPreparedBase(const World_Generator& gen,int x
         bind(Resource::OreGradients,1,buffers_[1].size());
         bind(Resource::OreLattice,2,buffers_[2].size());
         bind(Resource::OreOctants,3,buffers_[3].size());
-        bind(Resource::Columns,4,1024*sizeof(Gpu_Material_Column));
+        bind(Resource::Columns,4,1024*sizeof(Gpu_Fp32_Material::Column));
         bind(Resource::InputWords,5,(Gpu_Base_Region::levels_reserved+Gpu_Base_Region::words(levels.size()))*4);
         // Climate is a separately optional producer. Failure before recording
         // must not disable the established Base-only device-local path.
@@ -237,17 +308,17 @@ bool VulkanMaterialWorldgen::recordPreparedBase(const World_Generator& gen,int x
                                     catch(const std::exception& e){villageTileUnavailable_=true;LOG_WARN(std::string("Vulkan village tile bridge unavailable: ")+e.what());}
                                 }
                                 if(nativeColumn_.recordClimateRiverPrepared(cmd_,x,z,levels,Config::world_min_y,Config::world_max_y,ids,
-                                      buffers_[2].size()/sizeof(Gpu_Lattice_Node),sources,layer,std::move(packet),caveSource))return true;
+                                      buffers_[2].size()/sizeof(Gpu_Fp32_Material::Node),sources,layer,std::move(packet),caveSource))return true;
                             }
                         }catch(const std::exception& e){riverUnavailable_=true;LOG_WARN(std::string("Vulkan river fallback: ")+e.what());}
                     }
                     if(nativeColumn_.recordClimatePrepared(cmd_,x,z,levels,Config::world_min_y,Config::world_max_y,ids,
-                           buffers_[2].size()/sizeof(Gpu_Lattice_Node),sources,layer,caveSource))return true;
+                           buffers_[2].size()/sizeof(Gpu_Fp32_Material::Node),sources,layer,caveSource))return true;
                 }
             }catch(const std::exception& e){climateUnavailable_=true;LOG_WARN(std::string("Vulkan climate fallback: ")+e.what());}
         }
         return nativeColumn_.recordPrepared(cmd_,x,z,levels,Config::world_min_y,Config::world_max_y,ids,
-                                            buffers_[2].size()/sizeof(Gpu_Lattice_Node),sources);
+                                            buffers_[2].size()/sizeof(Gpu_Fp32_Material::Node),sources);
     }catch(const std::exception& e){
         // All throwing resource creation happens before any native commands.
         // A failing queue submission is handled by start_impl, never retried.
@@ -539,13 +610,17 @@ void VulkanMaterialWorldgen::initialize_overlay() {
         (Gpu_Overlay_Work::max_commands+Generation_Sky::seed_input_words)*4,
         (SkyRoofPalette::resultOffset+SkyRoofPalette::resultWords)*4};
     const auto catalog=Gpu_Tree_Overlay::catalog_words();
-    const auto plainCommandBytes=sizes[3];
+    static_assert(VulkanRegionalWorldgen::villageWords==7652u); // shared overlay tail ABI
+    const VkDeviceSize nativeVillageBytes=VulkanRegionalWorldgen::villageWords*4ull;
+    const VkDeviceSize floraBytes=1024*16+nativeVillageBytes+1296*16+2304*64+2304*16+2304*32*16+(4+2304*2)*4;
+    const auto plainCommandBytes=sizes[3]+floraBytes;
+    sizes[3]=plainCommandBytes;
     const VkDeviceSize catalogBytes=(Gpu_Tree_Overlay::range_offset+catalog.size())*4ull+Gpu_Tree_Overlay::max_instances*sizeof(Gpu_Tree_Overlay::Selection);
-    if(!catalog.empty() && catalogBytes<=props.limits.maxStorageBufferRange)sizes[3]=catalogBytes;
+    if(!catalog.empty() && catalogBytes+floraBytes<=props.limits.maxStorageBufferRange)sizes[3]=catalogBytes+floraBytes;
     std::array<VkDescriptorSetLayoutBinding,5> bindings{};
     for(uint32_t i=0;i<5;++i){
         if(sizes[i]>props.limits.maxStorageBufferRange) throw std::runtime_error("overlay SSBO limit");
-        const auto allocate=[&]{overlayBuffers_[i].create(p,d,sizes[i],VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|(i==0?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0u)|(i<2?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0u),
+        const auto allocate=[&]{overlayBuffers_[i].create(p,d,sizes[i],VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|((i==0||i==3)?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0u)|(i<2?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0u),
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);};
         try {allocate();}
         catch(const std::exception&){
@@ -556,6 +631,7 @@ void VulkanMaterialWorldgen::initialize_overlay() {
             overlayBuffers_[3].write(Gpu_Tree_Overlay::range_offset*4ull,catalog.data(),catalog.size_bytes());
             treeCatalogReady_=true;
         }
+        if(i==3){nativeFloraOffset_=uint32_t((sizes[3]-floraBytes)/4);nativeVillageOffset_=nativeFloraOffset_+4096u;}
         bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};li.bindingCount=5;li.pBindings=bindings.data();
@@ -567,7 +643,7 @@ void VulkanMaterialWorldgen::initialize_overlay() {
     std::array<VkDescriptorBufferInfo,5> info{};std::array<VkWriteDescriptorSet,5> writes{};
     for(uint32_t i=0;i<5;++i){info[i]={overlayBuffers_[i].buffer(),0,sizes[i]};writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};writes[i].dstSet=overlaySet_;writes[i].dstBinding=i;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;writes[i].pBufferInfo=&info[i];}
     vkUpdateDescriptorSets(d,5,writes.data(),0,nullptr);
-    VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Generation_Light_Propagation::Params)};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&overlayLayout_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pc;
+    VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,32};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&overlayLayout_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&pc;
     check(vkCreatePipelineLayout(d,&pl,nullptr,&overlayPipelineLayout_),"overlay pipeline layout");
     std::filesystem::path path="assets/vulkan_shaders/worldgen_overlay.comp.spv";
 #ifdef OPTICRAFT_VULKAN_SHADER_DIR
@@ -645,10 +721,24 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
         const bool sky = !work.sky_input.empty();
         const bool seeds = Generation_Sky::has_seeds(work.sky_input.size());
         if(sky) overlayBuffers_[3].write(Gpu_Overlay_Work::max_commands*4,work.sky_input.data(),work.sky_input.size()*4);
-        const uint32_t push[3]{static_cast<uint32_t>(work.packet.tasks.size()),0,0};
+        const bool nativeFlora=std::any_of(work.packet.commands.begin(),work.packet.commands.end(),Gpu_Native_Flora::marker);
+        if(nativeFlora&&(!certified||!autonomousBase_||!regional_.ready()||!treeCatalogReady_))throw std::runtime_error("Native flora missing regional input");
+        const uint32_t push[8]{static_cast<uint32_t>(work.packet.tasks.size()),0,0,nativeFloraOffset_,uint32_t(certified?certified->y*32:0),autonomousBase_?nativeVillageOffset_:0u,uint32_t(certified?certified->x*32:0),uint32_t(certified?certified->z*32:0)};
         auto d=runtime_.device();check(vkResetCommandBuffer(cmd_,0),"overlay reset command");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;check(vkBeginCommandBuffer(cmd_,&bi),"overlay begin");
         if(timestamps_){vkCmdResetQueryPool(cmd_,timestamps_,0,2);vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,timestamps_,0);}
+        if(nativeFlora){
+            VkMemoryBarrier beforeFlora{VK_STRUCTURE_TYPE_MEMORY_BARRIER};beforeFlora.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;beforeFlora.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&beforeFlora,0,nullptr,0,nullptr);
+            VkBufferCopy flora{0,VkDeviceSize(nativeFloraOffset_)*4,1024*16};vkCmdCopyBuffer(cmd_,regional_.floraRecords(),overlayBuffers_[3].buffer(),1,&flora);
+            VkBufferCopy villages{0,VkDeviceSize(nativeVillageOffset_)*4,VulkanRegionalWorldgen::villageWords*4ull};vkCmdCopyBuffer(cmd_,regional_.villageCommands(),overlayBuffers_[3].buffer(),1,&villages);
+            VkBufferCopy ocean{0,VkDeviceSize(nativeVillageOffset_+VulkanRegionalWorldgen::villageWords)*4,1296*16};vkCmdCopyBuffer(cmd_,regional_.oceanRecords(),overlayBuffers_[3].buffer(),1,&ocean);
+            if(certified->y>=6){VkBufferCopy sky{0,VkDeviceSize(nativeVillageOffset_+VulkanRegionalWorldgen::villageWords+1296*4)*4,2304*64};vkCmdCopyBuffer(cmd_,regional_.skyDecorRecords(),overlayBuffers_[3].buffer(),1,&sky); }
+            VkBufferCopy ground{0,VkDeviceSize(nativeVillageOffset_+Gpu_Native_Flora::ground_offset)*4,Gpu_Native_Flora::ground_words*4ull};vkCmdCopyBuffer(cmd_,regional_.groundTreeRecords(),overlayBuffers_[3].buffer(),1,&ground);
+            VkBufferCopy glow{0,VkDeviceSize(nativeVillageOffset_+Gpu_Native_Flora::glow_offset)*4,Gpu_Native_Flora::glow_words*4ull};vkCmdCopyBuffer(cmd_,regional_.glowwoodRecords(),overlayBuffers_[3].buffer(),1,&glow);
+            VkBufferCopy scene{0,VkDeviceSize(nativeVillageOffset_+Gpu_Native_Flora::scene_offset)*4,Gpu_Native_Flora::scene_words*4ull};vkCmdCopyBuffer(cmd_,regional_.decorationScene(),overlayBuffers_[3].buffer(),1,&scene);
+            VkMemoryBarrier afterFlora{VK_STRUCTURE_TYPE_MEMORY_BARRIER};afterFlora.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;afterFlora.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&afterFlora,0,nullptr,0,nullptr);
+        }
         if(reuse){
             // Original base completed on this same queue. Explicit dependencies
             // expose the shader output and order overwrites of the overlay page.
@@ -659,7 +749,7 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
             vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|
                 VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&before,0,nullptr,0,nullptr);
             const VkBufferCopy copy{VkDeviceSize(certified?certified->level:work.reuse.level)*Gpu_Base_Reuse::words*4,0,Gpu_Base_Reuse::words*4};
-            const auto source=certified&&nativeBase_?nativeColumn_.result().buffer:buffers_[6].buffer();
+            const auto source=buffers_[6].buffer(); // unified, CPU-verified FP32 bytes
             vkCmdCopyBuffer(cmd_,source,overlayBuffers_[0].buffer(),1,&copy);
             if(work.reuse.repair_count){
                 VkMemoryBarrier patch{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -686,7 +776,7 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
             vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,overlayPipeline_);
             vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,overlayPipelineLayout_,0,1,&overlaySet_,0,nullptr);
             if(!work.tree_selections.empty()){
-                const uint32_t selectionPush[3]{Gpu_Tree_Overlay::selection_mode,selectionOffset,uint32_t(work.tree_selections.size())};
+                const uint32_t selectionPush[8]{Gpu_Tree_Overlay::selection_mode,selectionOffset,uint32_t(work.tree_selections.size()),push[3],push[4],push[5],push[6],push[7]};
                 vkCmdPushConstants(cmd_,overlayPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(selectionPush),selectionPush);
                 vkCmdDispatch(cmd_,(selectionPush[2]+63)/64,1,1);
                 VkMemoryBarrier selectionBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -789,6 +879,13 @@ bool VulkanMaterialWorldgen::poll(std::vector<uint32_t>& output,double& ms){
         return true;
     }catch(...){disabled_=true;baseTicket_=0;output.clear();return false;}
 }
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
+void VulkanMaterialWorldgen::audit_generated_chunk(const World_Generator& generator,int x,int y,int z){
+    std::array<uint32_t,16384> blocks;std::array<uint32_t,8192> metadata;
+    overlayBuffers_[0].read(0,blocks.data(),sizeof(blocks));overlayBuffers_[1].read(0,metadata.data(),sizeof(metadata));
+    auditWorldgenWords(generator,x,y,z,blocks,metadata);
+}
+#endif
 VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_overlay_snapshot(
     std::shared_ptr<OverlaySnapshot>& result) {
     if(!snapshotOnly_)return SnapshotPoll::Idle;
@@ -833,6 +930,7 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
     try {
         std::array<uint32_t,9> counts{};
         if(nativeBase_){
+            if(autonomousBase_&&!specializedBase_&&!regional_.complete())throw std::runtime_error("Autonomous regional certificate failed");
             // The exact Vulkan fence above has signalled. Read 4-byte pack
             // status + existing parity stats, never the atlas' height pixels.
             nativeColumn_.completeVillageTile();
@@ -850,7 +948,13 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
                 climateReported_=true;
             }
         }else buffers_[6].read(count_*(voxels/2)*4,counts.data(),count_*4);
-        if(!runtime_.supportsShaderFloat64()){
+        if(fixedVersionCertified_){
+            // V2 integer and V4 FP32 kernels share their CPU decision contract.
+            // Only prepared CPU regional inputs are used here; no native climate
+            // or cave substitutes may enter this positive certificate.
+            if(!fp32References.empty())throw std::runtime_error("Shared kernel must not build a CPU block oracle");
+        }else{
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
             // The old CPU generation is authoritative for legacy worlds.
             // Verify EVERY packed block word, never rely on threshold guards
             // or a 96-sample spot check to certify a GPU-only section.
@@ -865,13 +969,14 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
                 const auto report=Gpu_Fp32_Material::reconcile(observed,expected);
                 if(!report.valid)throw std::runtime_error("FP32 oracle invalid");
                 if(report.changed){
-                    // Host-visible output has completed its GPU fence. Replace
-                    // only mismatched base pages with the exact CPU reference.
+                    // Replace only mismatched packed words with the exact CPU
+                    // reference. Overlay reads this same verified buffer.
                     // Next overlay copy includes HOST_WRITE -> TRANSFER_READ.
                     buffers_[6].write(offset,observed.data(),sizeof(observed));
                 }
                 counts[i]=voxels/64; // the retained bytes now match the oracle exactly
             }
+#endif
         }
         std::vector<Gpu_Certified_Base> accepted;
         accepted.reserve(count_);

@@ -1,5 +1,9 @@
 #ifndef OPTICRAFT_WORLD_GENERATOR_H
 #define OPTICRAFT_WORLD_GENERATOR_H
+#include "world/generation/OpenSimplex_FP32.h"
+#include "world/generation/Gpu_Dimension_Data.h"
+namespace Worldgen_FP32 {class Dimensions;}
+#include "world/generation/Layers_FP32.h"
 
 #include "utils/configs/Config_World.h"
 #include "world/blocks/Block_Types.h"
@@ -121,6 +125,21 @@ public:
     void set_generation_folder(const std::string& generation_folder);
     const std::string& get_generation_folder() const { return m_generation_folder; }
     uint32_t get_seed() const { return m_seed; }
+    bool autonomous_base_supported(std::span<const int> levels) const noexcept {
+        return m_generation_algorithm==4 && (m_dimension->id<Dimension_Id::Count) && !levels.empty() &&
+            std::all_of(levels.begin(),levels.end(),[](int y){return y>=Config::world_min_chunk_y&&y<=Config::world_max_chunk_y;});
+    }
+    bool export_gpu_dimension_tables(Gpu_Dimension_Data& data) const {
+        auto climate=std::make_unique<Gpu_Climate_Tables>();
+        return export_gpu_climate_tables(*climate)&&data.build(m_noise_environment,m_terrain.gradients,m_caves.gradients,*climate,*m_dimension);
+    }
+    uint32_t get_generation_algorithm() const noexcept {return m_generation_algorithm;}
+    // Configure before chunk workers start; Game restores this from world.json.
+    void set_generation_algorithm(uint32_t version) noexcept {
+        m_generation_algorithm=(version>=1u && version<=4u)?version:1u;
+        if(m_river_network)m_river_network->use_fp32_contract(m_generation_algorithm==4);
+        if(m_cave_network)m_cave_network->use_fp32_contract(m_generation_algorithm==4);
+    }
     // Измерение (а значит и режим рельефа: Noise / Flat / Void, см. Dimension.h).
     Dimension_Id get_dimension_id() const { return m_dimension->id; }
     const Dimension_Info& get_dimension() const { return *m_dimension; }
@@ -196,6 +215,7 @@ public:
     // Worker-only village pass: no terrain/base readback. Plan order matches the CPU overlay.
     bool export_gpu_village_overlay(int cx,int cy,int cz,Gpu_Template_Overlay::Packet& out) const;
     bool export_gpu_noise_tables(Gpu_Noise_Tables& out) const;
+    bool export_gpu_cave_seed_tables(Gpu_Noise_Tables&,Gpu_Cave_Dispatch::Tables&) const;
     bool export_gpu_river_packet(int rx,int rz,Gpu_River_Dispatch::Packet& out) const;
     std::shared_ptr<const Gpu_River_Dispatch::CompactPacket> gpu_compact_river_region(int rx,int rz,bool ready_only=false) const;
     bool export_gpu_cave_batch(std::span<const Gpu_Cave_Dispatch::Coord> coords,Gpu_Cave_Dispatch::Batch& out) const;
@@ -326,6 +346,9 @@ private:
     Noise_Field m_terrain;
     Noise_Field m_detail;
     Noise_Field m_mountain;
+    Worldgen_FP32::Kernel m_fp32_material;
+    std::unique_ptr<Worldgen_FP32::Dimensions> m_fp32_dimensions;
+    std::unique_ptr<Worldgen_FP32::Climate> m_fp32_climate;
     Noise_Field m_caves;                       // шум руды (пещеры теперь в Cave_Network)
     std::unique_ptr<Cave_Network> m_cave_network;
     std::unique_ptr<River_Network> m_river_network;
@@ -334,6 +357,7 @@ private:
     std::string m_generation_folder;
     const Dimension_Info* m_dimension;
     uint32_t m_seed;
+    uint32_t m_generation_algorithm=1;
     int m_water_level;
     Biome_Id m_biome = Biome_Id::Plains;
     // Эпоха кэшей: у каждого нового генератора она своя, поэтому thread_local кэши

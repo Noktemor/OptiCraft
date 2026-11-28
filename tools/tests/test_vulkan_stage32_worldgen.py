@@ -61,7 +61,7 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     f=Path(d)/'adopt.cpp';f.write_text(pre+actual+post)
     exe=Path(d)/'adopt'
-    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
+    subprocess.run(['g++','-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=1','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 # Check actual host ABI and worker hookup rather than claiming a mock Vulkan driver test.
 backend=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()

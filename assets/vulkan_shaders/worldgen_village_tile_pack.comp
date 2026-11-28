@@ -2,7 +2,7 @@
 // Packs real output buffers of worldgen_terrain.comp and
 // worldgen_river_column_resolve.comp, no CPU sample or GPU readback.
 layout(local_size_x=64) in;
-struct Terrain {double height,slope,temperature,humidity,continental,erosion,weirdness,mountain;};
+struct Terrain {float height,slope,temperature,humidity,continental,erosion,weirdness,mountain;};
 layout(std430,binding=0) readonly buffer TerrainColumns {Terrain terrain[];};
 // 40x40 local hydrology window: interior [4,36)^2. y=river-not-lake.
 layout(std430,binding=1) readonly buffer RiverColumns {ivec4 river[];};
@@ -13,9 +13,9 @@ const int MISSING=(-2147483647);
 void main(){
     uint i=gl_GlobalInvocationID.x;
     if(i>=1024u||atlas_capacity==0u||atlas_capacity>4096u||slot>=atlas_capacity)return;
-    double h=terrain[i].height;
+    float h=terrain[i].height;
     ivec4 r=river[(i/32u+4u)*40u+(i%32u+4u)];
-    if(isnan(h)||isinf(h)||h<(-32768.0lf)||h>=32768.0lf||((r.y!=0&&r.y!=1)||(r.w!=0&&r.w!=1))){
+    if(isnan(h)||isinf(h)||h<(-32768.0)||h>=32768.0||((r.y!=0&&r.y!=1)||(r.w!=0&&r.w!=1))){
         samples[slot*1024u+i]=ivec2(MISSING,-1);
         atomicOr(flags,4u);
         return;

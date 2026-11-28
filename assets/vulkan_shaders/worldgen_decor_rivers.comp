@@ -1,0 +1,26 @@
+#version 450
+layout(local_size_x=64) in;
+struct GraphCell {int area,lake,level;};
+struct DecorColumn {float height,slope;uint biome,surface;};
+struct Profile {int river,top,water,bed,fall,lake;};
+layout(std430,binding=0) readonly buffer Heights {int heights[];};
+layout(std430,binding=1) readonly buffer Graph {GraphCell graph[];};
+layout(std430,binding=2) readonly buffer Rivers {ivec2 rivers[];};
+layout(std430,binding=3) readonly buffer Columns {DecorColumn columns[];};
+layout(std430,binding=4) writeonly buffer Profiles {Profile profiles[];};
+layout(std430,binding=5) buffer Status {uint error;};
+layout(std430,binding=6) readonly buffer FloodStatus {uint flood[8];};
+layout(push_constant) uniform Params {int rx,rz,x,z;};
+int fd(int a,int d){int q=a/d;return q-int(a-q*d<0);}
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=2304u||(columns[i].surface&0x60000u)==0u)return;
+ int wx=x+int(i%48u)-8,wz=z+int(i/48u)-8;if(fd(wx,256)*256!=rx||fd(wz,256)*256!=rz)return;
+ if(flood[6]!=0u||flood[7]!=1u){atomicOr(error,8u);return;}
+ int px=wx-rx+256,pz=wz-rz+256,k=pz*768+px;
+ Profile p=Profile(0,heights[k],0,0,(-2147483647-1),0);
+ if(rivers[k].x!=0||graph[k].lake!=0){p.river=1;p.lake=graph[k].lake;p.water=rivers[k].y;p.bed=min(p.top,p.water)-2;
+  if(p.lake==0){int lowest=p.water;for(int dz=-4;dz<=4;++dz)for(int dx=-4;dx<=4;++dx){ivec2 n=rivers[(pz+dz)*768+px+dx];if(n.x!=0)lowest=min(lowest,n.y);}
+   if(p.water-lowest>=3){p.fall=lowest;p.bed=lowest-2;}
+  }
+ }
+ profiles[i]=p;
+}

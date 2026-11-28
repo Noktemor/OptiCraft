@@ -1,5 +1,6 @@
 #pragma once
 #include "world/generation/Gpu_Column_Material_Input.h"
+#include "world/generation/Gpu_Fp32_Material.h"
 #include <limits>
 #include <initializer_list>
 
@@ -22,7 +23,7 @@ struct GpuColumnMaterialPlan {
         bool barrierAfter=true;
     };
     struct Limits {
-        bool fp64=false;
+        bool fp32=true;
         uint32_t groupsX=0,groupsY=0,groupsZ=0,localX=0,invocations=0;
         uint32_t perStageStorage=0,setStorage=0,pushBytes=0;
         uint64_t storageRange=0,offsetAlignment=0;
@@ -30,7 +31,7 @@ struct GpuColumnMaterialPlan {
     struct Slice {uint64_t offset,bytes,capacity;};
     struct BasePush {
         int32_t x,z,count,minY,maxY;
-        uint32_t ids[10];uint32_t certify;
+        uint32_t ids[10];uint32_t certify;uint32_t seed=0,algorithm=1;
     };
     Input::Push init{};
     Gpu_River_Dispatch::BridgePush river{};
@@ -53,9 +54,9 @@ struct GpuColumnMaterialPlan {
                      std::span<const Gpu_Cave_Dispatch::BatchColumn> caveBatch,
                      const Limits& l,GpuColumnMaterialPlan& out) noexcept {
         GpuColumnMaterialPlan p;
-        if(!Input::make(cx,cz,levels,sea,water,floor,sky,p.init)||!l.fp64||
+        if(!Input::make(cx,cz,levels,sea,water,floor,sky,p.init)||!l.fp32||
            minY>maxY||minY < -100000000||maxY>100000000||!oreNodes||
-           oreNodes>std::numeric_limits<uint64_t>::max()/sizeof(Gpu_Lattice_Node)||
+           oreNodes>std::numeric_limits<uint64_t>::max()/sizeof(Gpu_Fp32_Material::Node)||
            !l.offsetAlignment||l.localX<64||l.invocations<64||l.groupsZ<1||
            l.perStageStorage<7||l.setStorage<7||l.pushBytes<sizeof(BasePush)) return false;
         for(auto id:oreIds)if(id>=Gpu_Base_Region::fallback||id==0)return false;
@@ -63,16 +64,16 @@ struct GpuColumnMaterialPlan {
         if(l.groupsX<n*512u||l.groupsY<(caveBatch.empty()?1u:n))return false;
         if(region&&!Gpu_River_Dispatch::bridge(region->x,region->z,cx,cz,p.river))return false;
         if(!caveBatch.empty()&&!Input::cave_source(cx,cz,sea,n,caveBatch,p.cave))return false;
-        p.base={cx,cz,int32_t(n),minY,maxY,{},1};
+        p.base={cx,cz,int32_t(n),minY,maxY,{},1,0,1};
         std::copy(oreIds.begin(),oreIds.end(),p.base.ids);
         auto size=[&](Resource r,uint64_t b){p.bytes[size_t(r)]=b;};
         size(Resource::Layers,1024*sizeof(Gpu_Layer_Dispatch::Layer));
-        size(Resource::Columns,1024*sizeof(Gpu_Material_Column));
+        size(Resource::Columns,1024*sizeof(Gpu_Fp32_Material::Column));
         size(Resource::InputWords,uint64_t(Input::words(n))*4);
         if(region)size(Resource::RiverProfiles,Gpu_River_Dispatch::columns*sizeof(Gpu_River_Dispatch::Profile));
         if(!caveBatch.empty())size(Resource::CaveKinds,caveBatch.size()*Gpu_Cave_Dispatch::kind_words*4ull);
-        size(Resource::OrePermutation,2048*4);size(Resource::OreGradients,2048*32);
-        size(Resource::OreLattice,oreNodes*sizeof(Gpu_Lattice_Node));size(Resource::OreOctants,8*4);
+        size(Resource::OrePermutation,2048*4);size(Resource::OreGradients,2048*sizeof(Gpu_Fp32_Material::Gradient));
+        size(Resource::OreLattice,oreNodes*sizeof(Gpu_Fp32_Material::Node));size(Resource::OreOctants,8*4);
         size(Resource::Output,uint64_t(Input::output_words(n))*4);
         for(auto b:p.bytes)if(b>l.storageRange)return false;
         p.certificateOffset=uint64_t(n)*Gpu_Base_Region::voxels/2*4;p.certificateBytes=uint64_t(n)*4;
@@ -100,5 +101,5 @@ struct GpuColumnMaterialPlan {
     }
 
 };
-static_assert(sizeof(GpuColumnMaterialPlan::BasePush)==64);
+static_assert(sizeof(GpuColumnMaterialPlan::BasePush)==72);
 } // namespace OptiCraft::Vulkan

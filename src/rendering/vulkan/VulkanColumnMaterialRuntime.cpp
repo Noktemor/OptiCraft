@@ -1,5 +1,6 @@
 #include "rendering/vulkan/VulkanColumnMaterialRuntime.h"
 #include <fstream>
+#include "utils/configs/Config_World.h"
 #include <stdexcept>
 #include <string>
 
@@ -26,11 +27,11 @@ void barrier(VkCommandBuffer cmd,VkPipelineStageFlags src,VkPipelineStageFlags d
     vkCmdPipelineBarrier(cmd,src,dst,0,1,&mb,0,nullptr,0,nullptr);
 }
 }
-void VulkanColumnMaterialRuntime::initialize(VkPhysicalDevice physical,VkDevice device,bool fp64,const std::filesystem::path& dir){
-    if(device_||!device||!physical||!fp64)throw std::invalid_argument("Column runtime device/FP64");
+void VulkanColumnMaterialRuntime::initialize(VkPhysicalDevice physical,VkDevice device,const std::filesystem::path& dir){
+    if(device_||!device||!physical)throw std::invalid_argument("Column runtime device");
     VkPhysicalDeviceProperties p{};vkGetPhysicalDeviceProperties(physical,&p);const auto& l=p.limits;
-    limits_={fp64,l.maxComputeWorkGroupCount[0],l.maxComputeWorkGroupCount[1],l.maxComputeWorkGroupCount[2],l.maxComputeWorkGroupSize[0],l.maxComputeWorkGroupInvocations,l.maxPerStageDescriptorStorageBuffers,l.maxDescriptorSetStorageBuffers,l.maxPushConstantsSize,l.maxStorageBufferRange,l.minStorageBufferOffsetAlignment};
-    if(limits_.perStageStorage<7||limits_.setStorage<7||limits_.pushBytes<64||limits_.localX<64||limits_.invocations<64||!limits_.offsetAlignment)throw std::runtime_error("Column runtime device limits");
+    limits_={true,l.maxComputeWorkGroupCount[0],l.maxComputeWorkGroupCount[1],l.maxComputeWorkGroupCount[2],l.maxComputeWorkGroupSize[0],l.maxComputeWorkGroupInvocations,l.maxPerStageDescriptorStorageBuffers,l.maxDescriptorSetStorageBuffers,l.maxPushConstantsSize,l.maxStorageBufferRange,l.minStorageBufferOffsetAlignment};
+    if(limits_.perStageStorage<7||limits_.setStorage<7||limits_.pushBytes<sizeof(Plan::BasePush)||limits_.localX<64||limits_.invocations<64||!limits_.offsetAlignment)throw std::runtime_error("Column runtime device limits");
     physical_=physical;device_=device;
     try {
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,14};VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pi.maxSets=uint32_t(passes_.size());pi.poolSizeCount=1;pi.pPoolSizes=&ps;
@@ -285,16 +286,18 @@ void VulkanColumnMaterialRuntime::ensure(VulkanDeviceBuffer& buffer,VkDeviceSize
     VulkanDeviceBuffer next;next.create(physical_,device_,bytes,usage,required,preferred);buffer=std::move(next);
 }
 bool VulkanColumnMaterialRuntime::record(VkCommandBuffer cmd,const Request& r,const Sources& ext){
-    if(!device_||!cmd||busy_)return false;
+    if(!device_||!cmd||busy_||r.algorithm<1||r.algorithm>4)return false;
     Plan p;
     if(!Plan::make(r.x,r.z,r.levels,r.sea,r.water,r.floor,r.sky,r.minY,r.maxY,r.oreIds,r.oreNodes,r.river,r.cave,limits_,p))return false;
+    p.base.seed=r.seed;p.base.algorithm=r.algorithm;
     return recordPlan(cmd,p,ext,false);
 }
 bool VulkanColumnMaterialRuntime::recordPrepared(VkCommandBuffer cmd,int32_t x,int32_t z,std::span<const int32_t> levels,
-                    int32_t minY,int32_t maxY,std::span<const uint32_t,10> oreIds,uint64_t oreNodes,const Sources& ext){
-    if(!device_||!cmd||busy_)return false;
+                    int32_t minY,int32_t maxY,std::span<const uint32_t,10> oreIds,uint64_t oreNodes,const Sources& ext,uint32_t seed,uint32_t algorithm){
+    if(!device_||!cmd||busy_||algorithm<1||algorithm>4)return false;
     Plan p;
     if(!Plan::makePrepared(x,z,levels,minY,maxY,oreIds,oreNodes,limits_,p))return false;
+    p.base.seed=seed;p.base.algorithm=algorithm;
     return recordPlan(cmd,p,ext,true);
 }
 bool VulkanColumnMaterialRuntime::recordPlan(VkCommandBuffer cmd,const Plan& p,const Sources& ext,bool prepared,const Gpu_Layer_Dispatch::Push* climate,const Gpu_River_Dispatch::ColumnPush* river,const Gpu_Cave_Dispatch::Packet* cave){
@@ -432,11 +435,45 @@ std::optional<uint32_t> VulkanColumnMaterialRuntime::riverAccepted() const {
     if(accepted>1024)throw std::runtime_error("Invalid river match count");
     return accepted;
 }
+bool VulkanColumnMaterialRuntime::recordDimension(VkCommandBuffer cmd,const std::filesystem::path& dir,const Gpu_Dimension_Data& data,
+ int x,int z,std::span<const int32_t> levels,const Dimension_Info& dimension,uint32_t seed){
+ if(!device_||busy_||!cmd||levels.empty()||levels.size()>9||dimension.terrain==Terrain_Mode::Noise||data.words.size()<32)return false;
+ if(!Gpu_Fp32_Material::safeOrigin(x,z))return false;
+ for(size_t i=0;i<levels.size();++i){if(levels[i]<Config::world_min_chunk_y||levels[i]>Config::world_max_chunk_y)return false;for(size_t j=0;j<i;++j)if(levels[i]==levels[j])return false;}
+ if(!dimensionPool_){
+  VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4};VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};info.maxSets=1;info.poolSizeCount=1;info.pPoolSizes=&size;
+  check(vkCreateDescriptorPool(device_,&info,nullptr,&dimensionPool_),"Dimension descriptor pool");
+  makePass(dimensionPass_,dimensionPool_,dir,"worldgen_dimension.comp",0,4,60);
+ }
+ constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+ ensure(dimensionTables_,data.words.size()*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ dimensionTables_.write(0,data.words.data(),data.words.size()*4);
+ ensure(dimensionLevels_,levels.size()*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ dimensionLevels_.write(0,levels.data(),levels.size()*4);
+ ensure(dimensionShapes_,1024*16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+ const VkDeviceSize bytes=levels.size()*65536,certBytes=levels.size()*4;
+ ensure(output_,bytes+certBytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+ ensure(readback_,certBytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+ const std::array<VkDescriptorBufferInfo,4> infos{{{dimensionTables_.buffer(),0,dimensionTables_.size()},{dimensionLevels_.buffer(),0,dimensionLevels_.size()},{output_.buffer(),0,bytes+certBytes},{dimensionShapes_.buffer(),0,dimensionShapes_.size()}}};
+ std::array<VkWriteDescriptorSet,4> writes{};for(uint32_t i=0;i<4;++i){auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=dimensionPass_.set;w.dstBinding=i;w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&infos[i];}vkUpdateDescriptorSets(device_,4,writes.data(),0,nullptr);
+ vkCmdFillBuffer(cmd,output_.buffer(),bytes,certBytes,0);barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+ struct Push {int32_t x,z,low,high;uint32_t count,mode,seed,phase,mantle,rock,ember,basalt,lava,end,obsidian;} push{x*32,z*32,Config::world_min_y,Config::world_max_y,uint32_t(levels.size()),uint32_t(dimension.terrain),seed,0,uint32_t(Block_Types::Mantle_Stone),uint32_t(Block_Types::Nether_Rock),uint32_t(Block_Types::Nether_Ember),uint32_t(Block_Types::Basalt),uint32_t(Block_Types::Lava),uint32_t(Block_Types::End_Stone),uint32_t(Block_Types::Obsidian)};
+ auto& p=dimensionPass_;vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipeline);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipelineLayout,0,1,&p.set,0,nullptr);if(dimension.terrain==Terrain_Mode::End){vkCmdPushConstants(cmd,p.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);vkCmdDispatch(cmd,16,1,1);barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);}
+ push.phase=1;vkCmdPushConstants(cmd,p.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);vkCmdDispatch(cmd,uint32_t(levels.size())*256,1,1);
+ barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);VkBufferCopy copy{bytes,0,certBytes};vkCmdCopyBuffer(cmd,output_.buffer(),readback_.buffer(),1,&copy);
+ barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
+ certCount_=uint32_t(levels.size());resultBytes_=bytes;climateUsed_=riverUsed_=caveUsed_=false;busy_=true;return true;
+}
 void VulkanColumnMaterialRuntime::shutdown() noexcept {
     if(!device_)return;
     // Caller has already drained the worldgen queue fence.
     villageExecution_.reset();villageSampler_.reset();villageTiles_.reset();villagePendingEpoch_=0;villageEpoch_=0;villageReaderPending_=false;
     destroyCave();destroyRiver();destroyClimate();
+    if(dimensionPass_.pipeline)vkDestroyPipeline(device_,dimensionPass_.pipeline,nullptr);
+    if(dimensionPass_.pipelineLayout)vkDestroyPipelineLayout(device_,dimensionPass_.pipelineLayout,nullptr);
+    if(dimensionPool_)vkDestroyDescriptorPool(device_,dimensionPool_,nullptr);
+    if(dimensionPass_.layout)vkDestroyDescriptorSetLayout(device_,dimensionPass_.layout,nullptr);
+    dimensionPass_={};dimensionPool_=VK_NULL_HANDLE;dimensionTables_.destroy();dimensionLevels_.destroy();dimensionShapes_.destroy();
     for(auto& p:passes_){if(p.pipeline)vkDestroyPipeline(device_,p.pipeline,nullptr);if(p.pipelineLayout)vkDestroyPipelineLayout(device_,p.pipelineLayout,nullptr);}
     if(pool_)vkDestroyDescriptorPool(device_,pool_,nullptr);
     for(auto& p:passes_){if(p.layout)vkDestroyDescriptorSetLayout(device_,p.layout,nullptr);p={};}

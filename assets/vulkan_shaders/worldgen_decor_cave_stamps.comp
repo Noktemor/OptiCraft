@@ -1,0 +1,166 @@
+#version 450
+layout(local_size_x=32) in;
+layout(std430,binding=0) readonly buffer Permutations {int permutation[2048];};
+layout(std430,binding=1) readonly buffer Gradients {vec4 gradients[2048];};
+struct LatticeNode {vec4 delta;ivec4 offsets;ivec4 next;};
+layout(std430,binding=2) readonly buffer Nodes {LatticeNode nodes[];};
+layout(std430,binding=3) readonly buffer Starts {int starts[8];};
+layout(std430,binding=4) readonly buffer Heights {int heights[];};
+struct Stamp {float x,y,z,rxz,ry;uint type,pad,pad2;};
+layout(std430,binding=5) writeonly buffer Stamps {Stamp stamps[];};
+layout(std430,binding=6) buffer State {uint stampCount,error;};
+layout(push_constant) uniform Params {int region_x,region_z,chunk_x,chunk_z;uint seed,capacity;};
+#define WG_CONST
+// Shared CPU/GLSL kernel. Regenerate shader copies with tools/sync_worldgen_kernel.py.
+float open_simplex3(vec3 p) WG_CONST {
+    precise float xz = p.x + p.z;
+    precise float s2 = xz * -0.211324865405187f;
+    precise float yy = p.y * 0.577350269189626f;
+    precise vec3 r = vec3(p.x + s2 - yy,
+                     xz * 0.577350269189626f + yy,
+                     p.z + s2 - yy);
+    ivec3 base = ivec3(floor(r));
+    precise vec3 relative = r - vec3(base);
+    precise vec3 octant_position = relative + vec3(0.5f);
+    ivec3 oct = ivec3(octant_position);
+    int node_index = starts[oct.x | (oct.y << 1) | (oct.z << 2)];
+    precise float value = 0.0f;
+    // Defensive limit protects against corrupt GPU tables without a driver hang.
+    for (int n = 0; n < 24 && node_index >= 0; ++n) {
+        LatticeNode node = nodes[node_index];
+        precise vec3 d = relative + vec3(node.delta);
+        precise float attn = 0.75f - d.x*d.x - d.y*d.y - d.z*d.z;
+        if (attn < 0.0f) {
+            node_index = node.next.x;
+        } else {
+            ivec3 pos = (base + ivec3(node.offsets)) & 2047;
+            // permGrad3[] is already permuted by perm[], so there is no third lookup.
+            int gindex = permutation[permutation[pos.x] ^ pos.y] ^ pos.z;
+            vec3 grad = vec3(gradients[gindex]);
+            precise float extrapolation = grad.x*d.x + grad.y*d.y + grad.z*d.z;
+            attn *= attn;
+            value += attn * attn * extrapolation;
+            node_index = node.next.y;
+        }
+    }
+    return value;
+}
+
+float normalized_noise(vec3 p) WG_CONST {
+    precise float normalized = open_simplex3(p) * 0.5f + 0.5f;
+    return clamp(normalized, 0.0f, 1.0f);
+}
+
+
+#define WG_INOUT(T) inout T
+#define WG_UMUL(a,b,hi,lo) umulExtended(a,b,hi,lo)
+void caveFailure(){atomicOr(error,1u);}
+int caveHeight(int x,int z){int lx=x-(region_x-320),lz=z-(region_z-320);
+ if(lx<0||lz<0||lx>=896||lz>=896){atomicOr(error,2u);return 0;}return heights[lz*896+lx];}
+float caveNoise(float x,float y,float z){return open_simplex3(vec3(x,y,z));}
+bool caveReachable(float x,float z,float radius){return x+radius>=float(chunk_x) && x-radius<=float(chunk_x+47) && z+radius>=float(chunk_z) && z-radius<=float(chunk_z+47);}
+void caveEmit(float x,float y,float z,float rxz,float ry,uint type){
+ precise float radius=rxz*(type>=2u?1.10:1.0);
+ if(int(floor(x-radius))>chunk_x+47||int(ceil(x+radius))<chunk_x||int(floor(z-radius))>chunk_z+47||int(ceil(z+radius))<chunk_z)return;
+ uint i=atomicAdd(stampCount,1u);if(i>=capacity){atomicOr(error,4u);return;}
+ stamps[i]=Stamp(x,y,z,rxz,ry,type,0u,0u);
+}
+// Shared deterministic cave producer; unsigned pair arithmetic needs no shaderInt64.
+struct CaveU64 {uint lo,hi;};
+CaveU64 cave64(uint lo,uint hi){CaveU64 v;v.lo=lo;v.hi=hi;return v;}
+CaveU64 caveXor(CaveU64 a,CaveU64 b){return cave64(a.lo^b.lo,a.hi^b.hi);}
+CaveU64 caveShift(CaveU64 a,uint n){return cave64((a.lo>>n)|(a.hi<<(32u-n)),a.hi>>n);}
+CaveU64 caveAdd(CaveU64 a,CaveU64 b){uint lo=a.lo+b.lo;return cave64(lo,a.hi+b.hi+uint(lo<a.lo));}
+CaveU64 caveMul(CaveU64 a,CaveU64 b){uint hi,lo;WG_UMUL(a.lo,b.lo,hi,lo);return cave64(lo,hi+a.lo*b.hi+a.hi*b.lo);}
+CaveU64 caveMix(CaveU64 v){
+ v=caveAdd(v,cave64(0x7f4a7c15u,0x9e3779b9u));
+ v=caveMul(caveXor(v,caveShift(v,30u)),cave64(0x1ce4e5b9u,0xbf58476du));
+ v=caveMul(caveXor(v,caveShift(v,27u)),cave64(0x133111ebu,0x94d049bbu));
+ return caveXor(v,caveShift(v,31u));
+}
+CaveU64 caveNext(WG_INOUT(CaveU64) s){s=caveMix(s);return s;}
+float caveUni(WG_INOUT(CaveU64) s){CaveU64 v=caveNext(s);return float(v.hi>>8u)*0.000000059604644775390625f;}
+float caveRange(WG_INOUT(CaveU64) s,float a,float b){precise float v=a+(b-a)*caveUni(s);return v;}
+CaveU64 caveKey(int x,int z,uint mx,uint mz,uint seed){
+ CaveU64 a=caveMul(cave64(uint(x),x<0?0xffffffffu:0u),cave64(mx,0u));
+ CaveU64 b=caveMul(cave64(uint(z),z<0?0xffffffffu:0u),cave64(mz,0u));
+ return caveMix(caveXor(cave64(seed,0u),caveXor(a,b)));
+}
+float caveSin(float x){
+ precise float r=x-floor((x+3.141592653589793f)/6.283185307179586f)*6.283185307179586f;
+ precise float r2=r*r;
+ precise float p=-1.0f/39916800.0f;
+ p=p*r2+1.0f/362880.0f;p=p*r2-1.0f/5040.0f;p=p*r2+1.0f/120.0f;p=p*r2-1.0f/6.0f;
+ precise float value=r*(1.0f+r2*p);return value;
+}
+float caveCos(float x){return caveSin(x+1.5707963267948966f);}
+struct CaveWorm {float x,y,z,yaw,pitch,r;int life,budget;bool shaft;CaveU64 seed;};
+float caveField(float x,float y,float z,float frequency,float ox,float oy,float oz){
+ precise float a=x*frequency+ox,b=y*frequency+oy,c=z*frequency+oz;return caveNoise(a,b,c);
+}
+void caveSpawnCell(int cx,int cz,uint worldSeed){
+ precise CaveWorm queue[16];int end=0;
+ CaveU64 random=caveKey(cx,cz,73856093u,19349663u,worldSeed);
+ float unused=caveUni(random); // preserve the original fractional-count RNG draw
+ for(int k=0;k<2;++k){
+  precise CaveWorm w;w.x=float(cx*64)+caveRange(random,0.0f,64.0f);w.z=float(cz*64)+caveRange(random,0.0f,64.0f);
+  int h=caveHeight(int(floor(w.x)),int(floor(w.z)));
+  if(caveUni(random)<0.9f){w.y=float(h);w.shaft=true;w.pitch=-1.25f;}
+  else{w.y=caveRange(random,-52.0f,max(-51.0f,float(h)-25.0f));w.shaft=false;w.pitch=caveRange(random,-0.3f,0.3f);}
+  w.yaw=caveRange(random,0.0f,6.2831853f);w.r=caveRange(random,1.6f,2.8f);
+  w.life=int(caveRange(random,90.0f,240.0f));w.budget=3;w.seed=caveNext(random);queue[end++]=w;
+ }
+ for(int head=0;head<end;++head){
+  precise CaveWorm w=queue[head];CaveU64 rng=w.seed;int age=0;
+  while(w.life>0){
+   // A branch has at most half its parent's remaining life. This bound also
+   // covers chambers and prevents irrelevant walkers leaving the height atlas.
+   if(!caveReachable(w.x,w.z,float(w.life)+32.0f))break;
+   bool shaft=w.shaft && age<14;
+   precise float nr=caveField(w.x,w.y,w.z,0.03f,0.0f,0.0f,400.0f);
+   precise float rr=w.r*(0.85f+0.15f*nr);
+   caveEmit(w.x,w.y,w.z,rr,rr*0.7f,shaft?1u:0u);
+   if(age>20 && !shaft && caveUni(rng)<0.012f){float radius=caveRange(rng,4.5f,7.5f);caveEmit(w.x,w.y,w.z,radius,radius*0.6f,0u);}
+   w.yaw+=0.10f*caveField(w.x,w.y,w.z,0.02f,0.0f,50.0f,900.0f);
+   if(shaft)w.pitch+=0.25f*(-1.25f-w.pitch);
+   else{w.pitch+=0.05f*caveField(w.x,w.y,w.z,0.02f,300.0f,0.0f,20.0f);w.pitch=clamp(w.pitch,-0.4f,0.4f);}
+   int h=caveHeight(int(floor(w.x)),int(floor(w.z)));
+   if(w.y<-50.0f)w.pitch=max(w.pitch,0.25f);
+   if(!shaft && w.y>float(h)-14.0f)w.pitch=min(w.pitch,-0.25f);
+   precise float cp=caveCos(w.pitch);
+   w.x+=cp*caveCos(w.yaw);w.y+=caveSin(w.pitch);w.z+=cp*caveSin(w.yaw);--w.life;++age;
+   if(age>10 && w.budget>0 && caveUni(rng)<0.008f){
+    precise CaveWorm child=w;child.yaw+=caveRange(rng,-1.6f,1.6f);child.pitch=caveRange(rng,-0.4f,0.4f);
+    child.r=w.r*0.7f;child.life=max(10,w.life/2);child.budget=w.budget-1;child.shaft=false;child.seed=caveNext(rng);
+    if(end>=16){caveFailure();return;}queue[end++]=child;--w.budget;
+   }
+  }
+ }
+}
+void caveSpawnSealed(int cx,int cz,uint worldSeed){
+ CaveU64 rng=caveKey(cx,cz,83492791u,2971215073u,worldSeed^0x5ea1edu);
+ if(caveUni(rng)>0.76f)return;
+ precise float x=float(cx*144)+72.0f+caveRange(rng,-8.0f,8.0f),z=float(cz*144)+72.0f+caveRange(rng,-8.0f,8.0f);
+ float rxz=caveRange(rng,29.0f,38.0f),ry=caveRange(rng,14.0f,20.0f);
+ float y=caveRange(rng,-148.0f+ry,-64.0f-ry);
+ bool flood=y-ry>=-120.0f && caveUni(rng)<0.55f;
+ caveEmit(x,y,z,rxz,ry,flood?3u:2u);
+ CaveU64 draw=caveNext(rng);int satellites=2+int(draw.lo%2u);
+ for(int i=0;i<satellites;++i){
+  float angle=caveRange(rng,0.0f,6.28318530718f),radius=caveRange(rng,14.0f,21.0f);
+  precise float distance=rxz*0.56f+radius*0.28f;
+  precise float sx=x+caveCos(angle)*distance,sz=z+caveSin(angle)*distance;
+  precise float syRadius=ry*caveRange(rng,0.62f,0.88f);
+  precise float sy=clamp(y+caveRange(rng,-5.0f,5.0f),-148.0f+syRadius,-64.0f-syRadius);
+  caveEmit(sx,sy,sz,radius,syRadius,flood?3u:2u);
+ }
+}
+
+int floorDiv(int x,int d){int q=x/d;return q-((x-q*d<0)?1:0);}
+void main(){
+ uint i=gl_GlobalInvocationID.x;
+ if(i<196u){caveSpawnCell(region_x/64-5+int(i%14u),region_z/64-5+int(i/14u),seed);return;}
+ i-=196u;int x0=floorDiv(region_x-64,144),z0=floorDiv(region_z-64,144);
+ int w=floorDiv(region_x+320,144)-x0+1,h=floorDiv(region_z+320,144)-z0+1;
+ if(i<uint(w*h))caveSpawnSealed(x0+int(i%uint(w)),z0+int(i/uint(w)),seed);
+}

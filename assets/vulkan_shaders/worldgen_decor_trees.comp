@@ -1,0 +1,141 @@
+#version 450
+layout(local_size_x=64) in;
+struct DecorColumn {float height,slope;uint biome,surface;};
+struct Profile {int river,top,water,bed,fall,lake;};
+layout(std430,binding=0) readonly buffer Columns {DecorColumn columns[];};
+layout(std430,binding=1) readonly buffer Caves {uint kinds[];};
+layout(std430,binding=2) readonly buffer Rivers {Profile profiles[];};
+layout(std430,binding=3) writeonly buffer Records {ivec4 records[];};
+layout(push_constant) uniform Params {int x,z;uint seed;};
+#define WG_FLORA_CONST const
+#define WG_INOUT(T) inout T
+// Shared flora decisions. Preserve production RNG draws, prefilters and IDs.
+uvec2 floraMul(uvec2 a,uvec2 b){uint hi,lo;umulExtended(a.x,b.x,hi,lo);return uvec2(lo,hi+a.x*b.y+a.y*b.x);}
+uvec2 floraSigned(int x){return uvec2(uint(x),x<0?0xffffffffu:0u);}
+uvec2 floraShift(uvec2 a,uint n){return n>=32u?uvec2(a.y>>(n-32u),0u):uvec2((a.x>>n)|(a.y<<(32u-n)),a.y>>n);}
+uvec2 floraHash(int x,int z,uint seed,uint salt){
+ uvec2 h=uvec2(seed,0u)^floraMul(floraSigned(x),uvec2(0x85ebca87u,0x9e3779b1u))^floraMul(floraSigned(z),uvec2(0x27d4eb4fu,0xc2b2ae3du))^floraMul(uvec2(salt,0u),uvec2(0x9e3779f9u,0x165667b1u));
+ h^=floraShift(h,29u);h=floraMul(h,uvec2(0x1ce4e5b9u,0xbf58476du));h.x^=h.y;return h;
+}
+uint floraMod(uvec2 h,uint n){uint base=((0xffffffffu%n)+1u)%n;return ((h.y%n)*base+h.x%n)%n;}
+WG_FLORA_CONST uint F_M_Air=0u;
+WG_FLORA_CONST uint F_M_Azure_Bluet=446u;
+WG_FLORA_CONST uint F_M_Blue_Orchid=198u;
+WG_FLORA_CONST uint F_M_Bog_Grass=197u;
+WG_FLORA_CONST uint F_M_Cactus=191u;
+WG_FLORA_CONST uint F_M_Carrot_Crop_3=69u;
+WG_FLORA_CONST uint F_M_Cattail=189u;
+WG_FLORA_CONST uint F_M_Cornflower=440u;
+WG_FLORA_CONST uint F_M_Dead_Bush=199u;
+WG_FLORA_CONST uint F_M_Dry_Bush=192u;
+WG_FLORA_CONST uint F_M_Fern=30u;
+WG_FLORA_CONST uint F_M_Flower=31u;
+WG_FLORA_CONST uint F_M_Grass=1u;
+WG_FLORA_CONST uint F_M_Gravel=13u;
+WG_FLORA_CONST uint F_M_Ice=49u;
+WG_FLORA_CONST uint F_M_Lilac=444u;
+WG_FLORA_CONST uint F_M_Moss=32u;
+WG_FLORA_CONST uint F_M_Mushroom=33u;
+WG_FLORA_CONST uint F_M_Orange_Tulip=441u;
+WG_FLORA_CONST uint F_M_Oxeye_Daisy=445u;
+WG_FLORA_CONST uint F_M_Pink_Tulip=442u;
+WG_FLORA_CONST uint F_M_Red_Sand=12u;
+WG_FLORA_CONST uint F_M_Reed=190u;
+WG_FLORA_CONST uint F_M_Rose=9u;
+WG_FLORA_CONST uint F_M_Sand=4u;
+WG_FLORA_CONST uint F_M_Slime_Block=42u;
+WG_FLORA_CONST uint F_M_Slime_Grass=41u;
+WG_FLORA_CONST uint F_M_Snow_Block=14u;
+WG_FLORA_CONST uint F_M_Tall_Grass=10u;
+WG_FLORA_CONST uint F_M_Water=7u;
+WG_FLORA_CONST uint F_M_White_Tulip=443u;
+WG_FLORA_CONST uint F_M_Wild_Farmland=61u;
+WG_FLORA_CONST uint F_M_Wildflower=200u;
+WG_FLORA_CONST uint F_B_Alpine_Meadow=34u;
+WG_FLORA_CONST uint F_B_Aspen_Grove=28u;
+WG_FLORA_CONST uint F_B_Badlands=31u;
+WG_FLORA_CONST uint F_B_Beach=2u;
+WG_FLORA_CONST uint F_B_Beech_Forest=27u;
+WG_FLORA_CONST uint F_B_Cherry_Grove=26u;
+WG_FLORA_CONST uint F_B_Cold_Desert=32u;
+WG_FLORA_CONST uint F_B_Cold_Ocean=35u;
+WG_FLORA_CONST uint F_B_Coral_Reef=37u;
+WG_FLORA_CONST uint F_B_Count=39u;
+WG_FLORA_CONST uint F_B_Desert=9u;
+WG_FLORA_CONST uint F_B_Forest=4u;
+WG_FLORA_CONST uint F_B_Birch_Forest=5u;
+WG_FLORA_CONST uint F_B_High_Mountains=15u;
+WG_FLORA_CONST uint F_B_Ice_Fields=13u;
+WG_FLORA_CONST uint F_B_Jungle=7u;
+WG_FLORA_CONST uint F_B_Mangrove_Swamp=25u;
+WG_FLORA_CONST uint F_B_Meadow=29u;
+WG_FLORA_CONST uint F_B_Mountains=14u;
+WG_FLORA_CONST uint F_B_Mushroom_Fields=38u;
+WG_FLORA_CONST uint F_B_Ocean=0u;
+WG_FLORA_CONST uint F_B_Plains=3u;
+WG_FLORA_CONST uint F_B_Plateau=16u;
+WG_FLORA_CONST uint F_B_Savanna=8u;
+WG_FLORA_CONST uint F_B_Shallow_Water=1u;
+WG_FLORA_CONST uint F_B_Shrubland=30u;
+WG_FLORA_CONST uint F_B_Sky=19u;
+WG_FLORA_CONST uint F_B_Slime=17u;
+WG_FLORA_CONST uint F_B_Snowy_Taiga=33u;
+WG_FLORA_CONST uint F_B_Solar=18u;
+WG_FLORA_CONST uint F_B_Steppe=11u;
+WG_FLORA_CONST uint F_B_Stone_Desert=10u;
+WG_FLORA_CONST uint F_B_Swamp=24u;
+WG_FLORA_CONST uint F_B_Taiga=6u;
+WG_FLORA_CONST uint F_B_Temperate_Rainforest=23u;
+WG_FLORA_CONST uint F_B_Tundra=12u;
+WG_FLORA_CONST uint F_B_Warm_Ocean=36u;
+
+uvec2 floraMix(uvec2 h){h=floraMul(h^floraShift(h,30u),uvec2(0x1ce4e5b9u,0xbf58476du));h=floraMul(h^floraShift(h,27u),uvec2(0x133111ebu,0x94d049bbu));return h^floraShift(h,31u);}
+uint floraRandom(WG_INOUT(uvec2) state){uint lo=state.x+0x7f4a7c15u;state=uvec2(lo,state.y+0x9e3779b9u+uint(lo<state.x));return floraMix(state).y;}
+uint floraRoll(WG_INOUT(uvec2) state){uint lo,hi;do{uint value=floraRandom(state);umulExtended(value,1000u,hi,lo);}while(lo<296u);return hi;}
+bool floraAnchor(int x,int z,uint seed){uvec2 self=floraHash(x,z,seed,9u);for(int dz=-1;dz<=1;++dz)for(int dx=-1;dx<=1;++dx){if(dx==0&&dz==0)continue;uvec2 other=floraHash(x+dx,z+dz,seed,9u);if(other.y>self.y||(other.y==self.y&&other.x>=self.x))return false;}return true;}
+// Use an explicit signed remainder; GLSL negative % is not portable.
+int floraDiv(int x,int d){int q=x/d;return q-((x-q*d<0)?1:0);}
+bool floraSparse(int x,int z,uint seed){int cx=floraDiv(x,60),cz=floraDiv(z,60);uvec2 h=floraHash(cx,cz,seed,0x5c1fu);return h.y%100u<40u&&x==cx*60+25+int(floraMod(h,11u))&&z==cz*60+25+int(floraMod(floraShift(h,16u),11u));}
+
+uint kindAt(uint anchor,int y){if(y< -150||y>130)return 0u;uint i=uint(y+150)*2304u+anchor;return(kinds[i/8u]>>((i%8u)*4u))&15u;}
+
+layout(std430,binding=4) readonly buffer Sites {ivec4 sites[];};
+layout(std430,binding=5) buffer Status {uint error;};
+struct Candidate {int x,y,z;uint biome,eligible,gentle,palm_roll,reserved;};
+uvec2 mul64(uvec2 a,uvec2 b){uint hi,lo;umulExtended(a.x,b.x,hi,lo);return uvec2(lo,hi+a.x*b.y+a.y*b.x);}
+uvec2 shr(uvec2 a,uint n){if(n==32u)return uvec2(a.y,0);return uvec2((a.x>>n)|(a.y<<(32u-n)),a.y>>n);}
+uvec2 sign64(int x){return uvec2(uint(x),x<0?0xffffffffu:0u);}
+uint mod64(uvec2 a,uint n){return ((a.y%n)*(((0xffffffffu%n)+1u)%n)+a.x%n)%n;}
+uvec2 hashpos(int x,int z,uint salt,uint seed){
+ uvec2 h=uvec2(seed,0)^mul64(sign64(x),uvec2(0x85ebca87u,0x9e3779b1u))^mul64(sign64(z),uvec2(0x27d4eb4fu,0xc2b2ae3du))^mul64(uvec2(salt,0),uvec2(0x9e3779f9u,0x165667b1u));
+ h=mul64(h^shr(h,29u),uvec2(0x1ce4e5b9u,0xbf58476du));return h^shr(h,32u);
+}
+uvec2 mix64(uvec2 h){h=mul64(h^shr(h,30u),uvec2(0x1ce4e5b9u,0xbf58476du));h=mul64(h^shr(h,27u),uvec2(0x133111ebu,0x94d049bbu));return h^shr(h,31u);}
+int fd(int a,int d){int q=a/d;return q-int(a-q*d<0);}
+bool anchor(int x,int z,int r,uint seed){uvec2 h=hashpos(x,z,9u,seed);for(int dz=-r;dz<=r;++dz)for(int dx=-r;dx<=r;++dx){if(dx==0&&dz==0)continue;uvec2 other=hashpos(x+dx,z+dz,9u,seed);if(other.y>h.y||(other.y==h.y&&other.x>=h.x))return false;}return true;}
+bool sparse(int x,int z,uint seed){int cx=fd(x,60),cz=fd(z,60);uvec2 h=hashpos(cx,cz,0x5c1fu,seed);if(h.y%100u>=40u)return false;return x==cx*60+25+int(mod64(h,11u))&&z==cz*60+25+int(mod64(shr(h,16u),11u));}
+uint variant(int x,int z,uint species,uint seed){int cx=fd(x,16),cz=fd(z,16),tx=fd(cx,6),tz=fd(cz,6);uvec2 h=mix64(uvec2(seed,species<<16));h=mix64(h^mul64(sign64(tx),uvec2(0x85ebca87u,0x9e3779b1u)));h=mix64(h^mul64(sign64(tz),uvec2(0x27d4eb4fu,0xc2b2ae3du)));return (uint((cz-tz*6)*6+cx-tx*6)+mod64(h,36u))%36u;}
+uint selectTree(Candidate c,uint seed){uint s=0xffffffffu;int r=0;uint density=100u;
+ if(c.eligible==1u){
+ switch(c.biome){case 4u:s=0u;r=3;density=55u;break;case 5u:s=3u;r=3;density=40u;break;case 28u:s=15u;r=4;density=48u;break;case 27u:s=7u;r=4;density=52u;break;case 26u:s=14u;r=4;density=40u;break;case 23u:s=8u;r=5;density=35u;break;case 6u:case 33u:s=4u;r=4;density=60u;break;case 7u:s=5u;r=4;density=50u;break;case 24u:s=10u;r=5;density=34u;break;case 25u:s=9u;r=4;density=58u;break;case 8u:s=mod64(hashpos(c.x,c.z,0xba0bu,seed),4u)==0u?13u:2u;r=s==13u?5:4;density=27u;break;case 17u:s=6u;break;default:break;}
+ if(s!=0xffffffffu && (c.gentle!=1u || !(s==6u?sparse(c.x,c.z,seed):(mod64(hashpos(c.x,c.z,0x7de5u,seed),100u)<density&&anchor(c.x,c.z,r,seed)))))s=0xffffffffu;
+ if(c.biome==9u&&c.palm_roll==1u)s=1u;
+ }
+ return s==0xffffffffu?s:s*36u+variant(c.x,c.z,s,seed);
+}
+
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=2304u)return;
+ DecorColumn c=columns[i];int h=int(floor(c.height));records[i]=ivec4(h,-1,0,0);
+ if((c.surface&0x20000u)==0u)return;
+ Profile p=profiles[i];if(p.top==(-2147483647-1)){atomicOr(error,64u);return;}
+ uint surface=c.surface&65535u;
+ if(p.river!=0&&h>p.bed){if(h<=p.water)surface=7u;else if(h<=p.top)surface=0u;}
+ if(kindAt(i,h)!=0u)return;
+ if(surface==0u||surface==7u||surface==14u||surface==49u||surface==42u||surface==13u)return;
+ if((surface==4u||surface==12u)&&c.biome!=9u&&c.biome!=32u&&c.biome!=31u)return;
+ int wx=x+int(i%48u)-8,wz=z+int(i/48u)-8;
+ for(int site=0;site<4;++site){ivec4 s=sites[site];if(s.z<=0)continue;ivec2 d=ivec2(wx,wz)-s.xy;if(d.x*d.x+d.y*d.y<=s.z*s.z)return;}
+ uvec2 rng=floraHash(wx,wz,seed,2u);uint unused=floraRoll(rng),roll=floraRoll(rng);
+ Candidate candidate=Candidate(wx,h,wz,c.biome,1u,uint(c.slope<=4.0f),uint(roll==0u),0u);
+ uint handle=selectTree(candidate,seed);records[i]=ivec4(h,int(handle),int(handle!=0xffffffffu&&handle/36u==1u),int(c.biome));
+}

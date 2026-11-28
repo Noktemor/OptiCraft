@@ -1,0 +1,28 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "gpu-parity-intel",
+      "displayName": "GPU Parity — Intel iGPU",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/cmake-build-gpu-parity-intel",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "OPTICRAFT_WORLDGEN_PARITY_AUDIT": "ON",
+        "OPTICRAFT_VULKAN_DEVICE_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "gpu-parity-intel", "configurePreset": "gpu-parity-intel", "jobs": 1 }
+  ],
+  "testPresets": [
+    {
+      "name": "gpu-parity-intel",
+      "configurePreset": "gpu-parity-intel",
+      "environment": { "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/intel_icd.json" },
+      "execution": { "jobs": 1 },
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

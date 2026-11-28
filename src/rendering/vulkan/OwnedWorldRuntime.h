@@ -45,7 +45,7 @@ public:
                       uint32_t reserve=32,uint64_t voxelBudget=256ull<<20)
       :manager_(manager),stream_(stream),runtime_(runtime),dimension_(int32_t(manager.world_generator()->get_dimension_id())),
        hasSky_(manager.world_generator()->get_dimension().has_sky_light),backend_(runtime),
-       prep_(manager,*manager.world_generator(),!runtime.supportsShaderFloat64()),producer_(manager,stream,backend_),promotion_(manager,stream),
+       prep_(manager,*manager.world_generator(),true),producer_(manager,stream,backend_),promotion_(manager,stream),
        persistence_(std::make_unique<OwnedChunkPersistence>(manager,stream)),
        capacity_(reserve),cpuRadiusAtAttach_(manager.gpu_generation_cpu_radius()),
        residency_(limits(reserve,voxelBudget)) {
@@ -82,6 +82,7 @@ public:
     }
     void pumpPreparation(bool allowStart=true){
         prep_.prune_stale();
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
         // Stage 193: a parity-certified preview is real GPU memory, not just
         // a boolean certificate. Keep its private buffer alive while the
         // matching source owns the exact claim. A promoted/evicted or replaced
@@ -296,6 +297,7 @@ public:
                 villagePreviewWitness_.reset();villagePreviewSource_.reset();villagePreviewOwner_.reset();
             }else return; // do not block the owner thread while CPU runs
         }
+#endif
         if(producer_.busy()){
             std::optional<ClaimedGpuChunk> result;std::array<uint32_t,32> top{};
             std::weak_ptr<OverlaySnapshot> witness;
@@ -312,6 +314,7 @@ public:
             const auto poll=prep_.poll_column(work);
             if(poll==OwnedWorldgenPreparationQueue::Poll::Ready){
                 if(!producer_.start_prepared(work) && !backend_.enabled())stopAdmission();
+#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
             }else if(preparationCount()==0 && backend_.enabled()){
                 // Only use spare capacity, never delay actual chunk creation.
                 // No authoritative blocks are modified by this probe.
@@ -394,6 +397,7 @@ public:
                         return Gpu_Village_Streaming_Queue::SubmitResult::Submitted;
                     });
                 }
+#endif
             }
         }
     }

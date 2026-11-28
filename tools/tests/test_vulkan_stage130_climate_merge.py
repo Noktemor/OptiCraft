@@ -9,7 +9,7 @@ ROOT=gl.ROOT
 merge=gl.program('worldgen_layer_merge.comp',b'uniform uint count;')
 u1ui=gl.gl('glUniform1ui',None,[gl.i,gl.u]);delete=gl.gl('glDeleteBuffers',None,[gl.i,C.POINTER(gl.u)])
 code=(ROOT/'assets/vulkan_shaders/worldgen_material.comp').read_bytes()
-code=re.sub(rb'layout\(push_constant, std430\) uniform Params \{.*?\};',b'uniform int uChunkX,uChunkZ,uChunkCount,uWorldMinY,uWorldMaxY; uniform uint uBlocks[10]; uniform uint uCertify;',code,flags=re.S)
+code=re.sub(rb'layout\(push_constant, std430\) uniform Params \{.*?\};',b'uniform int uChunkX,uChunkZ,uChunkCount,uWorldMinY,uWorldMaxY; uniform uint uBlocks[10]; uniform uint uCertify; uniform uint uWorldSeed; uniform uint uGenerationAlgorithm;',code,flags=re.S)
 sh=gl.create(0x91B9);src=C.c_char_p(code);gl.source(sh,1,C.byref(src),None);gl.compile_(sh);ok=gl.i();gl.getsh(sh,0x8B81,C.byref(ok));assert ok.value
 base=gl.newprog();gl.attach(base,sh);gl.link(base);gl.getpr(base,0x8B82,C.byref(ok));assert ok.value
 
@@ -18,12 +18,21 @@ def read(b,n):
 
 def bind(slot,b):gl.bbase(0x90D2,slot,b)
 def words(values):return struct.pack('<'+'I'*len(values),*(v&0xffffffff for v in values))
-def cols(values):return b''.join(struct.pack('<dII',*v) for v in values)
+def cols(values):
+    data=[]
+    for item in values:
+        h,b,p=item[:3]
+        exact=int(math.floor(h)) if len(item)==3 else item[3]
+        data.append(struct.pack('<fiII',h,exact,b,p))
+    return b''.join(data)
+def layerbytes(values):return b''.join(struct.pack('<fIII',h,b,p,0) for h,b,p in values)
+def f32(x):return struct.unpack('<f',struct.pack('<f',x))[0]
 def compatible(a,b):
+    a,b=f32(a),f32(b)
     if not math.isfinite(a) or not math.isfinite(b) or abs(a)>1e8 or abs(b)>1e8:return False
     if a==b:return True
     f=a-math.floor(a)
-    return abs(a-b)<=1e-9 and math.floor(a)==math.floor(b) and 1e-7<f<1-1e-7
+    return abs(a-b)<=0.0005 and math.floor(a)==math.floor(b) and 0.001<f<1-0.001
 
 def validate_merge(ref,layers,n,layerbuffer=None,runbase=False):
     guard=b'\xa5'*64;rng=random.Random(n);ys=[0,-1,-5,1,2,3,4,5,6][:n]
@@ -33,10 +42,10 @@ def validate_merge(ref,layers,n,layerbuffer=None,runbase=False):
     refwords.extend(rng.getrandbits(32)&0x55555555 for _ in range(n*2048))
     expected=[];accepted=0
     for (h,b,p),(gh,gb,gp) in zip(ref,layers):
-        use=compatible(h,gh) and b==gb and p==gp
-        accepted+=use;expected.append((gh if use else h,b,1))
+        use=compatible(h,gh) and math.floor(h)==math.floor(f32(gh)) and b==gb and p==gp
+        accepted+=use;expected.append((gh if use else h,b,1, int(math.floor(f32(gh))) if use else int(math.floor(h))))
     maxsize=(4107+9*2048)*4
-    src=layerbuffer if layerbuffer is not None else gl.buffer(0,cols(layers)+guard)
+    src=layerbuffer if layerbuffer is not None else gl.buffer(0,layerbytes(layers)+guard)
     bind(0,src)
     bc=gl.buffer(1,refcols+guard);bw=gl.buffer(2,words(refwords)+guard)
     oc=gl.buffer(3,bytes(16384)+guard);ow=gl.buffer(4,b'\xcc'*maxsize+guard);stats=gl.buffer(5,bytes(4)+guard)
@@ -45,9 +54,9 @@ def validate_merge(ref,layers,n,layerbuffer=None,runbase=False):
     assert read(ow,maxsize+64)==words(refwords)+b'\xcc'*(maxsize-len(refwords)*4)+guard
     assert read(stats,68)==words([accepted])+guard
     assert read(bc,16384+64)==refcols+guard and read(bw,len(refwords)*4+64)==words(refwords)+guard
-    if layerbuffer is None:assert read(src,16384+64)==cols(layers)+guard
+    if layerbuffer is None:assert read(src,16384+64)==layerbytes(layers)+guard
     if runbase:
-        tmp=[gl.buffer(0,bytes(2048*4)),gl.buffer(1,bytes(2048*32)),gl.buffer(2,struct.pack('<4d8i',0,0,0,0,0,0,0,0,-1,-1,0,0)),gl.buffer(3,bytes(8*4))]
+        tmp=[gl.buffer(0,bytes(2048*4)),gl.buffer(1,bytes(2048*16)),gl.buffer(2,struct.pack('<4f8i',0,0,0,0,0,0,0,0,-1,-1,0,0)),gl.buffer(3,bytes(8*4))]
         def material(c,m):
             bind(4,c);bind(5,m);out=gl.buffer(6,bytes(n*(16384+1)*4)+guard);gl.use(base)
             for k,v in [('uChunkX',-1),('uChunkZ',-8),('uChunkCount',n),('uWorldMinY',-256),('uWorldMaxY',1024)]:gl.set_int(base,k,v)
@@ -76,5 +85,5 @@ if __name__=='__main__':
     a=validate_merge(ref,layers,3,runbase=True)
     b=validate_merge(ref,ref,9)
     c=validate_merge(ref,[(h,b^1,p) for h,b,p in ref],1,runbase=True)
-    assert 0<a<1024 and b==1024 and c==0
-    print(f'Climate merge: mixed {a}/1024 accepted, all {b}/1024, none {c}/1024; 131072 exact Base IDs and certificates; masks, flags, header, guards PASS')
+    assert 0<a<=b<1024 and c==0
+    print(f'Climate merge: mixed {a}/1024 accepted, identical-input {b}/1024, none {c}/1024; 131072 exact Base IDs and certificates; masks, flags, header, guards PASS')

@@ -1,3 +1,6 @@
+#include "world/generation/Cave_Stamps_FP32.h"
+#include "world/generation/Climate_FP32.h"
+#include "world/generation/Gpu_Noise_Export.h"
 #include "world/generation/Cave_Network.h"
 
 #include "OpenSimplex2S.h"
@@ -163,7 +166,7 @@ private:
             for(int bx=(lo_x-m_region.x0)/32;bx<=(hi_x-m_region.x0)/32;++bx) {
                 auto& bin=m_packet->bins[bz*8+bx];
                 if(bin.size()<=Gpu_Cave_Dispatch::max_stamps)
-                    bin.push_back({x,y,z,rxz,ry,type,0});
+                    bin.push_back({float(x),float(y),float(z),float(rxz),float(ry),type,0,0});
             }
     }
 
@@ -461,6 +464,59 @@ Cave_Network::Cave_Network(uint32_t seed, Height_Fn height, int sea_level)
 
 Cave_Network::~Cave_Network() = default;
 
+void Cave_Network::use_fp32_contract(bool enabled){
+    if(m_fp32==enabled)return;
+    clear_cache();m_id=g_next_id.fetch_add(1);m_fp32=enabled;
+}
+bool Cave_Network::export_gpu_noise_tables(Gpu_Noise_Tables& out) const {
+    return export_noise_tables(static_cast<OpenSimplexEnv*>(m_env),static_cast<OpenSimplexGradients*>(m_grad),out);
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("no-fast-math", "fp-contract=off")
+#endif
+void Cave_Network::build_fp32_region(Region& region) const {
+    Gpu_Noise_Tables noise;if(!export_gpu_noise_tables(noise))throw std::runtime_error("Cave tables unavailable");
+    std::vector<int> heights(896*896,INT32_MIN);
+    auto height=[&](int x,int z){int lx=x-(region.x0-320),lz=z-(region.z0-320);
+        if(lx<0||lz<0||lx>=896||lz>=896)return m_height(x,z);
+        auto& value=heights[lz*896+lx];if(value==INT32_MIN)value=m_height(x,z);return value;};
+    Worldgen_FP32::CaveStamps producer(noise,height,region.x0,region.z0,256);producer.generate(m_seed);
+    Gpu_Cave_Dispatch::Tables caveTables;if(!export_gpu_tables(caveTables))throw std::runtime_error("Cave 2D tables unavailable");
+    auto climateTables=std::make_unique<Gpu_Climate_Tables>();
+    for(int i=0;i<2048;++i){climateTables->permutation[i]=caveTables.permutation[i];climateTables->gradient[i]={caveTables.gradient[i].x,caveTables.gradient[i].y,0,0};}
+    for(int i=0;i<32;++i){const auto& v=caveTables.lattice[i];climateTables->lattice[i]={v.dx,v.dy,0,0,v.x,v.y,0,0};}
+    auto kernel=std::make_unique<Worldgen_FP32::Climate>(*climateTables);
+    region.net.assign(size_t(256)*256*kNetNY/64,0);region.water=region.net;
+    region.sealed.assign(size_t(256)*256*kSealedNY/64,0);region.flood=region.sealed;
+    for(const auto& stamp:producer.stamps){
+        bool sealed=stamp.type>=2;float margin=stamp.rxz*(sealed?1.10f:1.f);
+        int xa=std::max(region.x0,int(std::floor(stamp.x-margin))),xb=std::min(region.x0+255,int(std::ceil(stamp.x+margin)));
+        int za=std::max(region.z0,int(std::floor(stamp.z-margin))),zb=std::min(region.z0+255,int(std::ceil(stamp.z+margin)));
+        int ya=std::max(sealed?-150:-60,int(std::floor(stamp.y-stamp.ry))),yb=std::min(sealed?-63:130,int(std::ceil(stamp.y+stamp.ry)));
+        for(int z=za;z<=zb;++z)for(int x=xa;x<=xb;++x){
+            float dx=(float(x)+.5f-stamp.x)/stamp.rxz,dz=(float(z)+.5f-stamp.z)/stamp.rxz;
+            float dx2=dx*dx,dz2=dz*dz,horizontal=dx2+dz2;if(horizontal>(sealed?1.21f:1.f))continue;
+            float rough=1.f,vertical=1.f;int top=yb;
+            if(sealed){float nx=float(x)*.037f+stamp.x*.001f,nz=float(z)*.037f+stamp.z*.001f;
+                float n=kernel->noise2d(0,nx,nz);rough=.91f+.13f*n;vertical=1.f+.10f*n;
+            }else top=std::min(top,height(x,z)-(stamp.type==1?0:5));
+            for(int y=ya;y<=top;++y){float dy=(float(y)+.5f-stamp.y)/stamp.ry,dy2=dy*dy;
+                float d=sealed?horizontal+dy2/(vertical*vertical):dx2+dy2+dz2;if(d>rough)continue;
+                if(sealed){auto index=sealed_index(x-region.x0,y,z-region.z0);set_bit(region.sealed,index);if(stamp.type==3)set_bit(region.flood,index);}
+                else{auto index=net_index(x-region.x0,y,z-region.z0);set_bit(region.net,index);
+                    bool wet=y<=m_sea_level&&(y>height(x+1,z)||y>height(x-1,z)||
+                        (y+1<=m_sea_level&&y+1>height(x,z))||(y-1<=m_sea_level&&y-1>height(x,z))||y>height(x,z+1)||y>height(x,z-1));
+                    if(wet)set_bit(region.water,index);
+                }
+            }
+        }
+    }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
+
 void Cave_Network::clear_cache() const {
     m_regions.clear();
     m_gpu_stamps.clear();
@@ -488,6 +544,7 @@ std::shared_ptr<const Cave_Network::Region> Cave_Network::fetch_region(int rx, i
         region->rz = rz;
         region->x0 = rx * kRegion;
         region->z0 = rz * kRegion;
+        if(m_fp32){build_fp32_region(*region);return region;}
         Builder builder(m_height, m_seed, static_cast<OpenSimplexEnv*>(m_env),
                         static_cast<OpenSimplexGradients*>(m_grad), *region, m_sea_level);
         builder.build();
@@ -640,11 +697,11 @@ bool Cave_Network::export_gpu_tables(Gpu_Cave_Dispatch::Tables& out) const {
     for(size_t i=0;i<2048;++i) {
         const int v=grad->perm[i]; if(v<0 || v>=2048) return false;
         out.permutation[i]=v;
-        out.gradient[i]={grad->permGrad2[i].dx,grad->permGrad2[i].dy};
+        out.gradient[i]={float(grad->permGrad2[i].dx),float(grad->permGrad2[i].dy),0,0};
     }
     for(size_t i=0;i<32;++i) {
         const auto* c=env->LOOKUP_2D[i];if(!c) return false;
-        out.lattice[i]={c->dx,c->dy,c->xsv,c->ysv,0,0};
+        out.lattice[i]={float(c->dx),float(c->dy),0,0,c->xsv,c->ysv,0,0};
     }
     return true;
 }

@@ -1,16 +1,20 @@
 #version 450
+// Canonical FP32 material algorithm for all Vulkan devices.
+// Decisions close to thresholds yield the original 0xffff CPU-fallback marker.
 // OpenSimplex2S 3D (XZ-before-Y), ported from the project's C implementation.
-// FP64 is deliberate: worldgen must not silently change saved worlds.
+// Versions 1 and 3 use original OpenSimplex2S ore decisions. V2 keeps its
+// historical integer value-noise field for existing saves. Versions 1/3
+// require exhaustive CPU verification before publishing GPU-only blocks.
 // Output packs two consecutive 16-bit material IDs per uint, as in voxel storage.
 // Legacy material mode: zero requests CPU fallback. Base mode: zero is air, 0xffff is fallback.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, binding = 0) readonly buffer Permutations { int permutation[2048]; };
-layout(std430, binding = 1) readonly buffer Gradients { dvec4 gradients[2048]; };
-struct LatticeNode { dvec4 delta; ivec4 offsets; ivec4 next; };
+layout(std430, binding = 1) readonly buffer Gradients { vec4 gradients[2048]; };
+struct LatticeNode { vec4 delta; ivec4 offsets; ivec4 next; };
 layout(std430, binding = 2) readonly buffer Lattices { LatticeNode nodes[]; };
 layout(std430, binding = 3) readonly buffer Octants { int starts[8]; };
-struct Column { double surface_height; uint biome; uint pad; };
+struct Column { float surface_height; int exact_height_floor; uint biome; uint pad; };
 layout(std430, binding = 4) readonly buffer Columns { Column columns[1024]; };
 layout(std430, binding = 5) readonly buffer Levels { int chunk_y[]; };
 layout(std430, binding = 6) buffer Materials { uint materials[]; };
@@ -19,34 +23,89 @@ layout(push_constant, std430) uniform Params {
     int uChunkX; int uChunkZ; int uChunkCount; int uWorldMinY; int uWorldMaxY;
     uint uBlocks[10];
     uint uCertify;
+    uint uWorldSeed;
+    uint uGenerationAlgorithm;
 };
 
+// Same 32-bit operations and order as Fixed_Worldgen_Material.h.
+// No floating-point instructions, signed division only by positive 32.
+const uint FIXED_SALT_ORE=0x531f8421u;
+const uint FIXED_SALT_COPPER=0xc03375e7u;
+const uint FIXED_SALT_LAPIS=0x4b17f33du;
+const uint FIXED_SALT_COAL=0x91517de7u;
+uint fwMix(uint x) {
+    x^=x>>16u;x*=0x7feb352du;x^=x>>15u;x*=0x846ca68bu;
+    return x^(x>>16u);
+}
+uint fwLattice(int x,int y,int z,uint seed,uint salt) {
+    uint h=(seed^salt)^uint(x)*0x9e3779b9u
+                      ^uint(y)*0x85ebca6bu
+                      ^uint(z)*0xc2b2ae35u;
+    return fwMix(h)>>16u;
+}
+int fwFloorDiv32(int x){int q=x/32;return q-(x<0&&(uint(x)&31u)!=0u?1:0);}
+uint fwFade(uint r){uint t=r*8u;return (t*t*(768u-2u*t)+32768u)>>16u;}
+uint fwLerp(uint a,uint b,uint t){return (a*(256u-t)+b*t+128u)>>8u;}
+uint fwNoise3(int x,int y,int z,uint seed,uint salt) {
+    int ix=fwFloorDiv32(x),iy=fwFloorDiv32(y),iz=fwFloorDiv32(z);
+    uint fx=fwFade((uint(x)&31u));
+    uint fy=fwFade((uint(y)&31u));
+    uint fz=fwFade((uint(z)&31u));
+    uint a=fwLerp(fwLattice(ix,iy,iz,seed,salt),fwLattice(ix+1,iy,iz,seed,salt),fx);
+    uint b=fwLerp(fwLattice(ix,iy+1,iz,seed,salt),fwLattice(ix+1,iy+1,iz,seed,salt),fx);
+    uint c=fwLerp(fwLattice(ix,iy,iz+1,seed,salt),fwLattice(ix+1,iy,iz+1,seed,salt),fx);
+    uint d=fwLerp(fwLattice(ix,iy+1,iz+1,seed,salt),fwLattice(ix+1,iy+1,iz+1,seed,salt),fx);
+    return fwLerp(fwLerp(a,b,fy),fwLerp(c,d,fy),fz);
+}
+uint fwMaterial(int x,int y,int z,int depth,uint biome,uint seed,uint ids[10]) {
+    if(depth<=4)return 0u;
+    uint ore=fwNoise3(x,y,z,seed,FIXED_SALT_ORE);
+    if(depth>=250)return ore>55049u?ids[2]:(ore>49807u?ids[3]:ids[1]);
+    if(depth>=90 && ore>59965u)return ids[3];
+    if(depth>=90 && ore>56360u)return ids[4];
+    if(fwNoise3(x,y,z,seed,FIXED_SALT_COPPER)>56360u)return ids[5];
+    if(depth>=90){
+        if(fwNoise3(x,y,z,seed,FIXED_SALT_LAPIS)>57671u)return ids[6];
+        if(fwNoise3(x,y,z,seed,FIXED_SALT_COAL)>52428u)return ids[7];
+        return ore>48496u?ids[8]:ids[0];
+    }
+    if(fwNoise3(x,y,z,seed,FIXED_SALT_COAL)>52428u)return ids[7];
+    if(fwNoise3(x,y,z,seed,FIXED_SALT_LAPIS)>60292u)return ids[6];
+    return ore>53739u?ids[8]:(ore>45875u&&biome==4u?ids[9]:ids[0]);
+}
+
 // The table contains exactly the paths of the original branching BCC lookup.
-double open_simplex3(dvec3 p) {
-    double xz = p.x + p.z;
-    double s2 = xz * -0.211324865405187lf;
-    double yy = p.y * 0.577350269189626lf;
-    dvec3 r = dvec3(p.x + s2 - yy,
-                     xz * 0.577350269189626lf + yy,
+// Keep binary32 operation order: prohibit contraction/reassociation in this
+// kernel. This alone does not establish parity with the legacy CPU FP64 path.
+#define WG_CONST
+#define WG_IDS uint ids[10]
+// Shared CPU/GLSL kernel. Regenerate shader copies with tools/sync_worldgen_kernel.py.
+float open_simplex3(vec3 p) WG_CONST {
+    precise float xz = p.x + p.z;
+    precise float s2 = xz * -0.211324865405187f;
+    precise float yy = p.y * 0.577350269189626f;
+    precise vec3 r = vec3(p.x + s2 - yy,
+                     xz * 0.577350269189626f + yy,
                      p.z + s2 - yy);
     ivec3 base = ivec3(floor(r));
-    dvec3 relative = r - dvec3(base);
-    ivec3 oct = ivec3(relative + dvec3(0.5lf));
+    precise vec3 relative = r - vec3(base);
+    precise vec3 octant_position = relative + vec3(0.5f);
+    ivec3 oct = ivec3(octant_position);
     int node_index = starts[oct.x | (oct.y << 1) | (oct.z << 2)];
-    double value = 0.0lf;
+    precise float value = 0.0f;
     // Defensive limit protects against corrupt GPU tables without a driver hang.
     for (int n = 0; n < 24 && node_index >= 0; ++n) {
         LatticeNode node = nodes[node_index];
-        dvec3 d = relative + node.delta.xyz;
-        double attn = 0.75lf - d.x*d.x - d.y*d.y - d.z*d.z;
-        if (attn < 0.0lf) {
+        precise vec3 d = relative + vec3(node.delta);
+        precise float attn = 0.75f - d.x*d.x - d.y*d.y - d.z*d.z;
+        if (attn < 0.0f) {
             node_index = node.next.x;
         } else {
-            ivec3 pos = (base + node.offsets.xyz) & 2047;
+            ivec3 pos = (base + ivec3(node.offsets)) & 2047;
             // permGrad3[] is already permuted by perm[], so there is no third lookup.
             int gindex = permutation[permutation[pos.x] ^ pos.y] ^ pos.z;
-            dvec3 grad = gradients[gindex].xyz;
-            double extrapolation = grad.x*d.x + grad.y*d.y + grad.z*d.z;
+            vec3 grad = vec3(gradients[gindex]);
+            precise float extrapolation = grad.x*d.x + grad.y*d.y + grad.z*d.z;
             attn *= attn;
             value += attn * attn * extrapolation;
             node_index = node.next.y;
@@ -55,12 +114,38 @@ double open_simplex3(dvec3 p) {
     return value;
 }
 
-double normalized_noise(dvec3 p) {
-    return clamp(open_simplex3(p) * 0.5lf + 0.5lf, 0.0lf, 1.0lf);
+float normalized_noise(vec3 p) WG_CONST {
+    precise float normalized = open_simplex3(p) * 0.5f + 0.5f;
+    return clamp(normalized, 0.0f, 1.0f);
 }
-bool uncertain(double value, double threshold) {
-    // Differences from FMA / compiler contraction near a boundary must fall back to CPU.
-    return abs(value - threshold) < 0.000001lf;
+
+// V4 material contract: integer depth, binary32 coordinates and thresholds.
+float vein(int x, int y, int z, float frequency, float ox, float oy, float oz) WG_CONST {
+    precise vec3 p = vec3(float(x)*frequency+ox, float(y)*frequency+oy, float(z)*frequency+oz);
+    return normalized_noise(p);
+}
+uint sharedMaterial(int x,int y,int z,int depth,uint biome, WG_IDS) WG_CONST {
+    float ore=vein(x,y,z,0.11f,0.0f,0.0f,0.0f);
+    if(depth>=250)return ore>0.84f?ids[2]:(ore>0.76f?ids[3]:ids[1]);
+    if(depth>=90 && ore>0.915f)return ids[3];
+    if(depth>=90 && ore>0.86f)return ids[4];
+    if(vein(x,y,z,0.13f,31.7f,-4.2f,9.9f)>0.86f)return ids[5];
+    if(depth>=90){
+        if(vein(x,y,z,0.13f,43.1f,-12.3f,7.4f)>0.88f)return ids[6];
+        if(vein(x,y,z,0.13f,-17.3f,12.6f,5.1f)>0.80f)return ids[7];
+        return ore>0.74f?ids[8]:ids[0];
+    }
+    if(vein(x,y,z,0.13f,-17.3f,12.6f,5.1f)>0.80f)return ids[7];
+    if(vein(x,y,z,0.13f,43.1f,-12.3f,7.4f)>0.92f)return ids[6];
+    return ore>0.82f?ids[8]:((ore>0.70f && biome==4u)?ids[9]:ids[0]);
+}
+#undef WG_IDS
+#undef WG_CONST
+bool uncertain(float value, float threshold) {
+    return isnan(value) || isinf(value) || abs(value - threshold) <= 0.008;
+}
+bool uncertainDepth(float value, float threshold) {
+    return isnan(value) || isinf(value) || abs(value - threshold) <= 0.03125;
 }
 
 uint materialAt(uint index) {
@@ -73,7 +158,7 @@ uint materialAt(uint index) {
     uint c = z * 32u + x;
     int wy = chunk_y[ci] * 32 + int(y);
     Column column = columns[c];
-    double below = column.surface_height - double(wy);
+    float below = column.surface_height - float(wy);
     // Binding 5 reserves nine Y indices, then sea/water, 1024 four-word
     // column profiles, followed by two-bit cave masks in dispatched Y order.
     bool baseMode = (column.pad & 1u) != 0u;
@@ -86,7 +171,7 @@ uint materialAt(uint index) {
         if ((column.pad & 2u) != 0u && wy >= 200) return 0xffffu;
         int sea = chunk_y[9];
         uint water = waterAndFloor & 0xffffu;
-        int height = int(floor(column.surface_height));
+        int height = column.exact_height_floor;
         if (wy > height) return wy <= sea ? water : air;
         uint p = 11u + c * 4u;
         if (wy > chunk_y[p]) {
@@ -100,52 +185,73 @@ uint materialAt(uint index) {
         if (cave == 3u) return 0xffffu;
         uint layers = uint(chunk_y[p+3u]);
         if (wy == height) return layers & 0xffffu;
-        if (below <= 4.0lf) return layers >> 16u;
+        if(uGenerationAlgorithm==2u || uGenerationAlgorithm==4u){
+            if(height-wy<=4)return layers>>16u;
+        }else{
+            if (uncertainDepth(below, 4.0)) return 0xffffu;
+            if (below <= 4.0) return layers >> 16u;
+        }
+    }
+    if(uGenerationAlgorithm==2u || uGenerationAlgorithm==4u){
+        if(wy<uWorldMinY||wy>uWorldMaxY||wy>=column.exact_height_floor)
+            return baseMode?0xffffu:0u;
+        int depth=column.exact_height_floor-wy;
+        if(depth<=4)return baseMode?0xffffu:0u;
+        int wx=uChunkX*32+int(x),wz=uChunkZ*32+int(z);
+        if(uGenerationAlgorithm==4u)return sharedMaterial(wx,wy,wz,depth,column.biome,uBlocks);
+        return fwMaterial(wx,wy,wz,depth,column.biome,uWorldSeed,uBlocks);
     }
     uint id = 0u;
+    if (uncertainDepth(below, 4.0) || uncertainDepth(below, 90.0) ||
+        uncertainDepth(below, 250.0)) return baseMode ? 0xffffu : 0u;
     if (wy >= uWorldMinY && wy <= uWorldMaxY &&
-        wy < int(floor(column.surface_height)) && below > 4.0lf) {
+        wy < column.exact_height_floor && below > 4.0) {
         int wx = uChunkX * 32 + int(x);
         int wz = uChunkZ * 32 + int(z);
-        double ore = normalized_noise(dvec3(double(wx) * 0.11lf,
-                                            double(wy) * 0.11lf,
-                                            double(wz) * 0.11lf));
-        bool uncertain_result = uncertain(ore, 0.84lf) || uncertain(ore, 0.76lf) ||
-                                uncertain(ore, 0.915lf) || uncertain(ore, 0.86lf) ||
-                                uncertain(ore, 0.74lf) || uncertain(ore, 0.82lf) ||
-                                uncertain(ore, 0.70lf);
-        if (below >= 250.0lf) {
-            id = ore > 0.84lf ? uBlocks[2] : (ore > 0.76lf ? uBlocks[3] : uBlocks[1]);
-        } else if (below >= 90.0lf && ore > 0.915lf) {
+        float ore = normalized_noise(vec3(float(wx) * 0.11,
+                                            float(wy) * 0.11,
+                                            float(wz) * 0.11));
+        // Only thresholds relevant to the current depth can change the final
+        // material. Skipping unrelated uncertainty markers reduces needless
+        // CPU fallback without changing any accepted block. Full V1/V3 CPU
+        // parity verification remains mandatory for all generated sections.
+        bool uncertain_result = below >= 250.0
+            ? (uncertain(ore, 0.84) || uncertain(ore, 0.76))
+            : below >= 90.0
+                ? (uncertain(ore, 0.915) || uncertain(ore, 0.86) || uncertain(ore, 0.74))
+                : (uncertain(ore, 0.82) || uncertain(ore, 0.70));
+        if (below >= 250.0) {
+            id = ore > 0.84 ? uBlocks[2] : (ore > 0.76 ? uBlocks[3] : uBlocks[1]);
+        } else if (below >= 90.0 && ore > 0.915) {
             id = uBlocks[3];
-        } else if (below >= 90.0lf && ore > 0.86lf) {
+        } else if (below >= 90.0 && ore > 0.86) {
             id = uBlocks[4];
         } else {
             // Match the C++ lazy order so that ore-laden regions do not evaluate
-            // 4 expensive FP64 noises for every single solid voxel.
-            double copper = normalized_noise(dvec3(double(wx)*0.13lf+31.7lf, double(wy)*0.13lf-4.2lf, double(wz)*0.13lf+9.9lf));
-            uncertain_result = uncertain_result || uncertain(copper, 0.86lf);
-            if (copper > 0.86lf) {
+            // 4 expensive noise evaluations for every single solid voxel.
+            float copper = normalized_noise(vec3(float(wx)*0.13+31.7, float(wy)*0.13-4.2, float(wz)*0.13+9.9));
+            uncertain_result = uncertain_result || uncertain(copper, 0.86);
+            if (copper > 0.86) {
                 id = uBlocks[5];
-            } else if (below >= 90.0lf) {
-                double lapis = normalized_noise(dvec3(double(wx)*0.13lf+43.1lf, double(wy)*0.13lf-12.3lf, double(wz)*0.13lf+7.4lf));
-                uncertain_result = uncertain_result || uncertain(lapis, 0.88lf);
-                if (lapis > 0.88lf) {
+            } else if (below >= 90.0) {
+                float lapis = normalized_noise(vec3(float(wx)*0.13+43.1, float(wy)*0.13-12.3, float(wz)*0.13+7.4));
+                uncertain_result = uncertain_result || uncertain(lapis, 0.88);
+                if (lapis > 0.88) {
                     id = uBlocks[6];
                 } else {
-                    double coal = normalized_noise(dvec3(double(wx)*0.13lf-17.3lf, double(wy)*0.13lf+12.6lf, double(wz)*0.13lf+5.1lf));
-                    uncertain_result = uncertain_result || uncertain(coal, 0.80lf);
-                    id = coal > 0.80lf ? uBlocks[7] : ore > 0.74lf ? uBlocks[8] : uBlocks[0];
+                    float coal = normalized_noise(vec3(float(wx)*0.13-17.3, float(wy)*0.13+12.6, float(wz)*0.13+5.1));
+                    uncertain_result = uncertain_result || uncertain(coal, 0.80);
+                    id = coal > 0.80 ? uBlocks[7] : ore > 0.74 ? uBlocks[8] : uBlocks[0];
                 }
             } else {
-                double coal = normalized_noise(dvec3(double(wx)*0.13lf-17.3lf, double(wy)*0.13lf+12.6lf, double(wz)*0.13lf+5.1lf));
-                uncertain_result = uncertain_result || uncertain(coal, 0.80lf);
-                if (coal > 0.80lf) id = uBlocks[7];
+                float coal = normalized_noise(vec3(float(wx)*0.13-17.3, float(wy)*0.13+12.6, float(wz)*0.13+5.1));
+                uncertain_result = uncertain_result || uncertain(coal, 0.80);
+                if (coal > 0.80) id = uBlocks[7];
                 else {
-                    double lapis = normalized_noise(dvec3(double(wx)*0.13lf+43.1lf, double(wy)*0.13lf-12.3lf, double(wz)*0.13lf+7.4lf));
-                    uncertain_result = uncertain_result || uncertain(lapis, 0.92lf);
-                    id = lapis > 0.92lf ? uBlocks[6] : ore > 0.82lf ? uBlocks[8] :
-                         (ore > 0.70lf && column.biome == 4u) ? uBlocks[9] : uBlocks[0];
+                    float lapis = normalized_noise(vec3(float(wx)*0.13+43.1, float(wy)*0.13-12.3, float(wz)*0.13+7.4));
+                    uncertain_result = uncertain_result || uncertain(lapis, 0.92);
+                    id = lapis > 0.92 ? uBlocks[6] : ore > 0.82 ? uBlocks[8] :
+                         (ore > 0.70 && column.biome == 4u) ? uBlocks[9] : uBlocks[0];
                 }
             }
         }

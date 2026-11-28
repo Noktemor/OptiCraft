@@ -1,4 +1,5 @@
 #include "world/generation/River_Network.h"
+#include "world/generation/River_FP32.h"
 
 #include "OpenSimplex2S.h"
 
@@ -230,6 +231,11 @@ River_Network::River_Network(uint32_t seed, Height_Fn height, int sea_level)
 
 River_Network::~River_Network() = default;
 
+void River_Network::use_fp32_contract(bool enabled){
+    if(m_fp32==enabled)return;
+    clear_cache();m_id=g_next_river_id.fetch_add(1);m_fp32=enabled;
+}
+
 void River_Network::clear_cache() const {
     m_regions.clear();
 }
@@ -319,11 +325,17 @@ std::shared_ptr<River_Network::Region> River_Network::build_region(int rx, int r
                     sum += height[row + static_cast<size_t>(x)];
                 }
             }
-            tmp[row + static_cast<size_t>(lx)] = sum / (2 * kSmoothRadius + 1);
+            tmp[row + static_cast<size_t>(lx)] = m_fp32 ? sum : sum / 5.0;
         }
     }
     for (int lz = 0; lz < kWin; ++lz) {
         for (int lx = 0; lx < kWin; ++lx) {
+            if(m_fp32){
+                float sum=0.f;
+                for(int d=-2;d<=2;++d)sum+=float(tmp[size_t(std::clamp(lz+d,0,kWin-1))*kWin+lx]);
+                smooth[size_t(lz)*kWin+lx]=sum*0.04f;
+                continue;
+            }
             double sum = 0.0;
             if (lz >= kSmoothRadius && lz < kWin - kSmoothRadius) {
                 sum += tmp[static_cast<size_t>(lz - 2) * kWin + lx];
@@ -482,6 +494,7 @@ std::shared_ptr<River_Network::Region> River_Network::build_region(int rx, int r
     for (size_t id = 0; id < basins.size(); ++id) {
         const Basin& b = basins[id];
         if (b.inflow < kRiverArea) continue;
+        if(m_fp32){basin_lake_level[id]=Worldgen_FP32::riverLakeLevel(float(b.spill),float(b.bottom),int(b.inflow));continue;}
         const double doublings = std::log2(static_cast<double>(b.inflow) / kRiverArea);
         const double depth = std::min(b.spill - b.bottom, kLakeDepthPerDoubling * (1.0 + doublings));
         basin_lake_level[id] = b.bottom + depth;
