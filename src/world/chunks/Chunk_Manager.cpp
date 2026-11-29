@@ -250,8 +250,10 @@ namespace {
     static constexpr int k_dz6[6] = {0, 0, 0, 0, 1, -1};
 }
 
+namespace { std::atomic<uint64_t> next_chunk_lookup_identity{1}; }
+
 Chunk_Manager::Chunk_Manager(int load_radius)
-    : m_load_radius(load_radius)
+    : m_chunk_lookup_identity(next_chunk_lookup_identity.fetch_add(1, std::memory_order_relaxed)), m_load_radius(load_radius)
 {
     // Слотов хватает на максимальную прорисовку в полном вертикальном окне плюс запас на задачи в
     // полёте и выгрузки. Пул не растёт: при исчерпании загрузка просто откладывается.
@@ -1089,7 +1091,7 @@ void Chunk_Manager::disk_reader_loop() {
     }
 }
 
-void Chunk_Manager::worker_loop(bool mesh_dedicated) {
+void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
     while (true) {
         Generation_Job generation_item;
         Chunk_Column_Job column_job;
@@ -1104,12 +1106,13 @@ void Chunk_Manager::worker_loop(bool mesh_dedicated) {
         const World_Generator* generator = nullptr;
         World_File world_file;
         std::string generation_folder;
+        bool mesh_dedicated=false;
         {
             std::unique_lock<std::mutex> lock(m_job_mutex);
             m_sleepers.fetch_add(1);
-            m_job_available.wait(lock, [this, mesh_dedicated] {
+            m_job_available.wait(lock, [this, dedicated_gl_input] {
                 if (m_stop_workers) return true;
-                if (mesh_dedicated) return m_pending_mesh_count.load() > 0;
+                if (dedicated_gl_input && !m_vulkan_primary_worker.load(std::memory_order_relaxed)) return m_pending_mesh_count.load() > 0;
                 if (!m_gpu_validation_pending.empty()) return true;
                 if (!m_pending_region_prep_jobs.empty()) return true;
                 if (m_pending_mesh_count.load() > 0) return true;
@@ -1117,6 +1120,7 @@ void Chunk_Manager::worker_loop(bool mesh_dedicated) {
             });
             m_sleepers.fetch_sub(1);
             if (m_stop_workers) return;
+            mesh_dedicated=dedicated_gl_input && !m_vulkan_primary_worker.load(std::memory_order_relaxed);
             if (!mesh_dedicated && !m_gpu_validation_pending.empty()) {
                 gpu_validation.emplace(std::move(m_gpu_validation_pending.front()));
                 m_gpu_validation_pending.pop_front();
@@ -1514,7 +1518,7 @@ void Chunk_Manager::worker_loop(bool mesh_dedicated) {
 
             // Всё тяжёлое (грани, AO, свет, высоты воды) считает видеокарта; воркер лишь готовит
             // связность секций и упаковывает блоки, метаданные и свет в палитровые каналы.
-            Chunk_Meshes meshes = build_chunk_gpu_mesh(mesh_job.own_blocks, mesh_job.own_light,
+            Chunk_Meshes meshes = prepare_chunk_gpu_input(mesh_job.own_blocks, mesh_job.own_light,
                                                        mesh_job.neighbor_blocks, mesh_job.neighbor_light,
                                                        mesh_job.position.x, mesh_job.position.y, mesh_job.position.z,
                                                        lookup, light_lookup, meta_lookup, mesh_job.clip.active,
@@ -3463,15 +3467,15 @@ Block_Types Chunk_Manager::get_block_world(int wx, int wy, int wz) const {
     // Запросы коллизий идут сериями по соседним клеткам одного чанка: помним последний найденный чанк
     // (на поток). Ключ — менеджер + эпоха набора чанков (растёт при любой вставке/выгрузке/очистке), так что
     // устаревший указатель не используется. Промах (чанка нет) не кэшируется.
-    struct Last_Lookup { const Chunk_Manager* owner = nullptr; uint64_t epoch = 0; int cx = 0, cy = 0, cz = 0; const Chunk* chunk = nullptr; };
+    struct Last_Lookup { uint64_t owner = 0; uint64_t epoch = 0; int cx = 0, cy = 0, cz = 0; const Chunk* chunk = nullptr; };
     thread_local Last_Lookup last;
     const Chunk* chunk;
-    if (last.chunk && last.owner == this && last.epoch == m_chunk_set_epoch &&
+    if (last.chunk && last.owner == m_chunk_lookup_identity && last.epoch == m_chunk_set_epoch &&
         last.cx == cx && last.cy == cy && last.cz == cz) {
         chunk = last.chunk;
     } else {
         chunk = get_chunk(cx, cy, cz);
-        if (chunk) last = {this, m_chunk_set_epoch, cx, cy, cz, chunk};
+        if (chunk) last = {m_chunk_lookup_identity, m_chunk_set_epoch, cx, cy, cz, chunk};
     }
     if (chunk) {
         return chunk->get_block(lx, ly, lz);
@@ -4893,7 +4897,8 @@ void Chunk_Manager::set_vulkan_primary(bool enabled) {
     cancel_all_gpu_promotions();
     m_vulkan_primary = enabled;
     if (!enabled) prune_gpu_generation_claims(true);
-    m_vulkan_primary_worker.store(enabled, std::memory_order_relaxed);
+    {std::lock_guard lock(m_job_mutex);m_vulkan_primary_worker.store(enabled, std::memory_order_relaxed);}
+    m_job_available.notify_all();
     if (!enabled) {
         // GL meshes were deliberately not created while Vulkan was primary.
         // Mark every loaded chunk for the normal bounded GL rebuild scheduler.

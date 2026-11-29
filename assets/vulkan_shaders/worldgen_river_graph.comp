@@ -7,8 +7,12 @@ layout(std430,binding=0) readonly buffer Heights {int height[];};
 layout(std430,binding=1) readonly buffer Smooth {float smoothHeight[];};
 struct Cell {float filled;int parent,area,basin;};
 layout(std430,binding=2) buffer Cells {Cell cells[];};
-// N heap indices, N flood-order indices, N basin-stack indices.
-layout(std430,binding=3) coherent volatile buffer Scratch {int scratch[];};
+// N heap indices, N flood-order indices, N cached heap heights (reused as basin stack),
+// followed by ceil(N/32) bits of potential wet basin cells.
+// Heap and stack are private to the single flood invocation; dispatch barriers
+// publish them between slices. No device-wide barrier per heap pop.
+layout(std430,binding=3) buffer Scratch {int scratch[];};
+shared uint rootCount,rootBase,inactiveCount,inactiveBase;
 struct Basin {float spill,bottom;int inflow;float level;};
 layout(std430,binding=4) buffer Basins {Basin basins[];};
 layout(std430,binding=5) buffer State {uint phase,heapSize,visited,cursor,stackSize,basinCount,error,done;};
@@ -35,67 +39,118 @@ WG_INLINE float riverLakeLevel(float spill,float bottom,int inflow){
 }
 // END SHARED LAKE
 int count(){return width*width;}
-bool lessCell(int a,int b){return cells[a].filled<cells[b].filled || (cells[a].filled==cells[b].filled && a<b);}
-void pushHeap(int cell){
+// Total order is unchanged: (FP32 filled height, cell index).
+// Cache heap keys in the scratch buffer rather than repeatedly chasing Cells.
+uvec2 entry(uint i){return uvec2(uint(scratch[i]),uint(scratch[2*count()+int(i)]));}
+void setEntry(uint i,uvec2 e){scratch[i]=int(e.x);scratch[2*count()+int(i)]=int(e.y);}
+bool lessEntry(uvec2 a,uvec2 b){float x=uintBitsToFloat(a.y),y=uintBitsToFloat(b.y);return x<y || (x==y && a.x<b.x);}
+void siftDown(uint i,uvec2 last){
+ while(i*2u+1u<heapSize){uint c=i*2u+1u;uvec2 child=entry(c);
+  if(c+1u<heapSize){uvec2 right=entry(c+1u);if(lessEntry(right,child)){++c;child=right;}}
+  if(!lessEntry(child,last))break;setEntry(i,child);i=c;
+ }
+ setEntry(i,last);
+}
+void pushHeap(int cell,float level){
  uint i=heapSize;heapSize=i+1u;
  if(i>=uint(count())){error=1u;return;}
- while(i>0u){uint p=(i-1u)/2u;if(!lessCell(cell,scratch[p]))break;scratch[i]=scratch[p];i=p;}
- scratch[i]=cell;
+ uvec2 e=uvec2(uint(cell),floatBitsToUint(level));
+ while(i>0u){uint p=(i-1u)/2u;uvec2 parentEntry=entry(p);if(!lessEntry(e,parentEntry))break;setEntry(i,parentEntry);i=p;}
+ setEntry(i,e);
 }
-void popHeap(){
- scratch[count()+int(visited)]=scratch[0];memoryBarrierBuffer();heapSize=heapSize-1u;int last=scratch[heapSize];uint i=0u;
- while(i*2u+1u<heapSize){uint c=i*2u+1u;if(c+1u<heapSize && lessCell(scratch[c+1u],scratch[c]))++c;
- if(!lessCell(scratch[c],last))break;scratch[i]=scratch[c];i=c;}
- if(heapSize>0u)scratch[i]=last;return;
+uvec2 popHeap(){
+ uvec2 root=entry(0u);--heapSize;
+ if(heapSize>0u)siftDown(0u,entry(heapSize));
+ return root;
 }
-int neighbor(int c,int d){int x=c%width+dx[d],z=c/width+dz[d];return x<0||z<0||x>=width||z>=width?-1:z*width+x;}
+int neighbor(int c,int x,int z,int d){int nx=x+dx[d],nz=z+dz[d];return nx<0||nz<0||nx>=width||nz>=width?-1:c+dz[d]*width+dx[d];}
 bool wetBasin(int c){return height[c]>sea && cells[c].filled>smoothHeight[c]+0.5;}
 void main(){
  if(width<2||width>1024)return;
  uint i=gl_GlobalInvocationID.x;int n=count();
- if(reset!=0u){
+ if(reset==1u){
   if(i<uint(n))cells[i]=Cell(0.0,-1,1,-1);
+  if(i<uint((n+31)/32))scratch[3*n+int(i)]=0;
   if(i==0u){phase=0u;heapSize=0u;visited=0u;cursor=0u;stackSize=0u;basinCount=0u;error=0u;done=0u;}
+  return;
+ }
+ // Parallel root classification. Workgroup compaction requires only one
+ // global atomic per nonempty workgroup. Heapify restores the exact total
+ // order independently of the order in which workgroups append roots.
+ if(reset==6u||reset==7u){
+  if(gl_LocalInvocationIndex==0u){rootCount=0u;inactiveCount=0u;}
+  barrier();
+  bool root=false,inactive=false;float level=0.0;uint slot=0u;
+  if(i<uint(n)){
+   level=smoothHeight[i];
+   if(isnan(level)||isinf(level))atomicOr(error,2u);
+   else {int c=int(i),x=c%width,z=c/width;root=height[i]<=sea||x==0||z==0||x==width-1||z==width-1;
+    if(root){cells[i].parent=-2;cells[i].filled=level;
+     // An interior ocean root surrounded exclusively by roots can never
+     // discover a new cell. In production, omit it from the heap; the
+     // relative order of all useful pops, and all parents/areas, is exact.
+     if(reset==7u && x>0 && z>0 && x<width-1 && z<width-1 && height[i]<=sea){
+      inactive=true;for(int d=0;d<8;++d)if(height[c+dz[d]*width+dx[d]]>sea){inactive=false;break;}
+     }
+     slot=inactive?atomicAdd(inactiveCount,1u):atomicAdd(rootCount,1u);
+    }}
+  }
+  barrier();
+  if(gl_LocalInvocationIndex==0u){
+   rootBase=rootCount==0u?0u:atomicAdd(heapSize,rootCount);
+   inactiveBase=inactiveCount==0u?0u:atomicAdd(visited,inactiveCount);
+  }
+  barrier();
+  if(root){if(inactive)scratch[n+int(inactiveBase+slot)]=int(i);else setEntry(rootBase+slot,uvec2(i,floatBitsToUint(level)));}
+  return;
+ }
+ // Final basin inflow, lake levels and graph output are independent passes.
+ if(reset>=2u){
+  if(error!=0u||done==0u||phase!=4u)return;
+  if(reset==2u && i<uint(n)){
+   int p=cells[i].parent;
+   if(p>=0){int b=cells[p].basin;if(b>=0 && cells[i].basin!=b)atomicAdd(basins[b].inflow,cells[i].area);}
+  }else if(reset==3u && i<basinCount){
+   int b=int(i);if(basins[b].inflow>=400)basins[b].level=riverLakeLevel(basins[b].spill,basins[b].bottom,basins[b].inflow);
+  }else if(reset==4u && i<uint(n)){
+   int b=cells[i].basin;bool lake=b>=0 && smoothHeight[i]<basins[b].level;
+   graph[i]=GraphCell(cells[i].area,lake?1:0,lake?int(floor(basins[b].level)):0);
+  }else if(reset==5u && i==0u){phase=7u;}
   return;
  }
  if(i!=0u||done!=0u||error!=0u)return;
  for(uint step=0u;step<budget && done==0u && error==0u;++step){
   if(phase==0u){
-   if(cursor==uint(n)){phase=1u;cursor=0u;continue;}
-   int c=int(cursor++),x=c%width,z=c/width;
-   if(isnan(smoothHeight[c])||isinf(smoothHeight[c])){error=2u;continue;}
-   if(height[c]<=sea||x==0||z==0||x==width-1||z==width-1){cells[c].parent=-2;cells[c].filled=smoothHeight[c];pushHeap(c);}
+   // Bottom-up heap construction, O(number of roots), after parallel compaction.
+   if(cursor==heapSize/2u){phase=1u;cursor=0u;stackSize=visited;continue;}
+   uint h=heapSize/2u-1u-cursor++;siftDown(h,entry(h));
   }else if(phase==1u){
    if(heapSize==0u){if(visited!=uint(n)){error=3u;continue;}phase=2u;cursor=visited;continue;}
-   popHeap();memoryBarrierBuffer();int c=scratch[n+int(visited)];visited=visited+1u;
-   for(int d=0;d<8;++d){int v=neighbor(c,d);if(v<0||cells[v].parent!=-1)continue;
-    cells[v].parent=c;cells[v].filled=max(smoothHeight[v],cells[c].filled);pushHeap(v);}
+   uvec2 root=popHeap();int c=int(root.x),x=c%width,z=c/width;float level=uintBitsToFloat(root.y);
+   scratch[n+int(visited++)]=c;
+   for(int d=0;d<8;++d){int v=neighbor(c,x,z,d);if(v<0||cells[v].parent!=-1)continue;
+    float filled=max(smoothHeight[v],level);cells[v].parent=c;cells[v].filled=filled;
+    if(height[v]>sea && filled>smoothHeight[v]+0.5){int word=3*n+v/32;scratch[word]|=int(1u<<uint(v%32));}
+    pushHeap(v,filled);}
   }else if(phase==2u){
-   if(cursor==0u){phase=3u;continue;}
+   if(cursor==stackSize){phase=3u;cursor=0u;stackSize=0u;continue;}
    cursor=cursor-1u;int c=scratch[n+int(cursor)],p=cells[c].parent;if(p>=0)cells[p].area+=cells[c].area;
   }else if(phase==3u){
    if(stackSize>0u){
-    stackSize=stackSize-1u;int c=scratch[2*n+int(stackSize)],b=cells[c].basin;
+    stackSize=stackSize-1u;int c=scratch[2*n+int(stackSize)],b=cells[c].basin,x=c%width,z=c/width;
     basins[b].bottom=min(basins[b].bottom,smoothHeight[c]);
-    for(int d=0;d<8;++d){int v=neighbor(c,d);if(v<0||cells[v].basin!=-1||!wetBasin(v)||cells[v].filled!=basins[b].spill)continue;
+    for(int d=0;d<8;++d){int v=neighbor(c,x,z,d);if(v<0||cells[v].basin!=-1||!wetBasin(v)||cells[v].filled!=basins[b].spill)continue;
      cells[v].basin=b;scratch[2*n+int(stackSize)]=v;stackSize=stackSize+1u;}
    }else{
-    if(cursor==uint(n)){phase=4u;cursor=0u;continue;}
-    int c=int(cursor++);if(cells[c].basin!=-1||!wetBasin(c))continue;
+    if(cursor==uint(n)){phase=4u;cursor=0u;done=1u;continue;}
+    // Skip an entire run of dry cells without touching Cells or Heights.
+    // findLSB preserves the original ascending basin seed order.
+    uint bits=uint(scratch[3*n+int(cursor/32u)]) & (0xffffffffu << (cursor%32u));
+    if(bits==0u){cursor=min(uint(n),(cursor/32u+1u)*32u);continue;}
+    int c=int(cursor/32u*32u+uint(findLSB(bits)));cursor=uint(c+1);
+    if(cells[c].basin!=-1||!wetBasin(c))continue;
     int b=int(basinCount++);basins[b]=Basin(cells[c].filled,smoothHeight[c],0,-1e30);cells[c].basin=b;scratch[2*n+int(stackSize)]=c;stackSize=stackSize+1u;
    }
-  }else if(phase==4u){
-   if(cursor==uint(n)){phase=5u;cursor=0u;continue;}
-   int c=int(cursor++),p=cells[c].parent;
-   if(p>=0){int b=cells[p].basin;if(b>=0 && cells[c].basin!=b)basins[b].inflow+=cells[c].area;}
-  }else if(phase==5u){
-   if(cursor==basinCount){phase=6u;cursor=0u;continue;}
-   int b=int(cursor++);if(basins[b].inflow<400)continue;
-   basins[b].level=riverLakeLevel(basins[b].spill,basins[b].bottom,basins[b].inflow);
-  }else if(phase==6u){
-   if(cursor==uint(n)){done=1u;continue;}
-   int c=int(cursor++),b=cells[c].basin;bool lake=b>=0 && smoothHeight[c]<basins[b].level;
-   graph[c]=GraphCell(cells[c].area,lake?1:0,lake?int(floor(basins[b].level)):0);
   }else{error=4u;}
  }
 }

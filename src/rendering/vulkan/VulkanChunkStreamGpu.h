@@ -155,6 +155,9 @@ public:
             uint64_t(pages_[1].densePages()+pages_[2].densePages())*32768u;
     }
     bool indirectVoxelPages() const noexcept {return config_.indirectVoxelPages;}
+    VoxelChannelPages::Entry minimapBlockPage(uint32_t slot) const {
+        return config_.indirectVoxelPages?pages_[0].at(slot):VoxelChannelPages::Entry{slot*16384u,false,true};
+    }
     const VulkanChunkStreamPlan& plan() const { return *planner_; }
 private:
     friend class VulkanResidentLight;

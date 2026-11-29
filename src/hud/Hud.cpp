@@ -833,8 +833,8 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
 
     char buffer[128];
     std::vector<std::string> lines;
-    lines.emplace_back("OptiCraft 0.13.1 (Vulkan test 2)");
-    std::snprintf(buffer, sizeof(buffer), "%.0f fps, %.2f ms", stats.fps, stats.frame_time_ms);
+    lines.emplace_back("OptiCraft 0.13.2 (Vulkan test 2)");
+    std::snprintf(buffer, sizeof(buffer), stats.vulkan_gpu_world?"%.0f fps, %.2f ms/present":"%.0f fps, %.2f ms", stats.fps, stats.frame_time_ms);
     lines.emplace_back(buffer);
     std::snprintf(buffer, sizeof(buffer), "Seed: %u  Gen: %s", stats.seed, stats.generation_folder.c_str());
     lines.emplace_back(buffer);
@@ -895,13 +895,13 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
 
     if (stats.extended) {
         lines.emplace_back("");
-        std::snprintf(buffer, sizeof(buffer), "Frame (last s): min %.2f / avg %.2f / max %.2f ms",
+        std::snprintf(buffer, sizeof(buffer), stats.vulkan_gpu_world?"CPU loop (last s): min %.2f / avg %.2f / max %.2f ms":"Frame (last s): min %.2f / avg %.2f / max %.2f ms",
                       stats.frame_min_ms, stats.frame_avg_ms, stats.frame_max_ms);
         lines.emplace_back(buffer);
         std::snprintf(buffer, sizeof(buffer), "CPU update %.2f / render %.2f ms",
                       stats.update_cpu_ms, stats.render_cpu_ms);
         lines.emplace_back(buffer);
-        std::snprintf(buffer, sizeof(buffer), "GPU chunk pass: %.2f ms (async)", stats.render_gpu_ms);
+        std::snprintf(buffer, sizeof(buffer), stats.vulkan_gpu_world?"GPU frame work: %.2f ms (async)":"GPU chunk pass: %.2f ms (async)", stats.render_gpu_ms);
         lines.emplace_back(buffer);
         std::snprintf(buffer, sizeof(buffer), "TPS: %.1f (target 20)", stats.tps);
         lines.emplace_back(buffer);
@@ -1222,4 +1222,62 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         }
     }
     end_ui();
+}
+
+void Hud::draw_minimap(int w,int h,const Minimap::View& map) {
+    const float desired=map.enlarged?360.f:map.size_setting==0?144.f:map.size_setting==2?256.f:map.size_setting==3?float(h)*.27f:192.f;
+    const float size=std::max(48.f,std::min({desired,float(w)*0.48f,float(h)*0.60f}));
+    const float px=size/Minimap::cells,footer=14.f+11.f*float(map.info_lines.size()+!map.coordinates.empty());
+    const float x=std::clamp((map.enlarged&&map.center_large?(w-size)/2.f:(map.anchor%2?w-size-12.f:12.f))+map.offset_x,3.f,std::max(3.f,w-size-3.f));
+    const float y=std::clamp((map.enlarged&&map.center_large?(h-size-footer)/2.f:(map.anchor>=2?h-size-footer-12.f:12.f))+map.offset_y,3.f,std::max(3.f,h-size-footer-3.f));
+    auto col=[](uint32_t c){return glm::vec4(float((c>>16)&255)/255.f,float((c>>8)&255)/255.f,float(c&255)/255.f,1.f);};
+    begin_ui(w,h);
+    if(!map.circle)draw_rect(x-3,y-3,size+6,size+6,glm::vec4(.10f,.12f,.14f,.93f));
+    for(int z=0;z<Minimap::cells;++z){for(int i=0;i<Minimap::cells;){int end=i+1;auto c=map.pixels[z*Minimap::cells+i];
+        while(end<Minimap::cells&&map.pixels[z*Minimap::cells+end]==c)++end;
+        if(c)draw_rect(x+i*px,y+z*px,(end-i)*px,px,col(c));i=end;}}
+    for(const auto& m:map.markers){const float a=x+m.pos.x*px,b=y+m.pos.z*px;const float r=m.kind==Minimap::Kind::Point?3.5f:2.f;
+        draw_rect(a-r-1,b-r-1,2*r+2,2*r+2,glm::vec4(0,0,0,.8f));draw_rect(a-r,b-r,2*r,2*r,col(m.color));
+        if(m.kind==Minimap::Kind::Point||map.icons){std::string sym=m.symbol.empty()?(m.kind==Minimap::Kind::Point?(m.name.empty()?"?":m.name.substr(0,1)):m.kind==Minimap::Kind::Boss?"!":m.kind==Minimap::Kind::Hostile?"H":m.kind==Minimap::Kind::Item?"I":"+"):m.symbol;draw_text_centered(sym,a,b-4,1.f);}
+        if(map.names&&!m.name.empty())draw_text_centered(m.name,a,b+5,1.f);
+    }
+    const glm::vec2 center(x+size/2,y+size/2);
+    for(int i=0;i<=4;++i){glm::vec2 a=center+map.direction*float(i*2);draw_rect(a.x-2,a.y-2,4,4,glm::vec4(.08f,.08f,.08f,1));}
+    for(int i=0;i<=4;++i){glm::vec2 a=center+map.direction*float(i*2);draw_rect(a.x-1,a.y-1,2,2,glm::vec4(1));}
+    auto compass=[&](const char* label,glm::vec2 d){float k=(size/2-9.f)/std::max(std::abs(d.x),std::abs(d.y));auto a=center+d*k;draw_text_centered(label,a.x,a.y-4,1.f);};
+    compass("N",map.north);compass("S",-map.north);compass("E",{-map.north.y,map.north.x});compass("W",{map.north.y,-map.north.x});
+    draw_rect(x-3,y+size+3,size+6,footer,glm::vec4(.08f,.1f,.12f,.84f));
+    float iy=y+size+5;draw_text_centered(map.caption,x+size/2,iy,1.f);iy+=11;
+    if(!map.coordinates.empty()){draw_text_centered(map.coordinates,x+size/2,iy,1.f);iy+=11;}for(auto& line:map.info_lines){draw_text_centered(line,x+size/2,iy,1.f);iy+=11;}
+    if(map.list){const float top=y+size+footer+7;const int limit=std::max(0,std::min(12,int((h-top-12)/11)));
+        const int n=std::min(limit,int(map.waypoint_lines.size()));draw_rect(x-3,top,size+6,float(14+n*11),glm::vec4(.08f,.1f,.12f,.9f));
+        draw_text("Waypoints (B/J/U)",x+3,top+3,1.f);
+        for(int i=0;i<n;++i)draw_text(map.waypoint_lines[i],x+3,top+14+i*11,1.f);
+    }
+    end_ui();
+}
+
+void Hud::draw_waypoint_labels(int w,int h,const glm::mat4& vp,glm::vec3 player,const std::vector<Minimap::Marker>& marks){
+    begin_ui(w,h);size_t shown=0;
+    for(const auto& m:marks){if(shown>=32)break;const glm::vec3 delta=m.pos-player;const float distance=glm::length(delta);if(distance<3.f||distance>2048.f)continue;
+        glm::vec4 clip=vp*glm::vec4(m.pos+glm::vec3(0,1.5f,0),1);if(clip.w<=0.01f)continue;glm::vec3 ndc=glm::vec3(clip)/clip.w;if(std::abs(ndc.x)>.94f||std::abs(ndc.y)>.88f)continue;
+        float x=(ndc.x*.5f+.5f)*w,y=(.5f-ndc.y*.5f)*h;std::string label=m.name+" ["+std::to_string(int(distance))+"m]";
+        const float width=get_text_width(label,1.f);draw_rect(x-width*.5f-3,y-3,width+6,13,glm::vec4(.04f,.05f,.08f,.8f));
+        draw_text_centered(label,x,y,1.f,glm::vec4(float((m.color>>16)&255)/255.f,float((m.color>>8)&255)/255.f,float(m.color&255)/255.f,1));++shown;
+    }end_ui();
+}
+
+void Hud::draw_minimap_panel(int w,int h,const Minimap& map,glm::vec3 p){
+    begin_ui(w,h);float width=std::min(540.f,w-24.f),x=(w-width)/2.f,y=24.f;
+    int count=std::max(1,std::min(18,(h-105)/19));std::vector<std::string> lines;
+    bool settings=map.panel==Minimap::Panel::Settings;
+    if(settings)lines=map.settings_lines();else for(auto* m:map.ordered_waypoints(p)){
+        std::string line=(m->shown?"[+] ":"[-] ")+m->name+" / "+m->group+(m->global?" / global":" / local")+(m->temporary?" / temp":"");
+        line+=" / "+std::to_string(int(glm::length(m->pos-p)))+"m";lines.push_back(line);}
+    draw_rect(x,y,width,60+count*19,glm::vec4(.045f,.06f,.085f,.96f));draw_text_centered(settings?"MINIMAP SETTINGS":"WAYPOINTS - "+map.active_group,x+width/2,y+8,1.4f);
+    const int start=std::max(0,std::min(map.selection-count/2,std::max(0,int(lines.size())-count)));
+    for(int i=start;i<int(lines.size())&&i<start+count;++i){float yy=y+28+(i-start)*19;if(i==map.selection)draw_rect(x+6,yy-2,width-12,18,glm::vec4(.20f,.32f,.44f,1));draw_text(lines[i],x+12,yy,1.f);}
+    if(lines.empty())draw_text("No waypoints. B: add",x+12,y+30,1.f);
+    float foot=y+30+count*19;draw_text(settings?"Up/Down: select  Left/Right: change  Esc: close":"Up/Down: select  Space: hide  G: local/global  C: color",x+10,foot,1.f);
+    if(!settings)draw_text("B:add F2:name F3:pos F4:group F5:symbol Del:remove Tab:set S:sort Enter:TP",x+10,foot+12,.85f);end_ui();
 }

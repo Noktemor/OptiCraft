@@ -34,10 +34,24 @@ int main(int argc,char** argv){
   // Exercise the same bounded queue submissions as the game. A single
   // regional submission can trip the Intel watchdog after halo generation.
   VkQueue queue{};vkGetDeviceQueue(device,family,0,&queue);
+  runtime.enableSegmentPolicies();
+  runtime.enableReusableFloodSegments();
+  VkFence segmentFence{};VkFenceCreateInfo segmentFi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};check(vkCreateFence(device,&segmentFi,nullptr,&segmentFence));
+  std::array<uint32_t,81> probePlan{};std::array<bool,9> floodDone{};bool planReady=false,forceNeighbor=false;size_t skipped=0,neighborCopies=0;
   runtime.setSubmissionBoundary([&](VkCommandBuffer previous){
    check(vkEndCommandBuffer(previous));
    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&previous;
-   check(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE));
+   const auto policy=runtime.segmentPolicy();
+   for(uint32_t repeat=0;repeat<policy.repeats;++repeat){
+    bool needsNeighbor=false;if(planReady)for(size_t i=0;i<9;++i)if(i!=4 && probePlan[i*9])needsNeighbor=true;
+    if((policy.neighborCopy && planReady && !needsNeighbor) || (policy.region>=0 && planReady && probePlan[size_t(policy.region)*9]==0) ||
+       (policy.flood>=0 && floodDone[policy.flood])){skipped+=policy.repeats-repeat;break;}
+    if(policy.neighborCopy)++neighborCopies;
+    check(vkResetFences(device,1,&segmentFence));check(vkQueueSubmit(queue,1,&submit,segmentFence));
+    check(vkWaitForFences(device,1,&segmentFence,VK_TRUE,UINT64_MAX));
+    if(policy.plan){probePlan=runtime.readProbePlan();planReady=true;if(forceNeighbor)probePlan[0]=583;}
+    if(policy.flood>=0){const auto progress=runtime.readFloodProgress();floodDone[policy.flood]=progress[0]||progress[1];}
+   }
    VkCommandBuffer next{};check(vkAllocateCommandBuffers(device,&ai,&next));
    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};check(vkBeginCommandBuffer(next,&begin));
    return next;
@@ -84,24 +98,62 @@ int main(int argc,char** argv){
    uint32_t expected=carved?0u:1u;
    if(((blocks[i/2]>>((i%2)*16))&65535u)!=expected)throw std::runtime_error("Autonomous block differs from CPU composition");
   }
+  if(!skipped)throw std::runtime_error("No inert regional segments skipped");
+  std::cout<<"Skipped inert regional segments: "<<skipped<<"\n";
   std::cout<<"32768 autonomous base blocks exact; GPU certificate complete\n";
   std::cout<<"Native GPU regional chain: 589824 graph cells, 802816 heights, "<<actual.size()<<" stamps exact; no regional CPU uploads\n";
   // Reuse the finished regional graph/atlas for a neighbouring column. The
   // immutable region survives retire; per-column stamps and layers must refresh.
   runtime.retire();material.retire();check(vkResetCommandPool(device,pool,0));check(vkResetFences(device,1,&fence));
+  planReady=false;forceNeighbor=true;floodDone.fill(false);const auto copiesBefore=neighborCopies;
   check(vkBeginCommandBuffer(cmd,&bi));
   if(!runtime.record(cmd,0,0,128,128,42,100,-256,1024))throw std::runtime_error("Cached region rejected");
   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
-  vkCmdCopyBuffer(cmd,runtime.caveStamps(),readback.buffer(),1,&c);check(vkEndCommandBuffer(cmd));
+  vkCmdCopyBuffer(cmd,runtime.caveStamps(),readback.buffer(),1,&c);
+  vkCmdCopyBuffer(cmd,runtime.riverGraph(),readback.buffer(),1,&a);check(vkEndCommandBuffer(cmd));
   check(vkQueueSubmit(queue,1,&si,fence));check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX));
   if(!runtime.complete())throw std::runtime_error("Cached region incomplete");
+  if(neighborCopies-copiesBefore!=2)throw std::runtime_error("Neighbor preservation/restoration not exercised");
+  std::vector<int32_t> restored(graph.size());readback.read(0,restored.data(),graphBytes);
+  if(restored!=graph)throw std::runtime_error("Neighbor work corrupted cached river graph");
+  std::cout<<"Forced neighbor work preserved cached graph exactly\n";
   Worldgen_FP32::CaveStamps neighbor(noise,atlas,0,0,128,128);neighbor.generate(42);
   if(neighbor.stamps.size()!=runtime.stampCount())throw std::runtime_error("Cached region used stale stamp count");
   actual.resize(runtime.stampCount());readback.read(graphBytes+atlasBytes,actual.data(),actual.size()*32);
   std::sort(actual.begin(),actual.end(),less);std::sort(neighbor.stamps.begin(),neighbor.stamps.end(),less);
   if(std::memcmp(actual.data(),neighbor.stamps.data(),actual.size()*32))throw std::runtime_error("Cached region used stale stamps");
   std::cout<<"Adjacent column reused region; regenerated stamps exact\n";
-  runtime.retire();vkDestroyFence(device,fence,nullptr);vkDestroyCommandPool(device,pool,nullptr);
+  // Traverse region boundaries and return. The new region must reuse the
+  // overlapping atlas; the return must skip the entire central producer.
+  auto visit=[&](int rx,int rz,int cx,int cz,bool withMaterial,uint32_t seed=0){
+   runtime.retire();material.retire();check(vkResetCommandPool(device,pool,0));check(vkResetFences(device,1,&fence));
+   planReady=false;forceNeighbor=false;floodDone.fill(false);check(vkBeginCommandBuffer(cmd,&bi));
+   if(!runtime.record(cmd,rx,rz,cx,cz,42,100,-256,1024,seed))throw std::runtime_error("Archive traversal rejected");
+   if(withMaterial&&!runtime.recordBase(cmd,material,levels,ids,12,13,1,sources))throw std::runtime_error("Restored material rejected");
+   vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,nullptr,0,nullptr);
+   vkCmdCopyBuffer(cmd,runtime.riverGraph(),readback.buffer(),1,&a);vkCmdCopyBuffer(cmd,runtime.heightAtlas(),readback.buffer(),1,&b);
+   if(withMaterial)vkCmdCopyBuffer(cmd,material.result().buffer,readback.buffer(),1,&blocksCopy);
+   check(vkEndCommandBuffer(cmd));check(vkQueueSubmit(queue,1,&si,fence));check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX));
+   if(!runtime.complete())throw std::runtime_error("Archive traversal incomplete");
+   std::vector<int32_t> g(graph.size()),heights(atlas.size());readback.read(0,g.data(),graphBytes);readback.read(graphBytes,heights.data(),atlasBytes);
+   if(g!=graph||heights!=atlas)throw std::runtime_error("Archived or overlapping GPU region differs from CPU");
+   if(withMaterial){std::vector<uint32_t> restoredBlocks(blocks.size());readback.read(graphBytes+atlasBytes+stampBytes,restoredBlocks.data(),65536);if(restoredBlocks!=blocks)throw std::runtime_error("Restored region block output differs");}
+  };
+  const auto before=runtime.regionCacheStats();
+  visit(256,0,352,128,false);
+  const auto afterB=runtime.regionCacheStats();
+  if(afterB.builds!=before.builds+1||afterB.saves!=before.saves+1||afterB.atlasReusedSamples-before.atlasReusedSamples!=640u*896u)throw std::runtime_error("Axial atlas reuse missing");
+  visit(0,0,96,128,true);
+  const auto afterA=runtime.regionCacheStats();
+  if(afterA.restores!=afterB.restores+1||afterA.builds!=afterB.builds)throw std::runtime_error("Expected full region cache hit");
+  visit(-256,-256,-160,-128,false);
+  const auto afterC=runtime.regionCacheStats();
+  if(afterC.atlasReusedSamples-afterA.atlasReusedSamples!=640u*640u)throw std::runtime_error("Diagonal atlas reuse missing");
+  visit(-256,-256,-160,-128,false,1);
+  const auto afterSeed=runtime.regionCacheStats();
+  if(afterSeed.builds!=afterC.builds+1||afterSeed.atlasReusedSamples!=afterC.atlasReusedSamples)throw std::runtime_error("Cross-seed cache reuse");
+  std::cout<<"Region archive restore exact (graph, atlas and 32768 blocks); reused axial 573440 and diagonal 409600 heights; seed invalidation exact\n";
+  runtime.retire();vkDestroyFence(device,segmentFence,nullptr);vkDestroyFence(device,fence,nullptr);vkDestroyCommandPool(device,pool,nullptr);
  }
  vkDestroyDevice(device,nullptr);vkDestroyInstance(instance,nullptr);
 }

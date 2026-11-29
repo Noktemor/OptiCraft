@@ -10,6 +10,8 @@
 #include <array>
 #include <vector>
 #include <chrono>
+#include <future>
+#include <atomic>
 class World_Generator;
 namespace OptiCraft::Vulkan {
 class VulkanFrameRuntime;
@@ -36,6 +38,8 @@ public:
                                 const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr);
     SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>&,
         std::span<const std::vector<uint32_t>> fp32References={});
+    bool start_base_certificate_async(const World_Generator&,int,int,const std::array<Gpu_Material_Column,1024>&,
+                                const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr);
     // Stage170: bounded GPU-only village execution on the SAME queue and
     // command/fence ownership as material worldgen; submit only when idle.
     // This is a certified producer, not automatic mutation of saved chunks.
@@ -76,6 +80,7 @@ public:
     uint64_t base_ticket() const noexcept {return baseTicket_;}
     OverlayReference overlay_reference() const noexcept {return lastOverlayReference_;}
     bool enabled()const noexcept{return !disabled_;}
+    void setFrameGpuMs(double ms) noexcept {frameGpuMs_=ms;}
 private:
     void initialize(const World_Generator&);
     void initialize_commands();
@@ -89,6 +94,18 @@ private:
     VulkanRegionalWorldgen regional_;
     bool regionalInitialized_=false,autonomousBase_=false,specializedBase_=false;
     std::vector<VkCommandBuffer> regionalSegments_;
+    std::vector<VulkanRegionalWorldgen::SegmentPolicy> segmentPolicies_;
+    std::array<uint32_t,81> probePlan_{};
+    std::array<bool,9> floodFinished_{};
+    bool probePlanReady_=false;
+    size_t skippedSegments_=0;
+    std::future<bool> baseRecording_;
+    bool basePending_=false,baseInFlight_=false;
+    size_t baseNext_=0,baseBatchLimit_=1;
+    std::chrono::steady_clock::time_point baseBatchStarted_{},baseNotBefore_{},nextProgressLog_{};
+    double frameGpuMs_=-1.0;
+    VkResult pumpBaseSubmission();
+    VkResult submitWork(VkQueue queue,uint32_t count,const VkCommandBuffer* commands);
     VkCommandBuffer submitRegionalSegment(VkCommandBuffer);
     bool recordAutonomousBase(const World_Generator&,int,int,std::span<const int32_t>,std::span<const uint32_t,10>);
     bool nativeInitialized_=false,nativeUnavailable_=false,nativeBase_=false;
@@ -140,13 +157,18 @@ private:
     VkCommandPool pool_=VK_NULL_HANDLE;
     VkCommandBuffer cmd_=VK_NULL_HANDLE;
     VkFence fence_=VK_NULL_HANDLE;
+    VkSemaphore workTimeline_=VK_NULL_HANDLE;
+    uint64_t workTimelineValue_=0;
     VkQueryPool timestamps_=VK_NULL_HANDLE;
+    VkQueryPool batchTimestamps_=VK_NULL_HANDLE;
+    std::array<VkCommandBuffer,2> batchTimingCommands_{};
     uint32_t timestampBits_=0;
     double timestampNs_=0;
     size_t count_=0;
     uint64_t baseTicket_=0;
     bool baseMode_=false;
-    bool submitted_=false, disabled_=false;
+    bool submitted_=false;
+    std::atomic<bool> disabled_{false};
     std::chrono::steady_clock::time_point started_{};
 };
 }

@@ -54,7 +54,7 @@ def read(b,n):
  raw=C.create_string_buffer(n);gl.bind(0x90D2,b);gl.getsub(0x90D2,0,n,raw);return raw.raw
 
 total_lakes=0
-for width,mode in [(8,0),(32,1),(64,2),(96,3),(768,4),(96,5)]:
+for width,mode,compact in [(8,0,False),(32,1,False),(64,2,False),(96,3,False),(768,4,False),(96,5,False),(8,0,True),(64,2,True),(96,3,True),(768,4,True),(96,5,True),(768,0,True)]:
  n=width*width;rng=random.Random(218+mode)
  h=[(60 if mode==0 else 80+(x*x+z*z)//100 if mode==1 else rng.randrange(45,95) if mode==2 else 100+(x-z)//8 if mode==4 else 80+int(25*math.sin(x*.1)*math.cos(z*.1))) for z in range(-width//2,width//2) for x in range(-width//2,width//2)]
  if mode==5:
@@ -69,25 +69,33 @@ for width,mode in [(8,0),(32,1),(64,2),(96,3),(768,4),(96,5)]:
  s=[float(v) for v in h];sea=40 if mode==1 else 63
  expected=reference(width,sea,h,s)
  guard=b'\xa5'*32
- sizes=[n*4,n*4,n*16,n*12,n*16,32,n*12]
+ sizes=[n*4,n*4,n*16,n*12+((n+31)//32)*4,n*16,32,n*12]
  data=[struct.pack('<%di'%n,*h),struct.pack('<%df'%n,*s)]+[bytes(size) for size in sizes[2:]]
  bs=[gl.buffer(i,d+guard) for i,d in enumerate(data)]
  gl.use(p);gl.set_int(p,'width',width);gl.set_int(p,'sea',sea)
  u1ui(gl.loc(p,b'reset'),1);u1ui(gl.loc(p,b'budget'),4096)
  gl.dispatch((n+63)//64,1,1);gl.barrier(0x2000)
+ u1ui(gl.loc(p,b'reset'),7 if compact else 6);gl.dispatch((n+63)//64,1,1);gl.barrier(0x2000)
  u1ui(gl.loc(p,b'reset'),0)
  for _ in range((8*n+32+4095)//4096):gl.dispatch(1,1,1);gl.barrier(0x2000)
- state=struct.unpack('<8I',read(bs[5],32));assert state[-2:]==(0,1),state
+ for phase in (2,3,4,5):
+  u1ui(gl.loc(p,b'reset'),phase);gl.dispatch(1 if phase==5 else (n+63)//64,1,1);gl.barrier(0x2000)
+ state=struct.unpack('<8I',read(bs[5],32));assert state[0]==7 and state[-2:]==(0,1),state
  cells=list(struct.iter_unpack('<fiii',read(bs[2],n*16)))
  assert [c[0] for c in cells]==expected[1],(width,'filled')
  assert [c[1] for c in cells]==expected[0],(width,'parent')
  assert [c[2] for c in cells]==expected[2],(width,'area')
  assert [c[3] for c in cells]==expected[3],(width,'basin')
- got=list(struct.unpack('<%di'%n,read(bs[3],n*8)[n*4:]));assert got==expected[4],(width,'order',got,expected[4],state)
+ got=list(struct.unpack('<%di'%n,read(bs[3],n*8)[n*4:]))
+ if compact:
+  interior={c for c in range(n) if 0<c%width<width-1 and 0<c//width<width-1 and h[c]<=sea and all(h[c+dz*width+dx]<=sea for dz,dx in ((-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)))}
+  assert set(got[:len(interior)])==interior
+  assert got[len(interior):]==[c for c in expected[4] if c not in interior],(width,'active order')
+ else:assert got==expected[4],(width,'order')
  actual=struct.unpack('<%di'%(n*3),read(bs[6],n*12));assert list(actual)==expected[5],(width,'graph')
  total_lakes+=sum(actual[1::3])
  for b,size in zip(bs,sizes):assert read(b,size+32)[-32:]==guard
- print(f'GPU river {width}x{width}: exact parents/order/area/basins/lake IDs; guards intact',flush=True)
+ print(f'GPU river {width}x{width} compact={compact}: exact parents/active order/area/basins/lake IDs; guards intact',flush=True)
  for b in bs:delete(1,C.byref(b))
 
 assert total_lakes>0, "Lake tests never exercised wet basins"

@@ -83,6 +83,7 @@ private:
     float m_death_timer = 0.0f;
     float m_hurt_timer = 0.0f;
     float m_timer = 0.0f;
+    unsigned m_phase_ticks = 0;
     int m_phase = 0;
 
     std::array<float, 4> m_part_health{};
@@ -90,10 +91,12 @@ private:
     std::array<Mob, 4> m_satellites;
     float m_orbit_time = 0.0f;
     float m_attack_timer = 0.0f;
+    unsigned m_attack_ticks = 0;
     // Sun's scripted technique timeline, not a generic attack cooldown.
     Boss_Choreography::Sun_Move m_sun_move = Boss_Choreography::Sun_Move::Idle;
     Boss_Choreography::Sun_Move m_sun_previous = Boss_Choreography::Sun_Move::Idle;
     float m_sun_timeline = 0.0f;
+    unsigned m_sun_ticks = 0;
     unsigned m_sun_sequence = 0;
     unsigned m_moon_attack_sequence = 0;
     unsigned m_generic_combo_sequence = 0;

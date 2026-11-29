@@ -1,3 +1,4 @@
+#include <thread>
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -227,20 +228,22 @@ bool Game::initialize() {
 
 void Game::run() {
     LOG_INFO("Starting game loop...");
+    m_last_frame_time = glfwGetTime();
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     uint64_t lastVulkanPresented=0;
 #endif
 
     while (m_is_running && !m_window_ptr->should_close()) {
         OC_ZONE("Frame");
-        const float current_time = static_cast<float>(glfwGetTime());
-        const float raw_frame_delta = std::max(0.0f, current_time - m_last_frame_time);
+        const double current_time = glfwGetTime();
+        m_sim_frame_delta = std::max(0.0, current_time - m_last_frame_time);
+        const float raw_frame_delta = static_cast<float>(m_sim_frame_delta);
         const float raw_frame_ms = raw_frame_delta * 1000.0f;
         m_last_raw_frame_ms = raw_frame_ms;
         m_delta_time = raw_frame_delta;
         m_last_frame_time = current_time;
         // Only simulation/physics delta is clamped. FPS/TPS accounting below uses real elapsed time.
-        m_delta_time = std::clamp(m_delta_time, 0.001f, 0.1f);
+        m_delta_time = std::clamp(m_delta_time, 0.0f, 0.1f);
 
         // Настоящее время кадра (без обрезки clamp выше), чтобы редкие просадки были видны в F3+F4.
         if (m_frame_window_count == 0) {
@@ -326,6 +329,10 @@ void Game::run() {
             const std::uint64_t ticks_now = m_tick.total_ticks();
             m_current_tps = static_cast<float>(ticks_now - m_tps_tick_mark) / m_fps_update_timer;
             m_tps_tick_mark = ticks_now;
+            if (std::getenv("OPTICRAFT_TICK_TELEMETRY"))
+                std::cout << "\n[TICK] tps=" << m_current_tps << " target=" << 20.0f * m_tick.speed()
+                          << " total=" << ticks_now << " dropped=" << m_tick.dropped_ticks()
+                          << " pending=" << m_tick.events().pending() << std::endl;
 
             m_fps_update_timer = 0.0f;
             m_fps_frame_count = 0;
@@ -342,12 +349,20 @@ void Game::run() {
 
         const double render_begin = glfwGetTime();
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
-        if (m_vulkan_game_mirror) m_vulkan_game_mirror->beginGameFrame();
         try {
+            if (!m_vulkan_game_mirror || m_vulkan_game_mirror->worldgenRuntime().frameSlotReady()) {
+                const auto before = m_vulkan_game_mirror ? m_vulkan_game_mirror->framesPresented() : 0;
+                if (m_vulkan_game_mirror) m_vulkan_game_mirror->beginGameFrame();
 #endif
             { OC_ZONE("Frame: render submission"); m_application_ptr->render(); }
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
-            if (m_vulkan_game_mirror) m_vulkan_game_mirror->present();
+                if (m_vulkan_game_mirror) {
+                    m_vulkan_game_mirror->present();
+                    if (before == m_vulkan_game_mirror->framesPresented())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            } else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if(m_vulkan_game_mirror)m_vulkan_game_mirror->pumpWorldgen();
         } catch (const std::exception& e) {
             if (!m_vulkan_game_mirror) throw;
             LOG_WARN(std::string("Vulkan frame failed, switching to OpenGL: ")+e.what());
@@ -412,7 +427,59 @@ void Game::run() {
     shutdown();
 }
 
+bool Game::minimap_panel_open() const {return m_minimap.panel!=Minimap::Panel::None;}
+void Game::handle_minimap_panel(){
+    auto key=[&](int k){return m_input_ptr->is_key_pressed(k);};auto& m=m_minimap;
+    if(key(GLFW_KEY_ESCAPE)||key(GLFW_KEY_U)||key(GLFW_KEY_F8)){m.panel=Minimap::Panel::None;save_options();set_gameplay_input_active(true);return;}
+    auto select_mouse=[&](int n){if(n<=0)return false;auto size=get_window_size();auto cursor=get_cursor_position();int count=std::max(1,std::min(18,(size.y-105)/19));float width=std::min(540.f,size.x-24.f),x=(size.x-width)/2.f;
+        if(m_input_ptr->get_scroll_delta()!=0)m.selection=std::clamp(m.selection+(m_input_ptr->get_scroll_delta()>0?-1:1)*3,0,n-1);
+        if(!m_input_ptr->is_mouse_button_pressed(GLFW_MOUSE_BUTTON_LEFT)||cursor.x<x||cursor.x>x+width||cursor.y<52||cursor.y>=52+count*19)return false;
+        int start=std::max(0,std::min(m.selection-count/2,std::max(0,n-count)));int index=start+int((cursor.y-52)/19);if(index>=n)return false;bool same=index==m.selection;m.selection=index;return same;
+    };
+    if(m.panel==Minimap::Panel::Settings){
+        int n=int(m.settings_lines().size());if(select_mouse(n))m.adjust_setting(m.selection,1);if(key(GLFW_KEY_UP))m.selection=(m.selection+n-1)%n;if(key(GLFW_KEY_DOWN))m.selection=(m.selection+1)%n;
+        if(key(GLFW_KEY_LEFT))m.adjust_setting(m.selection,-1);if(key(GLFW_KEY_RIGHT)||key(GLFW_KEY_ENTER))m.adjust_setting(m.selection,1);return;
+    }
+    auto p=m_player_ptr->get_position();if(key(GLFW_KEY_TAB))m.cycle_group(1);if(key(GLFW_KEY_S)){m.sort_order=(m.sort_order+1)%3;m.selection=0;}
+    if(key(GLFW_KEY_B)){m.add_waypoint(p);return;}
+    auto ordered=m.ordered_waypoints(p);int n=int(ordered.size());if(!n){m.selection=0;return;}
+    m.selection=std::clamp(m.selection,0,n-1);select_mouse(n);if(key(GLFW_KEY_UP))m.selection=(m.selection+n-1)%n;if(key(GLFW_KEY_DOWN))m.selection=(m.selection+1)%n;
+    const auto mark=*ordered[m.selection];
+    if(key(GLFW_KEY_SPACE))m.edit_named(mark.name,[](auto& a){a.shown=!a.shown;});
+    if(key(GLFW_KEY_G))m.edit_named(mark.name,[](auto& a){a.global=!a.global;});
+    if(key(GLFW_KEY_C)){m.edit_named(mark.name,[](auto& a){constexpr uint32_t palette[]={0x55e5ed,0xe05aef,0xffda45,0xff5757,0x68da69,0xffffff};auto it=std::find(std::begin(palette),std::end(palette),a.color);a.color=it==std::end(palette)||++it==std::end(palette)?palette[0]:*it;});}
+    if(key(GLFW_KEY_DELETE)){m.remove_named(mark.name);m.selection=std::max(0,m.selection-1);}
+    if(key(GLFW_KEY_ENTER)&&m_game_mode==Game_Mode::Creative){m.panel=Minimap::Panel::None;set_gameplay_input_active(true);std::ostringstream cmd;cmd<<"waypoint tp "<<std::quoted(mark.name);run_command(cmd.str());}
+    if(key(GLFW_KEY_F2)||key(GLFW_KEY_F3)||key(GLFW_KEY_F4)||key(GLFW_KEY_F5)){
+        m.panel=Minimap::Panel::None;open_chat(true);std::ostringstream cmd;
+        if(key(GLFW_KEY_F2))cmd<<"/waypoint rename "<<std::quoted(mark.name)<<' ';
+        else if(key(GLFW_KEY_F3))cmd<<"/waypoint move "<<mark.pos.x<<' '<<mark.pos.y<<' '<<mark.pos.z<<' '<<std::quoted(mark.name);
+        else if(key(GLFW_KEY_F4))cmd<<"/waypoint group "<<std::quoted(mark.group)<<' '<<std::quoted(mark.name);
+        else cmd<<"/waypoint symbol "<<std::quoted(mark.symbol.empty()?"?":mark.symbol)<<' '<<std::quoted(mark.name);
+        m_chat_input=cmd.str();
+    }
+}
+
 void Game::handle_gameplay_input() {
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_F8) || m_input_ptr->is_key_pressed(GLFW_KEY_U)) {
+        m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);
+        m_minimap.panel=m_input_ptr->is_key_pressed(GLFW_KEY_F8)?Minimap::Panel::Settings:Minimap::Panel::Waypoints;
+        m_minimap.selection=0;set_gameplay_input_active(false);return;
+    }
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_G)) m_minimap.grid=!m_minimap.grid;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_P)) m_minimap.circle=!m_minimap.circle;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_L)) m_minimap.world_labels=!m_minimap.world_labels;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_M)) m_minimap.enabled=!m_minimap.enabled;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_I)) m_minimap.zoom=std::max(0,m_minimap.zoom-1);
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_O)) m_minimap.zoom=std::min(2,m_minimap.zoom+1);
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_Z)) m_minimap.enlarged=!m_minimap.enlarged;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_Y)) m_minimap.rotating=!m_minimap.rotating;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_K)) m_minimap.radar=!m_minimap.radar;
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_N)) m_minimap.mode=static_cast<Minimap::Mode>((static_cast<int>(m_minimap.mode)+1)%3);
+    
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_B)) {m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);m_minimap.add_waypoint(m_player_ptr->get_position());}
+    if (m_input_ptr->is_key_pressed(GLFW_KEY_J)) {m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);m_minimap.remove_nearest(m_player_ptr->get_position());}
+
     if (m_input_ptr->is_key_pressed(GLFW_KEY_F1) && !m_mobs.is_riding()) {
         cycle_game_mode();
     }
@@ -492,8 +559,7 @@ void Game::handle_gameplay_input() {
     m_ctrl_was_held = false;
     m_ctrl_hold_time = 0.0f;
 
-    m_mobs.set_ride_input(Horse_Ride_Input{});
-    m_player_ptr->set_movement_input(move_input, m_camera_ptr->get_front(), m_camera_ptr->get_right());
+    m_mobs.clear_ride_input();
     m_player_ptr->set_movement_input(move_input, m_camera_ptr->get_front(), m_camera_ptr->get_right());
 }
 
@@ -656,6 +722,15 @@ void Game::load_options() {
             else if (key == "vignette") m_vignette_level = std::clamp(std::stoi(value), 0, Config::vignette_level_count - 1);
             else if (key == "meshlet_renderer") m_meshlet_renderer_enabled = std::stoi(value) != 0;
             else if (key == "gpu_backend_mode") m_gpu_backend_mode = std::clamp(std::stoi(value), -1, 1);
+            else if (key == "minimap_enabled") m_minimap.enabled=std::stoi(value)!=0;
+            else if (key == "minimap_zoom") m_minimap.zoom=std::clamp(std::stoi(value),0,2);
+            else if (key == "minimap_rotation") m_minimap.rotating=std::stoi(value)!=0;
+            else if (key == "minimap_circle") m_minimap.circle=std::stoi(value)!=0;
+            else if (key == "minimap_grid") m_minimap.grid=std::stoi(value)!=0;
+            else if (key == "minimap_radar") m_minimap.radar=std::stoi(value)!=0;
+            else if (key == "minimap_labels") m_minimap.world_labels=std::stoi(value)!=0;
+            else if (key == "minimap_mode") m_minimap.mode=static_cast<Minimap::Mode>(std::clamp(std::stoi(value),0,2));
+            else if (key.starts_with("minimap_")) m_minimap.set_option(key.substr(8),value);
             else if (key == "language") Localization::get().set_language(value);
         } catch (...) {}
     }
@@ -692,6 +767,7 @@ void Game::save_options() const {
          << "meshlet_renderer=" << (get_meshlet_renderer_enabled() ? 1 : 0) << "\n"
          << "gpu_backend_mode=" << m_gpu_backend_mode << "\n"
          << "language=" << Localization::get().get_language() << "\n";
+    m_minimap.write_options(file);
 }
 
 int Game::get_effective_vertical_distance() const {
@@ -903,6 +979,7 @@ bool Game::create_world(const std::string& name, const std::string& seed_text, G
 }
 
 void Game::teardown_world() {
+    m_minimap.reset();m_minimap_entities.clear();
     m_vulkan_chunk_feed.clear();
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if(m_vulkan_game_mirror)m_vulkan_game_mirror->detachWorld();
@@ -1083,7 +1160,8 @@ void Game::setup_world_objects(const glm::vec3* saved_position) {
     m_player_ptr->set_double_jump_flight(m_game_mode == Game_Mode::Creative && !m_spectator);
     m_player_ptr->set_noclip(m_spectator);
     m_logic = Logic_Manager{};
-    m_logic_scan_timer = 0.0f;
+    m_logic_scan_timer = 0;
+    m_logic_tick_phase = 0;
     m_dropped_items_ptr = std::make_unique<Dropped_Item_Manager>();
     m_container_session = Container_Session{};
     m_open_container_paired = nullptr;
@@ -1092,6 +1170,9 @@ void Game::setup_world_objects(const glm::vec3* saved_position) {
     m_mobs.reset_timers();
     load_villagers();
     m_tick.reset();
+    m_player_next_attack_tick = 0;
+    m_input_ptr->latch_tick_input(false);
+    m_jump_pending = false;
     // Цикл принадлежит измерению: там, где время не идёт (Fixed), оно заморожено на своей отметке,
     // иначе — идёт и восстанавливается из world.json.
     {
@@ -1118,6 +1199,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position) {
         static_cast<int>(std::floor(start.x / static_cast<float>(Config::chunk_size))),
         static_cast<int>(std::floor(start.z / static_cast<float>(Config::chunk_size))));
     m_player_ptr->set_position(start);
+    reset_player_interpolation();
 
     m_camera_ptr = std::make_unique<Camera>(
         start + glm::vec3(0.0f, m_player_ptr->get_eye_height(), 0.0f),
@@ -1582,10 +1664,8 @@ void Game::close_container() {
     m_open_container_paired = nullptr;
 }
 
-bool Game::is_camera_underwater() const {
+bool Game::is_camera_underwater(const glm::vec3& eye) const {
     if (!m_chunk_manager_ptr) return false;
-
-    const glm::vec3 eye = m_camera_ptr->get_position();
     const Block_Types block = m_chunk_manager_ptr->get_block_world(
         static_cast<int>(std::floor(eye.x)),
         static_cast<int>(std::floor(eye.y)),
@@ -1595,6 +1675,9 @@ bool Game::is_camera_underwater() const {
 }
 
 void Game::reload_world(const std::string& generation_folder) {
+    m_tick.reset();
+    m_player_next_attack_tick = 0;
+    m_jump_pending = false;
     m_vulkan_chunk_feed.clear();
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if(m_vulkan_game_mirror)m_vulkan_game_mirror->detachWorld();
@@ -1618,7 +1701,8 @@ void Game::reload_world(const std::string& generation_folder) {
     load_villagers();
     m_mobs.reset_timers();
     m_logic = Logic_Manager{};
-    m_logic_scan_timer = 0.0f;
+    m_logic_scan_timer = 0;
+    m_logic_tick_phase = 0;
     load_dimension_fire();
     m_crops_ptr = std::make_unique<Crop_Manager>();
     m_saplings_ptr = std::make_unique<Sapling_Manager>();
@@ -1702,14 +1786,79 @@ void Game::reload_world(const std::string& generation_folder) {
         m_player_ptr->get_position() + glm::vec3(0.0f, m_player_ptr->get_eye_height(), 0.0f)
     );
 
+    reset_player_interpolation();
     LOG_INFO("Switched world generation to " + generation_folder);
 }
 
 // --- Тики -------------------------------------------------------------------------------
 // Системы, которые живут в тиках (20 в секунду). Порядок: Pre -> Simulate -> Post.
 // Животные — отдельным модулем (mobs/Mobs_Update.h). Ввод, камера и отрисовка сюда не входят.
+namespace {
+    struct World_Command { std::string line; };
+    struct Combat_Damage { int damage; };
+    struct Copper_Interact { glm::ivec3 position; };
+    struct Copper_Placed { glm::ivec3 position; };
+    struct Copper_Triggered { glm::ivec3 position; };
+}
 void Game::register_tick_systems() {
+    m_tick.events().subscribe<World_Command>([this](const World_Command& e) { run_command(e.line); });
+    m_tick.events().subscribe<Combat_Damage>([this](const Combat_Damage& e) { apply_combat_damage(e.damage); });
+    m_tick.events().subscribe<Broken_Block_Event>([this](const Broken_Block_Event& e) { handle_broken_block(e); });
+    m_tick.events().subscribe<Thrown_Hit>([this](const Thrown_Hit& hit) {
+        const auto potion = potion_of(hit.type);
+        if (!potion) return;
+        m_mobs.splash_potion(hit.position, Config::potion_splash_radius, *potion);
+        const auto body = m_player_ptr->get_position() + glm::vec3(0, m_player_ptr->get_height()*0.5f, 0);
+        if (m_player_ptr->is_alive() && glm::distance(body, hit.position) <= Config::potion_splash_radius)
+            m_player_ptr->effects().apply(potion->effect, potion->duration, potion->amplifier);
+    });
+    m_tick.events().subscribe<Copper_Interact>([this](const Copper_Interact& e) {
+        auto world = make_chunk_world(*m_chunk_manager_ptr); m_logic.interact(world, e.position);
+    });
+    m_tick.events().subscribe<Copper_Placed>([this](const Copper_Placed& e) { m_logic.track(e.position); });
+    m_tick.events().subscribe<Copper_Triggered>([this](const Copper_Triggered& e) {
+        if (m_chunk_manager_ptr->get_block_world(e.position.x,e.position.y,e.position.z) == Block_Types::Dynamite)
+            detonate(e.position, 4.0f);
+    });
     using Phase = Tick_Phase;
+    // Capture before every tick, including catch-up ticks in the same frame.
+    m_tick.add("player_visual_snapshot", Phase::Input, -100, [this](float) {
+        m_previous_player_pose = current_player_pose();
+    });
+    m_tick.add("player_physics", Phase::Physics, 0, [this](float dt) { tick_player_physics(dt); });
+    m_tick.add("player_actions", Phase::Input, 0, [this](float dt) {
+        m_input_ptr->begin_tick_input();
+        m_mobs.advance_attack_cooldown(dt);
+        m_tool_impulse_cooldown = std::max(0.0f, m_tool_impulse_cooldown - dt);
+        if (m_tick_player_actions && !is_container_open()) tick_player_actions(dt);
+        m_input_ptr->end_tick_input();
+    });
+    m_tick.add("target_refresh", Phase::Post, 90, [this](float) {
+        m_mobs.aim(m_camera_ptr->get_position(), m_camera_ptr->get_front());
+        if (m_world_settings.dimension == "overworld") m_villages.aim(m_camera_ptr->get_position(),m_camera_ptr->get_front(),Config::player_attack_reach);
+    });
+    m_tick.add("minimap", Phase::Post, 95, [this](float) {
+        m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);
+        if(!m_minimap.enabled||!minimap_item_allowed())return;
+        Minimap::GpuTile gpuTile;Minimap::GpuCaveTile gpuCave;
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+        if(m_vulkan_game_mirror){gpuTile=[this](int x,int z,std::array<uint32_t,64>& tile){return m_vulkan_game_mirror->minimapTile(static_cast<int>(m_world_generator->get_dimension_id()),x,z,tile);};gpuCave=[this](int x,int z,int y,std::array<uint32_t,64>& tile){return m_vulkan_game_mirror->minimapCaveTile(static_cast<int>(m_world_generator->get_dimension_id()),x,z,y,tile);};}
+#endif
+        const auto mp=m_player_ptr->get_position();m_minimap.tick(*m_chunk_manager_ptr,mp,gpuTile,gpuCave);
+        const int mx=int(std::floor(mp.x)),my=int(std::floor(mp.y)),mz=int(std::floor(mp.z));
+        if(m_minimap.biome_info&&m_tick.current_tick()%20==0){const auto& dim=get_dimension_info(m_world_generator->get_dimension_id());if(dim.terrain!=Terrain_Mode::Noise)m_minimap.information_biome=dim.display_name;else if(auto biome=m_world_generator->try_biome_id(mx,my,mz))m_minimap.information_biome=biome_name(*biome);else m_minimap.information_biome="Biome: unknown";}
+        if(m_minimap.light_info){int cx=Minimap::floor_div(mx,32),cy=Minimap::floor_div(my,32),cz=Minimap::floor_div(mz,32);auto* c=m_chunk_manager_ptr->get_chunk(cx,cy,cz);m_minimap.information_light=c?"Light: "+std::to_string(c->get_light(mx-cx*32,my-cy*32,mz-cz*32)):"Light: unknown";}
+        if(m_minimap.time_info){int minutes=int(std::fmod(m_day_night_cycle.get_normalized_time()*24.f+6.f,24.f)*60.f);int hours=minutes/60;int display=m_minimap.time_12h?(hours%12?hours%12:12):hours;m_minimap.information_time="Time: "+std::to_string(display)+":"+(minutes%60<10?"0":"")+std::to_string(minutes%60)+(m_minimap.time_12h?(hours<12?" AM":" PM"):"");}
+        if(m_minimap.angles_info)m_minimap.information_angles="Yaw "+std::to_string(int(m_camera_ptr->get_yaw()))+" Pitch "+std::to_string(int(m_camera_ptr->get_pitch()));
+        m_minimap_entities.clear();
+        if(m_minimap.radar&&!m_minimap.fair_play){
+            m_mobs.minimap_positions(m_minimap_entities);
+            if(m_world_settings.dimension=="overworld")m_villages.minimap_positions(m_minimap_entities);
+            for(const auto& item:m_dropped_items_ptr->get_items())if(!item.collecting&&!item.shattered&&m_minimap_entities.size()<4096)
+                m_minimap_entities.push_back({item.position,0xe84b4b,"Item",Minimap::Kind::Item});
+        }
+    });
+    m_tick.add("portal", Phase::Post, 100, [this](float dt) { tick_portal_travel(dt); });
     m_tick.add("day_night", Phase::Pre, 0, [this](float dt) {
         OC_ZONE("Tick::day_night");
         m_day_night_cycle.update(dt);
@@ -1787,10 +1936,9 @@ void Game::register_tick_systems() {
     m_tick.add("redstone", Phase::Simulate, 37, [this](float dt) {
         OC_ZONE("Tick::redstone");
         auto logic_world = make_chunk_world(*m_chunk_manager_ptr);
-        m_logic.update(logic_world, dt);
-        m_logic_scan_timer -= dt;
-        if (m_logic_scan_timer <= 0.0f) {
-            m_logic_scan_timer = 1.0f;
+        if (++m_logic_tick_phase == 2) { m_logic_tick_phase = 0; m_logic.step(logic_world); }
+        if (m_logic_scan_timer == 0 || --m_logic_scan_timer == 0) {
+            m_logic_scan_timer = 20;
             { OC_ZONE("Tick::redstone discovery");
               m_logic.discover(logic_world, glm::ivec3(glm::floor(m_player_ptr->get_position())), 12); }
         }
@@ -1799,9 +1947,7 @@ void Game::register_tick_systems() {
         }
         // Динамит, на который пришёл сигнал красной логики, взрывается.
         for (const glm::ivec3& pos : m_logic.take_triggered()) {
-            if (m_chunk_manager_ptr->get_block_world(pos.x, pos.y, pos.z) == Block_Types::Dynamite) {
-                detonate(pos, 4.0f);
-            }
+            m_tick.events().emit(Copper_Triggered{pos});
         }
     });
     m_tick.add("dropped_items", Phase::Simulate, 40, [this](float dt) {
@@ -1817,15 +1963,7 @@ void Game::register_tick_systems() {
             [this](const glm::vec3& p) { return m_mobs.mob_near(p, Config::potion_mob_hit_radius); });
 
         // Разбившиеся шарики: эффект получают мобы и игрок в радиусе разлёта.
-        for (const Thrown_Hit& hit : m_dropped_items_ptr->take_thrown_hits()) {
-            const std::optional<Potion_Info> potion = potion_of(hit.type);
-            if (!potion) continue;
-            m_mobs.splash_potion(hit.position, Config::potion_splash_radius, *potion);
-            const glm::vec3 player_body = m_player_ptr->get_position() + glm::vec3(0.0f, m_player_ptr->get_height() * 0.5f, 0.0f);
-            if (m_player_ptr->is_alive() && glm::distance(player_body, hit.position) <= Config::potion_splash_radius) {
-                m_player_ptr->effects().apply(potion->effect, potion->duration, potion->amplifier);
-            }
-        }
+        for (const Thrown_Hit& hit : m_dropped_items_ptr->take_thrown_hits()) m_tick.events().emit(hit);
     });
 }
 
@@ -1866,40 +2004,68 @@ void Game::apply_mob_result(const Mob_Result& result) {
     if (result.consume_held_item) m_inventory_ptr->consume_selected(1);
     if (result.damage_held_tool) m_inventory_ptr->damage_selected_tool(1);
     if (result.exhaustion > 0.0f) m_player_ptr->add_exhaustion(result.exhaustion);
-    if (result.player_damage > 0 && m_player_ptr->is_alive()) {
-        const int points = std::min(m_inventory_ptr->armor_points(), Config::armor_points_cap);
-        const float reduction = static_cast<float>(points) / Config::armor_points_divisor;
-        const float extra=std::min(0.80f,0.04f*m_inventory_ptr->total_enchant_protection());
-        const int damage = static_cast<int>(std::ceil(static_cast<float>(result.player_damage) *
-            (1.0f - reduction)*(1.0f-extra)));
-        m_player_ptr->take_damage(std::max(damage, 1));
-        m_inventory_ptr->damage_armor(1);
-    }
+    if (!result.player_hits.empty()) {
+        for (int damage : result.player_hits) m_tick.events().emit(Combat_Damage{damage});
+    } else if (result.player_damage > 0) m_tick.events().emit(Combat_Damage{result.player_damage});
+}
+
+void Game::apply_combat_damage(int raw_damage) {
+    if (raw_damage <= 0 || !m_player_ptr->is_alive()) return;
+    const int points = std::min(m_inventory_ptr->armor_points(), Config::armor_points_cap);
+    const float reduction = static_cast<float>(points) / Config::armor_points_divisor;
+    const float extra = std::min(0.80f, 0.04f*m_inventory_ptr->total_enchant_protection());
+    const int damage = static_cast<int>(std::ceil(static_cast<float>(raw_damage)*(1.0f-reduction)*(1.0f-extra)));
+    m_player_ptr->take_damage(std::max(damage,1));
+    m_inventory_ptr->damage_armor(1);
+}
+
+Player_Visual_Pose Game::current_player_pose() const {
+    return {m_player_ptr->get_position(), m_player_ptr->get_eye_height()};
+}
+
+Player_Visual_Pose Game::visual_player_pose() const {
+    return m_previous_player_pose.interpolate(current_player_pose(), m_tick.alpha());
+}
+
+void Game::reset_player_interpolation() {
+    m_previous_player_pose = current_player_pose();
 }
 
 void Game::update_gameplay(float delta_time, bool simulation_active, bool player_actions) {
     OC_ZONE("Game::update_gameplay");
-    { OC_ZONE("Gameplay::poll_iso_capture"); poll_iso_capture_result(); }
-
+    poll_iso_capture_result();
+    m_tick_player_actions = simulation_active && player_actions;
+    m_input_ptr->latch_tick_input(m_tick_player_actions);
+    if (m_tick_player_actions && m_input_ptr->get_movement_input().jump) m_jump_pending = true;
+    if (!m_tick_player_actions) m_jump_pending = false;
     if (!simulation_active) {
-        // On paused frames update_player_position() is not reached, so collect worker results
-        // here. Active frames collect them exactly once inside update_player_position().
+        m_tick.pause();
+        reset_player_interpolation();
         m_chunk_manager_ptr->collect_finished_chunks();
         m_chunk_manager_ptr->collect_finished_mesh_jobs();
-        // Мир на паузе, пока открыт экран контейнера, но печь должна продолжать жариться —
-        // иначе игрок не увидит, как пожарилось мясо, пока держит окно печи открытым.
-        if (is_container_open()) {
-            m_chunk_manager_ptr->update_block_entities(delta_time);
-        }
         return;
     }
-
-    if (!player_actions) {
-        // Окно открыто: управление отключено (иначе зажатая клавиша «залипла» бы), но физика идёт.
-        m_player_ptr->set_movement_input({0.0f, 0.0f, false, false}, m_camera_ptr->get_front(), m_camera_ptr->get_right());
-        m_mobs.set_ride_input(Horse_Ride_Input{});
+    m_tick.run_frame(m_sim_frame_delta);
+    m_player_model.ensure_loaded();
+    const auto front = m_camera_ptr->get_front();
+    m_player_model.update(delta_time, visual_player_pose().feet, glm::degrees(std::atan2(front.x, front.z)),
+                          m_player_ptr->get_horizontal_speed() > 0.3f);
+    m_camera_ptr->set_position(m_player_ptr->get_position() + glm::vec3(0, m_player_ptr->get_eye_height(), 0));
+    const auto player_pos = m_player_ptr->get_position();
+    m_chunk_manager_ptr->update_player_position(player_pos.x, player_pos.y, player_pos.z);
+    for (const glm::ivec3& position : m_chunk_manager_ptr->take_unloaded_chunk_positions()) {
+        m_renderer_ptr->invalidate_chunk_cache(position);
+        m_vulkan_chunk_feed.chunkUnloaded({(m_world_generator?static_cast<int32_t>(m_world_generator->get_dimension_id()):0), position.x, position.y, position.z});
     }
+}
 
+void Game::tick_player_physics(float delta_time) {
+    auto move = m_tick_player_actions && !is_container_open() && !m_mobs.is_riding()
+        ? m_input_ptr->get_movement_input() : Input_Manager::Move_Input{};
+    if (m_tick_player_actions && !m_mobs.is_riding()) move.jump = move.jump || m_jump_pending;
+    m_jump_pending = false;
+    m_player_ptr->set_movement_input(move, m_camera_ptr->get_front(), m_camera_ptr->get_right());
+    if (!m_tick_player_actions || is_container_open()) m_mobs.clear_ride_input();
     // Boot enchantment must be sampled before physics processes landing damage.
     m_player_ptr->set_feather_falling_level(m_inventory_ptr->get_armor_slot(3).enchant_feather_falling);
     if (m_dimension_landing) {
@@ -1913,46 +2079,32 @@ void Game::update_gameplay(float delta_time, bool simulation_active, bool player
     }
     if (!m_dimension_landing) {
         OC_ZONE("Gameplay::player update");
-        m_player_ptr->update(delta_time, *m_chunk_manager_ptr);
-    }
-
-    // Модель игрока: поворот по взгляду, ходьба/стойка по скорости. Без файла модели ничего не делает.
-    m_player_model.ensure_loaded();
-    {
-        const glm::vec3 front = m_camera_ptr->get_front();
-        m_player_model.update(delta_time, m_player_ptr->get_position(),
-                              glm::degrees(std::atan2(front.x, front.z)),
-                              m_player_ptr->get_horizontal_speed() > 0.3f);
+        constexpr int substeps = 3;
+        for (int i=0; i<substeps; ++i) {
+            m_player_ptr->set_movement_input(move, m_camera_ptr->get_front(), m_camera_ptr->get_right());
+            m_player_ptr->update(delta_time / substeps, *m_chunk_manager_ptr);
+            if (!m_player_ptr->is_alive()) break;
+        }
     }
 
     // Survival: смерть -> телепорт обратно на изначальную точку спавна с полным здоровьем.
     if (m_game_mode == Game_Mode::Survival && !m_player_ptr->is_alive()) {
+        m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);
+        m_minimap.add_waypoint(m_player_ptr->get_position(),true);
         m_player_ptr->respawn(m_spawn_position);
+        reset_player_interpolation();
         m_block_interaction_ptr->cancel_actions();
     }
-            // КОМПРОМИСС: животные-всадники (лошади) обновляются по кадрам, а не в тиках. Верхом позицию
-            // игрока выставляет седло, и камера должна взять её в этом же кадре, иначе картинка дёргается.
-            apply_mob_result(m_mobs.update_frame(delta_time, mob_view(), mob_blocked_fn(), *m_chunk_manager_ptr));
+    // Horse physics and seat updates share the fixed world step.
+    apply_mob_result(m_mobs.update_frame(delta_time, mob_view(), mob_blocked_fn(), *m_chunk_manager_ptr));
 
     m_camera_ptr->set_position(
         m_player_ptr->get_position() + glm::vec3(0.0f, m_player_ptr->get_eye_height(), 0.0f)
     );
 
-    tick_portal_travel(delta_time);
-    auto player_pos = m_player_ptr->get_position();
-    m_chunk_manager_ptr->update_player_position(player_pos.x, player_pos.y, player_pos.z);
+ }
 
-    // --- Тики: мир, существа, время и голод выполняются с фиксированным шагом -------------
-    // Системы регистрируются в register_tick_systems(). Здесь только прокрутка часов.
-    { OC_ZONE("Gameplay::tick systems"); m_tick.run_frame(delta_time); }
-
-    for (const glm::ivec3& position : m_chunk_manager_ptr->take_unloaded_chunk_positions()) {
-        m_renderer_ptr->invalidate_chunk_cache(position);
-        m_vulkan_chunk_feed.chunkUnloaded({(m_world_generator?static_cast<int32_t>(m_world_generator->get_dimension_id()):0), position.x, position.y, position.z});
-    }
-
-    if (!player_actions) return;
-
+void Game::tick_player_actions(float delta_time) {
     const glm::vec3 eye = m_camera_ptr->get_position();
     m_block_interaction_ptr->set_place_block(m_inventory_ptr->get_selected_block());
     // Ближайшее животное на луче взгляда (логика — в Mobs_Update::aim).
@@ -2043,12 +2195,18 @@ void Game::update_gameplay(float delta_time, bool simulation_active, bool player
     mob_input.look_dir = m_camera_ptr->get_front();
     mob_input.block_targets_entity = m_block_interaction_ptr->is_entity_targeted();
     mob_input.right_click = m_input_ptr->is_mouse_button_pressed(1) && !holding_potion && !holding_egg;
-    mob_input.left_click = m_input_ptr->is_mouse_button_pressed(0);
+    mob_input.left_click = m_input_ptr->is_mouse_button_pressed(0) && m_tick.current_tick() >= m_player_next_attack_tick;
     mob_input.survival = m_game_mode == Game_Mode::Survival;
     mob_input.held_block = m_inventory_ptr->get_selected_block();
     mob_input.held_stack = m_inventory_ptr->get_selected_stack();
     mob_input.player = mob_view();
     mob_input.chat = [this](const std::string& text) { push_chat_message(text); };
+    if (mob_input.left_click && mob_input.block_targets_entity && entity_distance >= 0) {
+        const auto& props = get_block_props(mob_input.held_block);
+        const double seconds = village_target ? 0.55 :
+            (mob_input.survival && props.attack_damage > 0 && props.attack_cooldown >= 0 ? props.attack_cooldown : Config::player_attack_cooldown);
+        m_player_next_attack_tick = m_tick.current_tick() + std::max(1u, Tick::cooldown_ticks(seconds));
+    }
     if(village_target && mob_input.block_targets_entity) {
         std::string feedback;
         const bool used=m_villages.interact(mob_input.right_click,mob_input.left_click,
@@ -2060,11 +2218,32 @@ void Game::update_gameplay(float delta_time, bool simulation_active, bool player
     } else apply_mob_result(m_mobs.interact(mob_input,*m_dropped_items_ptr));
 
     // Сломанные блоки -> выпавшие предметы (содержимое контейнеров снято ещё до удаления блока).
-    for (const Broken_Block_Event& event : m_block_interaction_ptr->take_broken_blocks()) {
+    for (const Broken_Block_Event& event : m_block_interaction_ptr->take_broken_blocks()) m_tick.events().emit(event);
+
+    // Красная логика: ПКМ по рычагу/кнопке/повторителю и только что поставленный узел.
+    if (auto touched = m_block_interaction_ptr->take_redstone_interact()) {
+        m_tick.events().emit(Copper_Interact{*touched});
+    }
+    if (auto placed = m_block_interaction_ptr->take_redstone_placed()) {
+        m_tick.events().emit(Copper_Placed{*placed});
+    }
+
+    if (m_block_interaction_ptr->has_container_open_request()) {
+        const glm::ivec3 pos = m_block_interaction_ptr->consume_container_open_request();
+        if (Block_Entity* entity = m_chunk_manager_ptr->get_block_entity(pos.x, pos.y, pos.z)) {
+            m_block_interaction_ptr->cancel_actions();
+            m_container_session.open(*entity);
+            m_open_container_pos = pos;
+            m_open_container_paired = m_chunk_manager_ptr->get_paired_block_entity(pos.x, pos.y, pos.z);
+        }
+    }
+}
+
+void Game::handle_broken_block(const Broken_Block_Event& event) {
         if (Crop_Manager::is_crop_block(event.type)) {
             if (m_crops_ptr) m_crops_ptr->remove(event.position);
             if (event.allow_drops) handle_crop_harvest(event.position, event.type);
-            continue;
+            return;
         }
         if (Sapling_Manager::is_sapling(event.type) && m_saplings_ptr) {
             m_saplings_ptr->remove(event.position);
@@ -2107,31 +2286,11 @@ void Game::update_gameplay(float delta_time, bool simulation_active, bool player
                 m_dropped_items_ptr->spawn_block_drops(node, Logic_Manager::item_of(type), {});
             }
         }
-    }
-
-    // Красная логика: ПКМ по рычагу/кнопке/повторителю и только что поставленный узел.
-    if (auto touched = m_block_interaction_ptr->take_redstone_interact()) {
-        auto logic_world = make_chunk_world(*m_chunk_manager_ptr);
-        m_logic.interact(logic_world, *touched);
-    }
-    if (auto placed = m_block_interaction_ptr->take_redstone_placed()) {
-        m_logic.track(*placed);
-    }
-
-    if (m_block_interaction_ptr->has_container_open_request()) {
-        const glm::ivec3 pos = m_block_interaction_ptr->consume_container_open_request();
-        if (Block_Entity* entity = m_chunk_manager_ptr->get_block_entity(pos.x, pos.y, pos.z)) {
-            m_block_interaction_ptr->cancel_actions();
-            m_container_session.open(*entity);
-            m_open_container_pos = pos;
-            m_open_container_paired = m_chunk_manager_ptr->get_paired_block_entity(pos.x, pos.y, pos.z);
-        }
-    }
+    
 }
 
 // Инструмент с "impulse_speed" в blocks.json: ПКМ разгоняет игрока в сторону взгляда и тратит прочность.
 void Game::handle_tool_impulse(float delta_time) {
-    m_tool_impulse_cooldown = std::max(0.0f, m_tool_impulse_cooldown - delta_time);
     if (!m_input_ptr->is_mouse_button_pressed(1)) return;   // edge: только момент нажатия
     if (m_game_mode != Game_Mode::Survival || !m_player_ptr->is_alive() || m_player_ptr->is_riding()) return;
     if (m_tool_impulse_cooldown > 0.0f) return;
@@ -2173,9 +2332,14 @@ void Game::render_gameplay(bool show_gameplay_hud) {
     const float aspect_ratio = static_cast<float>(m_window_ptr->get_width()) /
                                static_cast<float>(m_window_ptr->get_height());
 
-    const auto view = m_camera_ptr->get_view_matrix();
-    const auto projection = m_camera_ptr->get_projection_matrix(aspect_ratio);
-    const glm::vec3 camera_position = m_camera_ptr->get_position();
+    // Only rendering uses the interpolated pose. Input rays, physics and streaming
+    // continue to use the real tick state. Mouse orientation remains per-frame.
+    const auto render_pose = visual_player_pose();
+    Camera render_camera = *m_camera_ptr;
+    render_camera.set_position(render_pose.eye());
+    const auto view = render_camera.get_view_matrix();
+    const auto projection = render_camera.get_projection_matrix(aspect_ratio);
+    const glm::vec3 camera_position = render_camera.get_position();
     std::vector<Renderable_Chunk> gl_renderable;
     if (!vulkan) {
         const Frustum frustum(projection * view);
@@ -2185,10 +2349,11 @@ void Game::render_gameplay(bool show_gameplay_hud) {
     const auto& renderable = vulkan ? m_chunk_manager_ptr->get_vulkan_resident_chunks() : gl_renderable;
     // Real Game -> Vulkan chunk stream. No duplicate frustum query or CPU meshing.
     if (m_vulkan_chunk_feed.active()) {
+        const glm::vec3 stream_eye = current_player_pose().eye();
         m_vulkan_chunk_feed.setPriorityCenter({
-            static_cast<int32_t>(std::floor(double(camera_position.x) / Config::chunk_size)),
-            static_cast<int32_t>(std::floor(double(camera_position.y) / Config::chunk_height)),
-            static_cast<int32_t>(std::floor(double(camera_position.z) / Config::chunk_size))});
+            static_cast<int32_t>(std::floor(double(stream_eye.x) / Config::chunk_size)),
+            static_cast<int32_t>(std::floor(double(stream_eye.y) / Config::chunk_height)),
+            static_cast<int32_t>(std::floor(double(stream_eye.z) / Config::chunk_size))});
         size_t packets=4;
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
         static const bool lightPilot=[](){const char* s=std::getenv("OPTICRAFT_VULKAN_RESIDENT_LIGHT_PILOT");
@@ -2287,7 +2452,7 @@ void Game::render_gameplay(bool show_gameplay_hud) {
 
     // Подводный фильтр рисуется ДО виньетки, чтобы затемнение краёв ложилось
     // поверх синевы, а не наоборот.
-    if (is_camera_underwater()) {
+    if (is_camera_underwater(camera_position)) {
         m_hud_ptr->draw_underwater_overlay(m_window_ptr->get_width(), m_window_ptr->get_height());
     }
 
@@ -2325,7 +2490,11 @@ void Game::render_gameplay(bool show_gameplay_hud) {
         );
     }
 
+    if(minimap_panel_open())m_hud_ptr->draw_minimap_panel(m_window_ptr->get_width(),m_window_ptr->get_height(),m_minimap,render_pose.feet);
     if (show_gameplay_hud) {
+        if(m_minimap.enabled&&minimap_item_allowed()&&m_minimap.world_labels) m_hud_ptr->draw_waypoint_labels(m_window_ptr->get_width(),m_window_ptr->get_height(),projection*view,render_pose.feet,m_minimap.visible_waypoints(render_pose.feet));
+        if(m_minimap.enabled&&minimap_item_allowed()) m_hud_ptr->draw_minimap(m_window_ptr->get_width(),m_window_ptr->get_height(),
+            m_minimap.view(render_pose.feet,m_camera_ptr->get_front(),m_minimap_entities));
         const auto boss_bars = m_mobs.boss_bars(m_player_ptr->get_position());
         for (size_t i=0; i<boss_bars.size(); ++i) {
             const auto& bar=boss_bars[i];
@@ -2383,6 +2552,7 @@ void Game::render_gameplay(bool show_gameplay_hud) {
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
         if(is_vulkan_renderer() && m_vulkan_game_mirror){
             stats.vulkan_gpu_world=true;
+            stats.frame_time_ms=m_current_fps>0.0f?1000.0f/m_current_fps:0.0f;
             stats.gpu_owned_chunks=m_vulkan_game_mirror->ownedCount();
             stats.gpu_owned_capacity=m_vulkan_game_mirror->ownedCapacity();
             stats.gpu_owned_cpu_radius_at_attach=m_vulkan_game_mirror->ownedCpuRadiusAtAttach();
@@ -2420,6 +2590,10 @@ void Game::render_gameplay(bool show_gameplay_hud) {
             stats.update_cpu_ms = m_last_update_cpu_ms;
             stats.render_cpu_ms = m_last_render_cpu_ms;
             stats.render_gpu_ms = m_renderer_ptr->get_last_gpu_frame_ms();
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+            if(stats.vulkan_gpu_world && m_vulkan_game_mirror)
+                stats.render_gpu_ms=static_cast<float>(m_vulkan_game_mirror->gpuTimes()[0]);
+#endif
             stats.tps = m_current_tps;
             const Mobs_Update::Mob_Debug_Counts counts = m_mobs.debug_counts();
             stats.hostile_count = counts.hostile;
@@ -2555,6 +2729,7 @@ void Game::shutdown() {
     LOG_INFO("Shutting down...");
     m_is_running = false;
     save_world();
+    m_minimap.flush_tiles(true);
     if (m_input_ptr) save_options();
 
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
@@ -2766,6 +2941,13 @@ void Game::chat_autocomplete() {
 }
 
 void Game::run_command(const std::string& line) {
+    std::istringstream words(line);
+    std::string command; words >> command;
+    std::transform(command.begin(),command.end(),command.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+    if (m_chunk_manager_ptr && !m_tick.in_tick() && command != "tick") {
+        m_tick.events().emit(World_Command{line});
+        return;
+    }
     std::string reply;
     const bool ok = execute_command(*this, line, reply);
     if (!reply.empty()) push_chat_message(reply, !ok);
@@ -2778,6 +2960,7 @@ void Game::run_command(const std::string& line) {
 
 void Game::teleport_player(const glm::vec3& pos) {
     m_player_ptr->set_position(pos);
+    reset_player_interpolation();
     m_player_ptr->reset_velocity();
     m_player_ptr->reset_fall_tracking(); // иначе телепорт вниз засчитался бы как падение
     m_camera_ptr->set_position(pos + glm::vec3(0.0f, m_player_ptr->get_eye_height(), 0.0f));
@@ -2871,10 +3054,24 @@ void Game::add_day_time_ticks(int ticks) {
 }
 
 
+bool Game::minimap_item_allowed() const {
+    if(m_minimap.required_item<0)return true;if(!m_inventory_ptr)return false;
+    for(size_t i=0;i<m_inventory_ptr->get_hotbar_slot_count();++i){const auto slot=m_inventory_ptr->get_hotbar_slot(i);if(slot.type!=Block_Types::Air&&int(slot.type)==m_minimap.required_item&&(m_game_mode==Game_Mode::Creative||!slot.is_empty()))return true;}return false;
+}
+bool Game::minimap_dimension_waypoints(const std::string& dim,std::vector<Minimap::Marker>& out) const {
+    if(!find_dimension_info(dim))return false;if(dim==m_world_settings.dimension){out=m_minimap.waypoints();return true;}
+    Minimap other;const std::string suffix=dim=="overworld"?"":"_"+dim;
+    other.bind(m_world_file.get_path().parent_path()/("waypoints"+suffix+".txt"),m_world_settings.seed);out=other.waypoints();return true;
+}
+Minimap& Game::minimap_for_commands(){m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);return m_minimap;}
+
 void Game::kill_player() {
+    m_minimap.bind(dimension_data_file("waypoints"),m_world_settings.seed);
+    m_minimap.add_waypoint(m_player_ptr->get_position(),true);
     // Респавн в обоих режимах: в Survival так же случилось бы само после смерти, в Creative
     // игрок неуязвим и иначе команда ничего бы не делала.
     m_player_ptr->respawn(m_spawn_position);
+    reset_player_interpolation();
     m_camera_ptr->set_position(m_spawn_position + glm::vec3(0.0f, m_player_ptr->get_eye_height(), 0.0f));
     m_chunk_manager_ptr->update_player_position(m_spawn_position.x, m_spawn_position.y, m_spawn_position.z);
     m_block_interaction_ptr->cancel_actions();
@@ -3008,6 +3205,7 @@ bool Game::switch_dimension(const std::string& name, bool via_portal) {
 
     LOG_INFO("Dimension switch " + m_world_settings.dimension + " -> " + name + ": saving source");
     save_world();
+    m_minimap.reset();m_minimap_entities.clear();
     m_world_settings.dimension = name;
     m_pending_portal_type.clear();
     m_pending_command_portal_type.clear();

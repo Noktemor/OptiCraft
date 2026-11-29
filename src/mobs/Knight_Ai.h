@@ -141,7 +141,7 @@ private:
     // m_state_timer используется локально текущим состоянием (windup, active, recovery).
     // cooldown — отдельная блокировка повторного выбора атаки после завершения приёма.
     float m_state_timer = 0.0f;
-    float m_attack_cooldown = 0.0f;
+    unsigned m_attack_cooldown = 0;
     float m_jump_cooldown = 0.0f;
     float m_lost_target_timer = 0.0f;
     float m_clock = 0.0f;

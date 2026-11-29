@@ -9,6 +9,17 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+// Render-only snapshot. Simulation keeps its authoritative fixed-tick position.
+struct Player_Visual_Pose {
+    glm::vec3 feet{};
+    float eye_height = 0.0f;
+    glm::vec3 eye() const { return feet + glm::vec3(0.0f, eye_height, 0.0f); }
+    Player_Visual_Pose interpolate(const Player_Visual_Pose& current, float alpha) const {
+        alpha = std::clamp(alpha, 0.0f, 1.0f);
+        return {glm::mix(feet, current.feet, alpha), glm::mix(eye_height, current.eye_height, alpha)};
+    }
+};
+
 class Camera {
 private:
     glm::vec3 m_position;

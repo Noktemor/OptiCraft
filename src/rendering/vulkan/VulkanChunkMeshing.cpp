@@ -221,8 +221,14 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
     for(const auto& upload:changed.uploads)if(upload.resetDraw)miscResets.push_back(upload.slot);
     std::sort(miscResets.begin(),miscResets.end());
     miscResets.erase(std::unique(miscResets.begin(),miscResets.end()),miscResets.end());
-    for(uint32_t slot:miscResets)
-        vkCmdFillBuffer(cmd,miscDraws_.buffer(),VkDeviceSize(slot)*16,16,0);
+    // Adjacent resident slots are common on streaming bursts. One contiguous
+    // fill is cheaper than a long sequence of tiny driver commands.
+    for(size_t first=0;first<miscResets.size();){
+        size_t end=first+1;
+        while(end<miscResets.size() && miscResets[end]==miscResets[end-1]+1u)++end;
+        vkCmdFillBuffer(cmd,miscDraws_.buffer(),VkDeviceSize(miscResets[first])*16,VkDeviceSize(end-first)*16,0);
+        first=end;
+    }
     if(!miscResets.empty())
         barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -256,6 +262,11 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
         if(batch.waiting!=Wait::PublishReady)continue;
         jobs_->selectBatch(i);
         auto changes=jobs_->verifyEmit(batch.readOpaque,batch.readMisc);
+        if(std::none_of(changes.begin(),changes.end(),[](const auto& c){return c.valid;})){
+            // Stale edits and evictions can invalidate a complete batch.
+            // Retire its allocations without uploading IDs or dispatching a no-op publish.
+            jobs_->acceptPublish(changes);batch.waiting=Wait::None;continue;
+        }
         std::vector<uint32_t> ids;ids.reserve(changes.size());
         for(const auto& change:changes)ids.push_back(change.valid?change.slot:UINT32_MAX);
         uploadJobs(batch,cmd,ids);

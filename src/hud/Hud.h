@@ -2,6 +2,7 @@
 #define OPTICRAFT_HUD_H
 
 #include <glm/glm.hpp>
+#include "hud/Minimap.h"
 #include <array>
 #include <functional>
 #include <span>
@@ -259,6 +260,9 @@ public:
                            const std::string& title);
 
     // --- игровой HUD ---------------------------------------------------------
+    void draw_waypoint_labels(int w,int h,const glm::mat4& vp,glm::vec3 player,const std::vector<Minimap::Marker>& marks);
+    void draw_minimap_panel(int w,int h,const Minimap& map,glm::vec3 p);
+    void draw_minimap(int window_width,int window_height,const Minimap::View& map);
     void draw_crosshair(int window_width, int window_height, bool target_hit);
     // Сердца и куриные ножки над хотбаром (только Survival).
     // air/max_air — воздух под водой: ряд пузырьков рисуется, только если air < max_air.

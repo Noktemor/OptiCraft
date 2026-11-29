@@ -139,18 +139,20 @@ int main(){
         assert(edits.startCount() && edits.jobs()[0].slot==1);
     }
     MeshWorkBudget budget;budget.reset(16,32);
-    budget.sample(12.0,16);assert(budget.budget()==4);
+    budget.sample(12.0,16);assert(budget.budget()==3);
     for(int i=0;i<3;++i)budget.sample(1.0,4);
-    assert(budget.budget()==5);
-    for(int i=0;i<30;++i)budget.sample(0.5,budget.budget());
+    assert(budget.budget()==4);
+    for(int i=0;i<60;++i)budget.sample(0.5,budget.budget());
     assert(budget.budget()==32);
     budget.sample(1.0,1);assert(budget.budget()==32); // underfilled sample must not grow
     MeshWorkBudget phased;phased.reset(16,32);
     for(int i=0;i<20;++i)phased.sample(0.2,16,false);
     assert(phased.budget()==16); // cheap cached Emit never grows Count budget
-    phased.sample(12.0,16,false);assert(phased.budget()==4); // slow Emit still shrinks
+    phased.sample(12.0,16,false);assert(phased.budget()==3); // slow Emit still shrinks
     for(int i=0;i<3;++i){phased.sample(0.7,4,true);phased.sample(0.2,4,false);}
-    assert(phased.budget()==5);
+    assert(phased.budget()==4);
+    phased.sample(100.0,1);assert(phased.budget()==1);
+    phased.sample(100.0,1);assert(phased.budget()==1);
     // Allocation failures are retried only when completed fences free old meshes.
     GpuMeshTransactions retry(3,32,64,1);
     retry.dirty(0,1);assert(retry.pendingCount()==1 && retry.startCount());

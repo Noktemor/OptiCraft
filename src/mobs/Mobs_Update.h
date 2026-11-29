@@ -34,6 +34,7 @@
 #define OPTICRAFT_MOBS_UPDATE_H
 
 
+#include "hud/Minimap.h"
 #include <array>
 #include <functional>
 #include <memory>
@@ -87,7 +88,9 @@ struct Mob_Result {
     bool consume_held_item = false;    // съесть один предмет из выбранного слота (только Survival)
     bool damage_held_tool = false;     // уменьшить прочность инструмента в руке на 1 (только Survival)
     float exhaustion = 0.0f;           // добавить истощение игроку (удар)
-    int player_damage = 0;             // урон, который враги нанесли игроку в этом тике
+    int player_damage = 0;             // compatibility total
+    std::vector<int> player_hits;
+    void add_player_hit(int damage) { if (damage > 0) { player_damage += damage; player_hits.push_back(damage); } }
 };
 
 // Вход для взаимодействия игрока с мобами (кормление, удар, посадка).
@@ -132,7 +135,13 @@ public:
     // до камеры, чтобы картинка не отставала от седла.
     Mob_Result update_frame(float dt, const Mob_Player_View& player, const Mob_Blocked_Fn& blocked,
                             Chunk_Manager& chunks);
-    void set_ride_input(const Horse_Ride_Input& input) { m_ride_input = input; }
+    void set_ride_input(const Horse_Ride_Input& input) {
+        const bool jump = m_ride_input.jump || input.jump;
+        const bool toggle = m_ride_input.sprint_toggle || input.sprint_toggle;
+        m_ride_input = input; m_ride_input.jump = jump; m_ride_input.sprint_toggle = toggle;
+    }
+    void clear_ride_input() { m_ride_input = {}; }
+    void advance_attack_cooldown(float) { if (m_attack_cooldown > 0) --m_attack_cooldown; }
     void request_dismount() { m_dismount_requested = true; }
     bool is_riding() const { return m_ridden_horse != nullptr; }
     // place_beside=true — поставить игрока рядом с лошадью (обычная высадка); false — оставить
@@ -173,6 +182,7 @@ public:
     // Есть ли живой моб, чьё тело (центр на высоте пояса) ближе radius к point.
     // Village golems inspect and attack existing hostile mobs without owning them.
     std::vector<glm::vec3> hostile_positions() const;
+    void minimap_positions(std::vector<Minimap::Marker>& out) const;
     bool damage_hostile_near(const glm::vec3& from,float radius,float damage);
     Mob_Nav::System& navigation() {return m_navigation;}
     bool mob_near(const glm::vec3& point, float radius) const;
@@ -229,7 +239,7 @@ private:
     std::array<float, 2> m_passive_respawn_cooldown{0.0f, 0.0f};
     std::array<float, 3> m_hostile_respawn_cooldown{0.0f, 0.0f, 0.0f};
     float m_horse_respawn_cooldown = 0.0f;
-    float m_attack_cooldown = 0.0f;
+    unsigned m_attack_cooldown = 0;
     float m_herd_update_timer = 0.0f;
     float m_horse_herd_timer = 0.0f;
     // A single radius query for all peaceful species; no hostility-dependent panic.

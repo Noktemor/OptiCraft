@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 #include "utils/configs/Config_World.h"
 #include "mobs/Knight_Ai.h"
 
@@ -587,7 +588,7 @@ void Knight_Ai::update_phase() {
     if (next_phase == m_phase) return;
     m_phase = next_phase;
     m_state_timer = 1.0f;
-    m_attack_cooldown = std::min(m_attack_cooldown, 0.65f);
+    m_attack_cooldown = std::min(m_attack_cooldown, Tick::cooldown_ticks(0.65));
     m_model.set_animation_speed(1.0f);
     m_feint_remaining = 0.0f;
     if (m_state != Knight_State::Dead) m_state = Knight_State::Recovery;
@@ -826,14 +827,14 @@ void Knight_Ai::update_jump(float dt, const Knight_Player_View& player, const Ch
         m_position.y = std::max(m_position.y, m_arena.floor_y);
         m_velocity = glm::vec3(0.0f);
         if (m_pending_leap_impact) {
-            if (can_see_at_impact(player, chunks) && horizontal_distance(m_position, player.position) <= 8.0f) {
+            if (result.player_damage == 0 && can_see_at_impact(player, chunks) && horizontal_distance(m_position, player.position) <= 8.0f) {
                 result.player_damage += 34;
                 m_attack_connected = true;
             }
             m_pending_leap_impact = false;
             m_state = Knight_State::Recovery;
             m_state_timer = attack_properties(Knight_Attack::Leap_Strike).recovery;
-            m_attack_cooldown = attack_properties(Knight_Attack::Leap_Strike).cooldown;
+            m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(attack_properties(Knight_Attack::Leap_Strike).cooldown));
             m_current_attack = Knight_Attack::Leap_Strike;
         } else {
             m_state = Knight_State::Chase;
@@ -845,7 +846,7 @@ void Knight_Ai::update_jump(float dt, const Knight_Player_View& player, const Ch
 // Единая проверка попадания: видимость, дальность, высота и угол удара; при успехе добавляет урон в результат тика.
 void Knight_Ai::apply_attack_hit(const Knight_Player_View& player, const Chunk_Manager& chunks,
                                  float range, float damage, float arc_degrees, Knight_Tick_Result& result) {
-    if (!can_see_at_impact(player, chunks)) return;
+    if (result.player_damage > 0 || !can_see_at_impact(player, chunks)) return;
     const float distance = horizontal_distance(m_position, player.position);
     if (distance > range) return;
     const float vertical_limit = arc_degrees >= 359.0f ? 5.0f : 3.8f;
@@ -871,7 +872,7 @@ void Knight_Ai::update_windup(float dt, const Knight_Player_View& player, const 
         m_state = Knight_State::Recovery;
         m_state_timer = 0.45f;
         m_current_attack = Knight_Attack::None;
-        m_attack_cooldown = 0.6f;
+        m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(0.6f));
         set_animation("Idle", true);
         return;
     }
@@ -1004,7 +1005,7 @@ void Knight_Ai::update_attack(float dt, const Knight_Player_View& player, const 
     if (t >= info.active) {
         m_state = Knight_State::Recovery;
         m_state_timer = info.recovery;
-        m_attack_cooldown = info.cooldown * (m_phase == 1 ? 1.0f : (m_phase == 2 ? 0.82f : 0.68f));
+        m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(info.cooldown * (m_phase == 1 ? 1.0f : (m_phase == 2 ? 0.82f : 0.68f))));
     }
 }
 
@@ -1195,7 +1196,7 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
     m_clock += dt;
     const int regeneration = m_effects.update(dt);
     if (regeneration > 0) m_health = std::min(MAX_HEALTH, m_health + static_cast<float>(regeneration));
-    m_attack_cooldown = std::max(0.0f, m_attack_cooldown - dt);
+    if (m_attack_cooldown > 0) --m_attack_cooldown;
     m_tactics.decay(dt);
     m_jump_cooldown = std::max(0.0f, m_jump_cooldown - dt);
     m_followup_timer = std::max(0.0f, m_followup_timer - dt);
@@ -1250,7 +1251,7 @@ bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position) {
     m_feint_remaining = 0.0f;
     m_state = Knight_State::Recovery;
     m_state_timer = 0.28f;
-    m_attack_cooldown = std::max(m_attack_cooldown, 0.25f);
+    m_attack_cooldown = std::max(m_attack_cooldown, Tick::cooldown_ticks(0.25));
     if (m_model.has_animation("Hit")) set_animation("Hit", false);
     if (m_health <= 0.0f) return kill();
     update_phase();

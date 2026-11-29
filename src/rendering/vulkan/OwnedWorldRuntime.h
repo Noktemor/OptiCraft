@@ -80,6 +80,7 @@ public:
             return !Gpu_World_Streaming::candidate(w,k.x,k.y,k.z);
         });
     }
+    void setFrameGpuMs(double ms) noexcept {backend_.setFrameGpuMs(ms);}
     void pumpPreparation(bool allowStart=true){
         prep_.prune_stale();
 #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT

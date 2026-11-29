@@ -39,9 +39,11 @@ public:
                     bool enableValidation = false, bool vsync = true);
     // false when minimized or when the swapchain was recreated. No submission.
     bool beginFrame(Frame& frame);
+    bool frameSlotReady() const;
     void beginColorPass(const Frame& frame, std::array<float, 4> clearColor,
                         bool recordSecondaryDraws = false, bool split = false);
-    void resumeColorPass(const Frame& frame);
+    void resumeColorPass(const Frame& frame, bool secondary = false);
+    VkRenderPass resumeRenderPass() const noexcept { return resumePass_; }
     bool supportsDepthPyramid() const noexcept { return firstPass_ && resumePass_; }
     VkImage depthImage(const Frame& frame) const { return depth_.at(frame.imageIndex).image; }
     VkImageView depthView(const Frame& frame) const { return depth_.at(frame.imageIndex).view; }
@@ -54,6 +56,8 @@ public:
     VkPhysicalDevice physicalDevice() const noexcept { return physical_; }
     VkDevice device() const noexcept { return device_; }
     VkQueue graphicsQueue() const noexcept { return graphicsQueue_; }
+    VkQueue worldgenQueue() const noexcept { return worldgenQueue_ ? worldgenQueue_ : graphicsQueue_; }
+    bool separateWorldgenQueue() const noexcept { return worldgenQueue_ != VK_NULL_HANDLE; }
     uint32_t graphicsQueueFamily() const noexcept { return graphicsFamily_; }
     VkRenderPass renderPass() const noexcept { return renderPass_; }
     VkExtent2D extent() const noexcept { return extent_; }
@@ -97,6 +101,7 @@ private:
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue graphicsQueue_ = VK_NULL_HANDLE;
+    VkQueue worldgenQueue_ = VK_NULL_HANDLE;
     uint32_t graphicsFamily_ = UINT32_MAX;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat format_ = VK_FORMAT_UNDEFINED;

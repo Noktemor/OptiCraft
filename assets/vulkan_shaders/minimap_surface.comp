@@ -1,0 +1,17 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Blocks { uint blocks[]; };
+layout(set=0,binding=1,std430) readonly buffer Visibility { uint mask[]; };
+layout(set=0,binding=2,std430) writeonly buffer Surface { uint result[]; };
+layout(push_constant) uniform Params { uint base; uint uniformPage; uint outBase; uint top; uint bottom; uint wall; } p;
+void main(){
+    uint i=gl_LocalInvocationID.x, x=(i%8u)*4u+2u,z=(i/8u)*4u+2u;
+    uint value=0u;
+    for(int y=int(p.top);y>=int(p.bottom);--y){
+        uint index=(uint(y)*32u+z)*32u+x;
+        uint word=p.uniformPage!=0u?p.base:blocks[p.base+index/2u];
+        uint id=(word>>((index&1u)*16u))&65535u;
+        if(id!=0u && ((mask[id/32u]>>(id&31u))&1u)!=0u){value=(p.wall!=0u&&y==int(p.top))?0xffffffffu:((uint(y+1)<<16u)|id);break;}
+    }
+    result[p.outBase+i]=value;
+}

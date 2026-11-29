@@ -52,6 +52,10 @@ assets/texture/*_before_*.png
 
 # ---------- Python-скрипты для генерации ассетов (в репозитории только C++ и готовые ассеты) ----------
 tools/*.py
+# CPU/GLSL contract generators are source tools, not asset output.
+!tools/sync_*_kernel.py
+!tools/compile_dimension_shader.py
+!tools/run_bounded.py
 __pycache__/
 *.pyc
 

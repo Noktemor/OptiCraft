@@ -120,6 +120,8 @@ struct Command_Info {
 
 // Шрифт HUD — только латиница, поэтому и справка на английском.
 const Command_Info k_commands[] = {
+    {"waypoint", "/waypoint <add|temp|at|move|remove|rename|hide|global|color|symbol|group|set|dimension|share|tp|list> [name]", "Manage map points; quote names with spaces"},
+    {"minimap", "/minimap <setting> <value>", "Configure minimap (F8)"},
     {"help",        "/help [command]",                              "List commands"},
     {"tp",          "/tp <x> <y> <z>",                              "Teleport (~ = relative)"},
     {"tpbiome",     "/tpbiome <biome>",                             "Teleport to nearest biome"},
@@ -184,6 +186,29 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
             reply += std::string("\n") + info.usage;
         }
         return true;
+    }
+
+    if(cmd=="minimap"){
+        auto& map=game.minimap_for_commands();if(args.size()==3&&map.set_option(to_lower(args[1]),args[2])){game.save_settings();reply="Minimap setting updated";return true;}reply="Use F8 for settings or /minimap <setting> <value>";return false;
+    }
+    if(cmd=="waypoint"){
+        {std::istringstream in(input);args.clear();std::string t;while(in>>std::quoted(t))args.push_back(t);}
+        auto& map=game.minimap_for_commands();
+        if(args.size()<2){reply="Usage: /waypoint <add|remove|rename|tp|list> [name]";return false;}
+        const auto sub=to_lower(args[1]);const auto name=join(args,2);
+        if(sub=="list"){reply="Waypoints:";for(auto* m:map.ordered_waypoints(game.get_player_position())){reply+="\n"+m->name+" ["+m->group+"]";if(map.coordinates)reply+=" ("+fmt_coord(m->pos.x)+", "+fmt_coord(m->pos.y)+", "+fmt_coord(m->pos.z)+")";}return true;}
+        if(sub=="dimension"){std::vector<Minimap::Marker> points;if(!game.minimap_dimension_waypoints(name,points)){reply="Unknown dimension";return false;}reply="Waypoints in "+name+":";for(const auto& m:points){reply+="\n"+m.name+" ["+m.group+"]";if(map.coordinates)reply+=" ("+fmt_coord(m.pos.x)+", "+fmt_coord(m.pos.y)+", "+fmt_coord(m.pos.z)+")";}return true;}
+        if(sub=="share"){auto* m=map.find_named(name);if(!m){reply="Waypoint not found";return false;}if(!map.coordinates){reply="Coordinates are hidden";return false;}reply="Waypoint "+m->name+": "+fmt_coord(m->pos.x)+" "+fmt_coord(m->pos.y)+" "+fmt_coord(m->pos.z);return true;}
+        if(sub=="temp"){bool ok=map.add_temporary(game.get_player_position(),name);reply=ok?"Temporary point added":"Invalid waypoint";return ok;}
+        if(sub=="set"){map.active_group=name.empty()?"All":name;reply="Active set: "+map.active_group;return true;}
+        if((sub=="at"||sub=="move")&&args.size()>=6){glm::vec3 pos=game.get_player_position(),target;bool valid=parse_coord(args[2],pos.x,target.x)&&parse_coord(args[3],pos.y,target.y)&&parse_coord(args[4],pos.z,target.z)&&glm::all(glm::lessThanEqual(glm::abs(target),glm::vec3(100000000.f)));bool ok=valid&&(sub=="at"?map.add_named(target,join(args,5)):map.edit_named(join(args,5),[&](auto& m){m.pos=target;}));reply=ok?"Waypoint saved":"Invalid coordinates or waypoint";return ok;}
+        if(sub=="hide"||sub=="global"){bool ok=map.edit_named(name,[&](auto& m){if(sub=="hide")m.shown=!m.shown;else m.global=!m.global;});reply=ok?"Waypoint updated":"Waypoint not found";return ok;}
+        if((sub=="color"||sub=="symbol"||sub=="group")&&args.size()>=4){uint32_t rgb=0; if(sub=="color"){try{size_t n;auto str=args[2];if(str.starts_with('#'))str.erase(0,1);if(str.size()!=6)throw std::runtime_error("color");rgb=uint32_t(std::stoul(str,&n,16));if(n!=6)throw std::runtime_error("color");}catch(...){reply="Use six hex digits (RRGGBB)";return false;}}bool ok=map.edit_named(join(args,3),[&](auto& m){if(sub=="color")m.color=rgb;else if(sub=="symbol")m.symbol=args[2];else m.group=args[2];});reply=ok?"Waypoint updated":"Invalid waypoint or property";return ok;}
+        if(sub=="add"){bool ok=map.add_named(game.get_player_position(),name);reply=ok?"Waypoint added: "+name:"Invalid, duplicate or full waypoint name";return ok;}
+        if(sub=="remove"){bool ok=map.remove_named(name);reply=ok?"Waypoint removed":"Waypoint not found";return ok;}
+        if(sub=="rename"&&args.size()>=4){bool ok=map.rename_named(args[2],join(args,3));reply=ok?"Waypoint renamed":"Waypoint rename failed";return ok;}
+        if(sub=="tp"){auto* m=map.find_named(name);if(!m){reply="Waypoint not found";return false;}if(game.get_game_mode()!=Game_Mode::Creative){reply="Waypoint teleport requires Creative";return false;}game.teleport_player(m->pos);reply="Teleported to "+name;return true;}
+        reply="Usage: /waypoint <add|remove|rename|tp|list> [name]";return false;
     }
 
     // --- /tp ---------------------------------------------------------------

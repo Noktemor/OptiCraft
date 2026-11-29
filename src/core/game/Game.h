@@ -85,7 +85,7 @@ private:
     std::unique_ptr<Sapling_Manager> m_saplings_ptr;
     // Красная логика (рычаги, кнопки, зажиматели, повторители, провод). Сбрасывается при смене мира.
     Logic_Manager m_logic;
-    float m_logic_scan_timer = 0.0f;   // раз в секунду ищем узлы вокруг игрока
+    unsigned m_logic_scan_timer = 0;   // раз в секунду ищем узлы вокруг игрока
     // Выпавшие предметы (блоки, мясо...). Не держит GL-ресурсов — рисуется через Renderer,
     // поэтому порядок объявления относительно окна не важен.
     std::unique_ptr<Dropped_Item_Manager> m_dropped_items_ptr;
@@ -191,6 +191,8 @@ private:
     float m_fps_update_timer{0.0f};
     int m_fps_frame_count{0};
     float m_current_fps{0.0f};
+    Minimap m_minimap;
+    std::vector<Minimap::Marker> m_minimap_entities;
     bool m_show_debug_hud{false};
     // F4 внутри F3: расширенный блок (кадры за секунду, TPS, мобы, чанки, цель прицела).
     bool m_show_debug_extended{false};
@@ -210,7 +212,20 @@ private:
     bool m_is_running;
     bool m_is_shutdown{false};
     float m_delta_time;
-    float m_last_frame_time;
+    double m_last_frame_time;
+    double m_sim_frame_delta = 0.0;
+    Player_Visual_Pose m_previous_player_pose{};
+    Player_Visual_Pose current_player_pose() const;
+    Player_Visual_Pose visual_player_pose() const;
+    void reset_player_interpolation();
+    bool m_tick_player_actions = false;
+    bool m_jump_pending = false;
+    unsigned m_logic_tick_phase = 0;
+    void tick_player_physics(float dt);
+    void tick_player_actions(float dt);
+    void handle_broken_block(const Broken_Block_Event& event);
+    void apply_combat_damage(int damage);
+    std::uint64_t m_player_next_attack_tick = 0;
     float m_last_raw_frame_ms{0.0f};
 
     // Когда фоновая запись PNG закончилась — сообщает в чат и освобождает снимок.
@@ -219,7 +234,7 @@ private:
     void reload_world(const std::string& generation_folder);
     // Находится ли ТОЧКА ГЛАЗ игрока внутри жидкости. Проверяется именно камера,
     // а не ноги: стоя по пояс в воде экран синим не заливает.
-    bool is_camera_underwater() const;
+    bool is_camera_underwater(const glm::vec3& eye) const;
     // Урожай: выпавшие предметы при сборе ростка и исчезновение дикой грядки.
     void handle_crop_harvest(const glm::ivec3& pos, Block_Types crop_block);
     void handle_leaf_drops(const glm::ivec3& pos, Block_Types leaves);
@@ -279,6 +294,9 @@ public:
     float get_world_load_progress() const;
     // Пока экран загрузки: принимает готовые чанки и дозапрашивает новые вокруг игрока.
     void pump_world_loading();
+    Minimap& minimap_for_commands();
+    bool minimap_item_allowed() const;
+    bool minimap_dimension_waypoints(const std::string& dim,std::vector<Minimap::Marker>& out) const;
     const std::string& get_world_name() const { return m_world_settings.name; }
 
     // --- Интерфейс --------------------------------------------------------------
@@ -378,6 +396,8 @@ public:
     void request_exit();
     void set_gameplay_input_active(bool active);
     void handle_gameplay_input();
+    bool minimap_panel_open() const;
+    void handle_minimap_panel();
     // simulation_active=false — полная пауза (меню паузы). player_actions=false — мир живёт,
     // но игрок стоит без управления (открыт инвентарь/контейнер/чат): физика, мобы, время идут.
     void register_tick_systems();  // регистрирует все системы, которые живут в тиках

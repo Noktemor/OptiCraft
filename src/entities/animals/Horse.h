@@ -150,7 +150,7 @@ public:
     Horse_Attack_Result attack(const glm::vec3& target_min, const glm::vec3& target_max);
     // Удобная перегрузка для цели-точки (центр игрока и т.п.).
     Horse_Attack_Result attack(const glm::vec3& target_position);
-    float get_attack_cooldown_remaining() const { return m_attack_cooldown; }
+    float get_attack_cooldown_remaining() const { return m_attack_cooldown * 0.05f; }
     // Удар, сделанный в последнем update() по добыче (паук). Забирается и сбрасывается.
     Horse_Attack_Result consume_attack() { Horse_Attack_Result r = m_pending_attack; m_pending_attack = {}; return r; }
     bool is_removable() const { return m_dying && m_death_timer >= Config::horse_death_seconds; }
@@ -167,7 +167,7 @@ private:
     float m_health = Config::horse_max_health;
     Status_Effects m_effects;
     float m_invulnerable_timer = 0.0f;
-    float m_attack_cooldown = 0.0f;
+    unsigned m_attack_cooldown = 0;
     float m_hurt_flash_timer = 0.0f;
     glm::vec3 m_knockback{0.0f};
     bool m_dying = false;

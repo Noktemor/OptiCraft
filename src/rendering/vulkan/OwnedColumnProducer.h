@@ -48,7 +48,7 @@ public:
         for(size_t i=0;i<count_;++i){requests_[i]=requests[i];pending_[i]=true;}
         world_=world;
         try {
-            if(backend_.start_base_certificate(*world_,batch_->x,batch_->z,batch_->columns,batch_->ys,batch_->region,batch_->cave.get())){
+            if(backend_.start_base_certificate_async(*world_,batch_->x,batch_->z,batch_->columns,batch_->ys,batch_->region,batch_->cave.get())){
                 phase_=Phase::Base;return true;
             }
         }catch(...){cancel();reset();backend_.abandon();throw;}

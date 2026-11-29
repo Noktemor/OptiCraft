@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 #include "utils/configs/Config_Mobs.h"
 #include "utils/configs/Config_Physics.h"
 #include "utils/configs/Config_Player.h"
@@ -192,7 +193,7 @@ Horse_Attack_Result Horse::attack(const glm::vec3& target_min, const glm::vec3& 
     result.damage = compute_attack_damage();
     result.knockback = dir * Config::horse_attack_knockback + glm::vec3(0.0f, 4.0f, 0.0f);
 
-    m_attack_cooldown = Config::horse_attack_cooldown;
+    m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(Config::horse_attack_cooldown));
     m_yaw = std::atan2(dir.x, dir.z); // морда к цели
     return result;
 }
@@ -557,7 +558,7 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
     }
 
     m_invulnerable_timer = std::max(0.0f, m_invulnerable_timer - dt);
-    m_attack_cooldown = std::max(0.0f, m_attack_cooldown - dt);
+    if (m_attack_cooldown > 0) --m_attack_cooldown;
     m_hurt_flash_timer = std::max(0.0f, m_hurt_flash_timer - dt);
     m_mob.set_hurt_flash(m_hurt_flash_timer / 0.4f);
     m_breeding.update(dt);

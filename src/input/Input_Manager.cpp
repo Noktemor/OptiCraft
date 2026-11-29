@@ -108,7 +108,17 @@ void Input_Manager::reset_mouse_tracking() {
     m_is_first_mouse = false;
 }
 
+void Input_Manager::latch_tick_input(bool enabled) {
+    for (int b=0; b<=GLFW_MOUSE_BUTTON_LAST; ++b)
+        m_tick_pending[b] = enabled && (m_tick_pending[b] || is_mouse_button_pressed(b));
+}
+void Input_Manager::begin_tick_input() {
+    m_tick_pressed = m_tick_pending;
+    m_tick_pending.fill(false);
+    m_tick_input_active = true;
+}
 bool Input_Manager::is_mouse_button_pressed(int button) const {
+    if (m_tick_input_active) return button >= 0 && button <= GLFW_MOUSE_BUTTON_LAST && m_tick_pressed[button];
     const auto curr = m_mouse_current.find(button);
     const auto prev = m_mouse_previous.find(button);
     return (curr != m_mouse_current.end() && curr->second) &&

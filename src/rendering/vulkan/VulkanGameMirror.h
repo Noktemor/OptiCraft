@@ -73,6 +73,9 @@ public:
     const auto& gpuTimes() const {return scene_.gpuTimes();}
     bool reusedMiscCommands() const {return scene_.reusedMiscCommands();}
     bool reusedOpaqueCommands() const {return scene_.reusedOpaqueCommands();}
+    bool minimapTile(int dim,int x,int z,std::array<uint32_t,64>& out){return scene_.minimapTile(dim,x,z,out);}
+    bool minimapCaveTile(int dim,int x,int z,int y,std::array<uint32_t,64>& out){return scene_.minimapCaveTile(dim,x,z,y,out);}
+    void pumpWorldgen(){scene_.pumpWorldgen();}
     uint64_t framesPresented() const {return runtime_.framesPresented();}
     const auto& meshStats() const {return scene_.stats();}
     const auto& meshKinds() const { return scene_.meshKinds(); }

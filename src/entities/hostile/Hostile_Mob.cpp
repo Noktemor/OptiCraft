@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 //
 // Created by noktemor on 15.10.2026.
 //
@@ -190,7 +191,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
     m_invulnerable_timer = std::max(0.0f, m_invulnerable_timer - dt);
     m_hurt_flash_timer = std::max(0.0f, m_hurt_flash_timer - dt);
     m_mob.set_hurt_flash(m_hurt_flash_timer / 0.4f);
-    m_attack_cooldown = std::max(0.0f, m_attack_cooldown - dt);
+    if (m_attack_cooldown > 0) --m_attack_cooldown;
 
     // --- Память о преследовании --------------------------------------------------------
     // Игрок — цель, только если жив и враг может его трогать (паук — только ночью).
@@ -237,7 +238,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         const float gap = glm::length(glm::vec2(closest.x - position.x, closest.z - position.z));
         if (gap <= s.attack_reach) {
             if (m_attack_cooldown <= 0.0f) {
-                m_attack_cooldown = s.attack_cooldown;
+                m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(s.attack_cooldown));
                 out.hit_horse = true;
                 out.horse_damage = s.attack_damage;
                 play_clip("Attack", false);
@@ -267,7 +268,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         if (dist <= s.attack_reach && vertical_ok) {
             // В упор: стоим и бьём по кулдауну.
             if (m_attack_cooldown <= 0.0f && player_ok) {
-                m_attack_cooldown = s.attack_cooldown;
+                m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(s.attack_cooldown));
                 // Быстрый игрок получает больший удар: бонус от скорости сверх ходьбы, без потолка.
                 const float over_walk = std::max(0.0f, context.player_speed - Config::player_move_speed);
                 damage = static_cast<int>(std::ceil(s.attack_damage *

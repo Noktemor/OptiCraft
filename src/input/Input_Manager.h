@@ -8,6 +8,7 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <unordered_map>
+#include <array>
 
 class Input_Manager {
 private:
@@ -28,6 +29,8 @@ private:
     std::unordered_map<int, bool> m_mouse_current;
     std::unordered_map<int, bool> m_mouse_previous;
 
+    std::array<bool, GLFW_MOUSE_BUTTON_LAST+1> m_tick_pending{}, m_tick_pressed{};
+    bool m_tick_input_active = false;
     // Настройки
     float m_mouse_sensitivity;
 
@@ -45,6 +48,9 @@ public:
     Input_Manager(GLFWwindow* window_ptr);
     void rebind_window(GLFWwindow* window_ptr);
 
+    void latch_tick_input(bool enabled);
+    void begin_tick_input();
+    void end_tick_input() { m_tick_input_active = false; }
     void update(); // Вызывать каждый кадр
 
     // Проверка состояния клавиш

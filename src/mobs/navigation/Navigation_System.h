@@ -56,7 +56,8 @@ private:
     };
     struct Job { Request request; Grid snapshot; Cell from; Cell goal; };
 
-    std::deque<Request> m_pending; // only accessed on main thread
+    std::deque<Request> m_pending; // consumed after previous physics batch joined
+    std::mutex m_submit_mutex;
     std::deque<Job> m_jobs;
     mutable std::mutex m_mutex;
     std::condition_variable m_cv;

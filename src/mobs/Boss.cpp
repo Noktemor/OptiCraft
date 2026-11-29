@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 #include "mobs/Boss.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
@@ -184,10 +185,10 @@ Boss_Tick_Result Boss::update_stone_colossus(float dt, const Boss_Player_View& p
     const glm::vec3 source = m_position + glm::vec3(0,2.5f,0);
     const float distance = glm::length(glm::vec2(player.position.x-m_position.x,
                                                  player.position.z-m_position.z));
-    m_timer += dt;
+    m_timer = static_cast<float>(++m_phase_ticks * Tick::STEP);
     face_towards(player.position);
     const auto impact = [&](float range, int damage, unsigned bit, float instant) {
-        if ((m_generic_hit_mask & bit) || m_timer < instant) return;
+        if (result.player_damage > 0 || (m_generic_hit_mask & bit) || m_phase_ticks < Tick::cooldown_ticks(instant)) return;
         m_generic_hit_mask |= bit;
         if (distance <= range && (!chunks || !blocked_segment(*chunks,source,aim)))
             result.player_damage += damage;
@@ -204,7 +205,7 @@ Boss_Tick_Result Boss::update_stone_colossus(float dt, const Boss_Player_View& p
             } else {
                 m_generic_combo = m_generic_combo_sequence++ % 3u;
                 m_generic_hit_mask = 0;
-                m_phase = 1; m_timer = 0.0f;
+                m_phase = 1; m_timer = 0.0f; m_phase_ticks = 0;
                 if (m_mob.has_animation("Idle")) m_mob.play_animation("Idle",true);
             }
             break;
@@ -213,7 +214,7 @@ Boss_Tick_Result Boss::update_stone_colossus(float dt, const Boss_Player_View& p
             m_mob.set_roll_pivot_height(2.0f);
             m_mob.set_roll_degrees((m_generic_combo==1 ? -1.0f : 1.0f) *
                                    14.0f * std::min(1.0f,m_timer/windup));
-            if (m_timer >= windup) { m_phase=2; m_timer=0.0f; }
+            if (m_phase_ticks >= Tick::cooldown_ticks(windup)) { m_phase=2; m_timer = 0.0f; m_phase_ticks = 0; }
             break;
         }
         case 2: // slam / double sweep / wide tremor
@@ -224,15 +225,15 @@ Boss_Tick_Result Boss::update_stone_colossus(float dt, const Boss_Player_View& p
             } else impact(7.0f,9,1u,.35f);
             m_mob.set_roll_degrees(m_generic_combo==1 ?
                                    10.0f*std::sin(m_timer*8.0f) : -15.0f);
-            if (m_timer >= (m_generic_combo==1 ? .70f : .57f)) {
-                m_phase=3; m_timer=0.0f;
+            if (m_phase_ticks >= Tick::cooldown_ticks(m_generic_combo==1 ? .70f : .57f)) {
+                m_phase=3; m_timer = 0.0f; m_phase_ticks = 0;
             }
             break;
         case 3: // punishable recovery
             m_mob.set_roll_degrees(0.0f);
-            if (m_timer >= .95f) { m_phase=0; m_timer=0.0f; }
+            if (m_phase_ticks >= 19) { m_phase=0; m_timer = 0.0f; m_phase_ticks = 0; }
             break;
-        default: m_phase=0; m_timer=0.0f; break;
+        default: m_phase=0; m_timer = 0.0f; m_phase_ticks = 0; break;
     }
     return result;
 }
@@ -240,7 +241,7 @@ Boss_Tick_Result Boss::update_stone_colossus(float dt, const Boss_Player_View& p
 Boss_Tick_Result Boss::update_shadow_stalker(float dt, const Boss_Player_View& player,
                                              Chunk_Manager* chunks) {
     Boss_Tick_Result result;
-    m_timer += dt;
+    m_timer = static_cast<float>(++m_phase_ticks * Tick::STEP);
     const glm::vec3 towards = unit_or(glm::vec3(player.position.x-m_position.x,0,
                                                 player.position.z-m_position.z),glm::vec3(0,0,1));
     const float distance = glm::length(glm::vec2(player.position.x-m_position.x,
@@ -251,7 +252,7 @@ Boss_Tick_Result Boss::update_shadow_stalker(float dt, const Boss_Player_View& p
     switch (m_phase) {
         case 0: // disappearance -> appear on one of three sides, not in blocks
             m_mob.set_roll_degrees(0.0f);
-            if (m_timer >= 4.3f) {
+            if (m_phase_ticks >= 86) {
                 const glm::vec3 behind = unit_or(glm::vec3(player.forward.x,0,player.forward.z),glm::vec3(0,0,-1));
                 const glm::vec3 flank(-behind.z,0,behind.x);
                 const float side = (m_generic_combo_sequence%2==0) ? 1.0f : -1.0f;
@@ -259,13 +260,13 @@ Boss_Tick_Result Boss::update_shadow_stalker(float dt, const Boss_Player_View& p
                 if (!chunks || !body_blocked(*chunks,candidate,1.10f,3.6f)) m_position=candidate;
                 m_generic_combo = m_generic_combo_sequence++ % 3;
                 m_generic_hit_mask=0;
-                m_phase=1; m_timer=0;
+                m_phase=1; m_timer = 0.0f; m_phase_ticks = 0;
             }
             break;
         case 1: // short, readable tell before the ambush
             m_mob.set_roll_pivot_height(1.4f);
             m_mob.set_roll_degrees(12.0f * std::min(1.0f,m_timer/.64f));
-            if (m_timer>=.64f) { m_phase=2; m_timer=0; }
+            if (m_phase_ticks >= 13) { m_phase=2; m_timer = 0.0f; m_phase_ticks = 0; }
             break;
         case 2: { // hook -> second slice, or long sliding cut
             const bool can_hit = distance<=(m_generic_combo==2 ? 3.25f : 2.65f) &&
@@ -275,23 +276,23 @@ Boss_Tick_Result Boss::update_shadow_stalker(float dt, const Boss_Player_View& p
                 if (!chunks || !body_blocked(*chunks,candidate,1.10f,3.6f)) m_position=candidate;
             }
             const float first = m_generic_combo==0 ? .22f : (m_generic_combo==1 ? .17f : .32f);
-            if (!(m_generic_hit_mask&1u) && m_timer>=first) {
+            if (!(m_generic_hit_mask&1u) && m_phase_ticks >= Tick::cooldown_ticks(first)) {
                 m_generic_hit_mask|=1u;
                 if (can_hit) result.player_damage+=6;
             }
-            if (m_generic_combo==1 && !(m_generic_hit_mask&2u) && m_timer>=.48f) {
+            if (result.player_damage == 0 && m_generic_combo==1 && !(m_generic_hit_mask&2u) && m_phase_ticks >= 10) {
                 m_generic_hit_mask|=2u;
                 if (can_hit) result.player_damage+=5;
             }
             m_mob.set_roll_degrees(14.0f*std::sin(m_timer*7.0f));
-            if (m_timer>=.63f) { m_phase=3;m_timer=0; }
+            if (m_phase_ticks >= 13) { m_phase=3;m_timer = 0.0f; m_phase_ticks = 0; }
             break;
         }
         case 3:
             m_mob.set_roll_degrees(0.0f);
-            if (m_timer>=.63f) { m_phase=0; m_timer=0; }
+            if (m_phase_ticks >= 13) { m_phase=0; m_timer = 0.0f; m_phase_ticks = 0; }
             break;
-        default: m_phase=0;m_timer=0;break;
+        default: m_phase=0;m_timer = 0.0f; m_phase_ticks = 0;break;
     }
     return result;
 }
@@ -315,13 +316,13 @@ Boss_Tick_Result Boss::update_moon(float dt, const Boss_Player_View& player,
     if (glm::distance(player.position,m_position) < 42.0f) {
         fly_towards(dt, target, 3.1f, chunks, navigation);
         face_towards(player.position);
-        m_attack_timer += dt;
+        m_attack_timer = static_cast<float>(++m_attack_ticks * Tick::STEP);
         // Telegraph before a one/two/three-blade sequence. The princess'
         // unique mechanic is still her shield gate, not player adaptation.
         m_mob.set_roll_pivot_height(1.65f);
         m_mob.set_roll_degrees(m_attack_timer > 1.8f ? 10.0f * std::sin((m_attack_timer-1.8f)*2.4f) : 0.0f);
-        if (m_attack_timer >= 2.7f) {
-            m_attack_timer = 0.0f;
+        if (m_attack_ticks >= 54) {
+            m_attack_timer = 0.0f; m_attack_ticks = 0;
             const unsigned pattern = m_moon_attack_sequence++ % 3;
             const int blade_count = pattern == 0 ? 1 : (pattern == 1 ? 2 : 3);
             const glm::vec3 origin = m_position + glm::vec3(0,1.8f,0);
@@ -350,7 +351,8 @@ Boss_Tick_Result Boss::update_moon(float dt, const Boss_Player_View& player,
         const glm::vec3 player_min = player.position + glm::vec3(-0.42f,0.0f,-0.42f);
         const glm::vec3 player_max = player.position + glm::vec3( 0.42f,1.9f, 0.42f);
         if (player.alive && mob_ray_aabb(blade.position, blade.direction, player_min, player_max, len) >= 0.0f) {
-            result.player_damage += 7;
+            if (result.player_damage > 0) continue; // try remaining projectile on next tick
+            result.player_damage = 7;
             blade.lifetime = kBladeLifetime;
         } else {
             blade.position = next;
@@ -371,7 +373,7 @@ Boss_Tick_Result Boss::update_sun(float dt, const Boss_Player_View& player,
     if (initial_distance > 42.0f) {
         if (m_mob.has_animation("Sun_Idle")) m_mob.play_animation("Sun_Idle",true);
         m_sun_move = Sun_Move::Idle;
-        m_sun_timeline = 0.0f;
+        m_sun_timeline = 0.0f; m_sun_ticks = 0;
         m_sun_active_hand = -1;
         m_mob.set_roll_degrees(0.0f);
         return result;
@@ -393,7 +395,7 @@ Boss_Tick_Result Boss::update_sun(float dt, const Boss_Player_View& player,
     };
     if (m_sun_move == Sun_Move::Idle) {
         m_sun_move = choose_sun_move(hands, initial_distance, m_sun_previous, m_sun_sequence++);
-        m_sun_timeline = 0.0f;
+        m_sun_timeline = 0.0f; m_sun_ticks = 0;
         m_sun_active_hand = -1;
         const char* anim = move_animation(m_sun_move);
         if (m_mob.has_animation(anim)) m_mob.play_animation(anim, false);
@@ -402,12 +404,11 @@ Boss_Tick_Result Boss::update_sun(float dt, const Boss_Player_View& player,
     // alive when the princess dies; no health-gated phase transition exists.
     if (uses_hands(m_sun_move) && hands == 0) {
         m_sun_move = Sun_Move::Air_Step;
-        m_sun_timeline = 0.0f;
+        m_sun_timeline = 0.0f; m_sun_ticks = 0;
         if (m_mob.has_animation("Sun_Air_Step")) m_mob.play_animation("Sun_Air_Step", false);
     }
     const Move_Spec spec = sun_spec(m_sun_move);
-    const float old_t = m_sun_timeline;
-    m_sun_timeline += dt;
+    m_sun_timeline = static_cast<float>(++m_sun_ticks * Tick::STEP);
     const float t = m_sun_timeline;
     const bool active = t >= spec.tell && t <= spec.tell + spec.active;
     const bool recovering = t > spec.tell + spec.active;
@@ -496,18 +497,18 @@ Boss_Tick_Result Boss::update_sun(float dt, const Boss_Player_View& player,
 
     for (int i = 0; i < 3; ++i) {
         if (spec.strikes[i] < 0.0f) continue;
-        if (!in_strike_window(spec,i,old_t,t)) continue;
+        if (m_sun_ticks != Tick::cooldown_ticks(spec.tell + spec.strikes[i])) continue;
         // Impact is strictly time-gated and cannot repeat from adjacent ticks.
         const glm::vec3 source = m_position + glm::vec3(0,1.55f,0);
         const glm::vec3 victim = player.position + glm::vec3(0,1.0f,0);
         const bool reachable = glm::distance(source,victim) <= spec.range;
-        if (reachable && (!chunks || !blocked_segment(*chunks,source,victim)))
-            result.player_damage += spec.damage;
+        if (result.player_damage == 0 && reachable && (!chunks || !blocked_segment(*chunks,source,victim)))
+            result.player_damage = spec.damage;
     }
-    if (t >= spec.tell + spec.active + spec.recovery) {
+    if (m_sun_ticks >= Tick::cooldown_ticks(spec.tell + spec.active + spec.recovery)) {
         m_sun_previous = m_sun_move;
         m_sun_move = Sun_Move::Idle;
-        m_sun_timeline = 0.0f;
+        m_sun_timeline = 0.0f; m_sun_ticks = 0;
         m_sun_active_hand = -1;
         if (m_mob.has_animation("Sun_Idle")) m_mob.play_animation("Sun_Idle", true);
     }

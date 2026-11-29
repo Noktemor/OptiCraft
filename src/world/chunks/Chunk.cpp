@@ -411,7 +411,7 @@ std::unique_ptr<Chunk> Chunk::from_resident_words(int x,int y,int z,Dimension_Id
     if (!chunk->m_block_light.assign_resident_words(light)) return {};
     chunk->recalculate_metadata();
     // Fresh CPU instance/version domain. Never import renderer instance IDs or
-    // mesh versions; the first CPU mesh is dirty and must be built normally.
+    // mesh versions; mark the GPU mesh dirty so it is regenerated from these blocks.
     chunk->mark_mesh_dirty();
     chunk->mark_modified(); // promoted GPU data must be eligible for saving
     return chunk;
@@ -771,7 +771,7 @@ namespace {
     // Проход 1: компоненты всех прозрачных клеток секции (номер — порядок обнаружения).
     // Проход 2: граничные позиции получают номера компонент, которые касаются границы; внутренние — нет.
     // Проход 3: для каждой грани — маски позиций её компонент (бит — локальная позиция грани, см. kBase).
-    // Блоки секции лежат в S.blocks с y_begin, порядок — как в build_chunk_gpu_mesh (y, z, x).
+    // Блоки секции лежат в S.blocks с y_begin, порядок — как в prepare_chunk_gpu_input (y, z, x).
     Section_Connectivity compute_section_connectivity(Mesh_Scratch& S, int y_begin) {
         constexpr int kSecH = Config::chunk_section_height;
         constexpr int kLayerCells = kN * kN;
@@ -885,7 +885,7 @@ namespace {
     }
 }
 
-Chunk_Meshes build_chunk_gpu_mesh(const Chunk_Block_Grid& blocks,
+Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
                                   const Chunk_Light_Grid& light,
                                   const Chunk_Block_Faces& neighbor_blocks,
                                   const Chunk_Light_Faces& neighbor_light,

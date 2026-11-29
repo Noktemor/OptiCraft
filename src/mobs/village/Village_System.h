@@ -1,4 +1,5 @@
 #pragma once
+#include "hud/Minimap.h"
 // Village life simulation. Owned by Game, ticked with the existing mob navigation
 // worker; all Chunk_Manager reads/writes happen on the gameplay thread.
 #include "mobs/village/Village_Rules.h"
@@ -58,6 +59,10 @@ public:
     void close_trade() {m_open_trader=0;}
     const Resident* trader() const;
     const std::vector<Village::Home>& houses() const {return m_homes;}
+    void minimap_positions(std::vector<Minimap::Marker>& out) const {
+        for(const auto& r:m_residents)if(r->alive())out.push_back({r->mob.get_position(),0xffda45,"Villager",Minimap::Kind::Passive});
+        for(const auto& g:m_golems)if(g->health>0)out.push_back({g->mob.get_position(),g->player_hostile?0xff8b25u:0xffda45u,"Golem",g->player_hostile?Minimap::Kind::Hostile:Minimap::Kind::Passive});
+    }
     size_t resident_count() const {return m_residents.size();}
     size_t golem_count() const {return m_golems.size();}
     std::string serialize() const;
@@ -71,7 +76,7 @@ private:
     uint64_t m_next_id=1,m_open_trader=0,m_aim_id=0;
     bool m_aim_golem=false;
     float m_scan_timer=1.0f,m_breed_timer=12.0f,m_spawn_timer=0.0f,m_golem_timer=2.0f;
-    float m_attack_cooldown=0.0f;
+    unsigned m_attack_cooldown=0;
     glm::vec3 m_last_scan{100000,0,100000};
     void discover_homes(const glm::vec3& player,Chunk_Manager& world);
     void assign_homes_and_jobs(const glm::vec3& player,Chunk_Manager& world);

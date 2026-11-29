@@ -61,8 +61,8 @@ struct World_Generator {
         for(auto& c:out.columns_)c.padding=Gpu_Base_Region::enabled;
         assert(out.overlay_.prepare_certified_snapshot(0,{}));return out;
     }
-    bool prepare_owned_gpu_input(int x,int y,int z,Gpu_Owned_Worldgen_Input& out)const{out=input(x,y,z);return true;}
-    bool prepare_owned_gpu_column(int x,int z,const std::vector<int>& ys,std::vector<Gpu_Owned_Worldgen_Input>& out)const{for(int y:ys)out.push_back(input(x,y,z));return true;}
+    bool prepare_owned_gpu_input(int x,int y,int z,Gpu_Owned_Worldgen_Input& out,bool=false)const{out=input(x,y,z);return true;}
+    bool prepare_owned_gpu_column(int x,int z,const std::vector<int>& ys,std::vector<Gpu_Owned_Worldgen_Input>& out,bool=false)const{for(int y:ys)out.push_back(input(x,y,z));return true;}
 };
 struct Chunk_Block_Grid;
 using Block_ID=uint16_t;
@@ -213,7 +213,8 @@ struct VulkanMaterialWorldgen {
         if(rejectBase)return false;
         certificates.clear();for(size_t i=0;i<ys.size();++i)certificates.push_back({97,uint32_t(i),x,ys[i],z});baseNext=autoReady?SnapshotPoll::Ready:SnapshotPoll::Pending;return true;
     }
-    SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>& out){
+    template<class... Args>bool start_base_certificate_async(Args&&... args){return start_base_certificate(std::forward<Args>(args)...);}
+    SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>& out,std::span<const std::vector<uint32_t>> = {}){
         auto s=baseNext;if(s==SnapshotPoll::Ready){out=certificates;baseNext=SnapshotPoll::Idle;}return s;
     }
     bool start_overlay_certified(const Gpu_Overlay_Work& w,const Gpu_Certified_Base& cert){
@@ -828,7 +829,7 @@ for term in ('queue_sunlight_rebuild','m_chunks_pending_block_light.push_back','
     assert term in cut(manager,'void Chunk_Manager::register_arrived_chunk','bool Chunk_Manager::promotion_reserved')
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)
-    for name in ('world/chunks/Chunk.h','world/chunks/Chunk_Manager.h','rendering/vulkan/VulkanChunkStreamGpu.h','rendering/vulkan/VulkanMaterialWorldgen.h','world/blocks/Block_Types.h'):
+    for name in ('world/chunks/Chunk.h','world/chunks/Chunk_Manager.h','rendering/vulkan/VulkanChunkStreamGpu.h','rendering/vulkan/VulkanMaterialWorldgen.h','world/blocks/Block_Types.h','world/generation/World_Generator.h'):
         q=p/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('#pragma once\n')
     (p/'rendering/vulkan/ResidentSkylightScheduler.h').write_text(r'''#pragma once
 namespace OptiCraft::Vulkan {

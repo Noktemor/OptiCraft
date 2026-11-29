@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rendering/vulkan/VulkanFrameRuntime.h"
+#include "rendering/vulkan/VulkanParallelPass.h"
 #include "rendering/vulkan/VulkanChunkMeshing.h"
 #include "rendering/vulkan/VulkanGpuCuller.h"
 #include "rendering/vulkan/VulkanHiZ.h"
@@ -10,6 +11,7 @@
 #include "rendering/vulkan/VulkanBlockAtlas.h"
 #include "rendering/vulkan/VulkanMaterialTables.h"
 #include "rendering/vulkan/VulkanUiPipeline.h"
+#include "rendering/vulkan/VulkanMinimap.h"
 #include "rendering/vulkan/VulkanVignettePipeline.h"
 #include "rendering/vulkan/VulkanSkyPipeline.h"
 #include "rendering/vulkan/VulkanItemPipeline.h"
@@ -23,6 +25,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <chrono>
 
 class Block_Registry;
 namespace OptiCraft::Vulkan {
@@ -53,8 +56,11 @@ public:
     VulkanGameChunkFeed::UploadSink uploadSink(){return stream_.uploadSink();}
     VulkanGameChunkFeed::EvictSink evictSink(){return stream_.evictSink();}
     VulkanGameChunkFeed::SnapshotLeaseSink snapshotLeaseSink(){return stream_.snapshotLeaseSink();}
+    void pumpWorldgen();
     void attachWorld(Chunk_Manager& manager);
     void detachWorldIdle();
+    bool minimapTile(int dim,int x,int z,std::array<uint32_t,64>& out){return minimap_.tile(stream_,dim,x,z,out);}
+    bool minimapCaveTile(int dim,int x,int z,int y,std::array<uint32_t,64>& out){return minimap_.caveTile(stream_,dim,x,z,y,out);}
     bool hasOwnedWorld()const noexcept{return bool(ownedWorld_);}
     uint32_t cpuMirrorCapacity() const {return residentCapacity()-(ownedWorld_?ownedWorld_->capacity():0);}
     void shutdown()noexcept; // AFTER Game callbacks detached and GPU idle
@@ -103,8 +109,11 @@ private:
     VulkanFrameRuntime* runtime_=nullptr;
     std::filesystem::path shaderDirectory_;
     VkDevice device_=VK_NULL_HANDLE;
+    VulkanParallelPass parallelPass_;
+    bool parallelDrawLogged_=false;
     VulkanChunkStreamGpu stream_;
     ResidentLightScheduler residentLightScheduler_;
+    VulkanMinimap minimap_;
     std::unique_ptr<OwnedWorldRuntime> ownedWorld_;
     std::array<std::unique_ptr<VulkanResidentLight>,VulkanFrameRuntime::kFramesInFlight> ownedSky_{};
     bool ownedSkyUnavailable_=false;
@@ -134,6 +143,8 @@ private:
     MeshWorkBudget workBudget_;
     AdaptiveWorldWorkBudget ownedWorkBudget_;
     AdaptiveWorldWorkBudget::Counts ownedGrants_{};
+    bool ownedMayStart_=false;
+    std::chrono::steady_clock::time_point nextWorldgenPump_{};
     uint64_t workSampleSerial_=0;
     VkQueryPool meshQueries_=VK_NULL_HANDLE;
     uint32_t timestampBits_=0;

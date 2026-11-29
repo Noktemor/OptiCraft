@@ -635,7 +635,7 @@ using Chunk_Meta_Lookup = std::function<uint8_t(int world_x, int world_y, int wo
 // Готовит данные чанка для GPU-мешеров: связность секций, маски видов геометрии и упакованную
 // нагрузку (блоки, метаданные, свет, грани соседей и кольцо). Грани соседей, которых нет в снимке,
 // достраиваются лукапами, и только там, где на собственной границе есть блок, которому нужны соседи.
-Chunk_Meshes build_chunk_gpu_mesh(const Chunk_Block_Grid& blocks,
+Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
                                   const Chunk_Light_Grid& light,
                                   const Chunk_Block_Faces& neighbor_blocks,
                                   const Chunk_Light_Faces& neighbor_light,

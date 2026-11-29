@@ -55,18 +55,10 @@ struct Renderable_Chunk {
     bool flora_skip_render = false;
 };
 
-// Chunk_Manager НЕ потокобезопасен в целом: get_chunk/set_block_world/load_around/
-// collect_finished_*/rebuild_dirty_chunks и т.п. рассчитаны на вызов ТОЛЬКО с одного
-// (главного/рендер) потока — ровно как их и вызывает Game::update_gameplay. Единственное,
-// что безопасно трогать из фоновых worker-потоков — это внутренние очереди задач
-// (m_pending_jobs/m_pending_mesh_jobs/m_completed_jobs/m_completed_mesh_jobs), защищённые
-// своими мьютексами, плюс read-only указатели m_world_generator/m_texture_atlas (выставляются
-// один раз при инициализации и не меняются, пока воркеры работают). Проверено стресс-тестом
-// под ThreadSanitizer: изначальная версия теста звала set_block_world из отдельного потока
-// "как будто это делает игрок в реальном времени" — TSan немедленно поймал гонку на m_chunks,
-// потому что это НЕ то, как должен использоваться класс (в игре все правки блоков идут из
-// Game::update_gameplay на главном потоке). После исправления теста (все обращения к
-// Chunk_Manager — с одного потока, только сами worker'ы понастоящему параллельны) гонок нет.
+// Single-writer world. Mutations, publication, loading and eviction are owner-thread only.
+// The joined Tick physics batch may call const block/chunk/meta lookups concurrently while
+// the owner is at the barrier. No publication or chunk destruction during that batch.
+// Generation workers publish into protected result queues, not the resident table.
 class Chunk_Manager {
 public:
     struct Gpu_Generation_Request {
@@ -243,6 +235,7 @@ private:
     Chunk_Table m_chunks;
     // Меняется при загрузке, выгрузке и замене чанков: по нему кэш обхода достижимости знает, что набор изменился.
     uint64_t m_chunk_set_epoch = 0;
+    const uint64_t m_chunk_lookup_identity;
     // Тот же open-addressing, что и у m_chunks, но без нагрузки-значения — только координаты
     // "в полёте": запрошенные к генерации, ожидающие пересборки меша, требующие повторной
     // пересборки. См. Chunk_Coord_Set в Chunk_Table.h.

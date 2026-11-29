@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OptiCraft VERSION 0.13.1)
+project(OptiCraft VERSION 0.13.2)
 
 option(OPTICRAFT_WORLDGEN_PARITY_AUDIT "Compare every GPU-generated chunk with CPU and count mismatches" OFF)
 # Release never contains the CPU oracle, even if a stale cache enables the option.
@@ -116,6 +116,7 @@ set(SOURCES
 
         # hud
         ${SRC_DIR}/hud/Hud.cpp
+        ${SRC_DIR}/hud/Minimap.cpp
         ${SRC_DIR}/hud/Hud_Screens.cpp
         ${SRC_DIR}/hud/layouts/Panel_Layouts.cpp
 
@@ -537,6 +538,7 @@ if(OPTICRAFT_VULKAN)
                 ${SRC_DIR}/rendering/vulkan/VulkanChunkMeshing.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanOpaqueMaterialPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanLiveWorldRenderer.cpp
+                ${SRC_DIR}/rendering/vulkan/VulkanMinimap.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanHiZ.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanAlphaSort.cpp
                 ${SRC_DIR}/rendering/vulkan/VulkanGameMirror.cpp
@@ -584,7 +586,7 @@ if(OPTICRAFT_VULKAN)
                     worldgen_village_cells.comp worldgen_village_probe_plan.comp worldgen_village_probe_resolve.comp worldgen_village_layout_atlas.comp worldgen_village_compose_local.comp worldgen_decor_trees.comp worldgen_decor_glowwood.comp worldgen_decor_scene.comp worldgen_decor_columns.comp worldgen_decor_rivers.comp worldgen_decor_cave_stamps.comp worldgen_decor_cave_prepare.comp worldgen_decor_cave_carve.comp worldgen_decor_cave_resolve.comp worldgen_ocean_columns.comp worldgen_flora_columns.comp worldgen_sky_columns.comp worldgen_sky_decor.comp worldgen_sky_apply.comp worldgen_river_smooth_fp32.comp worldgen_cave_prepare.comp worldgen_cave_carve_generated.comp worldgen_region_height.comp worldgen_river_graph.comp worldgen_cave_stamps.comp worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_village_layout.comp worldgen_village_sites.comp worldgen_village_compact.comp worldgen_village_tile_pack.comp worldgen_village_sites_sample.comp worldgen_village_layout_sample.comp worldgen_village_result_count.comp worldgen_village_result_offsets.comp worldgen_village_result_emit.comp worldgen_village_overlay_filter.comp worldgen_village_overlay_tile_bins.comp worldgen_village_overlay_apply.comp worldgen_village_snapshot_compare.comp worldgen_village_snapshot_audit.comp worldgen_overlay.comp worldgen_light_propagate.comp worldgen_light_resident.comp voxel_misc_count.comp voxel_misc_emit.comp
                     voxel_misc.vert voxel_misc.frag
                     voxel_textured.vert voxel_textured.frag
-                    voxel_count.comp voxel_emit.comp voxel_finalize.comp
+                    minimap_surface.comp voxel_count.comp voxel_emit.comp voxel_finalize.comp
                     voxel_publish.comp voxel_cull.comp voxel_misc_cull.comp voxel_hiz.comp voxel_alpha_sort.comp
                     voxel_debug.vert voxel_debug.frag ui.vert ui.frag vignette.vert vignette.frag sky.frag item.vert item.frag entity.vert entity.frag)
                 set(input "${OC_VK_SHADER_DIR}/${shader}")
@@ -615,6 +617,10 @@ if(OPTICRAFT_VULKAN)
             option(OPTICRAFT_VULKAN_DEVICE_TESTS "Run tests requiring a Vulkan compute device" OFF)
             if(OPTICRAFT_VULKAN_DEVICE_TESTS)
                 enable_testing()
+                add_executable(OptiCraft_Vulkan_Minimap_Device_Tests tools/tests/test_vulkan_minimap_device.cpp)
+                target_link_libraries(OptiCraft_Vulkan_Minimap_Device_Tests PRIVATE OptiCraft_VulkanBackend)
+                add_test(NAME VulkanMinimapDevice COMMAND OptiCraft_Vulkan_Minimap_Device_Tests "${OC_VK_SPV_DIR}/minimap_surface.comp.spv")
+                set_tests_properties(VulkanMinimapDevice PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
                 add_executable(OptiCraft_Vulkan_Column_Device_Tests tools/tests/test_vulkan_column_device.cpp)
                 target_link_libraries(OptiCraft_Vulkan_Column_Device_Tests PRIVATE OptiCraft_VulkanBackend)
                 target_include_directories(OptiCraft_Vulkan_Column_Device_Tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex)

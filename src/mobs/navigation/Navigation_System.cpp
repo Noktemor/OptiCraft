@@ -40,6 +40,7 @@ void System::clear() {
 
 uint64_t System::submit(std::weak_ptr<Reply> reply, const glm::vec3& from, const glm::vec3& to,
                         Search_Settings settings, int priority) {
+    std::lock_guard submit_lock(m_submit_mutex);
     const uint64_t id = m_next_ticket++;
     // Bounded producer queue, prioritize fights and panic over idle wandering.
     if (m_pending.size() >= 192) {

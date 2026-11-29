@@ -113,10 +113,10 @@ void VulkanFrameRuntime::initialize(GLFWwindow* window, GpuPreference preference
                 })) throw std::runtime_error("--validation requested but VK_LAYER_KHRONOS_validation is absent");
         }
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "OptiCraft 0.13.1 - Vulkan test 2";
-        app.applicationVersion = VK_MAKE_VERSION(0, 13, 1);
+        app.pApplicationName = "OptiCraft 0.13.2 - Vulkan test 2";
+        app.applicationVersion = VK_MAKE_VERSION(0, 13, 2);
         app.pEngineName = "OptiCraft";
-        app.engineVersion = VK_MAKE_VERSION(0, 13, 1);
+        app.engineVersion = VK_MAKE_VERSION(0, 13, 2);
         app.apiVersion = VK_API_VERSION_1_2;
         VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         create.pApplicationInfo = &app;
@@ -249,11 +249,11 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     }
     if (depthFormat_ == VK_FORMAT_UNDEFINED)
         throw std::runtime_error("Selected Vulkan GPU has no supported depth attachment format");
-    const float priority = 1.0f;
+    const float priorities[] = {1.0f, 0.25f};
     VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queue.queueFamilyIndex = graphicsFamily_;
     queue.queueCount = 1;
-    queue.pQueuePriorities = &priority;
+    queue.pQueuePriorities = priorities;
     VkPhysicalDeviceFeatures enabled{};
     enabled.drawIndirectFirstInstance = VK_TRUE;
     enabled.multiDrawIndirect = bestFeatures.multiDrawIndirect;
@@ -264,6 +264,14 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     indirectCount_ = multiDrawIndirect_ && supported12.drawIndirectCount;
     enabled12.drawIndirectCount = indirectCount_ ? VK_TRUE : VK_FALSE;
+    // Same family => no queue-family ownership transfers. The timeline in
+    // material worldgen orders private base work and graphics-side overlays.
+    uint32_t familyCount=0;vkGetPhysicalDeviceQueueFamilyProperties(physical_,&familyCount,nullptr);
+    std::vector<VkQueueFamilyProperties> queueFamilies(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_,&familyCount,queueFamilies.data());
+    const bool separateCompute=supported12.timelineSemaphore && queueFamilies.at(graphicsFamily_).queueCount>=2;
+    if(separateCompute){queue.queueCount=2;enabled12.timelineSemaphore=VK_TRUE;}
+
     memoryBudgetSupported_=hasExtension(physical_,VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
     VkDeviceCreateInfo create{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -276,6 +284,8 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     check(vkCreateDevice(physical_, &create, nullptr, &device_), "vkCreateDevice");
     vkGetDeviceQueue(device_, graphicsFamily_, 0, &graphicsQueue_);
     if (!graphicsQueue_) throw std::runtime_error("No Vulkan graphics queue returned");
+    if(separateCompute)vkGetDeviceQueue(device_,graphicsFamily_,1,&worldgenQueue_);
+    std::cout<<"[Vulkan] Worldgen queue: "<<(worldgenQueue_?"independent same-family timeline":"shared, bounded scheduler")<<'\n';
     refreshMemoryBudget();
 }
 
@@ -519,19 +529,38 @@ void VulkanFrameRuntime::recreateSwapchain() {
     createSwapchain();
 }
 
+bool VulkanFrameRuntime::frameSlotReady() const {
+    if (!device_ || frameOpen_) return false;
+    const auto status = vkGetFenceStatus(device_, frames_[frameSlot_].completed);
+    if (status == VK_NOT_READY) return false;
+    check(status, "vkGetFenceStatus(frame readiness)");
+    if (acquiredImage_ != UINT32_MAX) {
+        const auto previous = imageInFlight_[acquiredImage_];
+        if (previous && previous != frames_[frameSlot_].completed) {
+            const auto imageStatus = vkGetFenceStatus(device_, previous);
+            if (imageStatus == VK_NOT_READY) return false;
+            check(imageStatus, "vkGetFenceStatus(image readiness)");
+        }
+    }
+    return true;
+}
 bool VulkanFrameRuntime::beginFrame(Frame& frame) {
     if (!device_ || frameOpen_) throw std::logic_error("beginFrame invalid state");
     if(memoryBudgetTick_++%30u==0)refreshMemoryBudget();
     frame = {};
-    if (resizedOrMinimized() || recreateRequested_ || !swapchain_) {
+    if (acquiredImage_==UINT32_MAX && (resizedOrMinimized() || recreateRequested_ || !swapchain_)) {
         recreateSwapchain();
         return false;
     }
     FrameSync& sync = frames_[frameSlot_];
-    check(vkWaitForFences(device_, 1, &sync.completed, VK_TRUE, UINT64_MAX), "vkWaitForFences(frame)");
-    uint32_t imageIndex = UINT32_MAX;
-    const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
+    const auto slotStatus=vkGetFenceStatus(device_,sync.completed);
+    if(slotStatus==VK_NOT_READY)return false;
+    check(slotStatus,"vkGetFenceStatus(frame)");
+    uint32_t imageIndex=acquiredImage_;
+    if(imageIndex==UINT32_MAX){
+    const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, 0,
                                                       sync.acquired, VK_NULL_HANDLE, &imageIndex);
+    if(acquired==VK_NOT_READY || acquired==VK_TIMEOUT)return false;
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
         return false;
@@ -540,8 +569,13 @@ bool VulkanFrameRuntime::beginFrame(Frame& frame) {
         check(acquired, "vkAcquireNextImageKHR");
     if (imageIndex >= images_.size()) throw std::runtime_error("Swapchain returned invalid image index");
     if (acquired == VK_SUBOPTIMAL_KHR) recreateRequested_ = true;
-    if (VkFence previous = imageInFlight_[imageIndex]; previous && previous != sync.completed)
-        check(vkWaitForFences(device_, 1, &previous, VK_TRUE, UINT64_MAX), "vkWaitForFences(image)");
+    acquiredImage_=imageIndex;
+    }
+    if (VkFence previous = imageInFlight_[imageIndex]; previous && previous != sync.completed){
+        const auto imageStatus=vkGetFenceStatus(device_,previous);
+        if(imageStatus==VK_NOT_READY)return false;
+        check(imageStatus,"vkGetFenceStatus(image)");
+    }
     // Always wait before resetting a per-frame pool. No per-draw allocations.
     check(vkResetCommandPool(device_, sync.commandPool, 0), "vkResetCommandPool(frame)");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -580,7 +614,7 @@ void VulkanFrameRuntime::beginColorPass(const Frame& frame, std::array<float, 4>
     colorPassOpen_ = true;
 }
 
-void VulkanFrameRuntime::resumeColorPass(const Frame& frame) {
+void VulkanFrameRuntime::resumeColorPass(const Frame& frame, bool secondary) {
     if(!frameOpen_ || colorPassOpen_ || !colorPassRecorded_ || !splitPending_ ||
        frame.frameSlot != frameSlot_ || frame.imageIndex != acquiredImage_ ||
        frame.cmd != frames_[frameSlot_].commandBuffer)
@@ -588,7 +622,7 @@ void VulkanFrameRuntime::resumeColorPass(const Frame& frame) {
     VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     begin.renderPass=resumePass_; begin.framebuffer=frame.framebuffer;
     begin.renderArea={{0,0},frame.extent};
-    vkCmdBeginRenderPass(frame.cmd,&begin,VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBeginRenderPass(frame.cmd,&begin,secondary?VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS:VK_SUBPASS_CONTENTS_INLINE);
     splitPending_=false; colorPassRecorded_=false; colorPassOpen_=true;
 }
 
@@ -694,6 +728,7 @@ void VulkanFrameRuntime::shutdown() noexcept {
     depthFormat_ = VK_FORMAT_UNDEFINED;
     depthSampled_=false; splitPending_=false;
     graphicsQueue_ = VK_NULL_HANDLE;
+    worldgenQueue_ = VK_NULL_HANDLE;
     graphicsFamily_ = UINT32_MAX;
     window_ = nullptr;
     frameOpen_ = false;

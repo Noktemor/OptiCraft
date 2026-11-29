@@ -399,7 +399,7 @@ namespace {
 
         void on_resume() override {
             Game& game = m_application.get_game();
-            game.set_gameplay_input_active(!m_is_paused && !m_inventory_open && !game.is_container_open() && !game.is_chat_open());
+            game.set_gameplay_input_active(!m_is_paused && !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
         }
 
         static Hud_Screen pause_screen() {
@@ -447,6 +447,8 @@ namespace {
                 if (game.is_key_pressed(GLFW_KEY_DOWN)) { game.chat_history_next(); return; }
                 return;
             }
+
+            if(game.minimap_panel_open()){game.handle_minimap_panel();return;}
 
             // T или / открывают чат (/ — сразу с префиксом команды).
             if (!m_is_paused && !m_inventory_open) {
@@ -525,12 +527,12 @@ namespace {
             }
             game.update_chat(delta_time); // тикает и на паузе: строки лога затухают
             game.update_gameplay(delta_time, !m_is_paused,
-                                 !m_inventory_open && !game.is_container_open() && !game.is_chat_open());
+                                 !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
         }
 
         void render() override {
             Game& game = m_application.get_game();
-            game.render_gameplay(!m_is_paused && !m_inventory_open && !game.is_container_open() && !game.is_chat_open());
+            game.render_gameplay(!m_is_paused && !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
             if (game.is_container_open()) game.draw_container_overlay();
             if (m_inventory_open) game.draw_inventory_overlay();
             if (m_is_paused) {

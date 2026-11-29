@@ -34,6 +34,7 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         throw std::invalid_argument("VulkanLiveWorldRenderer invalid runtime");
     device_=runtime.device();runtime_=&runtime;shaderDirectory_=shaderDir;
     try{
+        try{parallelPass_.initialize(runtime);}catch(const std::exception& e){parallelPass_.shutdown();std::cerr<<"[Vulkan] Parallel recording unavailable: "<<e.what()<<'\n';}
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(runtime.physicalDevice(),&props);
         maxIndirectCount_=std::max(1u,props.limits.maxDrawIndirectCount);
@@ -74,6 +75,11 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         config.streaming.maxResident=std::min(config.streaming.maxResident,maxSlots);
         config.streaming.maxQueued=std::max(config.streaming.maxQueued,config.streaming.maxResident*2u);
         stream_.initialize(runtime.physicalDevice(),device_,config.streaming);
+        try {
+            std::array<uint32_t,2048> mapVisibility{};
+            for(uint32_t id=1;id<65536;++id){const auto& p=get_block_props(static_cast<Block_ID>(id));if(p.is_solid||p.state==Block_State::Liquid)mapVisibility[id/32]|=1u<<(id&31u);}
+            minimap_.initialize(runtime.physicalDevice(),device_,shader("minimap_surface.comp"),mapVisibility);
+        }catch(const std::exception& e){std::cerr<<"[Vulkan] GPU minimap unavailable: "<<e.what()<<'\n';}
         std::cout<<"[Vulkan] logical chunk slots "<<stream_.plan().capacity()<<'\n';
         compactDraws_=runtime.supportsIndirectCount() && maxIndirectCount_>=stream_.plan().capacity();
         materials_.initialize(runtime.physicalDevice(),device_,catalog);
@@ -128,7 +134,7 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         itemPipeline_.initialize(runtime,miscPipeline_.atlasSetLayout(),sceneLights_.layout(),shader("item.vert"),shader("item.frag"));
         entityPipeline_.initialize(runtime,miscPipeline_.atlasSetLayout(),sceneLights_.layout(),shader("entity.vert"),shader("entity.frag"));
         const auto initial=config.meshing.workBudget?config.meshing.workBudget:config.meshing.batchLimit*8u;
-        workBudget_.reset(initial,initial*2u);
+        workBudget_.reset(std::min(initial,8u),initial*2u);
         // Timestamp queries are optional. If the queue cannot timestamp, keep the static work budget.
         uint32_t familyCount=0;
         vkGetPhysicalDeviceQueueFamilyProperties(runtime.physicalDevice(),&familyCount,nullptr);
@@ -264,14 +270,15 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
             uint32_t(ownedWorld_->count()>0),uint32_t(ownedWorld_->needsTransfers())};
         grants=ownedWorkBudget_.allocate(demand,{1,meshCap,1,1,1});
         // Always drain submitted Base/Overlay; only new columns are budgeted.
-        ownedWorld_->pumpPreparation(drawWorld && grants[B::Generation]>0);
+        ownedMayStart_=drawWorld && grants[B::Generation]>0;
         // Never starve Count/Emit; the existing transaction engine drains Emit independently.
         meshing_.setWorkBudget((demand[B::Generation] || ownedWorld_->count())?
-            std::max(4u,grants[B::Meshing]):meshCap);
+            std::max(1u,grants[B::Meshing]):meshCap);
     }
     ownedGrants_=grants;
     const bool allowUploads=meshing_.acceptsUploads();
     auto changed=stream_.record(frame.cmd,frame.frameSlot,allowUploads);
+    minimap_.record(stream_,frame.cmd,frame.frameSlot);
     residentLightScheduler_.observe(changed);
     if(ownedWorld_)ownedWorld_->observe(changed);
     auto& light=residentLight_[frame.frameSlot];
@@ -358,41 +365,51 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
     uiPipeline_.prepare(frame,ui);
     itemPipeline_.prepare(frame,drawWorld?items:std::span<const ItemVertex>{});
     entityPipeline_.prepare(frame,drawWorld?entities:std::span<const EntityDraw>{},frustum);
-    const auto drawOpaque=[&](){
-        const VkViewport viewport{0,0,float(frame.extent.width),float(frame.extent.height),0,1};
-        const VkRect2D scissor{{0,0},frame.extent};
-        vkCmdSetViewport(frame.cmd,0,1,&viewport);
-        vkCmdSetScissor(frame.cmd,0,1,&scissor);
+    const auto drawOpaque=[&](const VulkanFrameRuntime::Frame& target){
+        const VkViewport viewport{0,0,float(target.extent.width),float(target.extent.height),0,1};
+        const VkRect2D scissor{{0,0},target.extent};
+        vkCmdSetViewport(target.cmd,0,1,&viewport);
+        vkCmdSetScissor(target.cmd,0,1,&scissor);
         // Draw opaque first; then shaped/cutout, then translucent objects.
-        vkCmdBindPipeline(frame.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,opaquePipeline_.pipeline());
+        vkCmdBindPipeline(target.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,opaquePipeline_.pipeline());
         const VkDescriptorSet opaqueSets[2]{opaquePipeline_.descriptorSet(),atlasSet_};
-        vkCmdBindDescriptorSets(frame.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,
+        vkCmdBindDescriptorSets(target.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,
             opaquePipeline_.layout(),0,2,opaqueSets,0,nullptr);
-        const VkDescriptorSet lights=sceneLights_.set(frame.frameSlot);
-        vkCmdBindDescriptorSets(frame.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,
+        const VkDescriptorSet lights=sceneLights_.set(target.frameSlot);
+        vkCmdBindDescriptorSets(target.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,
             opaquePipeline_.layout(),2,1,&lights,0,nullptr);
-        vkCmdPushConstants(frame.cmd,opaquePipeline_.layout(),VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(view),&view);
-        recordIndirect(frame.cmd,f.opaque.buffer(),live,compactDraws_?f.opaqueCount.buffer():VK_NULL_HANDLE);
+        vkCmdPushConstants(target.cmd,opaquePipeline_.layout(),VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(view),&view);
+        recordIndirect(target.cmd,f.opaque.buffer(),live,compactDraws_?f.opaqueCount.buffer():VK_NULL_HANDLE);
     };
-    runtime.beginColorPass(frame,clearColor,false,useHiZ);
-    if(drawWorld)skyPipeline_.draw(frame,skyBodies); // Sky discs before opaque depth.
-    if(drawWorld && live){
-        drawOpaque();
-        if(useHiZ){
-            runtime.endColorPass(frame);
-            stamp(8);hiz_.record(runtime,frame,view,live);stamp(9);flags|=8u;
-            sortAlpha();
-            runtime.resumeColorPass(frame);
-            drawOpaque();
+    const bool parallel=drawWorld && live>=64 && parallelPass_.available();
+    if(useHiZ){
+        runtime.beginColorPass(frame,clearColor,false,true);
+        skyPipeline_.draw(frame,skyBodies);drawOpaque(frame);
+        runtime.endColorPass(frame);
+        stamp(8);hiz_.record(runtime,frame,view,live);stamp(9);flags|=8u;
+        sortAlpha();runtime.resumeColorPass(frame,parallel);
+    }else runtime.beginColorPass(frame,clearColor,parallel,false);
+    const auto drawGroup=[&](size_t group,const VulkanFrameRuntime::Frame& target){
+        if(group==0){
+            if(drawWorld && !useHiZ)skyPipeline_.draw(target,skyBodies);
+            if(drawWorld && live)drawOpaque(target);
+        }else if(group==1){
+            if(drawWorld && live)miscPipeline_.recordDraws(target.cmd,meshing_.miscSet(),atlasSet_,alphaSort_.set(target.frameSlot),view,
+                alphaSort_.commands(target.frameSlot),alphaSort_.depthCommandOffset(target.frameSlot),live,false,multiDraw_,maxIndirectCount_,sceneLights_.set(target.frameSlot));
+        }else if(group==2){
+            if(drawWorld){entityPipeline_.draw(target,view,sceneLights_.set(target.frameSlot));itemPipeline_.draw(target,atlasSet_,view,sceneLights_.set(target.frameSlot));}
+        }else if(group==3){
+            if(drawWorld && live)miscPipeline_.recordDraws(target.cmd,meshing_.miscSet(),atlasSet_,alphaSort_.set(target.frameSlot),view,
+                alphaSort_.commands(target.frameSlot),0,live,true,multiDraw_,maxIndirectCount_,sceneLights_.set(target.frameSlot));
+        }else{
+            if(drawWorld)vignettePipeline_.draw(target,vignetteStrength);
+            uiPipeline_.draw(target,ui,atlasSet_);
         }
-        miscPipeline_.recordDraws(frame.cmd,meshing_.miscSet(),atlasSet_,alphaSort_.set(frame.frameSlot),view,
-                                  alphaSort_.commands(frame.frameSlot),alphaSort_.depthCommandOffset(frame.frameSlot),live,false,multiDraw_,maxIndirectCount_,sceneLights_.set(frame.frameSlot));
-    }
-    if(drawWorld){entityPipeline_.draw(frame,view,sceneLights_.set(frame.frameSlot));itemPipeline_.draw(frame,atlasSet_,view,sceneLights_.set(frame.frameSlot));}
-    if(drawWorld && live)miscPipeline_.recordDraws(frame.cmd,meshing_.miscSet(),atlasSet_,alphaSort_.set(frame.frameSlot),view,
-                                  alphaSort_.commands(frame.frameSlot),0,live,true,multiDraw_,maxIndirectCount_,sceneLights_.set(frame.frameSlot));
-    if(drawWorld)vignettePipeline_.draw(frame,vignetteStrength); // Entire scene, including sky and transparent water; HUD stays crisp.
-    uiPipeline_.draw(frame,ui,atlasSet_);
+    };
+    if(parallel){
+        parallelPass_.record(frame,useHiZ?runtime.resumeRenderPass():frame.renderPass,drawGroup);
+        if(!parallelDrawLogged_){parallelDrawLogged_=true;std::cout<<"[Vulkan] Production parallel graphics recording active\n";}
+    }else for(size_t group=0;group<5;++group)drawGroup(group,frame);
     runtime.endColorPass(frame);
     stamp(3);
 }
@@ -422,13 +439,23 @@ void VulkanLiveWorldRenderer::attachWorld(Chunk_Manager& manager){
              <<" slots (CPU radius "<<manager.gpu_generation_cpu_radius()
              <<"), voxel admission budget "<<bytes<<" B\n";
 }
+void VulkanLiveWorldRenderer::pumpWorldgen(){
+    if(!ownedWorld_)return;
+    const auto now=std::chrono::steady_clock::now();
+    if(now<nextWorldgenPump_)return;
+    nextWorldgenPump_=now+std::chrono::milliseconds(1);
+    ownedWorld_->setFrameGpuMs(gpuTimes_[0]);
+    ownedWorld_->pumpPreparation(ownedMayStart_);
+}
 void VulkanLiveWorldRenderer::detachWorldIdle(){
+    minimap_.resetIdle();
     if(ownedWorld_){ownedWorld_->closeIdle();ownedWorld_.reset();meshing_.setWorkBudget(workBudget_.budget());}
     for(auto& sky:ownedSky_)sky.reset();ownedSkyUnavailable_=false;
     ownedTimedWork_={};ownedTimingValid_={};ownedGrants_={};
 }
 void VulkanLiveWorldRenderer::shutdown()noexcept{
     detachWorldIdle();
+    parallelPass_.shutdown();parallelDrawLogged_=false;
     // Owner must unregister Game callbacks, then wait for GPU idle before this.
     if(meshQueries_ && device_)vkDestroyQueryPool(device_,meshQueries_,nullptr);
     meshQueries_=VK_NULL_HANDLE;timestampBits_=0;timestampNs_=0;timestampWork_.fill(0);timestampCount_.fill(false);timestampFlags_.fill(0);gpuTimes_.fill(-1);
@@ -448,7 +475,7 @@ void VulkanLiveWorldRenderer::shutdown()noexcept{
     }
     for(auto& light:residentLight_)light.reset();
     residentLightScheduler_.reset();residentLightUnavailable_=false;residentLightRecordedCores_=0;
-    meshing_.shutdown();atlas_.shutdown();materials_.shutdown();stream_.shutdown();
+    minimap_.shutdown();meshing_.shutdown();atlas_.shutdown();materials_.shutdown();stream_.shutdown();
     device_=VK_NULL_HANDLE;runtime_=nullptr;atlasSet_=VK_NULL_HANDLE;
     initialUploadsRecorded_=false;staticStagingReleased_=false;
     pipelineSwapchainGeneration_=0;uploadFrameSlot_=UINT32_MAX;

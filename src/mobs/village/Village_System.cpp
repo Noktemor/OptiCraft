@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 #include "mobs/village/Village_System.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "entities/player/Inventory.h"
@@ -381,7 +382,7 @@ Village_System::Tick_Result Village_System::tick(float dt,const glm::vec3& playe
                           const std::function<bool(const glm::vec3&,float,float)>& damage_enemy) {
     if(dt<=0.0f)return {};
     dt=std::min(dt,0.10f);m_scan_timer-=dt;m_breed_timer-=dt;m_golem_timer-=dt;
-    m_attack_cooldown=std::max(0.0f,m_attack_cooldown-dt);
+    if (m_attack_cooldown > 0) --m_attack_cooldown;
     if(m_scan_timer<=0.0f && (horizontal_distance(player,m_last_scan)>6.0f || m_scan_timer<=-8.0f)) {
         std::erase_if(m_residents,[](const auto& r){return !r->alive();});
         discover_homes(player,world);
@@ -457,7 +458,7 @@ bool Village_System::interact(bool right,bool left,const glm::vec3& player,const
     }
     if(left && m_attack_cooldown<=0.0f) {
         float damage=survival?std::max(1.0f,get_block_props(held.type).attack_damage):1000.0f;
-        m_attack_cooldown=0.55f;
+        m_attack_cooldown=Tick::cooldown_ticks(0.55);
         if(m_aim_golem) {
             for(auto& g:m_golems)if(g->id==m_aim_id && g->health>0){
                 g->health-=damage;g->player_aggro_timer=20.0f;g->player_hostile=true;

@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 //
 // Created by noktemor on 14.10.2026.
 //
@@ -236,7 +237,7 @@ void Mobs_Update::shutdown() {
 }
 
 void Mobs_Update::reset_timers() {
-    m_attack_cooldown = 0.0f;
+    m_attack_cooldown = 0;
     m_pig_respawn_cooldown = 0.0f;
     m_passive_respawn_cooldown = {0.0f, 0.0f};
     m_hostile_respawn_cooldown = {0.0f, 0.0f, 0.0f};
@@ -290,7 +291,7 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
         knight_view.eye_height = player.eye_height;
         knight_view.alive = player.alive;
         for (auto& knight : m_knights) {
-            result.player_damage += knight->update(dt, knight_view, chunks, &m_navigation).player_damage;
+            result.add_player_hit(knight->update(dt, knight_view, chunks, &m_navigation).player_damage);
         }
         m_knights.erase(std::remove_if(m_knights.begin(), m_knights.end(),
                            [this](const std::unique_ptr<Knight_Ai>& knight) {
@@ -310,7 +311,7 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
         boss_view.forward = player.forward;
         boss_view.alive = player.alive;
         for (auto& boss : m_bosses) {
-            result.player_damage += boss->update(dt, boss_view, &chunks, &m_navigation).player_damage;
+            result.add_player_hit(boss->update(dt, boss_view, &chunks, &m_navigation).player_damage);
         }
         m_bosses.erase(std::remove_if(m_bosses.begin(), m_bosses.end(),
                        [this](const std::unique_ptr<Boss>& boss) {
@@ -325,17 +326,18 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
     }
     m_pig_respawn_cooldown = std::max(0.0f, m_pig_respawn_cooldown - dt);
     { OC_ZONE("Mobs tick::spawn pigs"); spawn_missing_pigs(player.position, chunks); }
-    { OC_ZONE("Mobs tick::update pigs"); for (auto& pig : m_pigs) {
-        pig->update(dt, chunks, &m_navigation);
-    } }
+    { OC_ZONE("Mobs tick::update pigs");
+        Tick::parallel_for(m_pigs.size(), 8, [&](std::size_t i) { m_pigs[i]->update(dt, chunks, &m_navigation); });
+    }
 
     for (Passive_Kind kind : {Passive_Kind::Cow, Passive_Kind::Sheep}) {
         const int i = index_of(kind);
         m_passive_respawn_cooldown[i] = std::max(0.0f, m_passive_respawn_cooldown[i] - dt);
         { OC_ZONE("Mobs tick::spawn passive"); spawn_missing_passive(kind, player.position, chunks); }
-        { OC_ZONE("Mobs tick::update passive"); for (auto& animal : passive_list(kind)) {
-            animal->update(dt, chunks, &m_navigation);
-        } }
+        { OC_ZONE("Mobs tick::update passive");
+            auto& animals = passive_list(kind);
+            Tick::parallel_for(animals.size(), 8, [&](std::size_t index) { animals[index]->update(dt, chunks, &m_navigation); });
+        }
 }
 
     { OC_ZONE("Mobs tick::herds"); update_herds(dt); }
@@ -372,27 +374,28 @@ void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk
     // 1) Кто видит игрока: дистанция (вдвое меньше, если он крадётся) и луч через блоки.
     //    Пауки игрока видят только ночью.
     const glm::vec3 player_eye = player.position + glm::vec3(0.0f, player.eye_height, 0.0f);
-    std::vector<bool> seen(m_hostiles.size(), false);
-    for (size_t i = 0; i < m_hostiles.size(); ++i) {
+    std::vector<unsigned char> seen(m_hostiles.size(), 0);
+    Tick::parallel_for(m_hostiles.size(), 8, [&](std::size_t i) {
         const Hostile_Mob& hostile = *m_hostiles[i];
-        if (hostile.is_dying() || !player.alive) continue;
-        if (hostile.kind() == Hostile_Kind::Spider && !player.night) continue;
+        if (hostile.is_dying() || !player.alive) return;
+        if (hostile.kind() == Hostile_Kind::Spider && !player.night) return;
         const float range = hostile.stats().detect_range * (player.sneaking ? 0.5f : 1.0f);
         const glm::vec3 d = player.position - hostile.get_position();
         const float horizontal = glm::length(glm::vec2(d.x, d.z));
-        if (horizontal > range || std::abs(d.y) > range * 0.5f) continue;
+        if (horizontal > range || std::abs(d.y) > range * 0.5f) return;
         seen[i] = has_line_of_sight(chunks, hostile.get_eye(), player_eye);
-    }
-    // 2) Тревога: увидевший игрока поднимает врагов рядом — они тоже идут к нему (толпой).
-    for (size_t i = 0; i < m_hostiles.size(); ++i) {
-        if (!seen[i]) continue;
-        const glm::vec3 from = m_hostiles[i]->get_position();
-        for (size_t j = 0; j < m_hostiles.size(); ++j) {
-            if (i == j || m_hostiles[j]->is_dying()) continue;
-            const glm::vec3 d = m_hostiles[j]->get_position() - from;
-            if (glm::length(glm::vec2(d.x, d.z)) <= Config::hostile_alert_radius) {
-                m_hostiles[j]->alert(player.position);
-            }
+    });
+    // One alert per recipient; repeating the same alert from every witness has no effect.
+    std::vector<size_t> witnesses;
+    for (size_t i=0; i<seen.size(); ++i) if (seen[i]) witnesses.push_back(i);
+    constexpr float alert_sq = Config::hostile_alert_radius * Config::hostile_alert_radius;
+    for (size_t j=0; j<m_hostiles.size(); ++j) {
+        if (m_hostiles[j]->is_dying()) continue;
+        const auto pos = m_hostiles[j]->get_position();
+        for (auto i : witnesses) {
+            if (i == j) continue;
+            const auto d = m_hostiles[i]->get_position() - pos;
+            if (d.x*d.x+d.z*d.z <= alert_sq) { m_hostiles[j]->alert(player.position); break; }
         }
     }
 
@@ -418,6 +421,8 @@ void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk
     context.player_position = player.position;
     context.player_alive = player.alive;
     context.player_speed = player.horizontal_speed;
+    std::vector<Hostile_Context> contexts(m_hostiles.size());
+    std::vector<Hostile_Result> results(m_hostiles.size());
     for (size_t i = 0; i < m_hostiles.size(); ++i) {
         Hostile_Mob& hostile = *m_hostiles[i];
         context.player_seen = seen[i];
@@ -429,8 +434,16 @@ void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk
             context.prey_max = prey->get_hitbox_max();
             context.prey_position = 0.5f * (context.prey_min + context.prey_max);
         }
-        const Hostile_Result r = hostile.update(dt, chunks, context, &m_navigation);
-        result.player_damage += r.player_damage;
+        contexts[i] = context;
+    }
+    Tick::parallel_for(m_hostiles.size(), 8, [&](std::size_t i) {
+        results[i] = m_hostiles[i]->update(dt, chunks, contexts[i], &m_navigation);
+    });
+    for (std::size_t i=0; i<m_hostiles.size(); ++i) {
+        auto& hostile = *m_hostiles[i];
+        auto* prey = spider_prey[i];
+        const auto& r = results[i];
+        result.add_player_hit(r.player_damage);
         if (r.hit_horse && prey && !prey->is_dying()) {
             const glm::vec3 pos = prey->get_position();
             const float before = prey->get_health();
@@ -512,6 +525,7 @@ Mob_Result Mobs_Update::update_frame(float dt, const Mob_Player_View& player, co
     // Событие «нажали Ctrl» (sprint_toggle) действует один кадр: забираем его и сбрасываем.
     const Horse_Ride_Input ride = m_ride_input;
     m_ride_input.sprint_toggle = false;
+    m_ride_input.jump = false;
 
     // Лошади бьют пауков, которые рядом (и без всадника). Удар применяется здесь же.
     for (auto& horse : m_horses) {
@@ -883,7 +897,7 @@ float Mobs_Update::aim(const glm::vec3& eye, const glm::vec3& look_dir) {
 
 Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_Manager& drops) {
     Mob_Result result;
-    m_attack_cooldown = std::max(0.0f, m_attack_cooldown - input.delta_time);
+
 
     if (!input.block_targets_entity || m_target_kind == Target_Kind::None) return result;
     const bool survival = input.survival;
@@ -924,14 +938,14 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
     }
 
     // --- Удар (ЛКМ) -------------------------------------------------------------------------
-    if (input.left_click && m_attack_cooldown <= 0.0f) {
+    if (input.left_click && m_attack_cooldown == 0) {
         // Оружие/инструмент в руке задаёт свою перезарядку и свой коэффициент скорости; кулак — по Config.
         const Block_Properties* held_props = nullptr;
         if (survival && !input.held_stack.is_empty()) held_props = &get_block_props(input.held_stack.type);
         const bool armed = held_props && held_props->attack_damage > 0.0f;
 
-        m_attack_cooldown = (armed && held_props->attack_cooldown >= 0.0f)
-            ? held_props->attack_cooldown : Config::player_attack_cooldown;
+        m_attack_cooldown = std::max(1u, Tick::cooldown_ticks((armed && held_props->attack_cooldown >= 0.0f)
+            ? held_props->attack_cooldown : Config::player_attack_cooldown));
         result.exhaustion += Config::exhaustion_attack;
 
         // Урон: в Creative — с одного удара; в Survival — кулак или оружие/инструмент в руке.
@@ -1801,4 +1815,10 @@ std::vector<Mobs_Update::Boss_Bar_Info> Mobs_Update::boss_bars(const glm::vec3& 
     });
     if (bars.size() > 3) bars.resize(3);
     return bars;
+}
+
+void Mobs_Update::minimap_positions(std::vector<Minimap::Marker>& out) const {
+    auto append=[&](const auto& mobs,uint32_t color,const char* name,Minimap::Kind kind){for(const auto& m:mobs)if(!m->is_dying()&&out.size()<4096)out.push_back({m->get_position(),color,name,kind});};
+    using K=Minimap::Kind;append(m_pigs,0xffda45,"Pig",K::Passive);append(m_cows,0xffda45,"Cow",K::Passive);append(m_sheep,0xffda45,"Sheep",K::Passive);append(m_horses,0xffda45,"Horse",K::Passive);
+    append(m_hostiles,0xff8b25,"Hostile",K::Hostile);append(m_bosses,0xf04cf0,"Boss",K::Boss);append(m_knights,0xf04cf0,"Knight",K::Boss);
 }

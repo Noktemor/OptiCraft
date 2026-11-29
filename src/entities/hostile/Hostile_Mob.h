@@ -92,7 +92,7 @@ public:
     float get_health() const { return m_health; }
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
-    float get_attack_cooldown() const { return m_attack_cooldown; }
+    float get_attack_cooldown() const { return static_cast<float>(m_attack_cooldown) * 0.05f; }
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
     const std::string& get_name() const { return m_name; }
@@ -137,7 +137,7 @@ private:
     // Погоня: помнит игрока memory_seconds после того, как потеряла его из виду.
     float m_memory_timer = 0.0f;
     glm::vec3 m_target_position{0.0f};
-    float m_attack_cooldown = 0.0f;
+    unsigned m_attack_cooldown = 0;
 
     // Навигация/застревание теперь отслеживаются в m_navigation_agent (A*).
 

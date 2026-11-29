@@ -1,3 +1,4 @@
+#include "core/game/Tick.h"
 #include "utils/configs/Config_Effects.h"
 #include "utils/configs/Config_Items.h"
 #include "utils/configs/Config_Mobs.h"
@@ -342,26 +343,22 @@ void Dropped_Item_Manager::update(float delta_time,
     m_time += delta_time;
     m_collect_target = player_position + glm::vec3(0.0f, player_height * 0.6f, 0.0f);
 
-    for (Dropped_Item& item : m_items) {
-        if (item.collecting) {
-            item.collect_time += delta_time;
-            continue;
-        }
-
-        // Предмет в незагруженном чанке замирает и не стареет: иначе он либо провалился бы
-        // сквозь ещё не сгенерированную землю, либо исчез, пока игрок далеко.
-        if (!is_chunk_loaded_at(item.position, chunk_manager)) continue;
-
+    // Stable item storage and read-only world during this phase. Workers never touch inventory,
+    // projectile event vectors or the chunk collection. Commit follows in original item order.
+    Tick::parallel_for(m_items.size(), 24, [&](std::size_t i) {
+        auto& item = m_items[i];
+        if (item.collecting) { item.collect_time += delta_time; return; }
+        if (!is_chunk_loaded_at(item.position, chunk_manager) || item.thrown) return;
         item.age += delta_time;
-        if (item.thrown) {
-            simulate_thrown(item, delta_time, chunk_manager, mob_hit);
-            continue;
-        }
         item.pickup_delay = std::max(0.0f, item.pickup_delay - delta_time);
-
         simulate(item, delta_time, chunk_manager);
-
-        if (pickup_inventory) {
+    });
+    for (auto& item : m_items) {
+        if (item.collecting || !is_chunk_loaded_at(item.position, chunk_manager)) continue;
+        if (item.thrown) {
+            item.age += delta_time;
+            simulate_thrown(item, delta_time, chunk_manager, mob_hit);
+        } else if (pickup_inventory) {
             try_pickup(item, player_position, player_height, *pickup_inventory);
         }
     }

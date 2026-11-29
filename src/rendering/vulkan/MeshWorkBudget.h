@@ -8,15 +8,15 @@ namespace OptiCraft::Vulkan {
 class MeshWorkBudget {
 public:
     void reset(uint32_t initial,uint32_t maximum) noexcept {
-        maximum_=std::max(4u,maximum);budget_=std::clamp(initial,4u,maximum_);lastMs_=0;fast_=0;
+        maximum_=std::max(1u,maximum);budget_=std::clamp(initial,1u,maximum_);lastMs_=0;fast_=0;
     }
     void sample(double ms,uint32_t work,bool allowGrowth=true) noexcept {
         if(!std::isfinite(ms)||ms<=0.0||!work)return;
         lastMs_=ms;
         // A single expensive chunk is indivisible, but never grow the batch on a slow sample.
         if(ms>3.5){
-            const auto next=uint32_t(std::clamp(double(work)*2.5/ms,4.0,double(maximum_)));
-            budget_=std::max(4u,std::min(budget_-1u,next));fast_=0;
+            const auto next=uint32_t(std::clamp(double(work)*2.5/ms,1.0,double(maximum_)));
+            budget_=std::max(1u,std::min(budget_-1u,next));fast_=0;
         }else if(!allowGrowth){
             // Cheap cached Emit must not inflate the budget of the next Count.
             return;
