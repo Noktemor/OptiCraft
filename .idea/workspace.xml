@@ -88,427 +88,7 @@
     </configurations>
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="86fc7975-7bbf-4ee9-ba8c-e9e24bdf05d8" name="Changes" comment="0.13,3">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/CMakeLists.txt" beforeDir="false" afterPath="$PROJECT_DIR$/CMakeLists.txt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/blocks.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/blocks.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/blocks.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/blocks.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/lang/en.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/en.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/lang/en.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/en.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/lang/ru.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/ru.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/lang/ru.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/ru.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/recipe.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/recipe.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/recipe.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/recipe.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/item_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/item_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/mesh_misc.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/mesh_misc.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/sky_object_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/sky_object_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/sky_object_vertex.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/sky_object_vertex.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_gpu_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_gpu_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_vertex.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_vertex.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh.mesh" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh.mesh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh_nv.mesh" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh_nv.mesh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/smelting.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/smelting.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/smelting.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/smelting.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/texture/texture_atlas.png" beforeDir="false" afterPath="$PROJECT_DIR$/assets/texture/texture_atlas.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/texture/ui_atlas.png" beforeDir="false" afterPath="$PROJECT_DIR$/assets/texture/ui_atlas.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/dynamic_light.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/dynamic_light.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/entity.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/entity.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/item.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/item.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/sky.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/sky.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.vert" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.vert" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc_common.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc_common.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_textured.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_textured.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_batch_carve.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_batch_carve.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_batch_resolve.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_batch_resolve.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_carve.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_carve.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_carve_generated.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_carve_generated.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_resolve.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_resolve.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_stamps.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_stamps.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_decor_cave_carve.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_decor_cave_carve.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_decor_cave_resolve.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_decor_cave_resolve.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_decor_cave_stamps.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_decor_cave_stamps.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_dimension.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_dimension.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/COPPER_LOGIC_PROTOTYPE.md" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/DIMENSIONS_AND_PORTALS.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/DIMENSIONS_AND_PORTALS.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/KNIGHT_AI.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/KNIGHT_AI.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/ROADMAP.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/ROADMAP.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/STAGE_195_198_VILLAGE_PROVENANCE.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/STAGE_195_198_VILLAGE_PROVENANCE.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/VULKAN_ARCHITECTURE_IMPLEMENTATION_013.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/VULKAN_ARCHITECTURE_IMPLEMENTATION_013.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/Vulkan_Render.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/Vulkan_Render.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documentation/history_version.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/history_version.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/commands/Command_System.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/commands/Command_System.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/app/Application.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/app/Application.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Day_Night_Cycle.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Day_Night_Cycle.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Day_Night_Cycle.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Day_Night_Cycle.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Game.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Game.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Game.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Game.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Tick.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Tick.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Tick.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Tick.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Horse.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Horse.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Horse.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Horse.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Pig.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Pig.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Pig.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Pig.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/effects/Status_Effects.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/effects/Status_Effects.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/effects/Status_Effects.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/effects/Status_Effects.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/items/Dropped_Item.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/items/Dropped_Item.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/items/Dropped_Item.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/items/Dropped_Item.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Inventory.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Inventory.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Inventory.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Inventory.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Player.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Player_Model.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player_Model.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Player_Model.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player_Model.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/hud/Hud.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Hud.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/hud/Hud.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Hud.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/input/Input_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/input/Input_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/input/Input_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/input/Input_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Boss.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Boss.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Boss.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Boss.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Knight_Ai.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Knight_Ai.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Knight_Ai.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Knight_Ai.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Mob.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Mob.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Mob_Model.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob_Model.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Mobs_Update.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mobs_Update.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Mobs_Update.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mobs_Update.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/village/Village_System.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/village/Village_System.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/village/Village_System.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/village/Village_System.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Liquid_Physics.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Liquid_Physics.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/Renderer.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/Renderer.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/Renderer.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/Renderer.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/AdaptiveWorldWorkBudget.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/BoundedPersistenceWorker.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ChunkGpuExport.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ChunkGpuExport.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/DeviceMemoryUsage.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/EntityBatchPlan.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/EntityDraw.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/FrameVoxelDescriptors.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuColumnMaterialPlan.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuFrustum.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuFrustum.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuMeshTransactions.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuMeshTransactions.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuOwnedReservePolicy.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuWorldCore.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/GpuWorldCore.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ItemQuadIndexPlan.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/LightVerticalBounds.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/MeshDispatchRuns.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/MeshResidency.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/MeshWorkBudget.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OverlaySnapshot.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OwnedChunkPersistence.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OwnedChunkPromotion.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OwnedChunkPromotionScheduler.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OwnedColumnProducer.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OwnedWorldRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/OwnedWorldStartup.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/PreparedOwnedOverlayProducer.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/PreviewLightInvalidation.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ResidentChunkPromotion.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ResidentChunkPromotionCommit.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ResidentLightBatch.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ResidentLightScheduler.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ResidentSkylightScheduler.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/SkyRoofPalette.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/StaticDrawCache.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/SurfaceLod.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VoxelChannelPages.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanAllocationLedger.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanAlphaSort.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanAlphaSort.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanBlockAtlas.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanBlockAtlas.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanBlockCatalog.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanBlockCatalog.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanChunkMeshing.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanChunkMeshing.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanChunkStreamGpu.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanChunkStreamGpu.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanChunkStreamPlan.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanChunkStreamPlan.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanColumnMaterialRuntime.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanColumnMaterialRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanDeviceBuffer.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanDeviceBuffer.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanEntityPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanEntityPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanFrameRuntime.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanFrameRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGameChunkFeed.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGameChunkFeed.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGameMirror.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGameMirror.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGpuCuller.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGpuCuller.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGpuMesher.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanGpuMesher.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanHiZ.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanHiZ.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanItemPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanItemPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanLiveWorldRenderer.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanLiveWorldRenderer.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMaterialTables.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMaterialTables.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMaterialWorldgen.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMaterialWorldgen.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMinimap.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMinimap.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMiscMesher.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMiscMesher.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMiscPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanMiscPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanOpaqueMaterialPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanOpaqueMaterialPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanParallelDraw.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanParallelDraw.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanParallelPass.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanProbe.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanRegionalWorldgen.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanRegionalWorldgen.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanResidentLight.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanResidentLight.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanSceneLights.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanSkyPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanSkyPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanUiBatch.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanUiPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanUiPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVignettePipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVignettePipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageExecutionRuntime.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageExecutionRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageOverlayRuntime.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageOverlayRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageSamplerRuntime.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageSamplerRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageTileRuntime.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageTileRuntime.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVillageTileSynchronization.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVoxelPipeline.cpp" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/VulkanVoxelPipeline.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/WorldResidencyBudget.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/WorldViewParams.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/WorldgenParityAudit.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Entity.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Entity.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Entity.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Entity.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Entity_Store.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Entity_Store.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Types.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Types.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Types.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Types.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Container_Session.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Container_Session.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/dimensions/Dimension.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/dimensions/Dimension.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/enchanting/Enchanting.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/enchanting/Enchanting.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Cave_Network.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Cave_Network.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Cave_Network.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Cave_Network.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Cave_Stamps_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Cave_Stamps_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Dimensions_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Dimensions_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Generation_Overlay.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Generation_Overlay.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/River_Network.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/River_Network.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/River_Network.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/River_Network.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Structure_Placement.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Structure_Placement.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Structure_Placement.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Structure_Placement.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/World_Generator.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/World_Generator.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/World_Generator.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/World_Generator.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/shared/Cave_Stamps_FP32.inl" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/shared/Cave_Stamps_FP32.inl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/shared/Dimension_FP32.inl" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/shared/Dimension_FP32.inl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Fire_Simulation.h" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Logic_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Logic_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Logic_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Logic_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/storage/World_File.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/World_File.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/storage/World_File.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/World_File.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/cave_tuning/build.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/cave_tuning/build.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/chunk_probe/run_world_regression.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/chunk_probe/run_world_regression.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/copper_logic/generate_textures.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/copper_logic/generate_textures.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/enchanting/validate_enchanting.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/enchanting/validate_enchanting.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/meshlet_validation/check_glsl_link_egl.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/meshlet_validation/check_glsl_link_egl.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/meshlet_validation/test_meshlet_compute.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/meshlet_validation/test_meshlet_compute.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/models/rig_celestial_bosses.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/models/rig_celestial_bosses.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/occlusion_tuning/build.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/occlusion_tuning/build.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/profiling/capture_session.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/capture_session.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/profiling/run_scenario.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/run_scenario.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/profiling/run_with_profiler.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/run_with_profiler.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/profiling/summarize_trace.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/summarize_trace.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/structurepack/build_structures.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/structurepack/build_structures.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/sync_cave_stamp_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_cave_stamp_kernel.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/sync_dimension_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_dimension_kernel.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/CMakeLists.txt" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/CMakeLists.txt" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/NativeSceneDevice.h" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/NativeSceneDevice.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/glm/glm.hpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/glm/glm.hpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/utils/configs/Config_World.h" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/utils/configs/Config_World.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/world/blocks/Block_Entity.h" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/world/blocks/Block_Entity.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/world/blocks/Block_Types.h" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/world/blocks/Block_Types.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/world/chunks/Chunk_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/stubs/world/chunks/Chunk_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/test.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/copper_logic_smoke/test.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/fire_simulation_smoke.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/fire_simulation_smoke.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/run_vulkan_catalog_checks.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/run_vulkan_catalog_checks.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/run_vulkan_chunk_feed_checks.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/run_vulkan_chunk_feed_checks.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/run_vulkan_core_checks.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/run_vulkan_core_checks.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/run_vulkan_stage5_mock_checks.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/run_vulkan_stage5_mock_checks.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/run_vulkan_stage6_checks.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/run_vulkan_stage6_checks.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/run_vulkan_stage7_checks.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/run_vulkan_stage7_checks.sh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_boss_combat_0122_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_boss_combat_0122_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_celestial_0122_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_celestial_0122_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_chunk_growth_hotfix.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_chunk_growth_hotfix.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_copper_logic.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_copper_logic.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_cosmetic_rendering.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_cosmetic_rendering.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_fixed_worldgen_base.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_fixed_worldgen_base.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_fixed_worldgen_material.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_fixed_worldgen_material.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_gpu_fp32_material.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_gpu_fp32_material.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_gpu_near_render_compat.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_gpu_near_render_compat.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_gpu_owned_reserve.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_gpu_owned_reserve.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_gpu_worldgen_parity.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_gpu_worldgen_parity.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_initial_mesh_borders.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_initial_mesh_borders.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_liquid_button_render_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_liquid_button_render_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_mob_bones.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_mob_bones.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_nether_013_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_nether_013_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_production_autonomous.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_production_autonomous.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_production_dimensions.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_production_dimensions.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_production_noise_dimensions.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_production_noise_dimensions.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_release_012_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_release_012_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_render_stability.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_render_stability.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_stage210_gpu_visual_scheduler.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_stage210_gpu_visual_scheduler.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_tick_scheduler.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_tick_scheduler.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_tree_pack.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_tree_pack.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_triangle_stats_contract.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_triangle_stats_contract.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_village_0121_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_village_0121_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_village_structures.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_village_structures.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_visual_cpu_handoff.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_visual_cpu_handoff.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_013_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_013_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_013_stage3_contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_013_stage3_contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_013_stage4_asset_coverage.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_013_stage4_asset_coverage.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_013_stage6_integration.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_013_stage6_integration.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_block_catalog.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_block_catalog.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_chunk_feed.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_chunk_feed.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_chunk_stream.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_chunk_stream.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_column_device.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_column_device.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_entity_abi.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_entity_abi.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_gpu_rows.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_gpu_rows.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_mesh_transactions.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_mesh_transactions.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_minimap_device.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_minimap_device.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_primary_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_primary_window.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_regional_device.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_regional_device.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage102_105_cave_batch.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage102_105_cave_batch.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage106_109_rivers.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage106_109_rivers.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage11.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage11.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage110_113_templates.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage110_113_templates.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage114_117_trees.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage114_117_trees.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage118_121_river_compact.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage118_121_river_compact.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage12.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage12.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage122_125.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage122_125.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage122_125_material_input.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage122_125_material_input.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage130_climate_merge.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage130_climate_merge.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage132_cave_merge.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage132_cave_merge.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage133.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage133.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage133_overlay.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage133_overlay.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage134_tree_overlay.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage134_tree_overlay.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage138_tree_coverage.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage138_tree_coverage.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage139_memory.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage139_memory.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage13_hiz.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage13_hiz.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage14.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage14.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage140_preview.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage140_preview.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage143_sky_cutoff.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage143_sky_cutoff.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage144_sky_roof.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage144_sky_roof.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage145_roof_palette.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage145_roof_palette.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage146_preview_roof.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage146_preview_roof.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage15.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage15.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage150_visual.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage150_visual.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage151_light_selection.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage151_light_selection.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage151_scene_lights.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage151_scene_lights.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage153_fluid_uv.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage153_fluid_uv.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage154_vignette_water.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage154_vignette_water.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage155_sky_menu.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage155_sky_menu.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage156_alpha.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage156_alpha.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage156_water_seams.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage156_water_seams.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage157_village_roads.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage157_village_roads.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage158_instances.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage158_instances.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage160_village_road_fast.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage160_village_road_fast.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage161_village_layout.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage161_village_layout.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage162_village_sites.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage162_village_sites.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage163_village_chain.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage163_village_chain.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage164_village_terrain_bridge.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage164_village_terrain_bridge.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage165_barriers.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage165_barriers.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage165_multitile.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage165_multitile.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage166_recorder.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage166_recorder.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage168_sampler.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage168_sampler.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage169_execution.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage169_execution.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage16_mesher.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage16_mesher.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage171_result_commands.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage171_result_commands.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage174_175_overlay.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage174_175_overlay.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage176_overlay_recorder.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage176_overlay_recorder.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage177_snapshot_compare.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage177_snapshot_compare.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage17_cache.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage17_cache.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage181_village_audit.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage181_village_audit.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage18_fast_opaque.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage18_fast_opaque.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage19_fast_mixed.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage19_fast_mixed.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage20_split.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage20_split.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage21_opaque.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage21_opaque.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage23_voxel_pages.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage23_voxel_pages.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage26_misc_merge.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage26_misc_merge.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage27_geometry_lod.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage27_geometry_lod.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage28_coarse_cache.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage28_coarse_cache.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage29_lod3.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage29_lod3.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage30_coarse_rows.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage30_coarse_rows.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage31_plane_compaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage31_plane_compaction.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage32_worldgen.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage32_worldgen.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage33_base_worldgen.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage33_base_worldgen.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage34_worldgen_handoff.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage34_worldgen_handoff.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage35_validation.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage35_validation.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage37_overlay.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage37_overlay.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage38_overlay_packet.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage38_overlay_packet.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage39_overlay_runtime.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage39_overlay_runtime.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage40_direct_sky.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage40_direct_sky.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage41_light_seeds.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage41_light_seeds.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage42_light_propagation.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage42_light_propagation.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage43_light_handoff.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage43_light_handoff.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage44_adaptive_light.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage44_adaptive_light.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage45_spatial_light.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage45_spatial_light.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage46_resident_light.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage46_resident_light.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage49_light_halo.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage49_light_halo.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage5_mock.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage5_mock.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage60_promotion.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage60_promotion.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage61_promotion_commit.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage61_promotion_commit.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage68_owned_input.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage68_owned_input.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage69_skylight.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage69_skylight.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage72_preparation_queue.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage72_preparation_queue.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage75_77.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage75_77.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage78_79.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage78_79.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage83_85.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage83_85.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage90_93_climate.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage90_93_climate.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage94_97_layers.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage94_97_layers.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_stage98_101_caves.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_stage98_101_caves.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_static_draw_cache.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_static_draw_cache.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_ui_batch.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_ui_batch.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_vulkan_world_core.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_vulkan_world_core.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_worldgen_audit_counters.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_worldgen_audit_counters.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_worldgen_fastpaths.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_worldgen_fastpaths.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_worldgen_fp32_abi.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_worldgen_fp32_abi.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/test_worldgen_fp32_unified.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/test_worldgen_fp32_unified.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/tests/vulkan_feed_mock/world/chunks/Chunk.h" beforeDir="false" afterPath="$PROJECT_DIR$/tools/tests/vulkan_feed_mock/world/chunks/Chunk.h" afterDir="false" />
-    </list>
+    <list default="true" id="86fc7975-7bbf-4ee9-ba8c-e9e24bdf05d8" name="Changes" comment="alpha 0.14" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
@@ -550,23 +130,23 @@
   </component>
   <component name="NextEditCompletionFeaturesState">
     <decayedCancelled>
-      <entry key="MS100" value="1.0000008337952506" />
-      <entry key="MS500" value="1.0818302966502953" />
-      <entry key="S2" value="2.3197777927079644" />
-      <entry key="S5" value="4.738379879337986" />
-      <entry key="S10" value="7.185905780683854" />
-      <entry key="S30" value="13.19190953577154" />
-      <entry key="S60" value="18.16599475177015" />
-      <entry key="M2" value="25.520973498610356" />
-      <entry key="M5" value="47.056762525748226" />
-      <entry key="M10" value="77.39989119995404" />
-      <entry key="M15" value="101.92560388244792" />
-      <entry key="M30" value="162.71705271003006" />
-      <entry key="H1" value="273.65778873401956" />
-      <entry key="H2" value="547.4144629858259" />
-      <entry key="H4" value="1327.0565639521296" />
-      <entry key="D1" value="4760.471017458981" />
-      <entry key="W1" value="6222.772934480715" />
+      <entry key="MS100" value="1.1111053351458213" />
+      <entry key="MS500" value="1.6445362366546272" />
+      <entry key="S2" value="2.0439658526586566" />
+      <entry key="S5" value="3.013171944678913" />
+      <entry key="S10" value="4.74741085433172" />
+      <entry key="S30" value="11.343743707715069" />
+      <entry key="S60" value="18.27671449416085" />
+      <entry key="M2" value="27.54605662088614" />
+      <entry key="M5" value="50.504087171762016" />
+      <entry key="M10" value="81.62941658648836" />
+      <entry key="M15" value="106.60959493857432" />
+      <entry key="M30" value="168.06829081991128" />
+      <entry key="H1" value="279.4325410854649" />
+      <entry key="H2" value="553.1924399907826" />
+      <entry key="H4" value="1332.3662774261957" />
+      <entry key="D1" value="4766.86295997107" />
+      <entry key="W1" value="6230.472633006266" />
     </decayedCancelled>
     <decayedSelected>
       <entry key="MS100" value="0.0" />
@@ -575,36 +155,36 @@
       <entry key="S5" value="0.0" />
       <entry key="S10" value="0.0" />
       <entry key="S30" value="0.0" />
-      <entry key="S60" value="1.1637574379204125E-250" />
-      <entry key="M2" value="1.0787758979140923E-125" />
-      <entry key="M5" value="1.0307954525307055E-50" />
-      <entry key="M10" value="1.0152855548210267E-25" />
-      <entry key="M15" value="2.177150512762876E-17" />
-      <entry key="M30" value="4.8184478926654766E-9" />
-      <entry key="H1" value="8.959880392733405E-5" />
-      <entry key="H2" value="0.016242817455044804" />
-      <entry key="H4" value="0.2455447417301409" />
-      <entry key="D1" value="2.5005790154686895" />
-      <entry key="W1" value="3.7399722023164395" />
+      <entry key="S60" value="7.15590954048189E-251" />
+      <entry key="M2" value="8.459260925448242E-126" />
+      <entry key="M5" value="9.352613091697356E-51" />
+      <entry key="M10" value="9.670934556970733E-26" />
+      <entry key="M15" value="2.1076991106249462E-17" />
+      <entry key="M30" value="4.740970422577467E-9" />
+      <entry key="H1" value="8.887553985084184E-5" />
+      <entry key="H2" value="0.01617712656456226" />
+      <entry key="H4" value="0.24504770990196661" />
+      <entry key="D1" value="2.4997346907882925" />
+      <entry key="W1" value="3.7397917750827157" />
     </decayedSelected>
     <decayedShown>
-      <entry key="MS100" value="0.8705513574175272" />
-      <entry key="MS500" value="1.0534711672908086" />
-      <entry key="S2" value="2.308032987783685" />
-      <entry key="S5" value="4.729301499363102" />
-      <entry key="S10" value="7.178756195047296" />
-      <entry key="S30" value="13.186843596611928" />
-      <entry key="S60" value="18.16225989200949" />
-      <entry key="M2" value="25.518110236811072" />
-      <entry key="M5" value="47.05408805081356" />
-      <entry key="M10" value="77.39735004135767" />
-      <entry key="M15" value="101.9232178426367" />
-      <entry key="M30" value="162.71479722663307" />
-      <entry key="H1" value="273.65570565253034" />
-      <entry key="H2" value="547.4287735193072" />
-      <entry key="H4" value="1327.3003407550616" />
-      <entry key="D1" value="4762.970692393272" />
-      <entry key="W1" value="6226.512737101446" />
+      <entry key="MS100" value="1.065843480796259" />
+      <entry key="MS500" value="1.6309082915748419" />
+      <entry key="S2" value="2.0386026531041326" />
+      <entry key="S5" value="3.0088583592524136" />
+      <entry key="S10" value="4.743719567587715" />
+      <entry key="S30" value="11.340226982194816" />
+      <entry key="S60" value="18.27352825472643" />
+      <entry key="M2" value="27.54334159179264" />
+      <entry key="M5" value="50.501466280520745" />
+      <entry key="M10" value="81.6268978093352" />
+      <entry key="M15" value="106.60721927544088" />
+      <entry key="M30" value="168.0660386104299" />
+      <entry key="H1" value="279.43045829172274" />
+      <entry key="H2" value="553.2066843766406" />
+      <entry key="H4" value="1332.6095566382794" />
+      <entry key="D1" value="4769.361790196063" />
+      <entry key="W1" value="6234.212255109381" />
     </decayedShown>
   </component>
   <component name="ProjectApplicationVersion">
@@ -1108,7 +688,8 @@
     <MESSAGE value="0.13,1-test vulkan WorldGen" />
     <MESSAGE value="0.13,2 - full Gpu world gen" />
     <MESSAGE value="0.13,3" />
-    <option name="LAST_COMMIT_MESSAGE" value="0.13,3" />
+    <MESSAGE value="alpha 0.14" />
+    <option name="LAST_COMMIT_MESSAGE" value="alpha 0.14" />
   </component>
   <component name="XDebuggerManager">
     <breakpoint-manager>

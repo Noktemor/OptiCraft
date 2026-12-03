@@ -1,0 +1,34 @@
+#ifndef OPTICRAFT_DUNGEON_LOOT_H
+#define OPTICRAFT_DUNGEON_LOOT_H
+#include "world/blocks/Block_Entity.h"
+#include "world/structures/Dungeon_Regions.h"
+#include <array>
+#include <cstdint>
+
+// Лут вычисляется только при первом открытии созданного миром сундука.
+// После записи Block_Entity содержимое полностью принадлежит игроку и больше не генерируется.
+namespace Dungeon_Loot {
+inline void fill(Block_Entity& e,uint32_t seed,int x,int y,int z){
+    if(e.type!=Block_Entity_Type::Chest || e.slots.size()!=Block_Entity_Slots::chest)return;
+    constexpr std::array<Block_Types,11> pool={
+        Block_Types::Iron_Ingot,Block_Types::Gold_Ingot,Block_Types::Copper_Ingot,
+        Block_Types::Bread,Block_Types::Arrow,Block_Types::Bone,Block_Types::Wheat_Seeds,
+        Block_Types::Torch,Block_Types::Potato,Block_Types::Bone_Meal,Block_Types::Diamond
+    };
+    uint64_t h=Dungeon_Regions::mix(uint64_t(seed)^0xa73e8fc17ull);
+    h=Dungeon_Regions::mix(h^uint32_t(x));
+    h=Dungeon_Regions::mix(h^uint32_t(y));
+    h=Dungeon_Regions::mix(h^uint32_t(z));
+    const int count=3+int(h%5);
+    const int slot_start=int((h>>9)%Block_Entity_Slots::chest);
+    for(int i=0;i<count;++i){
+        h=Dungeon_Regions::mix(h);
+        const int index=(slot_start+i*7)%int(Block_Entity_Slots::chest);
+        const unsigned choice=unsigned(h%100);
+        const auto item=pool[choice<2?10:(choice<40?unsigned(h%3):unsigned(3+h%7))];
+        const int qty=item==Block_Types::Diamond?1:1+int((h>>17)%4);
+        e.slots[index]=Item_Stack{item,qty};
+    }
+}
+}
+#endif

@@ -1,0 +1,2 @@
+Blocks: 550 (293 added); recipes: 379; shapes: 32
+OK: all shape names, recipe ingredients, outputs, and atlas references are valid
