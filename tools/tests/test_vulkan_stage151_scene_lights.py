@@ -87,9 +87,9 @@ assert curve(0,.8,0,0)[0]>.9
 print('Stage151 tone curve: daylight -9%, ambient floor 0.23, emissive priority PASS')
 # Descriptor set 2 was easy to omit from opaque pipeline layout; regression
 # guard against declaring the three layouts but supplying only two to Vulkan.
-opaque=(root/'src/rendering/vulkan/VulkanOpaqueMaterialPipeline.cpp').read_text()
+opaque=(root/'src/rendering/vulkan/rendering/VulkanOpaqueMaterialPipeline.cpp').read_text()
 assert 'std::array<VkDescriptorSetLayout,3> layouts{meshLayout_,atlasLayout,sceneLightLayout}' in opaque
 assert 'pl.setLayoutCount=uint32_t(layouts.size())' in opaque
-renderer=(root/'src/rendering/vulkan/VulkanLiveWorldRenderer.cpp').read_text()
+renderer=(root/'src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp').read_text()
 assert 'opaquePipeline_.layout(),2,1,&lights' in renderer
 print('Stage151 opaque Vulkan descriptor layout/bind guard PASS')

@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 root=Path(__file__).resolve().parents[2]
-src=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()
+src=(root/'src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp').read_text()
 start_methods=src[src.index('bool VulkanMaterialWorldgen::start(const World_Generator&'):src.index('bool VulkanMaterialWorldgen::reserveOverlaySnapshot(bool required)')]
 methods=src[src.index('bool VulkanMaterialWorldgen::reserveOverlaySnapshot(bool required)'):src.index('void VulkanMaterialWorldgen::abandon()')]
 pre=r'''
@@ -13,8 +13,8 @@ pre=r'''
 #include "world/generation/Gpu_Overlay_Work.h"
 #include "world/generation/Gpu_Overlay_Reference.h"
 #include "world/generation/Gpu_Worldgen_Data.h"
-#include "rendering/vulkan/GpuColumnMaterialPlan.h"
-#include "rendering/vulkan/SkyRoofPalette.h"
+#include "rendering/vulkan/worldgen/GpuColumnMaterialPlan.h"
+#include "rendering/vulkan/lighting/SkyRoofPalette.h"
 #include "utils/configs/Config_World.h"
 #include <memory>
 struct World_Generator {

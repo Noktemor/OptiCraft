@@ -122,6 +122,7 @@ struct Command_Info {
 const Command_Info k_commands[] = {
     {"waypoint", "/waypoint <add|temp|at|move|remove|rename|hide|global|color|symbol|group|set|dimension|share|tp|list> [name]", "Manage map points; quote names with spaces"},
     {"minimap", "/minimap <setting> <value>", "Configure minimap (F8)"},
+    {"volume", "/volume [0-100]", "Master sound volume"},
     {"help",        "/help [command]",                              "List commands"},
     {"tp",          "/tp <x> <y> <z>",                              "Teleport (~ = relative)"},
     {"tpbiome",     "/tpbiome <biome>",                             "Teleport to nearest biome"},
@@ -135,13 +136,20 @@ const Command_Info k_commands[] = {
     {"fly",         "/fly",                                         "Toggle flying"},
     {"give",        "/give <block> [count]",                        "Give item (Survival)"},
     {"setblock",    "/setblock <x> <y> <z> <block>",                "Place a block (~ ok)"},
-    {"summon",      "/summon <pig|horse|cow|sheep|zombie|skeleton|spider> [count]", "Spawn mobs near you"},
-    {"breed",       "/breed <pig|cow|sheep|horse>",                 "Make all adult animals of a kind ready to breed"},
+    {"summon",      "/summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper> [count]", "Spawn mobs near you"},
+    {"breed",       "/breed <pig|cow|sheep|horse|chicken>",                 "Make all adult animals of a kind ready to breed"},
     {"clear",       "/clear",                                       "Remove dropped items"},
     {"enchant",     "/enchant durability <1-3>",                    "Enchant held tool/armor (durability)"},
     {"boss",        "/boss <knight|colossus|stalker|moon_princess|sun_princess>", "Summon a boss"},
-    {"dungeon",     "/dungeon [seed]",                              "Build a dungeon room at your feet (seed)"},
-    {"portal",      "/portal <dimension|build nether|build end|ignite|status>", "Travel, build or ignite a portal"},
+    {"dungeon",     "/dungeon [seed]",                              "Build a connected dungeon complex (seed)"},
+    {"mine",        "/mine [seed]",                                 "Build an abandoned mine with two levels (seed)"},
+    {"temple",      "/temple [seed]",                               "Build a ceremonial stone sanctuary (seed)"},
+    {"ruin",        "/ruin [seed]",                                 "Build a ruined temple complex (seed)"},
+    {"ocean",       "/ocean [seed]",                                "Build a sunken observatory (seed)"},
+    {"oceanruin",   "/oceanruin [seed]",                            "Build a drowned ruins complex (seed)"},
+    {"fortress",    "/fortress [seed]",                             "Build a multi-level fortress (seed)"},
+    {"fallenfortress", "/fallenfortress [seed]",                     "Build a ruined fortress (seed)"},
+    {"portal",      "/portal <dimension|build nether|build rift|ignite|status>", "Travel, build or ignite a portal"},
 };
 
 const Command_Info* find_info(const std::string& name) {
@@ -170,6 +178,12 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     // Имя команды и режимы/ключевые слова — без учёта регистра; имена блоков сравниваются
     // через block_key, координаты регистра не имеют.
     const std::string cmd = to_lower(args[0]);
+
+    if(cmd=="volume"){
+        if(args.size()>2){reply="Usage: /volume [0-100]";return false;}
+        if(args.size()==2){int v=0;if(!parse_int(args[1],v)||v<0||v>100){reply="Volume must be 0-100";return false;}game.set_audio_volume(float(v)/100.f);game.save_settings();}
+        reply="Volume: "+std::to_string(int(std::lround(game.audio_volume()*100.f)))+"%"+(game.audio_available()?"":" (audio device unavailable)");return true;
+    }
 
     // --- /help -------------------------------------------------------------
     if (cmd == "help" || cmd == "?") {
@@ -414,6 +428,81 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         return true;
     }
 
+    // --- /mine [seed] ------------------------------------------------------------
+    if (cmd == "mine") {
+        if (args.size() > 2) { reply = "Usage: /mine [seed]"; return false; }
+        std::uint32_t seed = std::random_device{}();
+        if (args.size() == 2) {
+            char* end = nullptr;
+            const unsigned long parsed = std::strtoul(args[1].c_str(), &end, 10);
+            if (end == args[1].c_str() || *end != '\0') { reply = "Seed must be a number"; return false; }
+            seed = static_cast<std::uint32_t>(parsed);
+        }
+        const glm::vec3 p = game.get_player_position();
+        const glm::ivec3 origin(static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)),
+                                static_cast<int>(std::floor(p.z)));
+        if (!game.build_mine(origin, seed)) { reply = "Mine build failed (world bounds / unloaded chunks?)"; return false; }
+        reply = "Mine built, seed " + std::to_string(seed);
+        return true;
+    }
+
+    // --- /temple [seed] or /ruin [seed] ------------------------------------------
+    if(cmd=="temple" || cmd=="ruin"){
+        if(args.size()>2){reply="Usage: /"+cmd+" [seed]";return false;}
+        std::uint32_t seed=std::random_device{}();
+        if(args.size()==2){
+            char* end=nullptr;
+            const unsigned long parsed=std::strtoul(args[1].c_str(),&end,10);
+            if(end==args[1].c_str() || *end!='\0' || parsed>UINT32_MAX){reply="Seed must be a uint32";return false;}
+            seed=static_cast<std::uint32_t>(parsed);
+        }
+        const glm::vec3 p=game.get_player_position();
+        const glm::ivec3 origin(int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z)));
+        if(!game.build_temple(origin,seed,cmd=="ruin")){
+            reply="Structure build failed (world bounds / unloaded chunks?)";return false;
+        }
+        reply=(cmd=="ruin"?"Ruins":"Sanctuary")+std::string(" built, seed ")+std::to_string(seed);
+        return true;
+    }
+
+    // --- /ocean [seed] and /oceanruin [seed] -----------------------------
+    if(cmd=="ocean" || cmd=="oceanruin"){
+        if(args.size()>2){reply="Usage: /"+cmd+" [seed]";return false;}
+        std::uint32_t seed=std::random_device{}();
+        if(args.size()==2){
+            char* end=nullptr;
+            const unsigned long parsed=std::strtoul(args[1].c_str(),&end,10);
+            if(end==args[1].c_str() || *end!='\0' || parsed>UINT32_MAX){reply="Seed must be a uint32";return false;}
+            seed=static_cast<std::uint32_t>(parsed);
+        }
+        const glm::vec3 p=game.get_player_position();
+        const glm::ivec3 origin(int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z)));
+        if(!game.build_ocean(origin,seed,cmd=="oceanruin")){
+            reply="Underwater build failed (world bounds / unloaded chunks?)";return false;
+        }
+        reply=(cmd=="oceanruin"?"Ocean ruins":"Sunken observatory")+std::string(" built, seed ")+std::to_string(seed);
+        return true;
+    }
+
+    // --- /fortress [seed] and /fallenfortress [seed] -----------------------------
+    if(cmd=="fortress" || cmd=="fallenfortress"){
+        if(args.size()>2){reply="Usage: /"+cmd+" [seed]";return false;}
+        std::uint32_t seed=std::random_device{}();
+        if(args.size()==2){
+            char* end=nullptr;
+            const unsigned long parsed=std::strtoul(args[1].c_str(),&end,10);
+            if(end==args[1].c_str() || *end!='\0' || parsed>UINT32_MAX){reply="Seed must be a uint32";return false;}
+            seed=static_cast<std::uint32_t>(parsed);
+        }
+        const glm::vec3 p=game.get_player_position();
+        const glm::ivec3 origin(int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z)));
+        if(!game.build_fortress(origin,seed,cmd=="fallenfortress")){
+            reply="Fortress build failed (world bounds / unloaded chunks?)";return false;
+        }
+        reply=(cmd=="fallenfortress"?"Ruined fortress":"Fortress")+std::string(" built, seed ")+std::to_string(seed);
+        return true;
+    }
+
     // --- /portal <dimension> -------------------------------------------------------
     if (cmd == "portal") {
         std::string names;
@@ -430,7 +519,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
             return true;
         }
         if (args.size() == 2 && to_lower(args[1]) == "status") {
-            reply = "Dimension: " + game.get_dimension_name();
+            reply = "Dimension: " + std::string(get_dimension_info(dimension_from_name(game.get_dimension_name())).display_name);
             if (game.is_portal_build_pending())
                 reply += "\nPending portal build: " + game.pending_portal_build_type();
             else
@@ -442,7 +531,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
             reply = "Nether portal activated";
             return true;
         }
-        if (args.size() != 2) { reply = "Usage: /portal <dimension|build nether|build end|ignite|status>  (" + names + ")"; return false; }
+        if (args.size() != 2) { reply = "Usage: /portal <dimension|build nether|build rift|ignite|status>  (" + names + ")"; return false; }
         const std::string target = to_lower(args[1]);
         if (!game.switch_dimension(target)) { reply = "Unknown dimension: " + args[1] + "  (" + names + ")"; return false; }
         reply = "Portal: now in " + std::string(get_dimension_info(dimension_from_name(target)).display_name);
@@ -492,8 +581,8 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     if (cmd == "summon") {
         std::string what = args.size() >= 2 ? to_lower(args[1]) : "pig";
         if (what.size() > 1 && what.back() == 's') what.pop_back(); // pigs -> pig, skeletons -> skeleton
-        const char* usage = "Usage: /summon <pig|horse|cow|sheep|zombie|skeleton|spider> [count]";
-        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "zombie" && what != "skeleton" && what != "spider") {
+        const char* usage = "Usage: /summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper> [count]";
+        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "skeleton" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" ) {
             reply = usage;
             return false;
         }
@@ -505,17 +594,41 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (what == "horse") spawned = game.summon_horses(count);
         else if (what == "cow") spawned = game.summon_cows(count);
         else if (what == "sheep") spawned = game.summon_sheep(count);
+        else if (what == "chicken") spawned = game.summon_chickens(count);
         else if (what == "zombie") spawned = game.summon_zombies(count);
         else if (what == "spider") spawned = game.summon_spiders(count);
+        else if (what == "spore_crawler") spawned = game.summon_enemy(Hostile_Kind::SporeCrawler,count);
+        else if (what == "rift_scarab") spawned = game.summon_enemy(Hostile_Kind::RiftScarab,count);
+        else if (what == "witch") spawned = game.summon_enemy(Hostile_Kind::Witch,count);
+        else if (what == "slime") spawned = game.summon_enemy(Hostile_Kind::Slime,count);
+        else if (what == "dusk_harrow") spawned = game.summon_enemy(Hostile_Kind::DuskHarrow,count);
+        else if (what == "emberback") spawned = game.summon_enemy(Hostile_Kind::Emberback,count);
+        else if (what == "bloodroot_fang") spawned = game.summon_enemy(Hostile_Kind::BloodrootFang,count);
+        else if (what == "azure_phantom") spawned = game.summon_enemy(Hostile_Kind::AzurePhantom,count);
+        else if (what == "echo_wailer") spawned = game.summon_enemy(Hostile_Kind::EchoWailer,count);
+        else if (what == "basalt_hopper") spawned = game.summon_enemy(Hostile_Kind::BasaltHopper,count);
+        else if (what == "ashen_wolf") spawned = game.summon_aquatic(Aquatic::Kind::Wolf,count);
+        else if (what == "dappled_ocelot") spawned = game.summon_aquatic(Aquatic::Kind::Ocelot,count);
+        else if (what == "fish") spawned = game.summon_aquatic(Aquatic::Kind::Fish,count);
+        else if (what == "jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::Jellyfish,count);
+        else if (what == "dolphin") spawned = game.summon_aquatic(Aquatic::Kind::Dolphin,count);
+        else if (what == "squid") spawned = game.summon_aquatic(Aquatic::Kind::Squid,count);
+        else if (what == "turtle") spawned = game.summon_aquatic(Aquatic::Kind::Turtle,count);
+        else if (what == "axolotl") spawned = game.summon_aquatic(Aquatic::Kind::Axolotl,count);
+        else if (what == "cat") spawned = game.summon_aquatic(Aquatic::Kind::Cat,count);
+        else if (what == "dog") spawned = game.summon_aquatic(Aquatic::Kind::Dog,count);
+        else if (what == "rabbit") spawned = game.summon_aquatic(Aquatic::Kind::Rabbit,count);
+        else if (what == "giant_jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::GiantJellyfish,count);
+        else if (what == "slime_jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::SlimeJellyfish,count);
         else spawned = game.summon_skeletons(count);
-        if (spawned <= 0) { reply = "Failed to summon " + what + " (model missing?)"; return false; }
+        if (spawned <= 0) { reply = "Failed to summon " + what + " (no suitable habitat or model unavailable?)"; return false; }
         reply = "Summoned " + std::to_string(spawned) + " " + what + (spawned == 1 ? "" : "s");
         return true;
     }
 
     if (cmd == "breed") {
         const std::string what = args.size() >= 2 ? to_lower(args[1]) : "";
-        if (what != "pig" && what != "cow" && what != "horse") { reply = "Usage: /breed <pig|cow|horse>"; return false; }
+        if (what != "pig" && what != "cow" && what != "horse" && what != "sheep" && what != "chicken") { reply = "Usage: /breed <pig|cow|sheep|horse|chicken>"; return false; }
         reply = "Ready to breed: " + std::to_string(game.breed_all(what)) + " " + what + "(s)";
         return true;
     }
@@ -581,16 +694,16 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
         } else if (cmd == "time" && word_index == 2 && to_lower(tokens[1]) == "set") {
             candidates = {"day", "noon", "sunset", "night", "midnight", "sunrise"};
         } else if (cmd == "summon" && word_index == 1) {
-            candidates = {"pig", "horse", "cow", "sheep", "zombie", "skeleton"};
+            candidates = {"pig", "horse", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish"};
         } else if (cmd == "breed" && word_index == 1) {
-            candidates = {"pig", "horse", "cow", "sheep"};
+            candidates = {"pig", "horse", "cow", "sheep", "chicken"};
         } else if (cmd == "portal" && word_index == 1) {
             candidates = dimension_names();
             candidates.push_back("build");
             candidates.push_back("ignite");
             candidates.push_back("status");
         } else if (cmd == "portal" && word_index == 2 && to_lower(tokens[1]) == "build") {
-            candidates = {"nether", "end"};
+            candidates = {"nether", "rift"};
         } else if (cmd == "help" && word_index == 1) {
             for (const Command_Info& info : k_commands) candidates.push_back(info.name);
         }

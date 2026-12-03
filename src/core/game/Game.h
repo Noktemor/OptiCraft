@@ -12,16 +12,18 @@
 #include "world/chunks/Visual_Render_Distance.h"
 #include "core/app/Window.h"
 #include "world/logic/Logic_Manager.h"
-#include "world/logic/Fire_Simulation.h"
+#include "physics/Fire_Simulation.h"
+#include "physics/Tnt_Queue.h"
+#include "physics/Falling_Blocks.h"
 #include "world/portals/Portal_Link_Registry.h"
 #include <cstdint>
 #include <string>
 #include "input/Input_Manager.h"
 #include "entities/player/Camera.h"
 #include "rendering/Renderer.h"
-#include "rendering/vulkan/VulkanGameChunkFeed.h"
+#include "rendering/vulkan/streaming/VulkanGameChunkFeed.h"
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
-#include "rendering/vulkan/VulkanGameMirror.h"
+#include "rendering/vulkan/core/VulkanGameMirror.h"
 #endif
 #include "rendering/capture/Isometric_Capture.h"
 #include "world/chunks/Chunk_Manager.h"
@@ -40,6 +42,7 @@
 #include "core/game/Day_Night_Cycle.h"
 #include "core/game/Weather_Cycle.h"
 #include "core/game/Tick.h"
+#include "audio/WorldAudio.h"
 #include "mobs/Mobs_Update.h"
 #include "mobs/village/Village_System.h"
 #include "entities/player/Player_Model.h"
@@ -62,12 +65,22 @@ private:
     std::unique_ptr<Chunk_Manager> m_chunk_manager_ptr;
     std::unique_ptr<Player> m_player_ptr;
     std::unique_ptr<Inventory> m_inventory_ptr;
+    int m_inventory_drag_origin=-1;
     // Изометрический снимок мира (F7). Объявлен ПОСЛЕ Chunk_Manager и Renderer, поэтому
     // уничтожается раньше них (держит ссылки на оба и, пока пишется PNG, фоновый поток).
     std::unique_ptr<Isometric_Capture> m_iso_capture_ptr;
     // Свиньи в мире — держится после m_window_ptr по объявлению, поэтому
     // уничтожается ДО разрушения GL-контекста (см. предупреждение о времени
     // жизни в src/mobs/Mob_Model.h — иначе деструктор Mob упадёт на мёртвом контексте).
+    Audio::WorldAudio m_audio;
+    float m_audio_step=0.f,m_audio_ambient_timer=0.f,m_audio_mob_timer=0.f,m_audio_surf_timer=0.f,m_audio_surf=0.f,m_audio_mining_timer=0.f;
+    unsigned m_audio_sequence=0,m_audio_mob_sequence=0;
+    float m_audio_enclosure=0.f,m_audio_eat_timer=0.f;
+    int m_audio_selected=-1;
+    bool m_audio_active=false,m_audio_wet=false,m_audio_ground=false,m_audio_pose_valid=false;
+    glm::vec3 m_audio_position{0};
+    void tick_audio(float dt);
+    void reset_audio_world();
     Mobs_Update m_mobs;  // все животные и враги мира; см. mobs/Mobs_Update.h
     Village_System m_villages; // жители, профессии, торговля, дома, големы
     // Ctrl у лошади: короткий клик — бег, удержание — дрифт. Состояние нужно, чтобы отличить клик от удержания.
@@ -83,13 +96,17 @@ private:
     std::unique_ptr<Crop_Manager> m_crops_ptr;
     // Рост еловых саженцев в деревья (см. Sapling_Manager.h); сохраняется в saplings.txt рядом с миром.
     std::unique_ptr<Sapling_Manager> m_saplings_ptr;
-    // Красная логика (рычаги, кнопки, зажиматели, повторители, провод). Сбрасывается при смене мира.
+    // Медная логика (рычаги, кнопки, зажиматели, повторители, провод). Сбрасывается при смене мира.
     Logic_Manager m_logic;
-    unsigned m_logic_scan_timer = 0;   // раз в секунду ищем узлы вокруг игрока
+    unsigned m_logic_scan_timer = 0;   // slice cursor; zero starts a new scan
+    glm::ivec3 m_logic_scan_center{};
     // Выпавшие предметы (блоки, мясо...). Не держит GL-ресурсов — рисуется через Renderer,
     // поэтому порядок объявления относительно окна не важен.
     std::unique_ptr<Dropped_Item_Manager> m_dropped_items_ptr;
     std::vector<Chunk_Vertex> m_dropped_items_mesh; // переиспользуемый буфер вершин, чтобы не аллоцировать каждый кадр
+    std::vector<Chunk_Vertex> m_copper_wire_visual;
+    std::optional<uint64_t> m_copper_visual_tick;
+    glm::ivec3 m_copper_visual_center{};
     std::unique_ptr<World_Generator> m_world_generator;
     std::unique_ptr<Block_Interaction> m_block_interaction_ptr;
     // Открытый экран контейнера (сундук/верстак/печь) — см. Block_Interaction::
@@ -97,6 +114,7 @@ private:
     // Application-стейте: Application лишь опрашивает is_container_open() и не хранит
     // дублирующего состояния (см. комментарий у State_Playing::handle_input).
     Container_Session m_container_session;
+    std::shared_ptr<Block_Entity> m_carrier_cargo;
     glm::ivec3 m_open_container_pos{};
     uint32_t m_enchant_seed = 0x5A19F37Bu;
     Block_Entity* m_open_container_paired = nullptr; // вторая половина двойного сундука, если есть
@@ -110,6 +128,8 @@ private:
     std::unordered_map<std::string, glm::vec3> m_dimension_positions;
     Portal_Link_Registry m_portal_links;
     Fire_Simulation m_fire;
+    Tnt_Queue m_tnt;
+    Falling_Blocks m_falling_blocks;
     bool m_portal_exit_lock = false;
     float m_pending_portal_delay = 0.f;
     std::optional<Portal_Site> m_destination_site_to_validate;
@@ -133,6 +153,8 @@ private:
     std::filesystem::path dimension_data_file(const char* basename) const;
     // Приёмник текстового ввода для экранов (поле имени мира и т.п.); чат имеет приоритет.
     std::string* m_text_target = nullptr;
+    std::string m_anvil_name_draft;
+    bool m_anvil_editing=false;
     size_t m_text_max = 32;
     float m_text_backspace_timer = 0.0f;
     int m_gui_scale_setting = 0;        // 0 = авто
@@ -167,7 +189,14 @@ private:
         if (m_world_settings.dimension == "end") return 0.58f;
         return m_day_night_cycle.get_ambient_intensity() * m_weather.ambient_multiplier();
     }
+    float terrain_ambient(float ambient) const {
+        // Preserve ordinary ambient and encode visual-only floor in the existing float.
+        const float floor=m_player_ptr?m_player_ptr->effects().night_vision_floor():0.f;
+        return floor>0.f?(floor>.6f?4.f:2.f)+std::clamp(ambient,0.f,1.f):ambient;
+    }
     Tick_Scheduler m_tick;  // централизованные тики (см. Tick.h)
+    // Время в воздухе для разрушения грядки только при приземлении, а не при ходьбе.
+    float m_farming_air_seconds=0.f;
 
     // Текущая дальность прорисовки в чанках. Стартует с Config::chunk_load_radius
     // и меняется из меню настроек.
@@ -220,12 +249,14 @@ private:
     void reset_player_interpolation();
     bool m_tick_player_actions = false;
     bool m_jump_pending = false;
-    unsigned m_logic_tick_phase = 0;
     void tick_player_physics(float dt);
     void tick_player_actions(float dt);
     void handle_broken_block(const Broken_Block_Event& event);
     void apply_combat_damage(int damage);
-    std::uint64_t m_player_next_attack_tick = 0;
+    std::uint64_t m_player_next_attack_tick = 0, m_next_projectile_tick=0;
+    float m_bow_charge=0.f, m_drink_progress=0.f;
+    int m_use_slot=-1;
+    Block_Types m_use_item=Block_Types::Air;
     float m_last_raw_frame_ms{0.0f};
 
     // Когда фоновая запись PNG закончилась — сообщает в чат и освобождает снимок.
@@ -254,6 +285,9 @@ private:
     float m_backspace_timer{0.0f};
 
 public:
+    void set_audio_volume(float v) { m_audio.setVolume(v); m_audio_pose_valid=false; }
+    float audio_volume() const { return m_audio.volume(); }
+    bool audio_available() const { return m_audio.available(); }
     Game(int width, int height, const std::string& title);
     ~Game();
 
@@ -323,11 +357,14 @@ public:
     // считает один и тот же код (Hud::get_panel_*), поэтому они не расходятся.
     void draw_inventory_overlay();
     void inventory_click(bool right);
+    void inventory_release();
     void inventory_change_page(int direction);
     void on_inventory_closed();
+    void on_inventory_opened();
     bool is_container_open() const { return m_container_session.is_open() || m_villages.trade_open(); }
     void draw_container_overlay();
     void container_click(bool right);
+    bool handle_anvil_name_input();
     void close_container();
 
     // Режим игры (Creative/Survival) — переключается из меню настроек.
@@ -443,25 +480,36 @@ public:
     bool set_block_at(int x, int y, int z, Block_Types type);
     // Команда /dungeon: ставит зачаток данжа (стены, пол, потолок, проём, сундук) от origin.
     bool build_dungeon(const glm::ivec3& origin, std::uint32_t seed);
+    // Debug command: batch-place a two-level abandoned mineshaft.
+    bool build_mine(const glm::ivec3& origin, std::uint32_t seed);
+    // Debug: materialize a sanctuary or ruined site with persistent chest loot.
+    bool build_temple(const glm::ivec3& origin,std::uint32_t seed,bool ruin);
+    bool build_ocean(const glm::ivec3& origin,std::uint32_t seed,bool ruin);
+    bool build_fortress(const glm::ivec3& origin,std::uint32_t seed,bool ruined);
     // Команда /portal: переносит игрока в другое измерение (имя из Dimension.h). Чанки разных
     // измерений хранятся под разными ключами, поэтому миры не смешиваются.
     bool switch_dimension(const std::string& name, bool via_portal = false);
     // Creative/debug tools; portal interior can also be activated in a player-built obsidian frame.
     bool build_portal(const std::string& type);
     bool ignite_nether_portal();
+    bool ignite_targeted_nether_portal(const glm::ivec3& clicked,const glm::ivec3& place);
+    bool activate_nether_frame(const glm::ivec3& start,bool along_z);
     bool insert_ender_eye(const glm::ivec3& frame);
     // Взрыв (динамит/кнопка): ломает блоки лучами и бьёт игрока и мобов рядом.
     void detonate(const glm::ivec3& center, float radius);
     const std::string& get_dimension_name() const { return m_world_settings.dimension; }
     bool is_portal_build_pending() const { return !m_pending_command_portal_type.empty(); }
     const std::string& pending_portal_build_type() const { return m_pending_command_portal_type; }
+    int summon_aquatic(Aquatic::Kind kind,int count) { return m_chunk_manager_ptr && m_world_settings.dimension=="overworld" ? m_mobs.summon_aquatic(kind,count,get_player_position(),*m_chunk_manager_ptr) : 0; }
     int summon_pigs(int count) { return m_mobs.summon_pigs(count, get_player_position()); }
     int summon_cows(int count) { return m_mobs.summon_cows(count, get_player_position()); }
     int summon_horses(int count) { return m_mobs.summon_horses(count, get_player_position()); }
+    int summon_chickens(int count) { return m_mobs.summon_chickens(count,get_player_position()); }
     int summon_sheep(int count) { return m_mobs.summon_sheep(count, get_player_position()); }
     int summon_zombies(int count) { return m_mobs.summon_zombies(count, get_player_position()); }
     bool summon_boss(Boss_Kind kind) { return m_chunk_manager_ptr && m_mobs.summon_boss(kind, get_player_position(), *m_chunk_manager_ptr); }
     int summon_skeletons(int count) { return m_mobs.summon_skeletons(count, get_player_position()); }
+    int summon_enemy(Hostile_Kind kind,int count){return m_mobs.summon_enemy(kind,count,get_player_position());}
     int summon_spiders(int count) { return m_mobs.summon_spiders(count, get_player_position()); }
     // Команда /breed: сразу «влюбляет» всех взрослых животных вида (pig|cow|horse).
     int breed_all(const std::string& species) { return m_mobs.breed_all(species); }

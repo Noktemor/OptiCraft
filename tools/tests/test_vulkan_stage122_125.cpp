@@ -1,4 +1,4 @@
-#include "rendering/vulkan/GpuColumnMaterialPlan.h"
+#include "rendering/vulkan/worldgen/GpuColumnMaterialPlan.h"
 #include <cassert>
 #include <iostream>
 using P=OptiCraft::Vulkan::GpuColumnMaterialPlan;

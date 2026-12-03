@@ -34,7 +34,10 @@
 #define OPTICRAFT_MOBS_UPDATE_H
 
 
+#include "world/logic/Piston_Entities.h"
 #include "hud/Minimap.h"
+#include "utils/configs/Config_Player.h"
+#include "audio/WorldAudio.h"
 #include <array>
 #include <functional>
 #include <memory>
@@ -47,8 +50,15 @@
 #include "entities/animals/Passive_Animal.h"
 #include "entities/animals/Horse.h"
 #include "entities/hostile/Hostile_Mob.h"
+#include <optional>
 #include "mobs/Boss.h"
 #include "mobs/Knight_Ai.h"
+#include "mobs/Mob_Spatial_Bins.h"
+#include "mobs/Aquatic_Mob.h"
+#include "mobs/Wild_Mob_Save.h"
+#include "mobs/Pet_Save.h"
+#include "mobs/Horse_Save.h"
+#include <random>
 #include "mobs/navigation/Navigation_System.h"
 #include "entities/items/Dropped_Item.h"
 #include "entities/effects/Status_Effects.h"
@@ -63,9 +73,14 @@ struct Mob_Player_View {
     glm::vec3 position{0.0f};   // ноги
     float eye_height = 1.62f;
     bool alive = true;
+    float visibility_factor = 1.f; // invisibility reduces ordinary hostile acquisition range
     bool sneaking = false;      // крадущегося игрока враги видят вдвое хуже
     glm::vec3 forward{0.0f, 0.0f, -1.0f}; // куда смотрит игрок (боссы заходят за спину)
     glm::vec3 velocity{0.0f}; // нужна для предсказания направления движения игрока
+    bool overworld = true;
+    bool survival = false;
+    int iron_armor_pieces = 0;
+    float body_height = 1.8f;
     bool night = false;         // ночь: пауки нападают на игрока только ночью
     float sky_brightness = 1.0f; // 0..1: яркость неба по времени суток (под открытым небом свет = 15 * это)
     int night_light_floor = 0;   // ночной минимум света (8 при полной луне), см. Day_Night_Cycle
@@ -80,6 +95,9 @@ using Mob_Blocked_Fn = std::function<bool(const glm::vec3&)>;
 // Результат, который Game должен применить к игроку и инвентарю после вызова мобов.
 // Все поля по умолчанию «ничего не делать».
 struct Mob_Result {
+    struct Cue {Audio::Sound sound=Audio::Sound::Hit;glm::vec3 position{};float gain=1.f;unsigned priority=2;};
+    std::array<Cue,12> audio{};unsigned audio_count=0;
+    void sound(Audio::Sound s,glm::vec3 p,float gain=1.f,unsigned priority=2){if(audio_count<audio.size())audio[audio_count++]={s,p,gain,priority};}
     bool set_player_position = false;  // переставить игрока в player_position (и камеру)
     glm::vec3 player_position{0.0f};
     bool set_riding = false;           // выставить флаг «сидит верхом» у Player
@@ -88,6 +106,11 @@ struct Mob_Result {
     bool consume_held_item = false;    // съесть один предмет из выбранного слота (только Survival)
     bool damage_held_tool = false;     // уменьшить прочность инструмента в руке на 1 (только Survival)
     float exhaustion = 0.0f;           // добавить истощение игроку (удар)
+    std::vector<std::pair<glm::vec3,Item_Stack>> cargo_drops;
+    std::optional<glm::ivec3> hostile_explosion;
+    struct Potion_Throw {glm::vec3 origin,velocity;Block_Types type=Block_Types::Potion_Slowness;};
+    std::vector<Potion_Throw> witch_throws;
+    std::vector<int> jellyfish_hits; // environmental sting; intentionally bypasses standard armor reduction
     int player_damage = 0;             // compatibility total
     std::vector<int> player_hits;
     void add_player_hit(int damage) { if (damage > 0) { player_damage += damage; player_hits.push_back(damage); } }
@@ -100,11 +123,13 @@ struct Mob_Interact_Input {
     glm::vec3 look_dir{0.0f};
     bool block_targets_entity = false; // блок-взаимодействие сейчас нацелено на сущность
     bool right_click = false;
+    float projectile_damage=0.f;
     bool left_click = false;
     bool survival = false;
     Block_Types held_block = Block_Types::Air;
     Item_Stack held_stack;
     Mob_Player_View player;
+    Mob_Blocked_Fn blocked;
     std::function<void(const std::string&)> chat; // сообщения в чат (например, «Horse ate: …»)
 };
 
@@ -113,7 +138,11 @@ public:
     // --- Жизненный цикл ---------------------------------------------------------------------
     void clear();        // смена мира или телепорт: убрать всех мобов и состояние езды
     // Взрыв: всем мобам в радиусе — урон, уменьшающийся к краю радиуса.
-    void damage_in_radius(const glm::vec3& center, float radius, float damage);
+    void damage_in_radius(const glm::vec3& center, float radius, float damage,bool fire=false);
+    void stage_piston_entities(Piston_Entities::Transaction& tx,
+        std::optional<Piston_Entities::Box> rider,
+        const std::function<void(Piston_Entities::Push)>& move_rider);
+    void damage_environment(const glm::vec3& center, const Chunk_Manager& chunks);
     void shutdown();     // выход из игры: clear() + сброс кэша моделей (порядок важен, см. выше)
     void reset_timers(); // новый мир: таймеры возрождения и атаки в ноль
 
@@ -143,7 +172,26 @@ public:
     void clear_ride_input() { m_ride_input = {}; }
     void advance_attack_cooldown(float) { if (m_attack_cooldown > 0) --m_attack_cooldown; }
     void request_dismount() { m_dismount_requested = true; }
-    bool is_riding() const { return m_ridden_horse != nullptr; }
+    bool is_riding() const { return m_ridden_horse != nullptr || m_ridden_slime != nullptr; }
+    bool riding_slime() const {return m_ridden_slime!=nullptr;}
+    std::shared_ptr<Block_Entity> ridden_cargo() const {return m_ridden_slime&&!m_ridden_slime->is_dying()?m_ridden_slime->cargo:nullptr;}
+    void save_carriers(std::ostream&) const;
+    void load_carriers(std::istream&);
+    struct Portal_Companions {
+        std::vector<Pet_Save::Record> animals;
+        std::vector<Horse_Save::Record> horses;
+        bool empty() const { return animals.empty() && horses.empty(); }
+    };
+    // Только следующие за игроком приручённые животные; сидящие остаются дома.
+    // Удаление из исходного измерения выполняется до записи его сохранения.
+    Portal_Companions take_portal_companions(const glm::vec3& departure, float radius = 12.f);
+    void place_portal_companions(const Portal_Companions& companions, const glm::vec3& landing, Chunk_Manager& chunks);
+    void save_pets(std::ostream&) const;
+    void load_pets(std::istream&);
+    void save_bosses(std::ostream&) const;
+    void load_bosses(std::istream&);
+    void save_wild(std::ostream&) const;
+    void load_wild(std::istream& in){m_sleeping_wild.load(in);m_wild_restore_grace=20;}
     // place_beside=true — поставить игрока рядом с лошадью (обычная высадка); false — оставить
     // на месте (игрока уже переместили, например, телепорт или респавн).
     Mob_Result dismount(bool place_beside, const Mob_Player_View& player, const Mob_Blocked_Fn& blocked);
@@ -151,18 +199,21 @@ public:
     // --- Взаимодействие игрока (по кадрам) ---------------------------------------------------
     // Ищет ближайшую цель на луче взгляда. Возвращает расстояние до неё или -1. Цель запоминается
     // для interact().
-    float aim(const glm::vec3& eye, const glm::vec3& look_dir);
+    float aim(const glm::vec3& eye, const glm::vec3& look_dir,float reach=Config::player_attack_reach);
     Mob_Result interact(const Mob_Interact_Input& input, Dropped_Item_Manager& drops);
 
     // --- Команды ----------------------------------------------------------------------------
     int kill_all();                                              // /killall
+    int summon_aquatic(Aquatic::Kind kind, int count, const glm::vec3& around, Chunk_Manager& chunks);
     int summon_pigs(int count, const glm::vec3& around);         // /summon pig
     int summon_cows(int count, const glm::vec3& around);         // /summon cow
+    int summon_chickens(int count, const glm::vec3& around);
     int summon_sheep(int count, const glm::vec3& around);        // /summon sheep
     int summon_horses(int count, const glm::vec3& around);       // /summon horse
     int summon_zombies(int count, const glm::vec3& around);      // /summon zombie
     int summon_skeletons(int count, const glm::vec3& around);    // /summon skeleton
     int summon_spiders(int count, const glm::vec3& around);
+    int summon_enemy(Hostile_Kind kind,int count,const glm::vec3& around){return summon_hostile(kind,count,around);}
     // Spawn eggs are inventory-only items, not world blocks.
     static bool is_spawn_egg(Block_Types type);
     bool spawn_from_egg(Block_Types type, const glm::vec3& feet, Chunk_Manager& chunks);      // /summon spider
@@ -178,10 +229,11 @@ public:
 
     // Брошенный зельем шарик разбился в center: эффект получают все живые мобы в радиусе.
     // Возвращает число мобов, которые получили эффект.
-    int splash_potion(const glm::vec3& center, float radius, const Potion_Info& potion);
+    int splash_potion(const glm::vec3& center, float radius, const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible={});
     // Есть ли живой моб, чьё тело (центр на высоте пояса) ближе radius к point.
     // Village golems inspect and attack existing hostile mobs without owning them.
     std::vector<glm::vec3> hostile_positions() const;
+    void ambient_sound(Audio::WorldAudio& audio,glm::vec3 eye,unsigned selector) const;
     void minimap_positions(std::vector<Minimap::Marker>& out) const;
     bool damage_hostile_near(const glm::vec3& from,float radius,float damage);
     Mob_Nav::System& navigation() {return m_navigation;}
@@ -198,13 +250,13 @@ public:
     std::vector<std::string> debug_target_lines() const;
 
     // --- Отрисовка --------------------------------------------------------------------------
-    void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const;
+    void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient, class Effect_Particles* particles=nullptr) const;
 
 private:
     float m_spawn_radius = 50.0f;
     int m_difficulty = 1;
     bool m_night = false;
-    enum class Target_Kind { None, Pig, Passive, Horse, Hostile, Boss, Knight };
+    enum class Target_Kind { None, Pig, Passive, Horse, Hostile, Boss, Knight, Aquatic };
 
     void spawn_missing_pigs(const glm::vec3& player_position, Chunk_Manager& chunks);
     void spawn_missing_passive(Passive_Kind kind, const glm::vec3& player_position, Chunk_Manager& chunks);
@@ -217,27 +269,50 @@ private:
     // Можно ли виду появиться естественно в этой точке (не /summon). Смотрит в таблицу запретных биомов.
     bool natural_spawn_allowed(const char* species, const glm::vec3& position) const;
     Biome_Lookup m_biome_at;
-    void update_breeding();
+    void update_breeding(const glm::vec3& player_position);
 
     Mob_Result mount(Horse& horse, const Mob_Player_View& player);
 
+    Wild_Mob_Save::Store m_sleeping_wild;
+    unsigned m_wild_restore_grace=0;
+    void wake_wild(const Mob_Player_View&, Chunk_Manager&);
     Mob_Nav::System m_navigation; // worker joined in destructor; cleared on dimension switch
+    std::vector<std::unique_ptr<Aquatic::Creature>> m_aquatic;
+    std::vector<glm::vec3> m_fauna_positions;
+    Mob_Spatial_Bins m_fauna_bins;
+    std::size_t m_pet_catch_cursor=0;
+    std::size_t wild_fauna_count() const;
+    Aquatic::Creature* m_ridden_slime = nullptr;
+    Aquatic::Creature* m_target_aquatic = nullptr;
+    std::mt19937 m_aquatic_rng{0x51a7c3u};
+    unsigned m_aquatic_spawn_ticks=0, m_aquatic_kind_cursor=0;
+    uint32_t m_aquatic_school=0, m_pet_tick=0;
+    void update_aquatic(float dt, const Mob_Player_View&, Chunk_Manager&, Mob_Result&);
+    bool add_aquatic(Aquatic::Kind, const glm::vec3&, uint32_t, bool persistent=false);
     std::vector<std::unique_ptr<Pig>> m_pigs;
     std::vector<std::unique_ptr<Passive_Animal>> m_cows;
     std::vector<std::unique_ptr<Passive_Animal>> m_sheep;
+    std::vector<std::unique_ptr<Passive_Animal>> m_chickens;
     std::vector<std::unique_ptr<Horse>> m_horses;
     std::vector<std::unique_ptr<Hostile_Mob>> m_hostiles;
     std::vector<std::unique_ptr<Boss>> m_bosses; // старые тестовые боссы
     std::vector<std::unique_ptr<Knight_Ai>> m_knights;
     bool m_hostiles_enabled = false;
+    // Scratch storage; never accessed by workers while being resized.
+    Mob_Spatial_Bins m_witness_bins, m_horse_bins, m_herd_bins, m_hostile_bins;
+    std::vector<unsigned char> m_seen;
+    std::vector<Horse*> m_spider_prey;
+    std::vector<Hostile_Context> m_hostile_contexts;
+    std::vector<Hostile_Result> m_hostile_results;
 
     std::vector<std::unique_ptr<Passive_Animal>>& passive_list(Passive_Kind kind);
 
     // Таймеры возрождения: после убийства пауза, иначе животное появилось бы в тот же кадр
     // и мясо можно было бы фармить бесконечно. Индексы — static_cast<int>(Passive_Kind/Hostile_Kind).
     float m_pig_respawn_cooldown = 0.0f;
-    std::array<float, 2> m_passive_respawn_cooldown{0.0f, 0.0f};
-    std::array<float, 3> m_hostile_respawn_cooldown{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> m_passive_respawn_cooldown{};
+    std::array<float, static_cast<std::size_t>(Hostile_Kind::Count)> m_hostile_respawn_cooldown{};
+    unsigned m_dungeon_spawner_ticks = 0;
     float m_horse_respawn_cooldown = 0.0f;
     unsigned m_attack_cooldown = 0;
     float m_herd_update_timer = 0.0f;

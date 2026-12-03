@@ -1,3 +1,4 @@
+#include "mobs/Effect_Perception.h"
 #include "core/game/Tick.h"
 #include "mobs/Boss.h"
 #include "world/chunks/Chunk_Manager.h"
@@ -141,6 +142,7 @@ void Boss::update_satellites(float dt) {
 
 void Boss::fly_towards(float dt, const glm::vec3& target, float speed,
                        Chunk_Manager* chunks, Mob_Nav::System* navigation) {
+    speed*=m_effects.speed_factor();
     // The navigator owns 3D path planning and checks the 3-block-tall body.
     // If no path system is passed (standalone AI tests), use a simple steering fallback.
     if (chunks && navigation) {
@@ -163,14 +165,27 @@ Boss_Tick_Result Boss::update(float dt, const Boss_Player_View& player,
         m_mob.update(dt);
         return result;
     }
-    if (player.alive) {
+    const int regen=m_effects.update(dt);m_health=std::min(get_max_health(),m_health+float(regen));
+    const int poison=m_effects.take_poison_ticks();if(poison>0&&m_health>1.f&&(m_kind!=Boss_Kind::Moon_Princess||Celestial_Boss_Rules::moon_vulnerable(m_part_health)))m_health=std::max(1.f,m_health-float(poison));
+    const bool concealed_outside=Effect_Perception::concealed(player.visibility_factor)&&
+        glm::distance(player.position,m_position)>Effect_Perception::range(42.f,player.visibility_factor);
+    if(m_kind==Boss_Kind::Moon_Princess) {
+        result=update_moon(dt,player,chunks,navigation);
+    } else if (player.alive&&!concealed_outside) {
         switch (m_kind) {
             case Boss_Kind::Stone_Colossus: result = update_stone_colossus(dt, player, chunks); break;
             case Boss_Kind::Shadow_Stalker: result = update_shadow_stalker(dt, player, chunks); break;
-            case Boss_Kind::Moon_Princess: result = update_moon(dt, player, chunks, navigation); break;
+
             case Boss_Kind::Sun_Princess: result = update_sun(dt, player, chunks, navigation); break;
             default: break;
         }
+    }
+    else if(concealed_outside) {
+        m_phase=0;m_phase_ticks=0;m_timer=0.f;m_generic_hit_mask=0;
+        m_sun_move=Boss_Choreography::Sun_Move::Idle;m_sun_ticks=0;m_sun_timeline=0.f;m_sun_active_hand=-1;
+        m_mob.set_roll_degrees(0.f);
+        const char* idle=m_kind==Boss_Kind::Sun_Princess?"Sun_Idle":"Idle";
+        if(m_mob.has_animation(idle))m_mob.play_animation(idle,true);
     }
     m_mob.set_position(m_position);
     m_mob.update(dt);
@@ -199,7 +214,7 @@ Boss_Tick_Result Boss::update_stone_colossus(float dt, const Boss_Player_View& p
             if (distance > 4.3f) {
                 const glm::vec3 towards = unit_or(glm::vec3(player.position.x-m_position.x,0,
                                                             player.position.z-m_position.z),glm::vec3(0));
-                const glm::vec3 candidate = m_position + towards * (1.8f*dt);
+                const glm::vec3 candidate = m_position + towards * (1.8f*dt*m_effects.speed_factor());
                 if (!chunks || !body_blocked(*chunks,candidate,1.52f,5.0f)) m_position = candidate;
                 if (m_mob.has_animation("Walk")) m_mob.play_animation("Walk",true);
             } else {
@@ -272,7 +287,7 @@ Boss_Tick_Result Boss::update_shadow_stalker(float dt, const Boss_Player_View& p
             const bool can_hit = distance<=(m_generic_combo==2 ? 3.25f : 2.65f) &&
                 (!chunks || !blocked_segment(*chunks,eye,target));
             if (m_generic_combo==2 && m_timer<.35f) {
-                const glm::vec3 candidate=m_position+towards*(4.0f*dt);
+                const glm::vec3 candidate=m_position+towards*(4.0f*dt*m_effects.speed_factor());
                 if (!chunks || !body_blocked(*chunks,candidate,1.10f,3.6f)) m_position=candidate;
             }
             const float first = m_generic_combo==0 ? .22f : (m_generic_combo==1 ? .17f : .32f);
@@ -313,7 +328,7 @@ Boss_Tick_Result Boss::update_moon(float dt, const Boss_Player_View& player,
     const float radius = swooping ? 2.55f : 6.4f;
     const float altitude = swooping ? 0.45f : 2.5f + 0.4f*std::sin(m_orbit_time);
     const glm::vec3 target = player.position + away * radius + glm::vec3(0,altitude,0);
-    if (glm::distance(player.position,m_position) < 42.0f) {
+    if (player.alive && glm::distance(player.position,m_position) < Effect_Perception::range(42.f,player.visibility_factor)) {
         fly_towards(dt, target, 3.1f, chunks, navigation);
         face_towards(player.position);
         m_attack_timer = static_cast<float>(++m_attack_ticks * Tick::STEP);
@@ -341,6 +356,10 @@ Boss_Tick_Result Boss::update_moon(float dt, const Boss_Player_View& player,
                 }
             }
         }
+    }
+    else {
+        m_attack_timer=0.f;m_attack_ticks=0;m_mob.set_roll_degrees(0.f);m_mob.set_animation_speed(1.f);
+        if(m_mob.has_animation("Moon_Idle"))m_mob.play_animation("Moon_Idle",true);
     }
     for (auto& blade : m_blades) {
         const glm::vec3 next = blade.position + blade.direction * (kBladeSpeed * dt);
@@ -458,7 +477,7 @@ Boss_Tick_Result Boss::update_sun(float dt, const Boss_Player_View& player,
         m_sun_move == Sun_Move::Falling_Star || m_sun_move == Sun_Move::Rising_Kick);
     if (quick_step) {
         m_flight_agent.reset();
-        const glm::vec3 desired_velocity = unit_or(target - m_position,glm::vec3(0)) * speed;
+        const glm::vec3 desired_velocity = unit_or(target - m_position,glm::vec3(0)) * speed*m_effects.speed_factor();
         for (int substep=0; substep<3; ++substep) {
             m_mob.move_flying(dt/3.0f,desired_velocity,[&](const glm::vec3& feet) {
                 return chunks && body_blocked(*chunks,feet);
@@ -541,7 +560,7 @@ bool Boss::take_damage(float amount, const glm::vec3& attacker_position, int sat
         return false;
     }
     if (m_kind == Boss_Kind::Moon_Princess && !Celestial_Boss_Rules::moon_vulnerable(m_part_health)) return false;
-    m_health = std::max(0.0f, m_health - amount);
+    m_health = std::max(0.0f, m_health - amount*m_effects.damage_factor());
     m_hurt_timer = kHurtFlashSeconds;
     return m_health <= 0.0f && kill();
 }
@@ -568,11 +587,46 @@ void Boss::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const {
 }
 
 void Boss::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const {
-    m_mob.render(shader,view,projection,ambient);
+    const bool visible=!m_effects.has(Status_Effect::Invisibility);
+    if(visible)m_mob.render(shader,view,projection,ambient);
     if (m_dying) return;
-    if (m_kind == Boss_Kind::Moon_Princess || m_kind == Boss_Kind::Sun_Princess) {
+    if (visible&&(m_kind == Boss_Kind::Moon_Princess || m_kind == Boss_Kind::Sun_Princess)) {
         for (int i = 0; i < 4; ++i) if (m_part_health[i] > 0.0f)
             m_satellites[i].render(shader,view,projection,ambient);
     }
     for (const auto& blade : m_blades) blade.visual.render(shader,view,projection,ambient);
+}
+
+Boss_State_Save::Boss_Record Boss::persistent_state() const {
+    Boss_State_Save::Boss_Record r;
+    r.kind=static_cast<unsigned>(m_kind);r.name=m_name;r.position=m_position;
+    r.health=m_health;r.phase=m_phase;r.phase_ticks=m_phase_ticks;r.timer=m_timer;
+    r.attack_timer=m_attack_timer;r.attack_ticks=m_attack_ticks;r.orbit=m_orbit_time;
+    r.combo=m_generic_combo;r.combo_sequence=m_generic_combo_sequence;r.hit_mask=m_generic_hit_mask;
+    r.moon_sequence=m_moon_attack_sequence;r.sun_move=static_cast<unsigned>(m_sun_move);
+    r.sun_previous=static_cast<unsigned>(m_sun_previous);r.sun_ticks=m_sun_ticks;
+    r.sun_sequence=m_sun_sequence;r.sun_timeline=m_sun_timeline;
+    r.active_hand=m_sun_active_hand;r.focus=m_sun_focus;r.parts=m_part_health;
+    r.effects=m_effects.serialize();return r;
+}
+
+bool Boss::restore_state(const Boss_State_Save::Boss_Record& r) {
+    if(!Boss_State_Save::valid(r)||r.kind!=static_cast<unsigned>(m_kind)||
+       r.health>boss_stats(m_kind).max_health)return false;
+    for(float h:r.parts)if(h>(m_kind==Boss_Kind::Moon_Princess?Celestial_Boss_Rules::MoonShieldHealth:
+                            m_kind==Boss_Kind::Sun_Princess?Celestial_Boss_Rules::SunHandHealth:0.f))return false;
+    // Сначала восстанавливаем фазы и здоровье. Визуальные клипы и агенты пути создаются отдельно.
+    m_position=r.position;m_mob.set_position(m_position);m_health=r.health;m_phase=r.phase;
+    m_phase_ticks=r.phase_ticks;m_timer=r.timer;m_attack_timer=r.attack_timer;
+    m_attack_ticks=r.attack_ticks;m_orbit_time=r.orbit;m_generic_combo=r.combo;
+    m_generic_combo_sequence=r.combo_sequence;m_generic_hit_mask=r.hit_mask;
+    m_moon_attack_sequence=r.moon_sequence;
+    m_sun_move=static_cast<Boss_Choreography::Sun_Move>(r.sun_move);
+    m_sun_previous=static_cast<Boss_Choreography::Sun_Move>(r.sun_previous);
+    m_sun_ticks=r.sun_ticks;m_sun_sequence=r.sun_sequence;
+    m_sun_timeline=r.sun_timeline;m_sun_active_hand=r.active_hand;m_sun_focus=r.focus;
+    m_part_health=r.parts;
+    if(!r.effects.empty()&&!m_effects.deserialize(r.effects))return false;
+    update_satellites(0.f);
+    return true;
 }

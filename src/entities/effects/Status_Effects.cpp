@@ -2,8 +2,22 @@
 #include "entities/effects/Status_Effects.h"
 
 #include <algorithm>
+#include <cmath>
+#include <array>
+#include <sstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 
+namespace {
+using B=Block_Types;
+constexpr std::array<B,20> splash_types{B::Potion_Regeneration,B::Potion_Regeneration_II,B::Potion_Speed,B::Potion_Speed_II,B::Potion_Jump,B::Potion_Jump_II,B::Potion_Slowness,B::Potion_Slowness_II,B::Potion_Poison,B::Potion_Poison_II,B::Potion_Resistance,B::Potion_Resistance_II,B::Potion_Breath,B::Potion_Breath_II,B::Potion_Fireward,B::Potion_Fireward_II,B::Potion_Veil,B::Potion_Veil_II,B::Potion_Night,B::Potion_Night_II};
+}
+bool is_drinkable(B type){return (type>=B::Drink_First&&type<=B::Drink_Last)||(type>=B::Drink_Extra_First&&type<=B::Drink_Extra_Last);}
+B splash_variant(B type){if(type>=B::Drink_Extra_First&&type<=B::Drink_Extra_Last)return splash_types[16+static_cast<unsigned>(type)-static_cast<unsigned>(B::Drink_Extra_First)];return is_drinkable(type)?splash_types[static_cast<unsigned>(type)-static_cast<unsigned>(B::Drink_First)]:type;}
+B drink_variant(B type){for(size_t i=0;i<splash_types.size();++i)if(splash_types[i]==type)return static_cast<B>(i<16?static_cast<unsigned>(B::Drink_First)+i:static_cast<unsigned>(B::Drink_Extra_First)+i-16);return B::Air;}
 std::optional<Potion_Info> potion_of(Block_Types type) {
+    type=splash_variant(type);
     switch (type) {
         case Block_Types::Potion_Regeneration:
             return Potion_Info{Status_Effect::Regeneration, Config::potion_regen_duration, 0};
@@ -11,6 +25,23 @@ std::optional<Potion_Info> potion_of(Block_Types type) {
             return Potion_Info{Status_Effect::Speed, Config::potion_speed_duration, 0};
         case Block_Types::Potion_Jump:
             return Potion_Info{Status_Effect::Jump_Boost, Config::potion_jump_duration, 0};
+        case Block_Types::Potion_Slowness:return Potion_Info{Status_Effect::Slowness,5.f,0};
+        case Block_Types::Potion_Poison:return Potion_Info{Status_Effect::Poison,12.f,0};
+        case Block_Types::Potion_Resistance:return Potion_Info{Status_Effect::Resistance,25.f,0};
+        case Block_Types::Potion_Regeneration_II:return Potion_Info{Status_Effect::Regeneration,12.f,1};
+        case Block_Types::Potion_Speed_II:return Potion_Info{Status_Effect::Speed,30.f,1};
+        case Block_Types::Potion_Jump_II:return Potion_Info{Status_Effect::Jump_Boost,30.f,1};
+        case Block_Types::Potion_Slowness_II:return Potion_Info{Status_Effect::Slowness,10.f,1};
+        case Block_Types::Potion_Poison_II:return Potion_Info{Status_Effect::Poison,12.f,1};
+        case Block_Types::Potion_Resistance_II:return Potion_Info{Status_Effect::Resistance,25.f,1};
+        case B::Potion_Breath:return Potion_Info{Status_Effect::Water_Breathing,45.f,0};
+        case B::Potion_Breath_II:return Potion_Info{Status_Effect::Water_Breathing,90.f,1};
+        case B::Potion_Fireward:return Potion_Info{Status_Effect::Fire_Resistance,30.f,0};
+        case B::Potion_Fireward_II:return Potion_Info{Status_Effect::Fire_Resistance,60.f,1};
+        case B::Potion_Veil:return Potion_Info{Status_Effect::Invisibility,30.f,0};
+        case B::Potion_Veil_II:return Potion_Info{Status_Effect::Invisibility,60.f,1};
+        case B::Potion_Night:return Potion_Info{Status_Effect::Night_Vision,60.f,0};
+        case B::Potion_Night_II:return Potion_Info{Status_Effect::Night_Vision,120.f,1};
         default:
             return std::nullopt;
     }
@@ -21,37 +52,62 @@ bool is_potion(Block_Types type) {
 }
 
 void Status_Effects::apply(Status_Effect effect, float duration, int amplifier) {
-    if (duration <= 0.0f) return;
+    if (!std::isfinite(duration)||duration<=0.f||static_cast<unsigned>(effect)>=status_effect_count)return;
+    duration=std::min(duration,3600.f);amplifier=std::clamp(amplifier,0,3);
     for (Effect_Slot& slot : m_slots) {
         if (slot.effect != effect) continue;
-        slot.remaining = std::max(slot.remaining, duration);
-        slot.amplifier = std::max(slot.amplifier, amplifier);
+        if(amplifier<slot.amplifier)return;
+        if(amplifier>slot.amplifier){slot.remaining=duration;slot.amplifier=amplifier;if(effect==Status_Effect::Regeneration)m_regen_progress=0.f;if(effect==Status_Effect::Poison)m_poison_progress=0.f;}
+        else slot.remaining=std::max(slot.remaining,duration);
         return;
     }
     m_slots.push_back(Effect_Slot{effect, duration, amplifier});
 }
 
+std::string Status_Effects::serialize() const {
+    std::ostringstream out;out.imbue(std::locale::classic());
+    out<<std::setprecision(std::numeric_limits<float>::max_digits10)<<1<<' '<<m_regen_progress<<' '<<m_poison_progress<<' '<<m_poison_ticks<<' '<<m_slots.size();
+    for(const auto& s:m_slots)out<<' '<<static_cast<unsigned>(s.effect)<<' '<<s.remaining<<' '<<s.amplifier;
+    return out.str();
+}
+bool Status_Effects::deserialize(std::string_view data) {
+    if(data.size()>1024)return false;
+    std::istringstream in{std::string(data)};in.imbue(std::locale::classic());
+    Status_Effects next;unsigned version,count;
+    if(!(in>>version>>next.m_regen_progress>>next.m_poison_progress>>next.m_poison_ticks>>count)||version!=1||count>status_effect_count||
+       !std::isfinite(next.m_regen_progress)||next.m_regen_progress<0||next.m_regen_progress>2.5f||
+       !std::isfinite(next.m_poison_progress)||next.m_poison_progress<0||next.m_poison_progress>2.f||next.m_poison_ticks<0||next.m_poison_ticks>7200)return false;
+    for(unsigned i=0;i<count;++i){unsigned kind;float remaining;int tier;
+        if(!(in>>kind>>remaining>>tier)||kind>=status_effect_count||!std::isfinite(remaining)||remaining<=0||remaining>3600||tier<0||tier>3)return false;
+        auto effect=static_cast<Status_Effect>(kind);if(next.has(effect))return false;next.apply(effect,remaining,tier);
+    }
+    in>>std::ws;if(!in.eof())return false;
+    if(!next.has(Status_Effect::Regeneration))next.m_regen_progress=0;
+    if(!next.has(Status_Effect::Poison))next.m_poison_progress=0;
+    *this=std::move(next);return true;
+}
 void Status_Effects::clear() {
     m_slots.clear();
-    m_regen_progress = 0.0f;
+    m_regen_progress = 0.0f;m_poison_progress=0;m_poison_ticks=0;
 }
 
 int Status_Effects::update(float dt) {
-    int ticks = 0;
-    if (const int level = amplifier(Status_Effect::Regeneration); level >= 0) {
-        const float interval = Config::potion_regen_interval / static_cast<float>(level + 1);
-        m_regen_progress += dt;
-        while (m_regen_progress >= interval) {
-            m_regen_progress -= interval;
-            ++ticks;
+    if(!std::isfinite(dt)||dt<=0.f)return 0;
+    int ticks=0;
+    // Only accrue during the part of this step for which the effect was alive.
+    for(auto& slot:m_slots){
+        const float active=std::min(dt,slot.remaining);
+        if(slot.effect==Status_Effect::Regeneration||slot.effect==Status_Effect::Poison){
+            const bool poison=slot.effect==Status_Effect::Poison;
+            auto& progress=poison?m_poison_progress:m_regen_progress;
+            const float interval=(poison?2.f:Config::potion_regen_interval)/float(slot.amplifier+1);
+            progress+=active;const int n=static_cast<int>((progress+1e-6f)/interval);progress=std::max(0.f,progress-n*interval);
+            if(poison)m_poison_ticks+=n;else ticks+=n;
+            if(slot.remaining<=dt)progress=0.f;
         }
-    } else {
-        m_regen_progress = 0.0f;
+        slot.remaining-=dt;
     }
-
-    for (Effect_Slot& slot : m_slots) slot.remaining -= dt;
-    m_slots.erase(std::remove_if(m_slots.begin(), m_slots.end(),
-        [](const Effect_Slot& slot) { return slot.remaining <= 0.0f; }), m_slots.end());
+    std::erase_if(m_slots,[](const Effect_Slot& s){return s.remaining<=0.f;});
     return ticks;
 }
 
@@ -68,10 +124,15 @@ int Status_Effects::amplifier(Status_Effect effect) const {
 
 float Status_Effects::speed_factor() const {
     const int level = amplifier(Status_Effect::Speed);
-    return level < 0 ? 1.0f : 1.0f + Config::potion_speed_bonus * static_cast<float>(level + 1);
+    const int slow=amplifier(Status_Effect::Slowness);
+    return (level < 0 ? 1.0f : 1.0f + Config::potion_speed_bonus * static_cast<float>(level + 1))*(slow<0?1.f:std::max(.2f,1.f-.2f*float(slow+1)));
 }
 
 float Status_Effects::jump_factor() const {
     const int level = amplifier(Status_Effect::Jump_Boost);
     return level < 0 ? 1.0f : 1.0f + Config::potion_jump_bonus * static_cast<float>(level + 1);
+}
+
+float Status_Effects::damage_factor() const {
+    const int n=amplifier(Status_Effect::Resistance);return n<0?1.f:std::max(.2f,1.f-.2f*float(n+1));
 }

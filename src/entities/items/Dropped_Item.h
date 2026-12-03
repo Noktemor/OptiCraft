@@ -15,8 +15,11 @@
 #ifndef OPTICRAFT_DROPPED_ITEM_H
 #define OPTICRAFT_DROPPED_ITEM_H
 
+#include "world/logic/Piston_Entities.h"
 #include "utils/configs/Config_Items.h"
 #include <functional>
+#include <map>
+#include <array>
 #include <glm/glm.hpp>
 #include <random>
 #include <vector>
@@ -24,6 +27,7 @@
 #include "world/chunks/Chunk.h"        // Chunk_Vertex
 
 class Chunk_Manager;
+struct Block_Entity;
 
 struct Dropped_Item {
     Item_Stack stack;
@@ -37,6 +41,8 @@ struct Dropped_Item {
 
     // Брошенный зелье-шарик: летит, не подбирается и не сливается, разбивается о блок или моба.
     bool thrown = false;
+    bool hostile_throw=false, automated_throw=false;
+    float projectile_damage=0.f;
     bool shattered = false;    // разбился — будет удалён на этом же шаге
 
     // Предмет уже отдан инвентарю и «долетает» до игрока (чисто визуально), затем исчезает.
@@ -53,6 +59,12 @@ Item_Stack roll_block_drop(Block_Types block, std::mt19937& rng);
 struct Thrown_Hit {
     glm::vec3 position;
     Block_Types type;
+    bool hostile=false;
+    bool entity=false;
+    glm::vec3 segment_start{},direction{};
+    float reach=0.f;
+    float damage=0.f;
+    bool automated=false;
 };
 
 class Dropped_Item_Manager {
@@ -61,7 +73,7 @@ public:
 
     // Брошенный шарик: летит по баллистике с гравитацией. Разбивается, когда задел блок,
     // когда mob_hit(позиция) вернул true (моб рядом) или по истечении potion_thrown_lifetime.
-    void spawn_thrown(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity);
+    bool spawn_thrown(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity,bool hostile=false,float damage=0.f,bool automated=false);
     // Забирает места разбитых шариков (и очищает список).
     std::vector<Thrown_Hit> take_thrown_hits();
 
@@ -86,16 +98,23 @@ public:
                 const glm::vec3& player_position,
                 float player_height,
                 Inventory* pickup_inventory,
-                const std::function<bool(const glm::vec3&)>& mob_hit = {});
+                const std::function<float(glm::vec3,glm::vec3,float)>& mob_hit = {});
 
     // Добавляет в out вершины всех предметов (кубики/спрайты) в мировых координатах.
     void build_mesh(std::vector<Chunk_Vertex>& out, const Chunk_Manager& chunk_manager) const;
 
+    bool take_xp_sound(){bool value=m_xp_sound;m_xp_sound=false;return value;}
+    bool take_pickup_sound(){bool value=m_pickup_sound;m_pickup_sound=false;return value;}
+    using Hopper_Index=std::map<std::array<int,3>,std::vector<size_t>>;
+    Hopper_Index hopper_index() const;
+    bool collect_hopper(glm::ivec3 p,Block_Entity& entity,const Hopper_Index& index);
+    void stage_piston_entities(Piston_Entities::Transaction& tx);
     size_t size() const { return m_items.size(); }
     const std::vector<Dropped_Item>& get_items() const { return m_items; }
-    void clear() { m_items.clear(); }
+    void clear() { m_items.clear(); m_thrown_hits.clear(); m_pickup_sound=m_xp_sound=false; }
 
 private:
+    bool m_pickup_sound=false,m_xp_sound=false;
     std::vector<Dropped_Item> m_items;
     std::vector<Thrown_Hit> m_thrown_hits;
     std::mt19937 m_rng;
@@ -110,7 +129,7 @@ private:
                     Inventory& inventory);
     void merge_nearby();
     void simulate_thrown(Dropped_Item& item, float delta_time, const Chunk_Manager& chunk_manager,
-                         const std::function<bool(const glm::vec3&)>& mob_hit);
+                         const std::function<float(glm::vec3,glm::vec3,float)>& mob_hit,const glm::vec3& player,float height);
     void enforce_limit();
 };
 

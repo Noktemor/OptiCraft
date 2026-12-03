@@ -234,8 +234,8 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
         }
         // The legacy pressed button has its own ID; new buttons encode it in bit 3.
         if(mat.shape==4u && id==160u)shapeMeta|=8u;
-        // Copper wires need neighbor-dependent arms, including side-mounted wires.
-        // Connection metadata is derived here, rather than depending on a CPU mesh.
+        // Направления проводов вычисляются непосредственно на GPU.
+        // Моделирование ступенек должно совпадать с Copper_Wire_Topology.h.
         if(mat.shape==5u){
             uint mount=meta&7u;
             if(mount>4u)mount=0u;
@@ -245,30 +245,59 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                                                ivec3(0,0,1),ivec3(0,-1,0));
             const ivec3 wallZDirs[4]=ivec3[4](ivec3(0,-1,0),ivec3(1,0,0),
                                                ivec3(0,1,0),ivec3(-1,0,0));
+            const uint wallDir[4]=uint[4](4u,1u,3u,2u);
             uint arms=0u;
+            uint rising=0u;
+            // Ступени кодируются без отдельного бита ограниченного направления.
             for(uint d=0u;d<4u;++d){
                 ivec3 step=(mount==1u||mount==2u)?wallXDirs[d]:
                            (mount==3u||mount==4u)?wallZDirs[d]:floorDirs[d];
-                uint neighbor=blockAt(s,p+step);
+                ivec3 q=p+step;
+                uint neighbor=blockAt(s,q);
                 Material nm=materials[neighbor];
-                uint neighborMount=metaAt(s,p+step)&7u;
-                const uint wallDir[4]=uint[4](4u,1u,3u,2u);
-                bool wire=(nm.flags&K_SHAPED)!=0u && nm.shape==5u &&
+                uint neighborMount=metaAt(s,q)&7u;
+                bool direct=(nm.flags&K_SHAPED)!=0u && nm.shape==5u &&
                     (neighborMount==mount||(mount==0u&&neighborMount==wallDir[d]));
+                bool up=false,down=false;
+                if(mount==0u){
+                    ivec3 high=q+ivec3(0,1,0);
+                    ivec3 low=q-ivec3(0,1,0);
+                    uint hi=blockAt(s,high),lo=blockAt(s,low);
+                    Material hm=materials[hi],lm=materials[lo];
+                    uint above=blockAt(s,p+ivec3(0,1,0));
+                    uint below=blockAt(s,p-ivec3(0,1,0));
+                    // Подъём допускается только по грани полного блока без перекрытия сверху.
+                    up=(hm.flags&K_SHAPED)!=0u && hm.shape==5u &&
+                        (metaAt(s,high)&7u)==0u &&
+                        (nm.flags&K_OCCLUDES)!=0u && nm.shape==0u &&
+                        !((materials[above].flags&K_OCCLUDES)!=0u && materials[above].shape==0u);
+                    down=(lm.flags&K_SHAPED)!=0u && lm.shape==5u &&
+                        (metaAt(s,low)&7u)==0u &&
+                        (materials[below].flags&K_OCCLUDES)!=0u && materials[below].shape==0u &&
+                        !((nm.flags&K_OCCLUDES)!=0u && nm.shape==0u);
+                }
                 bool component=((nm.flags&K_SHAPED)!=0u&&nm.shape==4u)||
                     (neighbor>=157u && neighbor<=164u);
-                if(wire||component)arms|=1u<<d;
+                if(direct||up||down||component)arms|=1u<<d;
+                if(up)rising|=1u<<d;
             }
-            uint riser=0u;
-            if(mount!=0u){
+            // Индекс формы на GPU совпадает с Copper_Wire_Shape::encode_floor / encode_wall.
+            if(mount==0u){
+                const uint weights[4]=uint[4](1u,3u,9u,27u);
+                shapeMeta=0u;
+                for(uint d=0u;d<4u;++d){
+                    const uint bit=1u<<d;
+                    shapeMeta+=((rising&bit)!=0u?2u:(arms&bit)!=0u?1u:0u)*weights[d];
+                }
+            }else{
                 ivec3 away=mount==1u?ivec3(-1,0,0):
-                            mount==2u?ivec3(1,0,0):
-                            mount==3u?ivec3(0,0,-1):ivec3(0,0,1);
+                    mount==2u?ivec3(1,0,0):
+                    mount==3u?ivec3(0,0,-1):ivec3(0,0,1);
                 uint nid=blockAt(s,p+away);
-                if((materials[nid].flags&K_SHAPED)!=0u&&
-                   materials[nid].shape==5u&&(metaAt(s,p+away)&7u)==0u)riser=128u;
+                bool bridge=(materials[nid].flags&K_SHAPED)!=0u&&
+                    materials[nid].shape==5u&&(metaAt(s,p+away)&7u)==0u;
+                shapeMeta=81u+(mount-1u)*32u+arms*2u+(bridge?1u:0u);
             }
-            shapeMeta=mount|(arms<<3u)|riser;
         }
         ShapeRange r=shapeRanges[mat.shape*256u+shapeMeta];
         for(uint b=0u;b<r.count;b++){

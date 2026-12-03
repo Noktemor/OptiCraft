@@ -1,5 +1,5 @@
-#include "rendering/vulkan/GpuWorldCore.h"
-#include "rendering/vulkan/GpuFrustum.h"
+#include "rendering/vulkan/streaming/GpuWorldCore.h"
+#include "rendering/vulkan/visibility/GpuFrustum.h"
 #include <algorithm>
 #include <array>
 #include <cassert>

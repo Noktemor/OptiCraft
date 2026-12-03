@@ -1,9 +1,12 @@
 #pragma once
+#include "world/logic/Piston_Entities.h"
 #include "hud/Minimap.h"
 // Village life simulation. Owned by Game, ticked with the existing mob navigation
 // worker; all Chunk_Manager reads/writes happen on the gameplay thread.
 #include "mobs/village/Village_Rules.h"
 #include "mobs/Mob.h"
+#include "entities/effects/Status_Effects.h"
+#include "physics/Liquid_Physics.h"
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <functional>
@@ -13,6 +16,7 @@
 #include <memory>
 
 class Chunk_Manager;
+class Crop_Manager;
 class Shader;
 class Inventory;
 namespace Mob_Nav { class System; }
@@ -20,6 +24,8 @@ namespace Mob_Nav { class System; }
 class Village_System {
 public:
     struct Resident {
+        Status_Effects effects;
+        Liquid_Physics::Breath breath;
         uint64_t id=0;
         Mob mob;
         Village::Profession profession=Village::Profession::Unemployed;
@@ -28,12 +34,14 @@ public:
         bool has_home=false,has_job=false;
         float age=600.0f,health=20.0f,breeding_cooldown=0.0f;
         float wander_timer=0.0f,panic_timer=0.0f,damage_cooldown=0.0f;
+        float farmer_timer=0.f;
         glm::vec3 goal{0.0f},danger{0.0f};
         Mob_Nav::Agent navigation;
         bool adult() const {return age>=180.0f;}
         bool alive() const {return health>0.0f;}
     };
     struct Golem {
+        Status_Effects effects;
         uint64_t id=0;
         Mob mob;
         glm::vec3 home{0.0f};
@@ -44,24 +52,31 @@ public:
         bool player_hostile=false;
         float player_aggro_timer=0.0f;
     };
-    struct Tick_Result { int player_damage=0; };
+    struct Tick_Result {
+        int player_damage=0;
+        std::vector<std::pair<glm::vec3,Item_Stack>> farm_drops;
+    };
     void clear();
+    void stage_piston_entities(Piston_Entities::Transaction& tx);
+    void damage_environment(const glm::vec3& center,const Chunk_Manager& chunks);
     Tick_Result tick(float dt,const glm::vec3& player,bool night,Chunk_Manager& world,
               Mob_Nav::System& nav,const std::vector<glm::vec3>& enemies,
-              const std::function<bool(const glm::vec3&,float,float)>& damage_enemy);
-    void render(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient) const;
+              const std::function<bool(const glm::vec3&,float,float)>& damage_enemy,float player_visibility=1.f,
+              Crop_Manager* crops=nullptr);
+    void render(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient,class Effect_Particles* particles=nullptr) const;
     float aim(const glm::vec3& eye,const glm::vec3& direction,float reach);
     // On right click, opens a stable resident by ID. Left click causes damage and alarm.
     bool interact(bool right,bool left,const glm::vec3& player,const Item_Stack& held,
-                  bool survival,std::string& feedback);
+                  bool survival,std::string& feedback,float projectile_damage=0.f);
+    int splash_potion(glm::vec3 center,float radius,const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible);
     bool trade(int offer_index,Inventory& inventory,std::string& feedback);
     bool trade_open() const {return m_open_trader!=0 && trader()!=nullptr;}
     void close_trade() {m_open_trader=0;}
     const Resident* trader() const;
     const std::vector<Village::Home>& houses() const {return m_homes;}
     void minimap_positions(std::vector<Minimap::Marker>& out) const {
-        for(const auto& r:m_residents)if(r->alive())out.push_back({r->mob.get_position(),0xffda45,"Villager",Minimap::Kind::Passive});
-        for(const auto& g:m_golems)if(g->health>0)out.push_back({g->mob.get_position(),g->player_hostile?0xff8b25u:0xffda45u,"Golem",g->player_hostile?Minimap::Kind::Hostile:Minimap::Kind::Passive});
+        for(const auto& r:m_residents)if(r->alive()&&!r->effects.has(Status_Effect::Invisibility)&&out.size()<4096)out.push_back({r->mob.get_position(),0xffda45,"Villager",Minimap::Kind::Passive});
+        for(const auto& g:m_golems)if(g->health>0&&!g->effects.has(Status_Effect::Invisibility)&&out.size()<4096)out.push_back({g->mob.get_position(),g->player_hostile?0xff8b25u:0xffda45u,"Golem",g->player_hostile?Minimap::Kind::Hostile:Minimap::Kind::Passive});
     }
     size_t resident_count() const {return m_residents.size();}
     size_t golem_count() const {return m_golems.size();}
@@ -83,10 +98,11 @@ private:
     void consider_birth(const glm::vec3& player,Chunk_Manager& world);
     void maintain_golems(const glm::vec3& player,Chunk_Manager& world);
     void update_residents(float dt,bool night,Chunk_Manager& world,Mob_Nav::System& nav,
-                          const std::vector<glm::vec3>& enemies);
+                          const std::vector<glm::vec3>& enemies,Crop_Manager* crops,Tick_Result& result);
     int update_golems(float dt,const glm::vec3& player,Chunk_Manager& world,Mob_Nav::System& nav,
                        const std::vector<glm::vec3>& enemies,
-                       const std::function<bool(const glm::vec3&,float,float)>& damage_enemy);
+                       const std::function<bool(const glm::vec3&,float,float)>& damage_enemy,float player_visibility=1.f,
+              Crop_Manager* crops=nullptr);
     Resident* spawn_villager(const glm::vec3& feet,Village::Profession profession,bool adult);
     Golem* spawn_golem(const glm::vec3& feet);
     static glm::vec3 feet(Village::Cell c) {return {c.x+0.5f,static_cast<float>(c.y),c.z+0.5f};}

@@ -644,6 +644,12 @@ River_Network::Column River_Network::column_at(int world_x, int world_z) const {
     return region->cols[static_cast<size_t>(lz) * kRegion + lx];
 }
 
+std::optional<River_Network::Column> River_Network::try_column_at(int x,int z) const {
+    const int rx=floordiv(x,kRegion),rz=floordiv(z,kRegion);const auto key=region_key(rx,rz);
+    const auto region=m_regions.try_get(key);if(!region)return {};
+    return region->cols[static_cast<size_t>(z-region->z0)*kRegion+(x-region->x0)];
+}
+
 River_Kind River_Network::kind_at(int world_x, int world_y, int world_z) const {
     const Column col = column_at(world_x, world_z);
     if (!col.river || world_y <= col.bed) return River_Kind::None;

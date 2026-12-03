@@ -8,6 +8,8 @@
 #include "utils/configs/Config_World.h"
 #include <algorithm>
 #include <array>
+#include <set>
+#include <map>
 #include <unordered_set>
 #include <unordered_map>
 #include <chrono>
@@ -39,6 +41,7 @@
 #include "world/generation/Gpu_Overlay_Work.h"
 #include "world/storage/World_File.h"
 #include "world/fluids/Fluid_Simulator.h"
+#include "world/logic/Hopper_Schedule.h"
 
 class Texture_Atlas;
 class Frustum;
@@ -69,6 +72,7 @@ public:
     };
     using Gpu_Generation_Producer=std::function<bool(const Gpu_Generation_Request&)>;
 private:
+    std::function<void(glm::ivec3)> m_block_change_listener;
     struct Chunk_Job {
         glm::ivec3 position;
         uint64_t generation_id;
@@ -482,6 +486,18 @@ private:
     // единицы по сравнению с обычными. Загружается целиком в set_world_storage (см. .cpp),
     // сохраняется целиком в save_all() — см. Block_Entity_Store.
     Block_Entity_Map m_block_entities;
+    std::set<std::array<int,3>> m_hoppers;
+    // Only resident hoppers participate in Copper Logic. All loaded hoppers
+    // tick at 20 Hz; distant saved hoppers stay asleep with frozen cooldowns.
+    Hopper_Schedule::Resident_Order m_hoppers_resident;
+    uint64_t m_hopper_step=0;
+    std::map<std::array<int,3>,uint64_t> m_hopper_ready;
+    // Timestamp per unloaded hopper (not a global cap or a per-tick scan).
+    // The remaining cooldown is frozen until the chunk becomes resident again.
+    std::map<std::array<int,3>,uint64_t> m_hopper_paused_at;
+    void set_hopper_chunk_active(int cx, int cy, int cz, bool active);
+    void snapshot_hopper_cooldowns();
+    void restore_hopper_cooldowns();
 
     // Растекание жидкостей (вода и т.п.): тики назначаются при правке блоков рядом с жидкостью
     // и при загрузке чанков с текущей водой, см. Fluid_Simulator.
@@ -685,11 +701,16 @@ public:
     Block_Types get_block_world(int wx, int wy, int wz) const;
     // meta — метаданные нового блока (ориентация/активность, см. Block_Meta); 0 по умолчанию.
     bool set_block_world(int wx, int wy, int wz, Block_Types type, uint8_t meta = 0);
+    // Main simulation thread only; generation/streaming workers do not call this listener.
+    void set_block_change_listener(std::function<void(glm::ivec3)> listener) {
+        m_block_change_listener=std::move(listener);
+    }
     // Пакетная запись многих блоков (дерево растёт — тысячи клеток). Поведение то же, что у
     // set_block_world по каждой клетке по порядку, но свет пересчитывается один раз на общую
     // коробку, а меши помечаются по одному разу. Записанные клетки добавляются в out_changed.
     void set_blocks_world_batch(const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
-                                std::vector<glm::ivec3>& out_changed);
+                                std::vector<glm::ivec3>& out_changed,
+                                const std::vector<uint8_t>* metadata = nullptr);
     uint8_t get_block_meta_world(int wx, int wy, int wz) const;
     // Меняет только метаданные уже стоящего блока (печь загорелась, сменила текстуру).
     // Возвращает false, если чанк не загружен или значение не изменилось.
@@ -726,7 +747,12 @@ public:
 
     // Тик блоков с внутренним состоянием — сейчас это печи: горение топлива, прожарка,
     // выдача результата. Печь в незагруженном чанке не тикает (как в Minecraft).
-    void update_block_entities(float delta_time);
+    struct Furnace_Audio {glm::ivec3 position{};bool completed=false;};
+    struct Furnace_Audio_Batch {std::array<Furnace_Audio,8> events{};unsigned count=0;glm::vec3 listener{};};
+    void update_block_entities(float delta_time,Furnace_Audio_Batch* audio=nullptr);
+    void ensure_hopper(glm::ivec3 pos);
+    void update_hoppers(const std::function<bool(glm::ivec3)>& powered,
+                        const std::function<bool(glm::ivec3,Block_Entity&)>& collect = {});
 
     // Один шаг симуляции жидкостей; звать каждый кадр рядом с update_block_entities.
     void update_fluids(float delta_time);

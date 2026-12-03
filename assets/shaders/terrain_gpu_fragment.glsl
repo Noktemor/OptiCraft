@@ -71,6 +71,11 @@ void volume_face_light(out float sky, out float blk, out float ao) {
     const float fu = clamp(lp[ua] - float(cell[ua]), 0.0, 1.0);
     const float fv = clamp(lp[va] - float(cell[va]), 0.0, 1.0);
 
+    uint samples[9];int outside[9];
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){
+        ivec3 q=front;q[ua]+=x;q[va]+=y;int k=(y+1)*3+x+1;
+        samples[k]=volume_byte(q);outside[k]=volume_outside_axes(q);
+    }
     float c_sky[4];
     float c_blk[4];
     float c_ao[4];
@@ -78,34 +83,29 @@ void volume_face_light(out float sky, out float blk, out float ao) {
         for (int cu = 0; cu < 2; ++cu) {
             const int du = cu == 1 ? 1 : -1;
             const int dv = cv == 1 ? 1 : -1;
-            const ivec3 p0 = front;
-            ivec3 p1 = front; p1[ua] += du;
-            ivec3 p2 = front; p2[va] += dv;
-            ivec3 p3 = front; p3[ua] += du; p3[va] += dv;
-            const uint b1 = volume_byte(p1);
-            const uint b2 = volume_byte(p2);
-            const uint b3 = volume_byte(p3);
+            const int a=4+du,b=4+3*dv,c=a+b-4;
+            const uint b1=samples[a],b2=samples[b],b3=samples[c];
             const bool s1 = b1 == 0xFFu;
             const bool s2 = b2 == 0xFFu;
             const bool s3 = b3 == 0xFFu;
             const int level = (s1 && s2) ? 0 : 3 - (int(s1) + int(s2) + int(s3));
 
             // Свет: четыре клетки вокруг угла. Клетки за двумя границами чанка и непрозрачные не учитываются.
-            const ivec3 pts[4] = ivec3[4](p0, p1, p2, p3);
-            const uint cell_bytes[4] = uint[4](volume_byte(p0), b1, b2, b3);
+            const int indices[4]=int[4](4,a,b,c);
             int sky_sum = 0;
             int blk_sum = 0;
             int count = 0;
             for (int i = 0; i < 4; ++i) {
-                if (volume_outside_axes(pts[i]) >= 2 || cell_bytes[i] == 0xFFu) continue;
-                sky_sum += int(cell_bytes[i] >> 4u);
-                blk_sum += int(cell_bytes[i] & 15u);
+                int k=indices[i];uint value=samples[k];
+                if (outside[k] >= 2 || value == 0xFFu || (i==3 && s1 && s2)) continue;
+                sky_sum += int(value >> 4u);
+                blk_sum += int(value & 15u);
                 ++count;
             }
             count = max(count, 1);
             const int ci = cu + 2 * cv;
-            c_sky[ci] = float((sky_sum + count / 2) / count);
-            c_blk[ci] = float((blk_sum + count / 2) / count);
+            c_sky[ci] = float(sky_sum) / float(count);
+            c_blk[ci] = float(blk_sum) / float(count);
             c_ao[ci] = float(level);
         }
     }
@@ -114,15 +114,97 @@ void volume_face_light(out float sky, out float blk, out float ao) {
     ao = mix(mix(c_ao[0], c_ao[1], fu), mix(c_ao[2], c_ao[3], fu), fv);
 }
 
+// ATMOSPHERIC_LIGHT_BEGIN
+// Visual response only: no changes to authoritative voxel light.
+float atmosphericDistance(float range){return smoothstep(24.0,112.0,range);}
+// CINEMATIC_SKY_BEGIN
+// World-space angular scattering: no screen-space stripes, noise or shadow sampling.
+float cinematicTwilight(float elevation){
+    return smoothstep(-.28,-.075,elevation)*(1.0-smoothstep(.045,.34,elevation));
+}
+vec3 cinematicUnit(vec3 v){return v*inversesqrt(max(dot(v,v),1e-12));}
+float cinematicFan(vec2 radial){
+    // Three unequal, broad wedges in the tangent plane around the actual sun.
+    // Fixed world orientation, no periodic azimuth mask or random pixel hash.
+    float a=smoothstep(.87,.995,dot(radial,vec2(-.80,.60)));
+    float b=smoothstep(.92,.998,dot(radial,vec2(.18,.9836666)));
+    float c=smoothstep(.83,.99,dot(radial,vec2(.93675,.35)));
+    return max(.72*a,max(.92*b,.53*c));
+}
+vec4 cinematicSky(vec3 ray,vec3 sun){
+    if(dot(sun,sun)<.01)return vec4(0.0);
+    float strength=cinematicTwilight(sun.y);
+    if(strength<=0.0)return vec4(0.0);
+    ray=cinematicUnit(ray);
+    float mu=clamp(dot(ray,sun),-1.0,1.0);
+    float horizon=1.0-smoothstep(.015,.72,abs(ray.y));
+    float toward=smoothstep(-.28,.98,mu);
+    float dawn=smoothstep(-.2,.2,sun.x);
+    vec3 violet=mix(vec3(.30,.24,.48),vec3(.38,.43,.64),dawn);
+    vec3 rose=mix(vec3(.83,.31,.37),vec3(.92,.53,.61),dawn);
+    vec3 gold=mix(vec3(1.0,.48,.16),vec3(1.0,.71,.43),dawn);
+    vec3 gradient=mix(violet,rose,horizon);
+    gradient=mix(gradient,gold,toward*horizon*horizon);
+    float a=strength*(.28+.53*horizon);
+    // Broad aureole, then a tighter cream-colored glow near the disk.
+    float broad=smoothstep(.45,.999,mu);
+    float glow=strength*(.29*broad*broad+.40*smoothstep(.975,.9999,mu));
+    float fans=0.0;
+    if(mu>.48 && mu<.9998){
+        vec3 right=cinematicUnit(cross(vec3(0,1,0),sun));
+        vec3 up=cross(sun,right);
+        vec2 p=vec2(dot(ray,right),dot(ray,up));
+        vec2 radial=p*inversesqrt(max(dot(p,p),1e-12));
+        float envelope=smoothstep(.48,.84,mu)*(1.0-smoothstep(.982,.9998,mu));
+        fans=strength*cinematicFan(radial)*envelope*.14;
+    }
+    float light=clamp(glow+fans,0.0,.85);
+    vec3 tint=mix(gold,vec3(1.0,.92,.73),smoothstep(.80,1.0,mu));
+    float alpha=light+a*(1.0-light);
+    return vec4((gradient*a*(1.0-light)+tint*light)/max(alpha,1e-6),alpha);
+}
+// CINEMATIC_SKY_END
+vec3 atmosphericFogColor(vec3 base,vec3 delta,vec3 sun,float fogAmount){
+    // No angular evaluation for unfogged fragments, daytime, night or non-solar dimensions.
+    if(fogAmount<=0.0 || dot(sun,sun)<.01 || cinematicTwilight(sun.y)<=0.0)return base;
+    vec4 scattering=cinematicSky(delta,sun);
+    return mix(base,scattering.rgb,scattering.a);
+}
+vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
+    // Zero sun is the existing non-solar dimension sentinel (Nether/End).
+    if(dot(sun,sun)<.01){
+        float hemi=mix(.70+.30*max(n.y,0.0)+.12*min(n.y,0.0),.88,soft*.65);
+        float b=clamp(block,0.0,1.0);
+        return max(vec3(.09),max(vec3(sky*ambient*hemi*.91),vec3(1,.78,.53)*b*(.88+.34*b)*hemi));
+    }
+    float day=smoothstep(-0.18,0.26,sun.y);
+    float twilight=smoothstep(-0.22,-0.04,sun.y)*(1.0-smoothstep(0.04,0.36,sun.y));
+    vec3 skyTint=mix(vec3(.64,.75,1),vec3(.93,.97,1),day);
+    skyTint=mix(skyTint,vec3(1.0,.81,.73),twilight*.30);
+    vec3 sunTint=mix(vec3(1,.97,.89),vec3(1,.60,.36),twilight);
+    float facing=max(dot(n,sun),0.0);
+    float direct=max(day,twilight*.55)*mix(.34,.12,soft)*mix(facing,.55,soft*.55);
+    float hemi=mix(.70+.30*max(n.y,0.0)+.12*min(n.y,0.0),.88,soft*.65);
+    vec3 daylight=clamp(sky,0.0,1.0)*ambient*(skyTint*hemi*.82+sunTint*direct);
+    float b=clamp(block,0.0,1.0);
+    vec3 torch=vec3(1,.78,.53)*b*(.88+.34*b)*mix(hemi,1.0,.55);
+    return max(vec3(.09),max(daylight,torch)+.18*min(daylight,torch));
+}
+vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
+    // Visual-only floor: preserve normal daylight, torch color and actual world light.
+    if(ambient<2.0)return atmosphericLightBase(sky,block,ambient,n,sun,soft);
+    float strength=ambient>=4.0?.72:.48;
+    float original=ambient-(ambient>=4.0?4.0:2.0);
+    float hemi=mix(.78+.22*max(n.y,0.0),.90,soft*.65);
+    return max(atmosphericLightBase(sky,block,original,n,sun,soft),vec3(strength*hemi));
+}
+// ATMOSPHERIC_LIGHT_END
+
 void main() {
     // Each voxel reveals as one stable unit. The face-normal offset maps all six
     // faces back to the same block cell, avoiding different dissolve patterns per face.
     const vec3 block_cell = floor(WorldPos - WorldNormal * 0.001);
-    if (appearance_hash(block_cell) > Appearance) discard;
-
-    float light_intensity = 0.7;
-    if (NormalY > 0.9) light_intensity = 1.0;
-    else if (NormalY < -0.9) light_intensity = 0.5;
+    if (Appearance < 1.0 && appearance_hash(block_cell) > Appearance) discard;
 
     // Текстура блока повторяется внутри слитого квада: fract даёт позицию внутри клетки.
     // Зажим на долю пикселя не даёт сэмплеру заходить на соседний спрайт атласа у шва клетки.
@@ -136,23 +218,11 @@ void main() {
     float block_light = BlockLight;
     float ao_level = AO;
     if (Baked == 0u) volume_face_light(sky_light, block_light, ao_level);
-    float sky_scene_light = (sky_light / 15.0) * ambient;
-    float block_scene_light = block_light / maxLightLevel;
-    // Не допускаем абсолютно чёрных поверхностей во время потокового обновления света.
-    // Мягкий направленный свет от солнца добавляет объём боковым граням. Нижняя
-    // граница 0.32 сохранена намеренно: это выбранный базовый уровень сцены.
-    const float sun_term = max(dot(normalize(WorldNormal), normalize(sunDirection)), 0.0);
-    // Directional sunlight is strongest above the horizon and fades smoothly at dawn/dusk.
-    // At night the existing ambient/block-light model remains unchanged. The 0.32 scene floor
-    // is intentional and must stay stable while this directional contrast is added.
-    const float sun_strength = smoothstep(-0.12, 0.10, sunDirection.y);
-    const float direct_light = mix(0.80, 1.08, sun_term);
-    const float directional_light = mix(1.0, direct_light, sun_strength);
-    const float scene_light = max(max(sky_scene_light, block_scene_light) * directional_light, 0.32);
-
-    // AO: закрытые углы темнее, 0 -> 45 %, 3 -> полная яркость.
-    float ao_shade = mix(0.45, 1.0, ao_level / 3.0);
-    vec3 lit_color = tex_color.rgb * light_intensity * scene_light * ao_shade;
-    float fog_amount = smoothstep(fogRange.x, fogRange.y, distance(WorldPos, cameraPosition));
-    FragColor = vec4(mix(lit_color, fogColor, fog_amount), tex_color.a);
+    float range=distance(WorldPos,cameraPosition),soft=atmosphericDistance(range);
+    float ao_shade=mix(mix(.55,1.0,clamp(ao_level/3.0,0.0,1.0)),1.0,soft*.55);
+    vec3 lighting=atmosphericLight(sky_light/15.0,block_light/max(maxLightLevel,1.0),ambient,WorldNormal,sunDirection,soft);
+    vec3 lit_color=tex_color.rgb*lighting*ao_shade;
+    float fog_amount=smoothstep(fogRange.x,fogRange.y,range);
+    vec3 fog_tint=atmosphericFogColor(fogColor,WorldPos-cameraPosition,sunDirection,fog_amount);
+    FragColor = vec4(mix(lit_color, fog_tint, fog_amount), tex_color.a);
 }

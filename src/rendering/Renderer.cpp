@@ -195,12 +195,23 @@ Renderer::~Renderer() {
 }
 
 bool Renderer::initialize(const std::string& blocks_atlas_name) {
-    // Солнце/луна — процедурные billboard-диски, см. draw_sky().
+    // Солнце/луна/облака/ночное небо — отдельный sky pass, см. draw_sky().
     m_sky_shader_ptr = new Shader("assets/shaders/sky_object_vertex.glsl", "assets/shaders/sky_object_fragment.glsl");
     if (m_sky_shader_ptr->get_id() == 0) {
         LOG_ERROR("Failed to create sky shader program");
         return false;
     }
+    if (!m_sun_texture.load_from_file("assets/sky/sun_square.png", false, true) ||
+        !m_moon_texture.load_from_file("assets/sky/moon_square.png", false, true) ||
+        !m_night_sky_texture.load_from_file("assets/sky/night_sky.png", false, false) ||
+        !m_cloud_texture.load_from_file("assets/sky/clouds.png", false, false)) {
+        LOG_ERROR("Failed to load one or more sky textures");
+        return false;
+    }
+    m_night_sky_texture.set_wrap_mode(GL_REPEAT, GL_REPEAT);
+    m_cloud_texture.set_wrap_mode(GL_REPEAT, GL_REPEAT);
+    m_night_sky_texture.set_filter_mode(GL_LINEAR, GL_LINEAR);
+    m_cloud_texture.set_filter_mode(GL_LINEAR, GL_LINEAR);
 
     // Отдельный минимальный шейдер для occlusion-запросов (см. issue_occlusion_query):
     // просто трансформирует вершины, ничего не сэмплит и не освещает — этот проход рисуется
@@ -3117,7 +3128,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
         ? glm::vec2(fog_end * 0.70f, fog_end)
         : glm::vec2(100000.0f, 100001.0f);
     sun_direction = glm::length(sun_direction) > 0.001f
-        ? glm::normalize(sun_direction) : glm::vec3(0.0f, 1.0f, 0.0f);
+        ? glm::normalize(sun_direction) : glm::vec3(0.0f);
     m_blocks_atlas_ptr->bind(0);
 
     const glm::mat4 view_projection = projection * view;
@@ -3406,6 +3417,15 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     draw_gpu_kind(kKindLiquid);
+    // Reuse the liquid draw list for a thin, local mist sheet at dawn. The
+    // vertex shader clips non-water faces; no CPU meshing, no world scan.
+    if(enable_fog && sun_direction.x>0.f && sun_direction.y>-.12f && sun_direction.y<.40f){
+        const auto mist_uniform=[&](int value){
+            if(use_task_mesh_shaders())glUniform1i(glGetUniformLocation(m_gpu_mesh_misc_program,"waterMistPass"),value);
+            else misc.set_int("waterMistPass",value);
+        };
+        mist_uniform(1); draw_gpu_kind(kKindLiquid); mist_uniform(0);
+    }
 
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -3432,11 +3452,11 @@ void Renderer::draw_sky(const glm::vec3& camera_position,
                        const glm::vec3& moon_direction,
                        float moon_illumination,
                        float sun_darkness,
-                       float moon_darkness) {
+                       float moon_darkness,
+                       float animation_time,
+                       float sky_brightness,
+                       float cloudiness) {
     OC_ZONE("Renderer::draw_sky");
-    // Классический приём "скайбокса": рисуем без теста/записи глубины, ДО обычной
-    // непрозрачной геометрии мира — рельеф естественно перекрывает солнце/луну там, где
-    // должен закрывать горизонт, без отдельной логики окклюзии для самих дисков.
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
@@ -3449,41 +3469,68 @@ void Renderer::draw_sky(const glm::vec3& camera_position,
     m_sky_shader_ptr->use();
     m_sky_shader_ptr->set_mat4("view", view);
     m_sky_shader_ptr->set_mat4("projection", projection);
+    m_sky_shader_ptr->set_int("objectTexture", 0);
+    m_sky_shader_ptr->set_int("nightSkyTexture", 1);
+    m_sky_shader_ptr->set_int("cloudTexture", 2);
+    m_sky_shader_ptr->set_float("animationTime", animation_time);
+    m_sky_shader_ptr->set_float("nightBlend", glm::clamp(1.0f - sky_brightness, 0.0f, 1.0f));
+    m_sky_shader_ptr->set_float("cloudiness", glm::clamp(cloudiness, 0.0f, 1.0f));
+    m_night_sky_texture.bind(1);
+    m_cloud_texture.bind(2);
 
     glBindVertexArray(m_sky_quad_vao);
+    if(sun_direction.y>-.28f && sun_direction.y<.34f){
+        m_sky_shader_ptr->set_int("atmospherePass",1);
+        m_sky_shader_ptr->set_mat4("inverseViewProjection",glm::inverse(projection*view));
+        m_sky_shader_ptr->set_vec3("eyePosition",camera_position);
+        m_sky_shader_ptr->set_vec3("sunDirection",sun_direction);
+        glDrawArrays(GL_TRIANGLES,0,6);
+    } else if ((1.0f - sky_brightness) > 0.02f || cloudiness > 0.02f) {
+        m_sky_shader_ptr->set_int("atmospherePass",1);
+        m_sky_shader_ptr->set_mat4("inverseViewProjection",glm::inverse(projection*view));
+        m_sky_shader_ptr->set_vec3("eyePosition",camera_position);
+        m_sky_shader_ptr->set_vec3("sunDirection",sun_direction);
+        glDrawArrays(GL_TRIANGLES,0,6);
+    }
+    m_sky_shader_ptr->set_int("atmospherePass",0);
 
-    const auto draw_disc = [&](const glm::vec3& direction, float radius, const glm::vec3& color, float alpha,
-                               float illumination, float core) {
+    const auto draw_object = [&](int object_kind, const Texture* texture, const glm::vec3& direction,
+                                 float radius, const glm::vec3& tint, float alpha,
+                                 float illumination, bool special_mode) {
         if (alpha <= 0.0f) return;
         const glm::vec3 center = camera_position + direction * distance;
         m_sky_shader_ptr->set_vec3("center", center);
         m_sky_shader_ptr->set_vec3("right", camera_right * radius);
         m_sky_shader_ptr->set_vec3("up", camera_up * radius);
-        m_sky_shader_ptr->set_vec3("color", color);
+        m_sky_shader_ptr->set_vec3("color", tint);
         m_sky_shader_ptr->set_float("alpha", alpha);
         m_sky_shader_ptr->set_float("illumination", illumination);
-        m_sky_shader_ptr->set_float("core", core);
+        m_sky_shader_ptr->set_float("core", 0.0f);
+        m_sky_shader_ptr->set_int("objectKind", object_kind);
+        m_sky_shader_ptr->set_float("specialMode", special_mode ? 1.0f : 0.0f);
+        if (texture) texture->bind(0);
         glDrawArrays(GL_TRIANGLES, 0, 6);
     };
 
-    // Мягкое исчезновение под горизонтом (а не резкое пропадание ровно на y=0) — на глаз
-    // выглядит естественнее, особенно с учётом того, что диск не идеально маленький.
     const auto fade = [](float elevation) {
         return glm::clamp((elevation + 0.06f) / 0.12f, 0.0f, 1.0f);
     };
 
-    // Солнце: при фазе 32 оно чёрное и окружено ярким диском-проекцией (он темнеет вместе с
-    // фазой: sun_darkness 0..1). Ядро чёрное на весь диск при sun_darkness = 1.
     const float sun_fade = fade(sun_direction.y);
-    constexpr float halo_radius_scale = 1.6f;
-    draw_disc(sun_direction, sun_radius * halo_radius_scale, glm::vec3(1.0f, 1.0f, 0.9f),
-              sun_fade * sun_darkness, 2.0f, 0.0f);
-    draw_disc(sun_direction, sun_radius, glm::vec3(1.0f, 0.95f, 0.75f), sun_fade, 2.0f, sun_darkness);
+    const bool final_sun_phase = sun_darkness >= 0.999f;
+    const float lowSun = 1.f - glm::smoothstep(0.02f, 0.38f, sun_direction.y);
+    const glm::vec3 sun_tint = glm::mix(glm::vec3(1.0f, 0.95f, 0.75f), glm::vec3(1.f, .73f, .40f), lowSun);
+    if (final_sun_phase) {
+        draw_object(2, nullptr, sun_direction, sun_radius * 1.75f, glm::vec3(1.0f, 0.97f, 0.84f), sun_fade, 2.0f, false);
+        draw_object(0, &m_sun_texture, sun_direction, sun_radius, sun_tint, sun_fade, 2.0f, true);
+    } else {
+        draw_object(0, &m_sun_texture, sun_direction, sun_radius, sun_tint, sun_fade, 2.0f, false);
+    }
 
-    // Луна: яркость растёт к полнолунию (белый), при фазе 32 в центре чёрный диск на половине
-    // радиуса (core 0.5 * moon_darkness).
-    const glm::vec3 moon_color = glm::mix(glm::vec3(0.85f, 0.87f, 0.92f), glm::vec3(1.0f), moon_darkness);
-    draw_disc(moon_direction, moon_radius, moon_color, fade(moon_direction.y), moon_illumination, 0.5f * moon_darkness);
+    const bool final_moon_phase = moon_darkness >= 0.999f;
+    const glm::vec3 moon_color = glm::vec3(1.0f);
+    draw_object(1, &m_moon_texture, moon_direction, moon_radius, moon_color,
+                fade(moon_direction.y), moon_illumination, final_moon_phase);
 
     glBindVertexArray(0);
     glDisable(GL_BLEND);

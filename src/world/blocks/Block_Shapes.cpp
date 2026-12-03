@@ -1,4 +1,6 @@
 #include "world/blocks/Block_Shapes.h"
+#include "world/logic/Copper_Wire_Topology.h"
+#include "world/blocks/Copper_Wire_Shape.h"
 
 uint8_t stairs_high_side(uint8_t meta) {
     return static_cast<uint8_t>(meta & 3u);
@@ -106,20 +108,20 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             out[0] = {glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(1.0f, 1.0f / 16.0f, 1.0f)};
             return 1;
         case Block_Shape::Wire: {
-            // meta: 0..2 mount(0 floor, 1 +X, 2 -X, 3 +Z, 4 -Z),
-            //       bits 3..6: local-plane connections N,E,S,W.
-            // A straight two-ended wire is a continuous thin rod; turns / forks have a square junction.
+            // Декодируем плотный индекс: 81 напольная форма и 128 настенных.
+            // Для пола каждый из четырёх подъёмов независим от остальных.
             constexpr float p = 1.0f / 16.0f;
-            const uint8_t mount = meta & 7u;
-            const uint8_t arms = (meta >> 3u) & 15u;
+            const auto state = Copper_Wire_Shape::decode(meta);
+            const uint8_t mount = state.mount;
+            const uint8_t arms = state.arms;
             auto add = [&](float x0,float y0,float z0,float x1,float y1,float z1,int& n) {
                 Shape_Box b{glm::vec3(x0*p,y0*p,z0*p),glm::vec3(x1*p,y1*p,z1*p)};
-                if (mount == 1u || mount == 2u) { // wall normal ±X: floor-X axis becomes vertical
+                if (mount == 1u || mount == 2u) { // Поворачиваем геометрию на стену ±X
                     b.lo = mount == 1u ? glm::vec3(1.0f-b.hi.y,b.lo.x,b.lo.z)
                                          : glm::vec3(b.lo.y,b.lo.x,b.lo.z);
                     b.hi = mount == 1u ? glm::vec3(1.0f-y0*p,x1*p,z1*p)
                                          : glm::vec3(y1*p,x1*p,z1*p);
-                } else if (mount == 3u || mount == 4u) { // wall normal ±Z: floor-Z axis becomes vertical
+                } else if (mount == 3u || mount == 4u) { // Поворачиваем геометрию на стену ±Z
                     b.lo = mount == 3u ? glm::vec3(b.lo.x,b.lo.z,1.0f-b.hi.y)
                                          : glm::vec3(b.lo.x,b.lo.z,b.lo.y);
                     b.hi = mount == 3u ? glm::vec3(x1*p,z1*p,1.0f-y0*p)
@@ -128,16 +130,23 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
                 out[n++] = b;
             };
             int n=0;
-            if (arms == 5u && (meta&128u)==0u) { add(6,0,0,10,2,16,n); return n; } // N-S
-            if (arms == 10u && (meta&128u)==0u){ add(0,0,6,16,2,10,n); return n; } // E-W
-            add(6,0,6,10,2,10,n); // square junction (also for isolated wire)
-            if (arms & 1u) add(6,0,0,10,2,6,n);   // N
-            if (arms & 2u) add(10,0,6,16,2,10,n); // E
-            if (arms & 4u) add(6,0,10,10,2,16,n); // S
-            if (arms & 8u) add(0,0,6,6,2,10,n);   // W
-            // Floor-to-wall transition: a short horizontal foot and vertical riser.
-            // Dynamic bit 7 is derived from the adjacent floor wire (never stored in a chunk).
-            if ((meta&128u)!=0u) {
+            if (arms == 5u && state.rises==0u && !state.floor_bridge) { add(6,0,0,10,2,16,n); return n; } // Линия север–юг
+            if (arms == 10u && state.rises==0u && !state.floor_bridge){ add(0,0,6,16,2,10,n); return n; } // Линия восток–запад
+            add(6,0,6,10,2,10,n); // Центральный узел, в том числе у одиночного провода
+            if (arms & 1u) add(6,0,0,10,2,6,n);   // Север
+            if (arms & 2u) add(10,0,6,16,2,10,n); // Восток
+            if (arms & 4u) add(6,0,10,10,2,16,n); // Юг
+            if (arms & 8u) add(0,0,6,6,2,10,n);   // Запад
+            // Полные вертикальные участки: до четырёх одновременно.
+            // Направления строго N,E,S,W, как в CPU- и GPU-расчётах формы.
+            if (mount==0u) {
+                if(state.rises&1u)out[n++]={glm::vec3(6*p,0,0),glm::vec3(10*p,1,2*p)};
+                if(state.rises&2u)out[n++]={glm::vec3(14*p,0,6*p),glm::vec3(1,1,10*p)};
+                if(state.rises&4u)out[n++]={glm::vec3(6*p,0,14*p),glm::vec3(10*p,1,1)};
+                if(state.rises&8u)out[n++]={glm::vec3(0,0,6*p),glm::vec3(2*p,1,10*p)};
+            }
+            // Напольный переход к настенному проводу сохраняет отдельное состояние.
+            if (state.floor_bridge && mount!=0u) {
                 if (mount==1u) {
                     out[n++]={glm::vec3(0,0,6*p),glm::vec3(14*p,2*p,10*p)};
                     out[n++]={glm::vec3(14*p,0,6*p),glm::vec3(1,8*p,10*p)};
@@ -337,6 +346,18 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             out[2]={glm::vec3(13.0f/16,0,1.0f/16),glm::vec3(15.0f/16,3.0f/16,3.0f/16)};
             out[3]={glm::vec3(1.0f/16,0,13.0f/16),glm::vec3(3.0f/16,3.0f/16,15.0f/16)};
             out[4]={glm::vec3(13.0f/16,0,13.0f/16),glm::vec3(15.0f/16,3.0f/16,15.0f/16)};
+            if((meta&8u)!=0u){
+                // Raised pillow on the head half. The low two direction bits
+                // point from foot to head; all 16 bed colours reuse this shape.
+                constexpr float p=1.0f/16.0f;
+                switch(meta&3u){
+                    case 0: out[5]={glm::vec3(2*p,9*p,0),glm::vec3(14*p,11*p,5*p)}; break;
+                    case 1: out[5]={glm::vec3(11*p,9*p,2*p),glm::vec3(1,11*p,14*p)}; break;
+                    case 2: out[5]={glm::vec3(2*p,9*p,11*p),glm::vec3(14*p,11*p,1)}; break;
+                    default:out[5]={glm::vec3(0,9*p,2*p),glm::vec3(5*p,11*p,14*p)}; break;
+                }
+                return 6;
+            }
             return 5;
         case Block_Shape::Candle:
             out[0]={glm::vec3(7.0f/16,0,7.0f/16),glm::vec3(9.0f/16,7.0f/16,9.0f/16)};return 1;
@@ -366,6 +387,15 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             constexpr float p=1.0f/16.0f;
             out[0]={glm::vec3(0,0,0),glm::vec3(1,1,4*p)};
             out[1]={glm::vec3(6*p,6*p,4*p),glm::vec3(10*p,10*p,1)};
+            if((meta&7u)==4u||(meta&7u)==5u){
+                for(int b=0;b<2;++b){
+                    const auto lo=out[b].lo,hi=out[b].hi;
+                    const bool up=(meta&7u)==4u;
+                    out[b].lo=glm::vec3(lo.x,up?1.f-hi.z:lo.z,lo.y);
+                    out[b].hi=glm::vec3(hi.x,up?1.f-lo.z:hi.z,hi.y);
+                }
+                return 2;
+            }
             const int steps=(4-static_cast<int>(meta&3u))&3;
             for (int b=0;b<2;++b)for (int n=0;n<steps;++n) {
                 const float lo_x=out[b].lo.x,hi_x=out[b].hi.x;
@@ -405,28 +435,36 @@ uint8_t wire_shape_meta(uint8_t mount, const glm::ivec3& pos,
     const glm::ivec3 z_wall[4]={{0,-1,0},{1,0,0},{0,1,0},{-1,0,0}};
     const auto* dirs=(mount==1u || mount==2u) ? x_wall : (mount==3u || mount==4u) ? z_wall : floor_dirs;
     uint8_t connected=0u;
+    uint8_t rising=0u;
+    const auto wire_connected=[&](glm::ivec3 n){
+        return type(n)==Block_Types::Copper_Wire &&
+            Copper_Wire_Topology::connected(pos,mount,n,meta(n),type);
+    };
     for (int i=0;i<4;++i) {
-        const glm::ivec3 n=pos+dirs[i];
+        const glm::ivec3 step=dirs[i];
+        const glm::ivec3 n=pos+step;
         const Block_Types t=type(n);
-        // Neighbor wire must share the mounting plane; components can terminate any wire run.
-        const uint8_t neighbor_mount=meta(n)&7u;
-        const uint8_t wall_for_dir[4]={4u,1u,3u,2u}; // floor N,E,S,W -> +/−Z/X support
-        const bool wire=t==Block_Types::Copper_Wire &&
-            (neighbor_mount==mount || (mount==0u && neighbor_mount==wall_for_dir[i]));
+        const bool wire=wire_connected(n);
+        const uint8_t wall_for_dir[4]={4u,1u,3u,2u};
+        const bool direct=wire && ((meta(n)&7u)==mount ||
+            (mount==0u && (meta(n)&7u)==wall_for_dir[i]));
+        const bool up=mount==0u && wire_connected(n+glm::ivec3(0,1,0));
+        const bool down=mount==0u && wire_connected(n+glm::ivec3(0,-1,0));
         const bool component=t==Block_Types::Lever || t==Block_Types::Lever_On ||
             t==Block_Types::Button || t==Block_Types::Button_Pressed ||
             t==Block_Types::Signal_Clamp || t==Block_Types::Signal_Clamp_Off ||
-            t==Block_Types::Repeater || t==Block_Types::Repeater_On ||
+            t==Block_Types::Repeater || t==Block_Types::Repeater_On || t==Block_Types::Copper_Meter ||
             get_block_props(t).shape==Block_Shape::Button;
-        if (wire || component) connected|=static_cast<uint8_t>(1u<<i);
+        if (direct || up || down || component) connected|=static_cast<uint8_t>(1u<<i);
+        if(up) rising|=static_cast<uint8_t>(1u<<i);
     }
-    uint8_t riser=0u;
     if (mount!=0u) {
         const glm::ivec3 away=mount==1u ? glm::ivec3(-1,0,0) :
                               mount==2u ? glm::ivec3(1,0,0) :
                               mount==3u ? glm::ivec3(0,0,-1) : glm::ivec3(0,0,1);
         const glm::ivec3 n=pos+away;
-        if (type(n)==Block_Types::Copper_Wire && (meta(n)&7u)==0u) riser=128u;
+        const bool bridge=type(n)==Block_Types::Copper_Wire && (meta(n)&7u)==0u;
+        return Copper_Wire_Shape::encode_wall(mount,connected,bridge);
     }
-    return static_cast<uint8_t>(mount | (connected<<3u) | riser);
+    return Copper_Wire_Shape::encode_floor(connected,rising);
 }

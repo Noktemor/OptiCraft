@@ -270,41 +270,67 @@ void main() {
                     if (connects) meta |= (1u << dir);
                 }
             }
-            // Copper wire shape=5: resolve arms directly from the packed neighbor channels.
-            // Avoids storing connection masks in chunk metadata or scheduling extra remesh passes.
+            // Медные провода: ответвления на полу, стенах и ступенях.
+            // Правила совпадают с Copper_Wire_Topology.h и Vulkan voxel_misc_common.glsl.
             if (shape == 5u) {
                 uint mount = raw_meta & 7u;
-                if (mount > 4u) mount = 0u; // legacy floor wires
-                const ivec3 floor_dirs[4] = ivec3[4](ivec3(0,0,-1),ivec3(1,0,0),ivec3(0,0,1),ivec3(-1,0,0));
-                const ivec3 wall_x_dirs[4] = ivec3[4](ivec3(0,0,-1),ivec3(0,1,0),ivec3(0,0,1),ivec3(0,-1,0));
-                const ivec3 wall_z_dirs[4] = ivec3[4](ivec3(0,-1,0),ivec3(1,0,0),ivec3(0,1,0),ivec3(-1,0,0));
-                uint arms=0u;
-                for (uint dir=0u;dir<4u;++dir) {
-                    const ivec3 step = (mount==1u || mount==2u) ? wall_x_dirs[dir] :
-                                        (mount==3u || mount==4u) ? wall_z_dirs[dir] : floor_dirs[dir];
-                    const ivec3 n = cell + step;
+                if(mount > 4u)mount=0u;
+                const ivec3 floor_dirs[4]=ivec3[4](ivec3(0,0,-1),ivec3(1,0,0),ivec3(0,0,1),ivec3(-1,0,0));
+                const ivec3 wall_x_dirs[4]=ivec3[4](ivec3(0,0,-1),ivec3(0,1,0),ivec3(0,0,1),ivec3(0,-1,0));
+                const ivec3 wall_z_dirs[4]=ivec3[4](ivec3(0,-1,0),ivec3(1,0,0),ivec3(0,1,0),ivec3(-1,0,0));
+                const uint wall_for_dir[4]=uint[4](4u,1u,3u,2u);
+                uint arms=0u,rising=0u;
+                for(uint dir=0u;dir<4u;++dir){
+                    const ivec3 step=(mount==1u||mount==2u)?wall_x_dirs[dir]:
+                        (mount==3u||mount==4u)?wall_z_dirs[dir]:floor_dirs[dir];
+                    const ivec3 n=cell+step;
                     const uint nid=block_at(hb,n.x,n.y,n.z);
-                    const uint ns=(block_flags[nid] >> FLAG_SHAPE_SHIFT) & 63u;
+                    const uint nf=block_flags[nid];
+                    const uint ns=(nf>>FLAG_SHAPE_SHIFT)&63u;
                     const uint nm=meta_at(hb,n.x,n.y,n.z)&7u;
-                    const uint wall_for_dir[4]=uint[4](4u,1u,3u,2u);
-                    const bool other_wire=ns==5u && (nm==mount ||
-                                                     (mount==0u && nm==wall_for_dir[dir]));
+                    const bool direct=ns==5u&&(nm==mount||(mount==0u&&nm==wall_for_dir[dir]));
+                    bool up=false,down=false;
+                    if(mount==0u){
+                        const ivec3 high=n+ivec3(0,1,0);
+                        const ivec3 low=n-ivec3(0,1,0);
+                        const uint hi=block_at(hb,high.x,high.y,high.z);
+                        const uint lo=block_at(hb,low.x,low.y,low.z);
+                        const uint af=block_flags[block_at(hb,cell.x,cell.y+1,cell.z)];
+                        const uint bf=block_flags[block_at(hb,cell.x,cell.y-1,cell.z)];
+                        // Подъём: полный блок сбоку и свободная верхняя грань нижнего провода.
+                        up=((block_flags[hi]>>FLAG_SHAPE_SHIFT)&63u)==5u &&
+                            (meta_at(hb,high.x,high.y,high.z)&7u)==0u &&
+                            (nf&FLAG_SHAPE_CULLS)!=0u && ns==0u &&
+                            !((af&FLAG_SHAPE_CULLS)!=0u && ((af>>FLAG_SHAPE_SHIFT)&63u)==0u);
+                        down=((block_flags[lo]>>FLAG_SHAPE_SHIFT)&63u)==5u &&
+                            (meta_at(hb,low.x,low.y,low.z)&7u)==0u &&
+                            (bf&FLAG_SHAPE_CULLS)!=0u && ((bf>>FLAG_SHAPE_SHIFT)&63u)==0u &&
+                            !((nf&FLAG_SHAPE_CULLS)!=0u && ns==0u);
+                    }
                     const bool component=ns==4u || nid==157u || nid==158u ||
                         nid==159u || nid==160u || nid==161u || nid==162u ||
                         nid==163u || nid==164u;
-                    if(other_wire || component) arms|=1u<<dir;
+                    if(direct||up||down||component)arms|=1u<<dir;
+                    if(up)rising|=1u<<dir;
                 }
-                uint riser=0u;
-                if(mount!=0u) {
-                    const ivec3 away=mount==1u ? ivec3(-1,0,0) :
-                                      mount==2u ? ivec3(1,0,0) :
-                                      mount==3u ? ivec3(0,0,-1) : ivec3(0,0,1);
+                // 81 напольная форма: четыре независимых тройных состояния.
+                if(mount==0u){
+                    const uint weights[4]=uint[4](1u,3u,9u,27u);
+                    meta=0u;
+                    for(uint dir=0u;dir<4u;++dir){
+                        const uint mask=1u<<dir;
+                        meta+=((rising&mask)!=0u?2u:(arms&mask)!=0u?1u:0u)*weights[dir];
+                    }
+                }else{
+                    const ivec3 away=mount==1u?ivec3(-1,0,0):
+                        mount==2u?ivec3(1,0,0):
+                        mount==3u?ivec3(0,0,-1):ivec3(0,0,1);
                     const ivec3 n=cell+away;
                     const uint nid=block_at(hb,n.x,n.y,n.z);
-                    if(((block_flags[nid] >> FLAG_SHAPE_SHIFT)&63u)==5u &&
-                        (meta_at(hb,n.x,n.y,n.z)&7u)==0u) riser=128u;
+                    const bool bridge=((block_flags[nid]>>FLAG_SHAPE_SHIFT)&63u)==5u&&
+                        (meta_at(hb,n.x,n.y,n.z)&7u)==0u;
+                    meta=81u+(mount-1u)*32u+arms*2u+(bridge?1u:0u);
                 }
-                meta=mount | (arms << 3u) | riser;
             }
             const uvec2 index = shape_index[shape * 256u + meta];
             for (uint b = 0u; b < index.x; ++b) {

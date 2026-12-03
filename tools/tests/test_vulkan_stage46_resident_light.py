@@ -13,8 +13,8 @@ if not ok.value:
  log=C.create_string_buffer(8192);getlog(sh,len(log),None,log);raise RuntimeError(log.value.decode())
 prog=newprog();attach(prog,sh);link(prog);getpr(prog,0x8B82,C.byref(ok));assert ok.value;use(prog)
 cpp=r'''
-#include "rendering/vulkan/ResidentLightBatch.h"
-#include "rendering/vulkan/VulkanGpuMesher.h"
+#include "rendering/vulkan/lighting/ResidentLightBatch.h"
+#include "rendering/vulkan/meshing/VulkanGpuMesher.h"
 #include <cassert>
 #include <iostream>
 using namespace OptiCraft::Vulkan;

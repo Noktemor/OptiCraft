@@ -43,6 +43,7 @@
   "iso.saved": "Isometric view saved: {0}",
   "iso.failed": "Isometric view failed: {0}",
   "iso.busy": "The previous isometric view is still being saved",
+  "options.audio_volume": "Sound volume",
   "options.title": "Options",
   "options.difficulty": "Difficulty: {0}",
   "options.visual_render_distance": "Visual Render Distance",
@@ -86,5 +87,9 @@
   "panel.category.nature": "Nature",
   "panel.category.equipment": "Equipment",
   "panel.category.copper": "Copper Logic",
-  "panel.category.mobs": "Mobs"
+  "panel.category.mobs": "Mobs",
+  "bed.incomplete": "The bed is incomplete.",
+  "bed.overworld_only": "You can only sleep in the Overworld.",
+  "bed.night_only": "You can only sleep at night.",
+  "bed.good_morning": "Good morning!"
 }

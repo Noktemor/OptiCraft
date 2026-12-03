@@ -40,6 +40,7 @@ public:
     void plant(const glm::ivec3& pos, Block_Types sapling);
     // Саженец в pos сломан или заменён (блок в мире меняет вызывающий).
     void remove(const glm::ivec3& pos);
+    bool fertilize(const glm::ivec3& pos,const Chunk_Manager& chunks);
     void clear();
     size_t size() const { return m_member_origin.size(); }
 

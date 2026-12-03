@@ -14,6 +14,7 @@
 #define OPTICRAFT_CROP_MANAGER_H
 
 #include "utils/configs/Config_Farming.h"
+#include "world/crafting/Farming_Rules.h"
 #include <glm/glm.hpp>
 #include <random>
 #include <string>
@@ -24,7 +25,7 @@
 
 class Chunk_Manager;
 
-enum class Crop_Kind : uint8_t { Wheat = 0, Carrot = 1 };
+enum class Crop_Kind : uint8_t { Wheat = 0, Carrot = 1, Potato = 2 };
 
 class Crop_Manager {
 public:
@@ -42,12 +43,21 @@ public:
 
     // Посадить росток в pos (блок в мире ставит вызывающий). Время роста выбирается случайно.
     void plant(const glm::ivec3& pos, Crop_Kind kind);
+    // Грядки без ростков тоже гидратируются, высыхают и могут стать землёй.
+    void register_farmland(const glm::ivec3& pos, bool initially_wet);
+    // Возвращает false при отсутствии грядки или неудачной записи в мир.
+    bool trample(const glm::ivec3& pos, Chunk_Manager& world, std::vector<glm::ivec3>& changed);
+    // Контейнер с компостом использует уровни 0..8 в метаданных блока.
+    enum class Compost_Result { Ignored, Fed, Collected };
+    Compost_Result use_composter(const glm::ivec3& pos, Block_Types held, Chunk_Manager& world);
     void remove(const glm::ivec3& pos);
-    void clear() { m_crops.clear(); }
+    bool fertilize(const glm::ivec3& pos, Chunk_Manager& chunk_manager);
+    void clear() { m_crops.clear(); m_soils.clear(); m_composters.clear(); }
     size_t size() const { return m_crops.size(); }
 
     // Двигает рост. В out_changed попадают позиции блоков, которые изменились (для обновления меша).
-    void update(float delta_time, Chunk_Manager& chunk_manager, std::vector<glm::ivec3>& out_changed);
+    void update(float delta_time, Chunk_Manager& chunk_manager, std::vector<glm::ivec3>& out_changed,
+                bool raining = false);
 
     std::string serialize() const;
     void deserialize(const std::string& text);
@@ -60,7 +70,14 @@ private:
         float wet_timer = 0.0f;  // до следующей проверки воды
         bool wet = false;
     };
+    struct Soil {
+        uint8_t moisture = 0;       // 0..7, промежуточная влажность сохраняется между сессиями
+        float check_left = 0.f;
+        float dry_age = 0.f;
+    };
     std::unordered_map<glm::ivec3, Crop, Chunk_Key_Hash> m_crops;
+    std::unordered_map<glm::ivec3, Soil, Chunk_Key_Hash> m_soils;
+    std::unordered_map<glm::ivec3, float, Chunk_Key_Hash> m_composters;
     std::mt19937 m_rng;
 };
 

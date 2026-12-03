@@ -7,9 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Threads REQUIRED)
 enable_testing()
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../..)
-add_library(vkcore STATIC ${ROOT}/src/rendering/vulkan/GpuWorldCore.cpp
-    ${ROOT}/src/rendering/vulkan/GpuFrustum.cpp ${ROOT}/src/rendering/vulkan/VulkanChunkStreamPlan.cpp
-    ${ROOT}/src/rendering/vulkan/GpuMeshTransactions.cpp)
+add_library(vkcore STATIC ${ROOT}/src/rendering/vulkan/streaming/GpuWorldCore.cpp
+    ${ROOT}/src/rendering/vulkan/visibility/GpuFrustum.cpp ${ROOT}/src/rendering/vulkan/streaming/VulkanChunkStreamPlan.cpp
+    ${ROOT}/src/rendering/vulkan/meshing/GpuMeshTransactions.cpp)
 target_include_directories(vkcore PUBLIC ${ROOT}/src ${ROOT}/external/opensimplex)
 function(oc_test name source)
     add_executable(${name} ${source})
@@ -33,7 +33,7 @@ oc_test(material_plan test_vulkan_stage122_125.cpp)
 oc_test(owned_defaults_overlay test_vulkan_stage133.cpp)
 
 oc_test(memory_ledger test_vulkan_stage139_memory.cpp)
-target_sources(memory_ledger PRIVATE ${ROOT}/src/rendering/vulkan/VulkanDeviceBuffer.cpp)
+target_sources(memory_ledger PRIVATE ${ROOT}/src/rendering/vulkan/core/VulkanDeviceBuffer.cpp)
 target_include_directories(memory_ledger PRIVATE ${CMAKE_CURRENT_LIST_DIR}/fake_vulkan)
 
 oc_test(preview_invalidation test_vulkan_stage140_preview.cpp)
@@ -51,7 +51,7 @@ oc_test(village_tile_submissions test_vulkan_stage166_submissions.cpp)
 
 # Stage166 actual Vulkan command recorder verified with a fake driver.
 oc_test(village_tile_recorder test_vulkan_stage166_recorder.cpp)
-target_sources(village_tile_recorder PRIVATE ${ROOT}/src/rendering/vulkan/VulkanVillageTileRuntime.cpp ${ROOT}/src/rendering/vulkan/VulkanDeviceBuffer.cpp)
+target_sources(village_tile_recorder PRIVATE ${ROOT}/src/rendering/vulkan/worldgen/villages/VulkanVillageTileRuntime.cpp ${ROOT}/src/rendering/vulkan/core/VulkanDeviceBuffer.cpp)
 target_include_directories(village_tile_recorder PRIVATE ${CMAKE_CURRENT_LIST_DIR}/fake_vulkan)
 
 # Stage167: immutable reader snapshots and exact GPU reader fence lifetime.
@@ -59,5 +59,5 @@ oc_test(village_tile_reader test_vulkan_stage167_reader.cpp)
 
 # Stage168: native Site/Layout Vulkan descriptor ABI and exact reader lease.
 oc_test(village_sampler_recorder test_vulkan_stage168_sampler.cpp)
-target_sources(village_sampler_recorder PRIVATE ${ROOT}/src/rendering/vulkan/VulkanVillageSamplerRuntime.cpp)
+target_sources(village_sampler_recorder PRIVATE ${ROOT}/src/rendering/vulkan/worldgen/villages/VulkanVillageSamplerRuntime.cpp)
 target_include_directories(village_sampler_recorder PRIVATE ${CMAKE_CURRENT_LIST_DIR}/fake_vulkan)

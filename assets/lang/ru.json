@@ -43,6 +43,7 @@
   "iso.saved": "Изометрический снимок сохранён: {0}",
   "iso.failed": "Не удалось сделать изометрический снимок: {0}",
   "iso.busy": "Предыдущий изометрический снимок ещё сохраняется",
+  "options.audio_volume": "Громкость звука",
   "options.title": "Настройки",
   "options.difficulty": "Сложность: {0}",
   "options.visual_render_distance": "Визуальная прорисовка",
@@ -86,5 +87,9 @@
   "panel.category.nature": "Природа",
   "panel.category.equipment": "Предметы",
   "panel.category.copper": "Медная логика",
-  "panel.category.mobs": "Мобы"
+  "panel.category.mobs": "Мобы",
+  "bed.incomplete": "Кровать повреждена.",
+  "bed.overworld_only": "Спать можно только в обычном мире.",
+  "bed.night_only": "Спать можно только ночью.",
+  "bed.good_morning": "Доброе утро!"
 }

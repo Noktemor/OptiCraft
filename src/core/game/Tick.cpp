@@ -24,19 +24,36 @@ void Tick::parallel_for(std::size_t count, std::size_t grain, const std::functio
 // --- Tick_Clock -------------------------------------------------------------------------
 
 int Tick_Clock::advance(double frame_dt, double speed) {
-    if (!std::isfinite(frame_dt) || !std::isfinite(speed) || frame_dt <= 0 || speed <= 0) return 0;
-    const double elapsed = std::min(frame_dt, 0.25) * std::min(speed, 100.0);
-    // Drop wall time beyond the stall clamp; count excess scheduled ticks below.
-    m_accumulator += elapsed;
-    const auto due = static_cast<unsigned>(std::floor((m_accumulator + 1e-12) / Tick::STEP));
-    const int ticks = std::min(Tick::MAX_PER_FRAME, static_cast<int>(due));
-    m_dropped_ticks += due - ticks;
-    m_accumulator = std::max(0.0, m_accumulator - due * Tick::STEP);
+    if (!std::isfinite(frame_dt) || !std::isfinite(speed) || frame_dt < 0 || speed <= 0) return 0;
+    // Keep short stalls as debt instead of silently slowing the whole simulation.
+    // Bound the debt after long stalls, preserving the fractional interpolation step.
+    const double elapsed = frame_dt * std::min(speed, 100.0);
+    const double total = m_accumulator + elapsed;
+    const double due = std::floor(total / Tick::STEP + 1e-10);
+    if (due > Tick::MAX_BACKLOG) {
+        const double discarded = due - Tick::MAX_BACKLOG;
+        const auto room = UINT64_MAX - m_dropped_ticks;
+        m_dropped_ticks += discarded >= static_cast<double>(room) ? room : static_cast<std::uint64_t>(discarded);
+        m_accumulator = Tick::MAX_BACKLOG * Tick::STEP +
+            (std::isfinite(due) && due < 4503599627370496.0
+                ? std::clamp(total - due * Tick::STEP, 0.0, std::nextafter(Tick::STEP, 0.0)) : 0.0);
+    } else m_accumulator = total;
+    const int ticks = std::min(Tick::MAX_PER_FRAME, static_cast<int>(backlog_ticks()));
+    m_accumulator = std::max(0.0, m_accumulator - ticks * Tick::STEP);
     return ticks;
 }
 
+void Tick_Clock::return_unexecuted(int ticks) {
+    if (ticks > 0) m_accumulator += ticks * Tick::STEP;
+}
+
+unsigned Tick_Clock::backlog_ticks() const {
+    return static_cast<unsigned>(std::floor(m_accumulator / Tick::STEP + 1e-10));
+}
+
 float Tick_Clock::alpha() const {
-    return static_cast<float>(m_accumulator / Tick::STEP);
+    // While catching up, display the newest completed physics pose.
+    return static_cast<float>(std::clamp(m_accumulator / Tick::STEP, 0.0, 1.0));
 }
 
 void Tick_Clock::reset() {
@@ -64,14 +81,15 @@ int Tick_Scheduler::run_frame(double frame_dt) {
     const int ticks = m_clock.advance(frame_dt, m_speed);
     const auto start = std::chrono::steady_clock::now();
     int completed = 0;
+    bool reset = false;
     while (completed < ticks) {
         run_one_tick();
         ++completed;
-        if (m_reset_requested) { m_reset_requested = false; break; }
+        if (m_reset_requested) { m_reset_requested = false; reset = true; break; }
         // Catch-up is opportunistic; a tick itself is never interrupted halfway.
         if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(45)) break;
     }
-    m_dropped_ticks += ticks - completed;
+    if (!reset) m_clock.return_unexecuted(ticks - completed);
     return completed;
 }
 

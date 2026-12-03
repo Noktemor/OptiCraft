@@ -311,6 +311,17 @@ bool Sapling_Manager::try_grow(const glm::ivec3& origin, int size, Chunk_Manager
     return true;
 }
 
+bool Sapling_Manager::fertilize(const glm::ivec3& pos,const Chunk_Manager& chunks){
+    const auto member=m_member_origin.find(pos);if(member==m_member_origin.end())return false;
+    auto it=m_groups.find(member->second);if(it==m_groups.end())return false;auto& g=it->second;
+    if(g.progress>=g.total||g.retry>0||!group_loaded(chunks,it->first,g.size))return false;
+    for(const auto& cell:cells_of(it->first,g.size)){
+        auto c=chunks.get_chunk_coords_for_world(cell.x,cell.y-1,cell.z);
+        if(!chunks.is_chunk_loaded(c.x,c.y,c.z)||chunks.get_block_world(cell.x,cell.y,cell.z)!=g.species||!can_grow_on(chunks.get_block_world(cell.x,cell.y-1,cell.z)))return false;
+    }
+    g.progress=std::min(g.total,g.progress+g.total*.25f);return true;
+}
+
 void Sapling_Manager::update(float delta_time, Chunk_Manager& chunk_manager, std::vector<glm::ivec3>& out_changed) {
     const float ticks = delta_time * k_ticks_per_second;
 

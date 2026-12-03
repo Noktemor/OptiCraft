@@ -7,10 +7,10 @@ root = Path(__file__).resolve().parents[2]
 read = lambda rel: (root / rel).read_text()
 cmake = read('CMakeLists.txt')
 game = read('src/core/game/Game.cpp')
-mirror = read('src/rendering/vulkan/VulkanGameMirror.cpp')
-frame = read('src/rendering/vulkan/VulkanLiveWorldRenderer.cpp')
-mesh = read('src/rendering/vulkan/VulkanChunkMeshing.cpp')
-feed = read('src/rendering/vulkan/VulkanGameChunkFeed.cpp')
+mirror = read('src/rendering/vulkan/core/VulkanGameMirror.cpp')
+frame = read('src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp')
+mesh = read('src/rendering/vulkan/meshing/VulkanChunkMeshing.cpp')
+feed = read('src/rendering/vulkan/streaming/VulkanGameChunkFeed.cpp')
 assert 'OPTICRAFT_VULKAN_GAME_MIRROR=1' in cmake
 assert 'OptiCraft_VulkanBackend' in cmake
 assert 'VulkanGameMirror.cpp' in cmake
@@ -43,8 +43,8 @@ for s in ('voxel_count.comp', 'voxel_emit.comp', 'voxel_finalize.comp',
           'voxel_misc.frag', 'voxel_cull.comp', 'voxel_misc_cull.comp'):
     assert (root / 'assets/vulkan_shaders' / s).is_file(), s
     assert s in cmake, f'{s} absent from shader compilation'
-assert 'VisualBlended' in read('src/rendering/vulkan/VulkanBlockCatalog.h')
+assert 'VisualBlended' in read('src/rendering/vulkan/resources/VulkanBlockCatalog.h')
 assert 'toBlockFace' in read('assets/vulkan_shaders/voxel_textured.vert')
 assert 'ALPHA_PASS' in read('assets/vulkan_shaders/voxel_misc.frag')
-assert 'depth.depthWriteEnable = VK_FALSE' in read('src/rendering/vulkan/VulkanMiscPipeline.cpp')
+assert 'depth.depthWriteEnable = VK_FALSE' in read('src/rendering/vulkan/rendering/VulkanMiscPipeline.cpp')
 print('OptiCraft 0.13 Stage 6 source/frame integration contracts: PASS (not GPU-tested)')

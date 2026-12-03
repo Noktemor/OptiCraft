@@ -3,7 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <vector>
-#include "rendering/vulkan/GpuWorldCore.h"
+#include "rendering/vulkan/streaming/GpuWorldCore.h"
 #include "world/generation/Gpu_Overlay_Reference.h"
 // Host-only feed fixture. Not a replacement for the game's real chunk classes.
 struct MockBlockGrid {

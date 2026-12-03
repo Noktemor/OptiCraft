@@ -18,7 +18,7 @@ void main() {
         int lx=x+k;uint bit=1u<<uint(lx),kind=0u;
         if((masks[mask_base+row]&bit)!=0u) {
             if(y<=-63) kind=(masks[mask_base+8992u+row]&bit)!=0u?4u:3u;
-            else if(y>=-60) {
+            else if(y>=-62) {
                 int h=height_base+(z+1)*34+lx+1,center=heights[h];
                 bool wet=y<=sea && (y>heights[h+1] || y>heights[h-1] ||
                     (y+1<=sea && y+1>center) || (y-1<=sea && y-1>center) ||

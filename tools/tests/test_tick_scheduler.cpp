@@ -5,6 +5,7 @@
 #include <limits>
 #include <vector>
 #include <chrono>
+#include <thread>
 
 int main() {
     for (int rate : {60, 1000, 2000, 5000, 10000, 18400}) {
@@ -21,7 +22,13 @@ int main() {
     assert(clock.advance(-1)==0);
     assert(clock.advance(std::numeric_limits<double>::quiet_NaN())==0);
     assert(clock.advance(1)==4);
-    assert(clock.dropped_ticks()==1);
+    assert(clock.dropped_ticks()==0 && clock.backlog_ticks()==16);
+    for(int i=0;i<4;++i)assert(clock.advance(0)==4);
+    assert(clock.backlog_ticks()==0);
+    assert(clock.advance(2)==4 && clock.dropped_ticks()==20 && clock.backlog_ticks()==16);
+    assert(clock.alpha()>=0 && clock.alpha()<=1);
+    clock.reset();
+    assert(clock.backlog_ticks()==0);
     clock.reset();
     assert(clock.advance(.05,2)==2);
     assert(clock.advance(.05,0)==0);
@@ -54,6 +61,26 @@ int main() {
     for(int i=0;i<5000;++i) events.emit(i);
     events.begin_tick(1);events.flush();assert(delivered==4096 && events.pending()==904);
     events.begin_tick(2);events.flush();assert(delivered==5000 && events.pending()==0);
+    // Actual scheduler: one overloaded tick must not discard other due ticks.
+    Tick_Scheduler stalled; int actual=0;
+    stalled.add("stall",Tick_Phase::Physics,0,[&](float dt){assert(dt==Tick::SECONDS);if(++actual==1)std::this_thread::sleep_for(std::chrono::milliseconds(55));});
+    assert(stalled.run_frame(.15)==1);
+    assert(stalled.backlog_ticks()==2 && stalled.dropped_ticks()==0);
+    stalled.run_frame(0);
+    assert(actual==3 && stalled.backlog_ticks()==0);
+    // Reproduce varying frame pacing with a fixed player-like gravity integration.
+    for(auto frames: {std::vector<double>(60,1./60),std::vector<double>{.35,.05,.05,.1,.15,.1,.2}}){
+        Tick_Scheduler sim;float y=100,v=7.5f;int n=0;
+        sim.add("fall",Tick_Phase::Physics,0,[&](float dt){++n;for(int j=0;j<3;++j){v-=20.f*dt/3;y+=v*dt/3;}});
+        for(double dt:frames)sim.run_frame(dt);
+        while(sim.backlog_ticks())sim.run_frame(0);
+        assert(n==20 && std::abs(v+12.5f)<.001f && sim.dropped_ticks()==0);
+    }
+    Tick_Scheduler reset_during;
+    int before_reset=0;
+    reset_during.add("reset",Tick_Phase::Physics,0,[&](float){++before_reset;reset_during.reset();});
+    assert(reset_during.run_frame(.2)==1 && before_reset==1 && reset_during.backlog_ticks()==0);
+    std::cout<<"PASS: bounded catch-up, 55ms stall, gravity under uneven frames, reset during tick\n";
     struct Body {float y=100, v=0;};
     std::vector<Body> bodies(100000), reference=bodies;
     auto integrate=[](Body& b){b.v-=9.81f*Tick::SECONDS; b.y=std::max(0.f,b.y+b.v*Tick::SECONDS);};

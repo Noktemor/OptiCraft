@@ -90,11 +90,11 @@ print('Stage21: actual packed vertex shader, 24 outward-wound triangles PASS')
 for a in (0,1):
  for b in (0,1):
   for c in (0,1):assert (3 if a and b else a+b+c)==(a+b+c if not(a and b) else 3)
-r=ns['ROOT'];cpp=(r/'src/rendering/vulkan/VulkanGpuCuller.cpp').read_text();frame=(r/'src/rendering/vulkan/VulkanLiveWorldRenderer.cpp').read_text()
+r=ns['ROOT'];cpp=(r/'src/rendering/vulkan/visibility/VulkanGpuCuller.cpp').read_text();frame=(r/'src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp').read_text()
 assert 'count<=512u' in cpp and 'buffers_.compact && !bins' in cpp and 'bins ? 2u : nearOnly' in cpp
 assert 'if(!reusedMisc_ || !opaqueCacheEnabled_)' in frame and '!useHiZ && cache.matches(view.vp,drawRevision_,live)' in frame
 assert 'if(useHiZ || !drawWorld || !live)cache.invalidate()' in frame and 'if(!changed.empty() || meshing_.stats().published!=publishedBefore)++drawRevision_' in frame
-assert 'VK_CULL_MODE_BACK_BIT' in (r/'src/rendering/vulkan/VulkanOpaqueMaterialPipeline.cpp').read_text()
-assert 'clip[1][1] = -1.0f' in (r/'src/rendering/vulkan/VulkanGameMirror.cpp').read_text()
+assert 'VK_CULL_MODE_BACK_BIT' in (r/'src/rendering/vulkan/rendering/VulkanOpaqueMaterialPipeline.cpp').read_text()
+assert 'clip[1][1] = -1.0f' in (r/'src/rendering/vulkan/core/VulkanGameMirror.cpp').read_text()
 assert 'float(frame.extent.height),0,1' in frame
 print('Stage21: AO truth table and source integration contracts PASS')

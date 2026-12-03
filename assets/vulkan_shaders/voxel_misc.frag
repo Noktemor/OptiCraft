@@ -61,23 +61,61 @@ float ambientOcclusion(float range){
     float amount=max(dark/3.0*weight,edges*0.45);
     return 1.0-0.35*amount*(1.0-smoothstep(20.0,32.0,range));
 }
+// CINEMATIC_MIST_BEGIN
+float mistHash(vec2 p){
+    vec3 q=fract(vec3(p.xyx)*.1031);
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float mistNoise(vec2 p){
+    vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
+    return mix(mix(mistHash(i),mistHash(i+vec2(1,0)),f.x),
+               mix(mistHash(i+vec2(0,1)),mistHash(i+vec2(1,1)),f.x),f.y);
+}
+float waterMorningMist(vec3 p,vec3 eye,vec3 sun){
+    if(sun.x<=0.0 || eye.y<p.y || sun.y<=-.12 || sun.y>=.40)return 0.0;
+    float morning=smoothstep(-.12,.03,sun.y)*(1.0-smoothstep(.12,.40,sun.y));
+    vec2 delta=p.xz-eye.xz;
+    float range=length(delta);
+    if(range<=8.0)return 0.0;
+    float grazing=1.0-smoothstep(.06,.65,(eye.y-p.y)/max(range,1.0));
+    float density=mix(.60,1.0,mistNoise(p.xz*.035));
+    float distanceFade=smoothstep(8.0,100.0,range);
+    return clamp(morning*distanceFade*mix(.25,.91,grazing)*density,0.0,1.0);
+}
+// CINEMATIC_MIST_END
+
 void main(){
     // Draw-list partition selects the class before graphics. Keep a safety
     // guard and support diagnostic legacy mode. Alpha does not write depth.
     if ((isBlended != 0u) != (ALPHA_PASS != 0)) discard;
+    if(projection.heldLight.w<0.0){
+        float mist=waterMorningMist(worldPosition,projection.eyeAmbient.xyz,projection.fogEnd.yzw);
+        if(mist<=.001 || (packedLight>>4u)<12u)discard;
+        vec3 mistColor=atmosphericFogColor(mix(projection.fogColorStart.rgb,vec3(.76,.80,.81),.55),worldPosition-projection.eyeAmbient.xyz,projection.fogEnd.yzw,mist);
+        color=vec4(mistColor,mist*.56);
+        return;
+    }
     vec4 c=texture(atlas,texCoord);
     if(c.a<0.1)discard;
     float sky=float((packedLight>>4u)&15u)/15.0;
     float block=float(packedLight&15u)/15.0;
     vec3 sun=projection.fogEnd.yzw;
-    float direct=mix(1.0,mix(0.80,1.08,max(dot(normal,sun),0.0)),smoothstep(-0.12,0.10,sun.y));
-    vec3 lighting=worldLightResponse(sky,block,projection.eyeAmbient.w,direct);
-    float faceShade=normal.y>0.9?1.0:normal.y<-0.9?0.5:0.7;
-    vec3 local=scenePointLighting(worldPosition,normal,block,projection.eyeAmbient.xyz);
-    vec3 held=dynamicLight(worldPosition,normal,projection.eyeAmbient.xyz,projection.heldLight);
-    vec3 shade=faceShade*max(min(lighting+0.40*local,vec3(1.55)),held);
-    if(isBlended==0u && (kind&4u)==0u)shade*=ambientOcclusion(distance(worldPosition,projection.eyeAmbient.xyz));
-    vec3 shaded=mix(c.rgb*shade,projection.fogColorStart.rgb,
-        smoothstep(projection.fogColorStart.w,projection.fogEnd.x,distance(worldPosition,projection.eyeAmbient.xyz)));
-    color=vec4(shaded,isBlended!=0u?c.a*alphaScale:1.0);
+    vec3 eyeDelta=worldPosition-projection.eyeAmbient.xyz;
+    float range2=dot(eyeDelta,eyeDelta),range=sqrt(range2);
+    vec3 lighting=atmosphericLight(sky,block,projection.eyeAmbient.w,normal,sun,atmosphericDistance(range));
+    vec3 local=scenePointLightingAtRange(worldPosition,normal,block,range2);
+    vec3 held=dynamicLightAtRange(worldPosition,normal,projection.eyeAmbient.xyz,projection.heldLight,range);
+    vec3 shade=max(min(lighting+.40*local,vec3(1.55)),held);
+    if(isBlended==0u && (kind&4u)==0u)shade*=ambientOcclusion(range);
+    float fogAmount=smoothstep(projection.fogColorStart.w,projection.fogEnd.x,range);
+    vec3 fogTint=atmosphericFogColor(projection.fogColorStart.rgb,eyeDelta,sun,fogAmount);
+    vec3 shaded=mix(c.rgb*shade,fogTint,fogAmount);
+    float opacity=isBlended!=0u?c.a*alphaScale:1.0;
+    if((kind&8u)!=0u && isBlended!=0u && alphaScale<.99 && normal.y>.9 && sky>=.8){
+        float mist=waterMorningMist(worldPosition,projection.eyeAmbient.xyz,sun);
+        shaded=mix(shaded,atmosphericFogColor(mix(projection.fogColorStart.rgb,vec3(.76,.80,.81),.55),eyeDelta,sun,mist),mist);
+        opacity=mix(opacity,1.0,mist*.70);
+    }
+    color=vec4(shaded,opacity);
 }

@@ -6,7 +6,7 @@ import struct
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-assert (ROOT/'VERSION').read_text().strip()in {'0.12.2', '0.13'}
+assert (ROOT/'VERSION').read_text().strip()in {'0.12.2', '0.13', '0.13.1', '0.13.2'}
 
 def inspect(name,clips):
     path=ROOT/'assets/mobs'/f'{name}.glb'
@@ -81,13 +81,13 @@ boss_cpp=(ROOT/'src/mobs/Boss.cpp').read_text()
 knight_cpp=(ROOT/'src/mobs/Knight_Ai.cpp').read_text()
 mob_cpp=(ROOT/'src/mobs/Mob.cpp').read_text()
 assert 'choose_sun_move' in boss_cpp
-assert 'in_strike_window' in boss_cpp
+assert 'Tick::cooldown_ticks(spec.tell + spec.strikes[i])' in boss_cpp  # current fixed-tick strike windows
 assert 'body_blocked' in boss_cpp and 'move_flying' in boss_cpp
 assert 'Celestial_Boss_Rules::moon_vulnerable' in boss_cpp
 assert 'm_kind == Boss_Kind::Moon_Princess && !Celestial_Boss_Rules::moon_vulnerable' in boss_cpp
 assert 'm_kind == Boss_Kind::Sun_Princess && !' not in boss_cpp
 assert 'm_tactics.observe_dodge' in knight_cpp and 'm_tactics.complete_attack' in knight_cpp
-assert 'm_tactics.propose_followup' in knight_cpp and 'm_planned_followup' in knight_cpp
+assert 'm_planner.choose' in knight_cpp and 'm_planned_followup' in knight_cpp
 assert 'm_feint_remaining' in knight_cpp and 'm_model.set_animation_speed(0.0f)' in knight_cpp
 assert 'distance < 2.65f' in knight_cpp and 'm_animation_time += delta_time * m_animation_speed' in mob_cpp
 assert 'm_generic_combo_sequence++' in boss_cpp

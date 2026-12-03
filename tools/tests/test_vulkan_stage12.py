@@ -55,24 +55,24 @@ for a in (0,1):
     assert .65<=shade<=1
 assert 'shared float keys[2048]' in read(s+'voxel_misc_cull.comp')
 assert 'barrier();' in read(s+'voxel_misc_cull.comp')
-assert '(buffers_.depthSort || bins) ? 1u' in read(b+'VulkanGpuCuller.cpp')
-assert 'sizeof(Params) == 128' in read(b+'VulkanGpuCuller.h')
-frame=read(b+'VulkanLiveWorldRenderer.cpp')
+assert '(buffers_.depthSort || bins) ? 1u' in read(b+'visibility/VulkanGpuCuller.cpp')
+assert 'sizeof(Params) == 128' in read(b+'visibility/VulkanGpuCuller.h')
+frame=read(b+'rendering/VulkanLiveWorldRenderer.cpp')
 assert frame.index('live,false,multiDraw_')<frame.index('itemPipeline_.draw')<frame.index('live,true,multiDraw_')<frame.index('uiPipeline_.draw')
 assert 'b.depthSort=true' in frame and 'view.vp[3],view.vp[7],view.vp[11]' in frame
-item=read(b+'VulkanItemPipeline.cpp')
+item=read(b+'entities/VulkanItemPipeline.cpp')
 assert 'ds.depthTestEnable=VK_TRUE;ds.depthWriteEnable=VK_TRUE' in item
 assert 'vertexAttributeDescriptionCount=uint32_t(attributes.size())' in item
 assert 'buffer.write(0,items.data(),bytes)' in item
 assert 'm_vulkan_game_mirror->submitItems(m_dropped_items_mesh)' in read('src/core/game/Game.cpp')
 assert 'item.vert item.frag' in read('CMakeLists.txt')
 assert 'ambientOcclusion(range)' in read(s+'voxel_textured.frag')
-assert 'VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT' in read(b+'VulkanChunkStreamGpu.cpp')
-assert 'stream.lights(),stream.blocks()' in read(b+'VulkanOpaqueMaterialPipeline.cpp')
+assert 'VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT' in read(b+'streaming/VulkanChunkStreamGpu.cpp')
+assert 'stream.lights(),stream.blocks()' in read(b+'rendering/VulkanOpaqueMaterialPipeline.cpp')
 assert 'if(range>=32.0)return 1.0;' in read(s+'voxel_textured.frag')
 assert 'entityPipeline_.draw(frame,entities,view)' in frame
-assert 'vkCmdDrawIndexed(frame.cmd,p.count,1,p.first,0,i)' in read(b+'VulkanEntityPipeline.cpp')
-assert 'releaseStagingAfterCompletion' in read(b+'VulkanEntityPipeline.cpp')
+assert 'vkCmdDrawIndexed(frame.cmd,p.count,1,p.first,0,i)' in read(b+'entities/VulkanEntityPipeline.cpp')
+assert 'releaseStagingAfterCompletion' in read(b+'entities/VulkanEntityPipeline.cpp')
 assert 'mat4 bones[64]' in read(s+'entity.vert')
 assert 'poses[instance].bones[joints[j]]*weights[j]' in read(s+'entity.vert')
 assert '(*entitySink)(std::move(draw));return;' in read('src/mobs/Mob.cpp')

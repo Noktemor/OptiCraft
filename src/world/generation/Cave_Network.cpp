@@ -31,13 +31,12 @@ constexpr int kShaftLen = 14;         // первые шаги шахты мог
 constexpr double kEntranceChance = 0.9;   // доля червей, начинающих шахтой у поверхности
 constexpr double kWormsBase = 1.0;
 constexpr double kWormsExtra = 1.0;
-constexpr double kChamberChance = 0.012;  // зал на шаг после 20 шагов
+constexpr double kChamberChance = 0.015;  // зал на шаг после 20 шагов
 constexpr double kBranchChance = 0.008;   // ответвление на шаг
 
 // ---- Закрытые пещеры ----------------------------------------------------------------------
-// Закрытые камеры размещаются в центрах крупных ячеек с небольшим джиттером.
-// Диаметр кластера ограничен 90 блоками, а центры соседей разделены минимум ~128 блоками:
-// даже самые крупные камеры и их боковые залы не соединяются друг с другом.
+// Мелкие закрытые камеры размещаются в ячейках 144x144.
+// Дополнительная редкая сетка 384x384 создаёт большие неоднородные пещеры.
 constexpr int kSealedCell = 144;
 constexpr int kSealedMargin = 64;
 
@@ -119,6 +118,7 @@ public:
             run_worm(w, queue);
         }
         spawn_sealed();
+        spawn_giants();
         if (!m_packet) mark_water();
     }
 
@@ -220,7 +220,7 @@ private:
             carve_net(w.x, w.y, w.z, rr, rr * 0.7, shaft);
 
             if (age > 20 && !shaft && rng.uni() < kChamberChance) {
-                const double R = rng.range(4.5, 7.5);
+                const double R = rng.range(6.0, 12.5);
                 carve_net(w.x, w.y, w.z, R, R * 0.6, false);
             }
 
@@ -285,7 +285,7 @@ private:
                         w.pitch = r.range(-0.3, 0.3);
                     }
                     w.yaw = r.range(0.0, 6.2831853);
-                    w.r = r.range(1.6, 2.8);
+                    w.r = r.range(2.1, 4.4);
                     w.life = static_cast<int>(r.range(90.0, 240.0));
                     w.budget = 3;
                     w.seed = r.next();
@@ -341,6 +341,46 @@ private:
         }
     }
 
+    // Meso-scale sealed caverns remain as before; this second, much coarser
+    // 384-block lattice creates rare, giant, merged caverns. No per-chunk random
+    // state: every region replays the same world-coordinate complexes.
+    void spawn_giants() {
+        constexpr int cell = 384;
+        const int z0 = floordiv(m_region.z0 - cell, cell);
+        const int z1 = floordiv(m_region.z0 + kRegion + cell, cell);
+        const int x0 = floordiv(m_region.x0 - cell, cell);
+        const int x1 = floordiv(m_region.x0 + kRegion + cell, cell);
+        for (int cz = z0; cz <= z1; ++cz) {
+            for (int cx = x0; cx <= x1; ++cx) {
+                const uint64_t key = static_cast<uint64_t>(static_cast<int64_t>(cx)) * 1633421873ULL ^
+                    static_cast<uint64_t>(static_cast<int64_t>(cz)) * 357239917ULL;
+                Rng r(splitmix(uint64_t(m_seed) ^ 0x6B5E5A9DULL ^ key));
+                if (r.uni() > 0.62) continue;
+                const double x = cx * cell + 192.0 + r.range(-32.0, 32.0);
+                const double z = cz * cell + 192.0 + r.range(-32.0, 32.0);
+                const double radius = r.range(80.0, 115.0);
+                const double height = r.range(26.0, 36.0);
+                const double y = r.range(Cave_Network::kSealedMinY + height + 2.0,
+                    Cave_Network::kSealedMaxY - height - 2.0);
+                carve_sealed(x, y, z, radius, height, false);
+                carve_sealed(x, -72.0, z, 12.0, 20.0, false);
+                carve_net(x, -56.0, z, 10.0, 12.0, false);
+                const int count = 3 + int(r.next() % 3u);
+                for (int i = 0; i < count; ++i) {
+                    const double angle = r.range(0.0, 6.28318530718);
+                    const double satRadius = r.range(36.0, 68.0);
+                    const double distance = radius * 0.62 + satRadius * 0.32;
+                    const double satHeight = height * r.range(0.50, 0.91);
+                    const double satY = std::clamp(y + r.range(-10.0, 10.0),
+                        Cave_Network::kSealedMinY + satHeight + 2.0,
+                        Cave_Network::kSealedMaxY - satHeight - 2.0);
+                    carve_sealed(x + std::cos(angle) * distance, satY,
+                        z + std::sin(angle) * distance, satRadius, satHeight, false);
+                }
+            }
+        }
+    }
+
     // Каждая камера слегка деформирована горизонтальным шумом: вместо идеального
     // эллипсоида получаются карманы, выступы и узкие перешейки. Шум вычисляется раз на
     // колонку X/Z, поэтому форма неровная без дорогого 3D-шума на каждый воксель.
@@ -369,8 +409,8 @@ private:
 
                 const double n = ::noise2(m_env, m_grad, wx * 0.037 + cx * 0.001,
                                            wz * 0.037 + cz * 0.001);
-                const double rough_limit = 0.91 + 0.13 * n;
-                const double local_vertical = 1.0 + 0.10 * n;
+                const double rough_limit = 0.91 + 0.22 * n;
+                const double local_vertical = 1.0 + 0.16 * n;
                 const size_t base = static_cast<size_t>(ya - Cave_Network::kSealedMinY) * kPlane +
                     row + static_cast<size_t>(wx - m_region.x0);
                 for (int y = ya; y <= yb; ++y) {
@@ -493,13 +533,13 @@ void Cave_Network::build_fp32_region(Region& region) const {
         bool sealed=stamp.type>=2;float margin=stamp.rxz*(sealed?1.10f:1.f);
         int xa=std::max(region.x0,int(std::floor(stamp.x-margin))),xb=std::min(region.x0+255,int(std::ceil(stamp.x+margin)));
         int za=std::max(region.z0,int(std::floor(stamp.z-margin))),zb=std::min(region.z0+255,int(std::ceil(stamp.z+margin)));
-        int ya=std::max(sealed?-150:-60,int(std::floor(stamp.y-stamp.ry))),yb=std::min(sealed?-63:130,int(std::ceil(stamp.y+stamp.ry)));
+        int ya=std::max(sealed?-150:-62,int(std::floor(stamp.y-stamp.ry))),yb=std::min(sealed?-63:130,int(std::ceil(stamp.y+stamp.ry)));
         for(int z=za;z<=zb;++z)for(int x=xa;x<=xb;++x){
             float dx=(float(x)+.5f-stamp.x)/stamp.rxz,dz=(float(z)+.5f-stamp.z)/stamp.rxz;
             float dx2=dx*dx,dz2=dz*dz,horizontal=dx2+dz2;if(horizontal>(sealed?1.21f:1.f))continue;
             float rough=1.f,vertical=1.f;int top=yb;
             if(sealed){float nx=float(x)*.037f+stamp.x*.001f,nz=float(z)*.037f+stamp.z*.001f;
-                float n=kernel->noise2d(0,nx,nz);rough=.91f+.13f*n;vertical=1.f+.10f*n;
+                float n=kernel->noise2d(0,nx,nz);rough=.91f+.22f*n;vertical=1.f+.16f*n;
             }else top=std::min(top,height(x,z)-(stamp.type==1?0:5));
             for(int y=ya;y<=top;++y){float dy=(float(y)+.5f-stamp.y)/stamp.ry,dy2=dy*dy;
                 float d=sealed?horizontal+dy2/(vertical*vertical):dx2+dy2+dz2;if(d>rough)continue;

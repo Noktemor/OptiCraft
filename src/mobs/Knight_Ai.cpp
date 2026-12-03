@@ -1,6 +1,8 @@
+#include "mobs/Effect_Perception.h"
 #include "core/game/Tick.h"
 #include "utils/configs/Config_World.h"
 #include "mobs/Knight_Ai.h"
+#include "mobs/Mob_Voxel_Vision.h"
 
 #include <algorithm>
 #include <cmath>
@@ -185,34 +187,22 @@ bool Knight_Ai::has_line_of_sight(const Knight_Player_View& player, const Chunk_
 
     const glm::vec3 from = m_position + glm::vec3(0.0f, BODY_HEIGHT * 0.72f, 0.0f);
     const glm::vec3 to = player.position + glm::vec3(0.0f, player.eye_height * 0.82f, 0.0f);
-    const glm::vec3 delta = to - from;
-    const float distance = glm::length(delta);
-    if (distance < 0.01f) return true;
-
-    // Отдельный тест зрения, а не Raycast прицеливания игрока: Raycast также
-    // останавливается на траве/цветах и мелких targetable-объектах. Они не должны
-    // полностью ослеплять босса. Для зрения препятствием является непрозрачный блок.
-    constexpr float kVisionStep = 0.20f;
-    const int steps = std::max(1, static_cast<int>(std::ceil(distance / kVisionStep)));
-    for (int i = 1; i < steps; ++i) {
-        const glm::vec3 sample = from + delta * (static_cast<float>(i) / static_cast<float>(steps));
-        const int x = static_cast<int>(std::floor(sample.x));
-        const int y = static_cast<int>(std::floor(sample.y));
-        const int z = static_cast<int>(std::floor(sample.z));
-        if (y < Config::world_min_y || y > Config::world_max_y) return false;
-
-        const Block_Types block = chunks.get_block_world(x, y, z);
-        const Block_Properties& props = get_block_props(block);
-        if (props.is_opaque) return false;
-    }
-    return true;
+    // Query only crossed voxels; no procedural generation for unowned sections.
+    glm::ivec3 section{0}; const Chunk* resident=nullptr; bool initialized=false;
+    return Mob_Vision::clear({from.x,from.y,from.z},{to.x,to.y,to.z},[&](int x,int y,int z){
+        if(y<Config::world_min_y || y>Config::world_max_y) return true;
+        const auto key=chunks.get_chunk_coords_for_world(x,y,z);
+        if(!initialized || key!=section) {section=key;resident=chunks.get_chunk(key.x,key.y,key.z);initialized=true;}
+        if(!resident) return true;
+        return get_block_props(resident->get_block(x-key.x*Config::chunk_size,y-key.y*Config::chunk_height,z-key.z*Config::chunk_size)).is_opaque;
+    });
 }
 
 // Полное условие захвата цели: игрок жив, в дальности, виден через блоки и находится в угле обзора текущей фазы.
 bool Knight_Ai::can_see_player(const Knight_Player_View& player, const Chunk_Manager& chunks) const {
     if (!player.alive) return false;
     const float distance = glm::distance(m_position + glm::vec3(0, 1.5f, 0), player.position);
-    const float range = (m_phase == 1 ? 48.0f : (m_phase == 2 ? 56.0f : 64.0f));
+    const float range = Effect_Perception::range(m_phase == 1 ? 48.f : (m_phase == 2 ? 56.f : 64.f),player.visibility_factor);
     if (distance > range || !has_line_of_sight(player, chunks)) return false;
 
     glm::vec3 direction = player.position - m_position;
@@ -596,106 +586,32 @@ void Knight_Ai::update_phase() {
 }
 
 // Фильтрует атаки по радиусу и фазе: мощные приёмы открываются только по мере потери здоровья.
-bool Knight_Ai::attack_is_available(Knight_Attack attack, float distance) const {
-    if (attack == Knight_Attack::None) return false;
-    const Attack_Properties info = attack_properties(attack);
-    if (distance > info.range) return false;
-    switch (attack) {
-        case Knight_Attack::Swipe:
-        case Knight_Attack::Double_Swipe:
-        case Knight_Attack::Ground_Slam:
-            return true;
-        case Knight_Attack::Charge:
-        case Knight_Attack::Leap_Strike:
-            return m_phase >= 2;
-        case Knight_Attack::Shockwave:
-        case Knight_Attack::Spin_Attack:
-        case Knight_Attack::Rage_Strike:
-            return m_phase >= 3;
-        default: return false;
-    }
-}
-
-// Выбирает удар из доступных с весами по дистанции и выученной стратегии игрока; выбор вероятностный, а не жёсткий.
-Knight_Attack Knight_Ai::choose_attack(const Knight_Player_View& player, const Chunk_Manager& chunks) {
-    if (!can_see_player(player, chunks) || m_attack_cooldown > 0.0f) return Knight_Attack::None;
+// Bounded two-step search over authored moves, with learned outcomes and geometric priors.
+Knight_Attack Knight_Ai::choose_attack(const Knight_Player_View& player) {
+    if (m_attack_cooldown > 0 || !m_grounded || !m_observation_visible || !facing_player(player)) return Knight_Attack::None;
     const float distance = horizontal_distance(m_position, player.position);
-    // Кандидаты хранятся в фиксированных массивах: выбор атаки не выделяет память в игровом тике.
-    // Вес определяет вероятность приёма, но не гарантирует его — повторный бой не становится полностью шаблонным.
-    std::array<Knight_Attack, 8> candidates{};
-    std::array<float, 8> weights{};
-    std::size_t count = 0;
-    for (int value = static_cast<int>(Knight_Attack::Swipe);
-         value < static_cast<int>(Knight_Attack::Count); ++value) {
-        const auto attack = static_cast<Knight_Attack>(value);
-        if (!attack_is_available(attack, distance) || attack == m_last_attack) continue;
-        const float cooldown_factor = (attack == Knight_Attack::None) ? 0.0f : 1.0f;
-        float weight = 1.0f * cooldown_factor;
-        switch (attack) {
-            case Knight_Attack::Swipe:        weight = distance < 5.8f ? 3.0f : 0.45f; break;
-            case Knight_Attack::Double_Swipe: weight = distance < 5.8f ? 2.0f : 0.35f; break;
-            case Knight_Attack::Ground_Slam:  weight = distance < 8.5f ? 1.7f : 0.3f; break;
-            case Knight_Attack::Charge:       weight = distance > 7.0f ? 2.8f : 0.35f; break;
-            case Knight_Attack::Leap_Strike:  weight = distance > 9.0f ? 2.8f : 0.4f; break;
-            case Knight_Attack::Shockwave:    weight = distance > 5.0f ? 2.0f : 1.0f; break;
-            case Knight_Attack::Spin_Attack:  weight = distance < 8.0f ? 2.8f : 0.4f; break;
-            case Knight_Attack::Rage_Strike:  weight = distance < 10.5f ? 2.2f : 0.35f; break;
-            default: break;
-        }
-        // Контрмеры включаются только после подтверждения устойчивой стратегии
-        // игрока несколькими завершёнными эпизодами, а не по текущей позиции.
-        // Поэтому рыцарь не реагирует мгновенно на каждый шаг: он наказывает повторяемую тактику.
-        switch (m_learned_pattern) {
-            case Knight_Player_Pattern::Rear_Flank:
-            case Knight_Player_Pattern::Orbit_Left:
-            case Knight_Player_Pattern::Orbit_Right:
-                if (attack == Knight_Attack::Ground_Slam || attack == Knight_Attack::Spin_Attack)
-                    weight *= 2.35f;
-                else if (attack == Knight_Attack::Double_Swipe)
-                    weight *= 1.35f;
-                break;
-            case Knight_Player_Pattern::Kiting:
-                if (attack == Knight_Attack::Charge || attack == Knight_Attack::Leap_Strike)
-                    weight *= 2.6f;
-                break;
-            case Knight_Player_Pattern::Repeated_Jump:
-                if (attack == Knight_Attack::Ground_Slam || attack == Knight_Attack::Shockwave)
-                    weight *= 2.5f;
-                break;
-            case Knight_Player_Pattern::Melee_Spam:
-                if (attack == Knight_Attack::Ground_Slam || attack == Knight_Attack::Spin_Attack ||
-                    attack == Knight_Attack::Rage_Strike)
-                    weight *= 2.0f;
-                break;
-            case Knight_Player_Pattern::Straight_Rush:
-                if (attack == Knight_Attack::Ground_Slam || attack == Knight_Attack::Rage_Strike)
-                    weight *= 1.9f;
-                break;
-            default:
-                break;
-        }
-        // Update preferences from actual completed attacks against this
-        // player. Avoid overfitting: Bayesian smoothing + bounded impact.
-        weight *= m_tactics.preference(static_cast<int>(attack));
-        if (attack == m_planned_followup && m_followup_timer > 0.0f) weight *= 3.0f;
-        candidates[count] = attack;
-        weights[count] = weight;
-        ++count;
+    if(std::abs(player.position.y-m_position.y)>5.f) return Knight_Attack::None;
+    std::array<Knight_Planning::Move,Knight_Planning::attacks> moves{};
+    std::array<float,Knight_Planning::attacks> bias{};
+    for (int i=1;i<static_cast<int>(Knight_Attack::Count);++i) {
+        const auto attack=static_cast<Knight_Attack>(i);
+        const auto info=attack_properties(attack);
+        const int phase=i<=3?1:i<=5?2:3;
+        const bool wide=i==3 || i==6 || i==7;
+        const float damage=info.damage*(i==2?2.f:i==7?3.f:1.f);
+        const float cooldown=info.cooldown*(m_phase==1?1.f:m_phase==2?.82f:.68f);
+        moves[i]={info.range,damage,info.windup,info.windup+info.active+std::max(info.recovery,cooldown),i==4?6.16f:i==5?12.f:0.f,phase,wide};
+        bias[i]=m_tactics.preference(i);
+        if ((m_learned_pattern==Knight_Player_Pattern::Kiting && (i==4 || i==5)) ||
+            ((m_learned_pattern==Knight_Player_Pattern::Orbit_Left || m_learned_pattern==Knight_Player_Pattern::Orbit_Right || m_learned_pattern==Knight_Player_Pattern::Rear_Flank) && wide) ||
+            (m_learned_pattern==Knight_Player_Pattern::Repeated_Jump && (i==3 || i==6)) ||
+            ((m_learned_pattern==Knight_Player_Pattern::Melee_Spam || m_learned_pattern==Knight_Player_Pattern::Straight_Rush) && (wide || i==8))) bias[i]*=1.25f;
     }
-    if (count == 0) return Knight_Attack::None;
-
-    // Преобразуем веса в диапазон [0, total] и выбираем один приём пропорционально его весу.
-    // Так адаптивные контрмеры повышают шанс подходящей атаки, но сохраняют вариативность поведения.
-    float total = 0.0f;
-    for (std::size_t i = 0; i < count; ++i) total += weights[i];
-    // Детерминированное псевдослучайное число без выделения памяти/глобального RNG.
-    const float noise = std::fmod(std::abs(std::sin(m_clock * 12.9898f + m_position.x * 0.17f) * 43758.5453f), 1.0f);
-    float pick = noise * total;
-    for (std::size_t i = 0; i < count; ++i) {
-        pick -= weights[i];
-        if (pick <= 0.0f) return candidates[i];
-    }
-    return candidates[count - 1];
+    auto observation=m_observation;
+    observation.distance=distance;
+    const auto plan=m_planner.choose(moves,observation,m_phase,m_previous_completed,m_previous_connected,bias,m_attack_sequence);
+    m_planned_followup=static_cast<Knight_Attack>(plan.next);
+    return static_cast<Knight_Attack>(plan.first);
 }
 
 // Фиксирует выбранную атаку, заранее рассчитывает точку прицеливания и запускает фазу подготовки (windup).
@@ -703,7 +619,6 @@ void Knight_Ai::start_attack(Knight_Attack attack, const Knight_Player_View& pla
     if (attack == Knight_Attack::None) return;
     const Attack_Properties info = attack_properties(attack);
     m_current_attack = attack;
-    m_last_attack = attack;
     m_attack_aim = predict_player(player, info.windup);
     m_state = Knight_State::Windup;
     m_state_timer = info.windup;
@@ -711,10 +626,11 @@ void Knight_Ai::start_attack(Knight_Attack attack, const Knight_Player_View& pla
     m_attack_connected = false;
     m_tactics.begin_windup();
     ++m_attack_sequence;
-    m_planned_followup = Knight_Attack::None;
-    m_followup_timer = 0.0f;
+    m_attack_start = m_observation;
+    m_attack_start.distance = horizontal_distance(m_position,player.position);
+    m_attack_start.height = player.position.y-m_position.y;
+    m_dealt = m_received = 0.f;
     m_feint_remaining = m_tactics.intentional_delay(m_attack_sequence);
-    m_feint_started = false;
     m_model.set_animation_speed(1.0f);
     set_animation(attack_animation(attack), false);
 }
@@ -822,14 +738,15 @@ void Knight_Ai::update_jump(float dt, const Knight_Player_View& player, const Ch
         m_velocity.y = 0.0f;
     }
 
-    if (m_position.y <= m_arena.floor_y + 0.02f || (m_velocity.y <= 0.0f && has_ground_below(m_position, chunks))) {
+    if (m_grounded || m_position.y <= m_arena.floor_y + 0.02f || (m_velocity.y <= 0.0f && has_ground_below(m_position, chunks))) {
         m_grounded = true;
         m_position.y = std::max(m_position.y, m_arena.floor_y);
         m_velocity = glm::vec3(0.0f);
         if (m_pending_leap_impact) {
-            if (result.player_damage == 0 && can_see_at_impact(player, chunks) && horizontal_distance(m_position, player.position) <= 8.0f) {
+            if (result.player_damage == 0 && can_see_at_impact(player, chunks) && horizontal_distance(m_position, player.position) <= 8.0f && std::abs(player.position.y-m_position.y)<=5.f) {
                 result.player_damage += 34;
                 m_attack_connected = true;
+                m_dealt += 34.f;
             }
             m_pending_leap_impact = false;
             m_state = Knight_State::Recovery;
@@ -862,6 +779,7 @@ void Knight_Ai::apply_attack_hit(const Knight_Player_View& player, const Chunk_M
     }
     result.player_damage += static_cast<int>(std::round(damage));
     m_attack_connected = true;
+    m_dealt += static_cast<float>(result.player_damage);
 }
 
 // Фаза предупреждения перед атакой: рыцарь доворачивается к прогнозируемой позиции и отменяет удар, если потерял цель.
@@ -871,7 +789,8 @@ void Knight_Ai::update_windup(float dt, const Knight_Player_View& player, const 
         m_feint_remaining = 0.0f;
         m_state = Knight_State::Recovery;
         m_state_timer = 0.45f;
-        m_current_attack = Knight_Attack::None;
+        finish_tactical_attack();
+        m_planned_followup=Knight_Attack::None;
         m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(0.6f));
         set_animation("Idle", true);
         return;
@@ -885,14 +804,14 @@ void Knight_Ai::update_windup(float dt, const Knight_Player_View& player, const 
         radial = glm::normalize(radial);
         const float outward = glm::dot(player.velocity, radial);
         const float sideways = glm::dot(player.velocity, glm::vec3(-radial.z,0,radial.x));
-        m_tactics.observe_dodge(elapsed, sideways, outward);
+        if (std::abs(sideways-m_attack_start.lateral)>1.5f || outward-m_attack_start.radial>1.5f)
+            m_tactics.observe_dodge(elapsed, sideways, outward);
     }
     m_attack_aim = predict_player(player, m_state_timer);
     rotate_towards(m_attack_aim, dt, 1.25f);
     // Pause the actual skeletal clip mid-windup and resume it after a
     // learned delay. Visual tell stays visible; hit timing is delayed too.
     if (m_feint_remaining > 0.0f && elapsed >= info.windup * .55f) {
-        m_feint_started = true;
         m_model.set_animation_speed(0.0f);
         m_feint_remaining = std::max(0.0f, m_feint_remaining - dt);
         if (m_feint_remaining <= 0.0f) m_model.set_animation_speed(1.0f);
@@ -905,12 +824,14 @@ void Knight_Ai::update_windup(float dt, const Knight_Player_View& player, const 
     if (!can_see_player(player, chunks)) {
         m_state = Knight_State::Recovery;
         m_state_timer = 0.4f;
+        m_attack_cooldown=std::max(m_attack_cooldown,Tick::cooldown_ticks(.6f));
         return;
     }
     m_state = Knight_State::Attacking;
     m_state_timer = 0.0f;
     if (m_current_attack == Knight_Attack::Leap_Strike) {
         begin_jump(predict_player(player, 0.45f), m_phase, true);
+        if(m_state!=Knight_State::Jumping) {m_state=Knight_State::Recovery;m_state_timer=info.recovery;m_attack_cooldown=Tick::cooldown_ticks(info.cooldown); }
     }
 }
 
@@ -924,6 +845,7 @@ void Knight_Ai::update_attack(float dt, const Knight_Player_View& player, const 
     if (!can_see_at_impact(player, chunks)) {
         m_state = Knight_State::Recovery;
         m_state_timer = 0.35f;
+        m_attack_cooldown=std::max(m_attack_cooldown,Tick::cooldown_ticks(.6f));
         return;
     }
 
@@ -1009,22 +931,25 @@ void Knight_Ai::update_attack(float dt, const Knight_Player_View& player, const 
     }
 }
 
+void Knight_Ai::finish_tactical_attack() {
+    if (m_current_attack == Knight_Attack::None) return;
+    const int id=static_cast<int>(m_current_attack);
+    m_tactics.complete_attack(id,m_attack_connected);
+    m_planner.record(id,m_attack_start,m_dealt,m_received,m_observation_visible,m_observation,m_previous_completed,m_previous_connected);
+    m_previous_completed=id;
+    m_previous_connected=m_attack_connected;
+    m_current_attack=Knight_Attack::None;
+}
+
 // Даёт атаке закончиться и затем возвращает босса к преследованию либо к точке призыва.
 void Knight_Ai::update_recovery(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks) {
     m_state_timer -= dt;
     if (m_state_timer > 0.0f) return;
-    if (m_current_attack != Knight_Attack::None) {
-        m_tactics.complete_attack(static_cast<int>(m_current_attack),m_attack_connected);
-        const int followup = m_tactics.propose_followup(static_cast<int>(m_current_attack),
-                                                        static_cast<int>(m_learned_pattern),
-                                                        m_attack_connected,m_phase);
-        m_planned_followup = static_cast<Knight_Attack>(followup);
-        m_followup_timer = 9.0f; // enough to outlast long move cooldowns
-    }
+    finish_tactical_attack();
     m_model.set_animation_speed(1.0f);
     m_current_attack = Knight_Attack::None;
     if (can_see_player(player, chunks)) m_state = Knight_State::Chase;
-    else m_state = Knight_State::Returning;
+    else {m_state = Knight_State::Returning;m_planned_followup=Knight_Attack::None;}
     set_animation("Idle", true);
 }
 
@@ -1076,7 +1001,15 @@ void Knight_Ai::update_movement(float dt, const Knight_Player_View& player, cons
         set_animation("Walk", true);
         return;
     }
-    if (distance > (m_phase == 1 ? 5.0f : 6.3f)) {
+    // The projected second move informs spacing during cooldown. Replan before
+    // committing to it; never execute a queued attack after target movement.
+    float desired_range=m_phase==1?5.f:6.3f;
+    if(m_attack_cooldown>0 && m_planned_followup!=Knight_Attack::None) {
+        const auto move=attack_properties(m_planned_followup);
+        if(m_planned_followup!=Knight_Attack::Charge && m_planned_followup!=Knight_Attack::Leap_Strike)
+            desired_range=std::clamp(move.range*.72f,3.4f,8.f);
+    }
+    if (distance > desired_range) {
         move_towards(target, speed, dt, chunks);
         if (m_grounded && horizontal_distance(m_position, target) > 1.0f) set_animation("Walk", true);
     } else {
@@ -1087,11 +1020,10 @@ void Knight_Ai::update_movement(float dt, const Knight_Player_View& player, cons
 
 // Главная машина состояний: обнаружение, преследование, подготовка/удар, восстановление и возвращение домой.
 void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks, Knight_Tick_Result& result) {
-    const bool los = player.alive && has_line_of_sight(player, chunks);
-    const float distance = glm::distance(m_position + glm::vec3(0, 1.4f, 0), player.position);
-    const float detect_range = m_phase == 1 ? 48.0f : (m_phase == 2 ? 56.0f : 64.0f);
-    const bool in_awareness = los && distance <= detect_range;
-    const bool visible = can_see_player(player, chunks);
+    const float distance = glm::distance(m_position + glm::vec3(0, 1.5f, 0), player.position);
+    const float detect_range = Effect_Perception::range(m_phase == 1 ? 48.f : (m_phase == 2 ? 56.f : 64.f),player.visibility_factor);
+    const bool in_awareness = player.alive && distance <= detect_range && has_line_of_sight(player, chunks);
+    const bool visible = in_awareness && facing_player(player);
 
     if (visible) {
         m_has_target = true;
@@ -1106,15 +1038,30 @@ void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chun
         m_last_seen_position = player.position;
     } else if (m_has_target) {
         m_lost_target_timer += dt;
-        if (m_lost_target_timer > 5.0f || distance > detect_range * 1.5f) {
+        if (m_lost_target_timer > 5.0f) {
             m_has_target = false;
-            m_state = Knight_State::Returning;
+            m_planned_followup=Knight_Attack::None;
+            m_previous_completed=0;
+            m_previous_connected=false;
+            if (m_state != Knight_State::Jumping && m_state != Knight_State::Recovery && m_state != Knight_State::Windup && m_state != Knight_State::Attacking) m_state = Knight_State::Returning;
         }
     }
 
-    update_learning(player, dt);
+    m_observation_visible = in_awareness;
+    if (in_awareness) {
+        glm::vec3 radial=player.position-m_position; radial.y=0.f;
+        const float r=glm::length(radial);
+        radial=r>.001f?radial/r:forward_from_yaw(m_yaw);
+        const float vr=glm::dot(player.velocity,radial);
+        const float vt=glm::dot(player.velocity,glm::vec3(-radial.z,0,radial.x));
+        m_observation={r,player.position.y-m_position.y,vr,vt,player.velocity.y,Knight_Planning::classify(vr,vt,player.velocity.y)};
+    }
+    // Hidden targets cannot contribute movement observations.
+    Knight_Player_View observed=player;
+    if (!in_awareness) { observed.alive=false; observed.velocity=glm::vec3(0.f); reset_pattern_candidate(); }
+    update_learning(observed, dt);
 
-    if (!m_has_target && m_state != Knight_State::Returning) {
+    if (!m_has_target && m_state != Knight_State::Returning && m_state != Knight_State::Jumping && m_state != Knight_State::Recovery && m_state != Knight_State::Windup && m_state != Knight_State::Attacking) {
         m_state = Knight_State::Dormant;
         set_animation("Idle", true);
         return;
@@ -1147,14 +1094,13 @@ void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chun
                 }
                 break;
             }
-            update_movement(dt, player, chunks);
-            if (m_state == Knight_State::Jumping) break;
-            // Allow one fast step back before swinging when the player
-            // crowds inside the blade's inner radius.
-            if (horizontal_distance(m_position,player.position) >= 2.65f && facing_player(player)) {
-                const Knight_Attack attack = choose_attack(player, chunks);
-                if (attack != Knight_Attack::None) start_attack(attack, player);
+            // Decide before a generic pursuit jump: otherwise long-range moves
+            // would be shadowed by unconditional movement.
+            if (m_grounded && m_attack_cooldown==0 && horizontal_distance(m_position,player.position)>=2.65f && facing_player(player)) {
+                const Knight_Attack attack=choose_attack(player);
+                if(attack!=Knight_Attack::None) {start_attack(attack,player);break;}
             }
+            update_movement(dt, player, chunks);
             break;
         }
         case Knight_State::Windup:
@@ -1195,12 +1141,16 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
     if (dt <= 0.0f) return result;
     m_clock += dt;
     const int regeneration = m_effects.update(dt);
-    if (regeneration > 0) m_health = std::min(MAX_HEALTH, m_health + static_cast<float>(regeneration));
+    if (!m_dying&&regeneration > 0) m_health = std::min(MAX_HEALTH, m_health + static_cast<float>(regeneration));
+    if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     if (m_attack_cooldown > 0) --m_attack_cooldown;
     m_tactics.decay(dt);
     m_jump_cooldown = std::max(0.0f, m_jump_cooldown - dt);
-    m_followup_timer = std::max(0.0f, m_followup_timer - dt);
-    if (m_followup_timer <= 0.0f) m_planned_followup = Knight_Attack::None;
+    m_model_decay_timer += dt;
+    if (m_model_decay_timer >= 1.f) {
+        m_planner.decay(std::exp(-.69314718f*m_model_decay_timer/90.f));
+        m_model_decay_timer=0.f;
+    }
     m_hurt_timer = std::max(0.0f, m_hurt_timer - dt);
     m_model.set_hurt_flash(m_hurt_timer / kHurtSeconds);
 
@@ -1238,15 +1188,21 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
 // Применяет полученный урон, прерывает текущий приём, включает реакцию Hit и при нуле HP убивает босса.
 bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position) {
     if (m_dying || amount <= 0.0f) return false;
+    amount*=m_effects.damage_factor();
     m_health = std::max(0.0f, m_health - amount);
     m_hurt_timer = kHurtSeconds;
     if (!m_has_target) {
         m_has_target = true;
         m_last_seen_position = attacker_position;
     }
-    if (m_current_attack != Knight_Attack::None)
-        m_tactics.complete_attack(static_cast<int>(m_current_attack),m_attack_connected);
-    m_current_attack = Knight_Attack::None;
+    if (m_current_attack != Knight_Attack::None) {
+        m_received += amount;
+        m_observation_visible=false; // damage events do not carry a fresh vision sample
+        finish_tactical_attack();
+    }
+    m_planned_followup=Knight_Attack::None;
+    m_pending_leap_impact=false;
+    m_velocity.x=m_velocity.z=0.f;
     m_model.set_animation_speed(1.0f);
     m_feint_remaining = 0.0f;
     m_state = Knight_State::Recovery;
@@ -1279,4 +1235,31 @@ void Knight_Ai::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const {
 // Передаёт отрисовку текущей позы модели в общий Mob renderer.
 void Knight_Ai::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const {
     m_model.render(shader, view, projection, ambient);
+}
+
+Boss_State_Save::Knight_Record Knight_Ai::persistent_state() const {
+    Boss_State_Save::Knight_Record r;
+    r.name=m_name;r.position=m_position;r.health=m_health;r.yaw=m_yaw;
+    r.phase=m_phase;r.state=static_cast<int>(m_state);
+    r.attack=static_cast<int>(m_current_attack);r.state_timer=m_state_timer;
+    r.attack_cooldown=m_attack_cooldown;r.jump_cooldown=m_jump_cooldown;
+    r.pattern=static_cast<int>(m_learned_pattern);r.confidence=m_learning_confidence;
+    r.feint=m_feint_remaining;r.followup=static_cast<int>(m_planned_followup);
+    r.evidence=m_pattern_evidence;r.effects=m_effects.serialize();return r;
+}
+
+bool Knight_Ai::restore_state(const Boss_State_Save::Knight_Record& r) {
+    if(!Boss_State_Save::valid(r))return false;
+    m_position=r.position;m_model.set_position(m_position);m_health=r.health;
+    m_yaw=r.yaw;m_model.set_yaw_degrees(glm::degrees(m_yaw));m_phase=r.phase;
+    m_state=static_cast<Knight_State>(r.state);
+    m_current_attack=static_cast<Knight_Attack>(r.attack);
+    m_state_timer=r.state_timer;m_attack_cooldown=r.attack_cooldown;
+    m_jump_cooldown=r.jump_cooldown;m_learned_pattern=static_cast<Knight_Player_Pattern>(r.pattern);
+    m_learning_confidence=r.confidence;m_pattern_evidence=r.evidence;
+    m_feint_remaining=r.feint;m_planned_followup=static_cast<Knight_Attack>(r.followup);
+    // Запросы пути и мгновенные хитбоксы не сериализуются: начинают с безопасного состояния.
+    m_navigation_agent.reset();m_has_target=false;m_hit_primary=m_hit_secondary=m_hit_tertiary=false;
+    if(!r.effects.empty()&&!m_effects.deserialize(r.effects))return false;
+    return true;
 }

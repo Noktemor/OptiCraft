@@ -1,4 +1,4 @@
-#include "rendering/vulkan/VulkanVillageTileSynchronization.h"
+#include "rendering/vulkan/worldgen/villages/VulkanVillageTileSynchronization.h"
 #include <cassert>
 #include <iostream>
 namespace V=VulkanVillageTileSynchronization;

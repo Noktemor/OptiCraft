@@ -1,12 +1,12 @@
-#include "rendering/vulkan/VulkanChunkStreamPlan.h"
+#include "rendering/vulkan/streaming/VulkanChunkStreamPlan.h"
 #include <cassert>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
-#include "rendering/vulkan/MeshDispatchRuns.h"
-#include "rendering/vulkan/MeshResidency.h"
-#include "rendering/vulkan/SurfaceLod.h"
+#include "rendering/vulkan/meshing/MeshDispatchRuns.h"
+#include "rendering/vulkan/streaming/MeshResidency.h"
+#include "rendering/vulkan/rendering/SurfaceLod.h"
 using namespace OptiCraft::Vulkan;
 
 static LiveChunkPacket packet(int x, uint64_t instance, uint64_t version) {

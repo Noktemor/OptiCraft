@@ -84,9 +84,9 @@ def main():
     vs=(root/'assets/vulkan_shaders/voxel_textured.vert').read_text()
     common=(root/'assets/vulkan_shaders/mesher_common.glsl').read_text()
     runs=(root/'assets/vulkan_shaders/voxel_row_runs.glsl').read_text()
-    core=(root/'src/rendering/vulkan/VulkanGpuMesher.cpp').read_text()
+    core=(root/'src/rendering/vulkan/meshing/VulkanGpuMesher.cpp').read_text()
     assert 'vkCmdDispatch(cmd, run.groupsX, run.count, 1)' in core
-    dispatch=(root/'src/rendering/vulkan/MeshDispatchRuns.h').read_text()
+    dispatch=(root/'src/rendering/vulkan/meshing/MeshDispatchRuns.h').read_text()
     assert '((k&4u)?6u:192u)' in dispatch
     for stage in ['voxel_count.comp','voxel_emit.comp']:
         shader=(root/'assets/vulkan_shaders'/stage).read_text()

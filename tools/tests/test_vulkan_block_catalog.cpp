@@ -1,4 +1,4 @@
-#include "rendering/vulkan/VulkanBlockCatalog.h"
+#include "rendering/vulkan/resources/VulkanBlockCatalog.h"
 #include "world/blocks/Block_Types.h"
 #include <cassert>
 #include <iostream>

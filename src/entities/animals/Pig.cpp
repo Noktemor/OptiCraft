@@ -115,7 +115,7 @@ glm::vec3 Pig::get_hitbox_max() const {
 
 bool Pig::take_drowning_damage(float amount) {
     if (m_dying || amount <= 0.0f) return false;
-    m_health -= amount;
+    m_health -= amount*m_effects.damage_factor();
     m_hurt_flash_timer = 0.4f;
     if (m_health <= 0.0f) {
         m_dying = true;
@@ -129,6 +129,7 @@ bool Pig::take_drowning_damage(float amount) {
 bool Pig::take_damage(float amount, const glm::vec3& attacker_position) {
     if (m_dying || amount <= 0.0f || m_invulnerable_timer > 0.0f) return false;
 
+    amount*=m_effects.damage_factor();
     m_health -= amount;
     m_invulnerable_timer = Config::pig_invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
@@ -172,6 +173,7 @@ void Pig::seek_towards(const glm::vec3& target) {
 void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav) {
     const int regen_ticks = m_effects.update(delta_time);
     if (!m_dying && regen_ticks > 0) m_health = std::min(Config::pig_max_health, m_health + static_cast<float>(regen_ticks));
+    if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     m_breeding.update(delta_time);
     m_mob.set_scale(m_breeding.size_factor());
     const bool was_seeking = m_seek_timer > 0.0f;
@@ -220,7 +222,7 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
 
     // Вода: свинья плавает (всплывает), воздух тратится, пока голова под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, Config::pig_height);
-    if (const int events = m_breath.tick(delta_time, wet.head_in_liquid, Config::breath_max_seconds)) {
+    if (const int events = m_breath.tick(delta_time, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
         take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
     }
 
@@ -286,7 +288,7 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
 
     // Убегая, свинья перепрыгивает уступ в один блок, а не упирается в него.
     if ((panicking || seeking || state == Pig_State::Walking) && (blocked || nav_jump) && m_on_ground) {
-        m_vertical_velocity = 7.0f;
+        m_vertical_velocity = 7.0f*m_effects.jump_factor();
         m_on_ground = false;
     }
 

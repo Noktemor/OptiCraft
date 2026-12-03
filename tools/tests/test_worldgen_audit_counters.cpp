@@ -1,4 +1,4 @@
-#include "rendering/vulkan/WorldgenParityAudit.h"
+#include "rendering/vulkan/worldgen/WorldgenParityAudit.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include <stdexcept>
 int main(){

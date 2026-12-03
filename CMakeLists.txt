@@ -46,6 +46,7 @@ set(SOURCES
         # core
         ${SRC_DIR}/core/app/Application.cpp
         ${SRC_DIR}/core/game/Game.cpp
+        ${SRC_DIR}/audio/WorldAudio.cpp
         ${SRC_DIR}/core/game/Day_Night_Cycle.cpp
         ${SRC_DIR}/core/game/Weather_Cycle.cpp
         ${SRC_DIR}/core/game/Tick.cpp
@@ -68,7 +69,7 @@ set(SOURCES
         # rendering
         ${SRC_DIR}/rendering/capture/Isometric_Capture.cpp
         ${SRC_DIR}/rendering/Renderer.cpp
-        ${SRC_DIR}/rendering/vulkan/VulkanGameChunkFeed.cpp
+        ${SRC_DIR}/rendering/vulkan/streaming/VulkanGameChunkFeed.cpp
         ${SRC_DIR}/rendering/Shader.cpp
         ${SRC_DIR}/rendering/atlas/Texture_Atlas.cpp
         ${SRC_DIR}/rendering/atlas/Atlas_Registry.cpp
@@ -109,6 +110,10 @@ set(SOURCES
         ${SRC_DIR}/world/fluids/Fluid_Simulator.cpp
         ${SRC_DIR}/world/dimensions/Dimension.cpp
         ${SRC_DIR}/world/structures/Dungeon_Layout.cpp
+        ${SRC_DIR}/world/structures/Mine_Layout.cpp
+        ${SRC_DIR}/world/structures/Temple_Layout.cpp
+        ${SRC_DIR}/world/structures/Ocean_Layout.cpp
+        ${SRC_DIR}/world/structures/Fortress_Layout.cpp
 
         # physics
         ${SRC_DIR}/physics/Raycast.cpp
@@ -378,10 +383,10 @@ message(STATUS "✅ OptiCraft configured successfully with modern structure!")
 # ======================================================================
 option(OPTICRAFT_VULKAN "Build the Vulkan GPU-world backend library" ON)
 add_library(OptiCraft_VulkanCore STATIC
-        ${SRC_DIR}/rendering/vulkan/GpuWorldCore.cpp
-        ${SRC_DIR}/rendering/vulkan/GpuFrustum.cpp
-        ${SRC_DIR}/rendering/vulkan/VulkanChunkStreamPlan.cpp
-        ${SRC_DIR}/rendering/vulkan/GpuMeshTransactions.cpp)
+        ${SRC_DIR}/rendering/vulkan/streaming/GpuWorldCore.cpp
+        ${SRC_DIR}/rendering/vulkan/visibility/GpuFrustum.cpp
+        ${SRC_DIR}/rendering/vulkan/streaming/VulkanChunkStreamPlan.cpp
+        ${SRC_DIR}/rendering/vulkan/meshing/GpuMeshTransactions.cpp)
 target_compile_features(OptiCraft_VulkanCore PUBLIC cxx_std_20)
 target_include_directories(OptiCraft_VulkanCore PUBLIC ${SRC_DIR})
 
@@ -413,7 +418,7 @@ if(OPTICRAFT_VULKAN_CORE_TESTS)
     target_compile_features(OptiCraft_Gpu_Owned_Reserve_Tests PRIVATE cxx_std_20)
     target_include_directories(OptiCraft_Gpu_Owned_Reserve_Tests PRIVATE ${SRC_DIR})
     add_test(NAME VulkanGpuOwnedReserve COMMAND OptiCraft_Gpu_Owned_Reserve_Tests)
-    add_executable(OptiCraft_Vulkan_Entity_Batch_Tests tools/tests/test_vulkan_stage78_79.cpp ${SRC_DIR}/rendering/vulkan/GpuFrustum.cpp)
+    add_executable(OptiCraft_Vulkan_Entity_Batch_Tests tools/tests/test_vulkan_stage78_79.cpp ${SRC_DIR}/rendering/vulkan/visibility/GpuFrustum.cpp)
     target_compile_features(OptiCraft_Vulkan_Entity_Batch_Tests PRIVATE cxx_std_20)
     target_include_directories(OptiCraft_Vulkan_Entity_Batch_Tests PRIVATE ${SRC_DIR})
     add_test(NAME VulkanEntityBatch COMMAND OptiCraft_Vulkan_Entity_Batch_Tests)
@@ -427,9 +432,9 @@ if(OPTICRAFT_VULKAN_CORE_TESTS)
     # is required for this ABI and fence-contract regression.
     add_executable(OptiCraft_Village_Execution_Tests
             tools/tests/test_vulkan_stage169_execution.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp)
+            ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageExecutionRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageSamplerRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/core/VulkanDeviceBuffer.cpp)
     target_include_directories(OptiCraft_Village_Execution_Tests PRIVATE
             ${SRC_DIR} tools/tests/fake_vulkan)
     add_test(NAME VulkanVillageExecution COMMAND OptiCraft_Village_Execution_Tests)
@@ -510,10 +515,10 @@ if(OPTICRAFT_VULKAN_CORE_TESTS)
 
     add_executable(OptiCraft_Village_Overlay_Recorder_Tests
             tools/tests/test_vulkan_stage176_overlay_recorder.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanVillageOverlayRuntime.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
-            ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp)
+            ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageOverlayRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageExecutionRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageSamplerRuntime.cpp
+            ${SRC_DIR}/rendering/vulkan/core/VulkanDeviceBuffer.cpp)
     target_compile_features(OptiCraft_Village_Overlay_Recorder_Tests PRIVATE cxx_std_20)
     target_include_directories(OptiCraft_Village_Overlay_Recorder_Tests PRIVATE
             tools/tests/fake_vulkan ${SRC_DIR})
@@ -526,43 +531,43 @@ if(OPTICRAFT_VULKAN)
         # Window/WSI is an independent library: the runnable smoke test does not
         # require compiling any compute shader or linking incomplete chunk pipelines.
         add_library(OptiCraft_VulkanWindow STATIC
-                ${SRC_DIR}/rendering/vulkan/VulkanFrameRuntime.cpp)
+                ${SRC_DIR}/rendering/vulkan/core/VulkanFrameRuntime.cpp)
         target_include_directories(OptiCraft_VulkanWindow PUBLIC ${SRC_DIR})
         target_link_libraries(OptiCraft_VulkanWindow PUBLIC Vulkan::Vulkan glfw Threads::Threads)
 
         add_library(OptiCraft_VulkanBackend STATIC
-                ${SRC_DIR}/rendering/vulkan/VulkanVoxelPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanGpuCuller.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanGpuMesher.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanResidentLight.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanChunkMeshing.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanOpaqueMaterialPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanLiveWorldRenderer.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanMinimap.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanHiZ.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanAlphaSort.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanGameMirror.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanUiPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanVignettePipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanSkyPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanItemPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanEntityPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanDeviceBuffer.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanColumnMaterialRuntime.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanRegionalWorldgen.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanVillageTileRuntime.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanVillageSamplerRuntime.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanVillageExecutionRuntime.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanVillageOverlayRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/rendering/VulkanVoxelPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/visibility/VulkanGpuCuller.cpp
+                ${SRC_DIR}/rendering/vulkan/meshing/VulkanGpuMesher.cpp
+                ${SRC_DIR}/rendering/vulkan/lighting/VulkanResidentLight.cpp
+                ${SRC_DIR}/rendering/vulkan/meshing/VulkanChunkMeshing.cpp
+                ${SRC_DIR}/rendering/vulkan/rendering/VulkanOpaqueMaterialPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp
+                ${SRC_DIR}/rendering/vulkan/ui/VulkanMinimap.cpp
+                ${SRC_DIR}/rendering/vulkan/visibility/VulkanHiZ.cpp
+                ${SRC_DIR}/rendering/vulkan/visibility/VulkanAlphaSort.cpp
+                ${SRC_DIR}/rendering/vulkan/core/VulkanGameMirror.cpp
+                ${SRC_DIR}/rendering/vulkan/ui/VulkanUiPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/ui/VulkanVignettePipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/ui/VulkanSkyPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/entities/VulkanItemPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/entities/VulkanEntityPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/core/VulkanDeviceBuffer.cpp
+                ${SRC_DIR}/rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/worldgen/VulkanRegionalWorldgen.cpp
+                ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageTileRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageSamplerRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageExecutionRuntime.cpp
+                ${SRC_DIR}/rendering/vulkan/worldgen/villages/VulkanVillageOverlayRuntime.cpp
                 ${SRC_DIR}/world/generation/Gpu_Village_Overlay_Catalog.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanMaterialTables.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanBlockAtlas.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanChunkStreamGpu.cpp
-                ${SRC_DIR}/rendering/vulkan/ChunkGpuExport.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanBlockCatalog.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanMiscMesher.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanMiscPipeline.cpp
-                ${SRC_DIR}/rendering/vulkan/VulkanParallelDraw.cpp)
+                ${SRC_DIR}/rendering/vulkan/resources/VulkanMaterialTables.cpp
+                ${SRC_DIR}/rendering/vulkan/resources/VulkanBlockAtlas.cpp
+                ${SRC_DIR}/rendering/vulkan/streaming/VulkanChunkStreamGpu.cpp
+                ${SRC_DIR}/rendering/vulkan/streaming/ChunkGpuExport.cpp
+                ${SRC_DIR}/rendering/vulkan/resources/VulkanBlockCatalog.cpp
+                ${SRC_DIR}/rendering/vulkan/meshing/VulkanMiscMesher.cpp
+                ${SRC_DIR}/rendering/vulkan/rendering/VulkanMiscPipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/rendering/VulkanParallelDraw.cpp)
         target_include_directories(OptiCraft_VulkanBackend PUBLIC ${SRC_DIR}
                 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/stb ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex)
         target_link_libraries(OptiCraft_VulkanBackend PUBLIC OptiCraft_VulkanWindow
@@ -571,7 +576,7 @@ if(OPTICRAFT_VULKAN)
         # Runnable Vulkan surface/device/swapchain/frame submission test.
         # The production OpenGL Game is left unchanged until all block shapes render.
         add_executable(OptiCraft_Vulkan
-                ${SRC_DIR}/rendering/vulkan/VulkanProbe.cpp)
+                ${SRC_DIR}/rendering/vulkan/core/VulkanProbe.cpp)
         target_link_libraries(OptiCraft_Vulkan PRIVATE OptiCraft_VulkanWindow)
 
         # Shader compilation is done once at build time, NEVER at runtime.
@@ -647,7 +652,7 @@ if(OPTICRAFT_VULKAN)
             # the full SDK and shader compiler are available. The existing
             # Primary Vulkan world/UI path; legacy GL resource context and fallback remain.
             target_link_libraries(${PROJECT_NAME} PRIVATE OptiCraft_VulkanBackend)
-            target_sources(${PROJECT_NAME} PRIVATE ${SRC_DIR}/rendering/vulkan/VulkanMaterialWorldgen.cpp)
+            target_sources(${PROJECT_NAME} PRIVATE ${SRC_DIR}/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp)
             target_compile_definitions(${PROJECT_NAME} PRIVATE OPTICRAFT_VULKAN_GAME_MIRROR=1 OPTICRAFT_VULKAN_SHADER_DIR=\"${OC_VK_SPV_DIR}\")
             target_compile_definitions(OptiCraft_VulkanBackend PRIVATE OPTICRAFT_VULKAN_SHADER_DIR=\"${OC_VK_SPV_DIR}\")
             add_dependencies(${PROJECT_NAME} OptiCraft_Vulkan_Shaders)
@@ -676,3 +681,243 @@ foreach(oc_target IN LISTS OC_LOCAL_TARGETS)
         endif()
     endif()
 endforeach()
+
+# Детерминизм региональных подземелий, связность, чанковые границы и лут.
+# Separate self-contained planner regression for abandoned mines.
+add_executable(OptiCraft_Mine_Plan_Tests
+    tools/tests/mine_plan_smoke.cpp
+    ${SRC_DIR}/world/structures/Mine_Layout.cpp)
+target_include_directories(OptiCraft_Mine_Plan_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Mine_Plan_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Mine_Plan_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME MineLayoutAndLoot COMMAND OptiCraft_Mine_Plan_Tests)
+
+add_executable(OptiCraft_Mine_Overlay_Tests
+    tools/tests/mine_overlay_smoke.cpp
+    ${SRC_DIR}/world/structures/Mine_Layout.cpp)
+target_include_directories(OptiCraft_Mine_Overlay_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Mine_Overlay_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Mine_Overlay_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME MineCpuNativeOverlay COMMAND OptiCraft_Mine_Overlay_Tests)
+
+add_executable(OptiCraft_Dungeon_Plan_Tests
+    tools/tests/dungeon_plan_smoke.cpp
+    ${SRC_DIR}/world/structures/Dungeon_Layout.cpp)
+target_include_directories(OptiCraft_Dungeon_Plan_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Dungeon_Plan_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Dungeon_Plan_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+enable_testing()
+add_test(NAME DungeonLayoutAndLoot COMMAND OptiCraft_Dungeon_Plan_Tests)
+add_executable(OptiCraft_Dungeon_Overlay_Tests tools/tests/dungeon_overlay_smoke.cpp)
+target_include_directories(OptiCraft_Dungeon_Overlay_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Dungeon_Overlay_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Dungeon_Overlay_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME DungeonOverlayParity COMMAND OptiCraft_Dungeon_Overlay_Tests)
+
+# CPU-only AI regression; independent of the graphics backend.
+option(OPTICRAFT_MOB_AI_TESTS "Build bounded combat and spatial AI tests" ON)
+if(OPTICRAFT_MOB_AI_TESTS)
+    enable_testing()
+    add_executable(OptiCraft_Mob_AI_Tests tools/tests/test_adaptive_mob_ai.cpp)
+    target_include_directories(OptiCraft_Mob_AI_Tests PRIVATE ${SRC_DIR})
+    add_test(NAME MobAdaptiveAI COMMAND OptiCraft_Mob_AI_Tests)
+endif()
+
+add_executable(OptiCraft_Audio_Tests EXCLUDE_FROM_ALL tools/tests/test_world_audio.cpp ${SRC_DIR}/audio/WorldAudio.cpp)
+target_include_directories(OptiCraft_Audio_Tests PRIVATE ${SRC_DIR})
+target_link_libraries(OptiCraft_Audio_Tests PRIVATE ${CMAKE_DL_LIBS})
+# Keep test assertions active even for Release.
+if(MSVC)
+    target_compile_options(OptiCraft_Audio_Tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(OptiCraft_Audio_Tests PRIVATE -UNDEBUG)
+endif()
+
+add_executable(OptiCraft_Acoustics_Tests EXCLUDE_FROM_ALL tools/tests/test_audio_acoustics.cpp ${SRC_DIR}/audio/WorldAudio.cpp)
+target_include_directories(OptiCraft_Acoustics_Tests PRIVATE ${SRC_DIR})
+target_link_libraries(OptiCraft_Acoustics_Tests PRIVATE ${CMAKE_DL_LIBS})
+if(MSVC)
+    target_compile_options(OptiCraft_Acoustics_Tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(OptiCraft_Acoustics_Tests PRIVATE -UNDEBUG)
+endif()
+
+# Regional persistence and environment regression; CPU-only, no graphics context.
+add_executable(OptiCraft_Wild_Mob_Tests EXCLUDE_FROM_ALL
+    tools/tests/test_wild_mob_save.cpp ${SRC_DIR}/entities/effects/Status_Effects.cpp)
+target_include_directories(OptiCraft_Wild_Mob_Tests PRIVATE ${SRC_DIR})
+if(MSVC)
+    target_compile_options(OptiCraft_Wild_Mob_Tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(OptiCraft_Wild_Mob_Tests PRIVATE -UNDEBUG)
+endif()
+
+# Surface sanctuaries and ruins: deterministic layouts, accessibility and
+# exact CPU/native GPU command parity without a hardware Vulkan dependency.
+add_executable(OptiCraft_Temple_Plan_Tests
+    tools/tests/temple_plan_smoke.cpp
+    ${SRC_DIR}/world/structures/Temple_Layout.cpp)
+target_include_directories(OptiCraft_Temple_Plan_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Temple_Plan_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Temple_Plan_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME TempleLayoutAndLoot COMMAND OptiCraft_Temple_Plan_Tests)
+
+add_executable(OptiCraft_Temple_Overlay_Tests
+    tools/tests/temple_overlay_smoke.cpp
+    ${SRC_DIR}/world/structures/Temple_Layout.cpp)
+target_include_directories(OptiCraft_Temple_Overlay_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Temple_Overlay_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Temple_Overlay_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME TempleCpuNativeOverlay COMMAND OptiCraft_Temple_Overlay_Tests)
+
+# Deep-water observatories and flooded ruins: deterministic sealed interiors,
+# 3D clipping and structural CPU/native GPU overlay equivalence.
+add_executable(OptiCraft_Ocean_Plan_Tests
+    tools/tests/ocean_plan_smoke.cpp
+    ${SRC_DIR}/world/structures/Ocean_Layout.cpp)
+target_include_directories(OptiCraft_Ocean_Plan_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Ocean_Plan_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Ocean_Plan_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME OceanLayoutAndLoot COMMAND OptiCraft_Ocean_Plan_Tests)
+
+add_executable(OptiCraft_Ocean_Overlay_Tests
+    tools/tests/ocean_overlay_smoke.cpp
+    ${SRC_DIR}/world/structures/Ocean_Layout.cpp)
+target_include_directories(OptiCraft_Ocean_Overlay_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Ocean_Overlay_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Ocean_Overlay_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME OceanCpuNativeOverlay COMMAND OptiCraft_Ocean_Overlay_Tests)
+
+# Fortress generation: deterministic geometry, regional placement, tile index.
+add_executable(OptiCraft_Fortress_Plan_Tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/fortress_plan_smoke.cpp
+    ${SRC_DIR}/world/structures/Fortress_Layout.cpp)
+target_include_directories(OptiCraft_Fortress_Plan_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Fortress_Plan_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Fortress_Plan_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME FortressLayoutAndRegions COMMAND OptiCraft_Fortress_Plan_Tests)
+
+# Fortress three-dimensional avatar navigation and repeatable chest loot.
+add_executable(OptiCraft_Fortress_Navigation_Tests
+    tools/tests/fortress_navigation_smoke.cpp
+    ${SRC_DIR}/world/structures/Fortress_Layout.cpp)
+target_include_directories(OptiCraft_Fortress_Navigation_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Fortress_Navigation_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Fortress_Navigation_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME FortressNavigationAndLoot COMMAND OptiCraft_Fortress_Navigation_Tests)
+
+# Fortress CPU/native overlay parity across X/Y/Z chunk boundaries.
+add_executable(OptiCraft_Fortress_Overlay_Tests
+    tools/tests/fortress_overlay_smoke.cpp
+    ${SRC_DIR}/world/structures/Fortress_Layout.cpp)
+target_include_directories(OptiCraft_Fortress_Overlay_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Fortress_Overlay_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Fortress_Overlay_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME FortressCpuNativeOverlay COMMAND OptiCraft_Fortress_Overlay_Tests)
+
+# Rift (formerly End): 300-block central island and 1000-block empty belt.
+add_executable(OptiCraft_Rift_Island_Tests tools/tests/rift_island_smoke.cpp)
+target_include_directories(OptiCraft_Rift_Island_Tests PRIVATE ${SRC_DIR})
+target_compile_options(OptiCraft_Rift_Island_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME RiftIslandGeometry COMMAND OptiCraft_Rift_Island_Tests)
+
+# Public naming/command alias must not change existing End save namespaces.
+add_executable(OptiCraft_Rift_Naming_Tests
+    tools/tests/rift_dimension_name_smoke.cpp
+    ${SRC_DIR}/world/dimensions/Dimension.cpp
+    ${SRC_DIR}/utils/text/Json.cpp
+    ${SRC_DIR}/utils/binary/Binary_Json.cpp)
+target_include_directories(OptiCraft_Rift_Naming_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Rift_Naming_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Rift_Naming_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME RiftNamingAndLegacyStorage COMMAND OptiCraft_Rift_Naming_Tests)
+
+# Nether: five material biomes, deterministic multi-chunk architecture and loot.
+add_executable(OptiCraft_Nether_Biomes_Tests tools/tests/nether_biomes_smoke.cpp)
+target_include_directories(OptiCraft_Nether_Biomes_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Nether_Biomes_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Nether_Biomes_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME NetherFiveBiomes COMMAND OptiCraft_Nether_Biomes_Tests)
+
+add_executable(OptiCraft_Nether_Structures_Tests tools/tests/nether_structures_smoke.cpp)
+target_include_directories(OptiCraft_Nether_Structures_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Nether_Structures_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Nether_Structures_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME NetherStructuresAndLoot COMMAND OptiCraft_Nether_Structures_Tests)
+
+# Nether fauna: unique habitats and backward-compatible wild mob save records.
+add_executable(OptiCraft_Nether_Fauna_Tests tools/tests/nether_fauna_smoke.cpp)
+target_include_directories(OptiCraft_Nether_Fauna_Tests PRIVATE ${SRC_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/glad/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/stb
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/cgltf
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex)
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Nether_Fauna_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Nether_Fauna_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME NetherFaunaHabitatAndPersistence COMMAND OptiCraft_Nether_Fauna_Tests)
+
+# Validate all original animated Nether GLB assets with the game's cgltf parser.
+add_executable(OptiCraft_Nether_Fauna_Glb_Tests tools/tests/nether_fauna_glb_smoke.cpp)
+target_include_directories(OptiCraft_Nether_Fauna_Glb_Tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/cgltf)
+add_test(NAME NetherFaunaAnimatedModels COMMAND OptiCraft_Nether_Fauna_Glb_Tests)
+set_tests_properties(NetherFaunaAnimatedModels PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# First-pass Overworld cave enlargement: common FP32 cave producer and deep joins.
+add_executable(OptiCraft_Cave_Megahalls_Tests
+    tools/tests/cave_megahalls_smoke.cpp
+    ${SRC_DIR}/world/generation/Cave_Network.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex/OpenSimplex2S.c)
+target_include_directories(OptiCraft_Cave_Megahalls_Tests PRIVATE
+    ${SRC_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/opensimplex)
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Cave_Megahalls_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Cave_Megahalls_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME CaveMegahallsDeterminismAndConnectivity COMMAND OptiCraft_Cave_Megahalls_Tests)
+
+# LXIX: Physics split, granular blocks, two-cell beds and falling primed TNT.
+add_executable(OptiCraft_Falling_Bed_Tests tools/tests/falling_beds_smoke.cpp)
+target_include_directories(OptiCraft_Falling_Bed_Tests PRIVATE ${SRC_DIR})
+if(CMAKE_INCLUDE_PATH)
+    target_include_directories(OptiCraft_Falling_Bed_Tests SYSTEM PRIVATE ${CMAKE_INCLUDE_PATH})
+endif()
+target_compile_options(OptiCraft_Falling_Bed_Tests PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME FallingBlocksBedsAndTnt COMMAND OptiCraft_Falling_Bed_Tests)
+
+# Minimal guard against accidental regressions to the old flat Vulkan source tree.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME VulkanSourceLayout
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_source_layout.py")
+endif()

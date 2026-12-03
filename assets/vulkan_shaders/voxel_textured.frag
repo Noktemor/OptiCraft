@@ -87,45 +87,91 @@ uint sampleLight(uint slot,ivec3 p,out vec2 light){
     light=vec2(float(l>>4u),float(l&15u))/15.0;
     return 1u;
 }
-// Nine samples in the face's adjacent plane, reused by the four corners.
-// Interpolate corner averages and AO across each real voxel of a greedy quad.
+// Four-cell bilinear far filter. Missing/opaque cells never supply light.
+void softFour(vec2 f,vec2 samples[4],uint states[4],vec2 fallback,out vec2 light,out float ao){
+    vec2 t=abs(f-0.5);
+    vec4 w=vec4((1.0-t.x)*(1.0-t.y),t.x*(1.0-t.y),(1.0-t.x)*t.y,t.x*t.y);
+    bool a=states[1]==2u,b=states[2]==2u,c=states[3]==2u;
+    vec2 sum=vec2(0);float total=0.0;
+    for(int k=0;k<4;++k){
+        if(states[k]!=1u || (k==3 && a && b))continue;
+        sum+=samples[k]*w[k];total+=w[k];
+    }
+    light=states[0]==1u && total>0.0?sum/total:fallback;
+    float edge=max(a?2.0*t.x:0.0,b?2.0*t.y:0.0);
+    float corner=(a&&b?1.0:float(int(a)+int(b)+int(c))/3.0)*4.0*t.x*t.y;
+    ao=1.0-.26*max(edge*.55,corner);
+}
 void smoothFaceLight(float range,inout vec2 light,out float ao){
-    ao=1.0;
-    if(range>=32.0)return;
     ivec3 n=ivec3(round(vNormal));
     int axis=n.x!=0?0:(n.y!=0?1:2);
     int u=(axis+1)%3,v=(axis+2)%3;
-    ivec3 cell=clamp(ivec3(floor(localPosition-vec3(n)*0.001)),ivec3(0),ivec3(31));
+    ivec3 cell=clamp(ivec3(floor(localPosition-vec3(n)*.001)),ivec3(0),ivec3(31));
     vec2 f=clamp(vec2(localPosition[u]-float(cell[u]),localPosition[v]-float(cell[v])),0.0,1.0);
+    ivec3 front=cell+n,du=ivec3(0),dv=ivec3(0);
+    du[u]=f.x<.5?-1:1;dv[v]=f.y<.5?-1:1;
+    vec2 four[4];uint fourStates[4];vec2 coarse;float coarseAO;
+    if(range>=32.0){
+        // If the entire four-sample stencil lies in a uniform, non-opaque page,
+        // all four lights are identical and no AO exists. Uniform storage already
+        // encodes the value in the slot: no block/light buffer reads required.
+        ivec3 lo=min(front,min(front+du,min(front+dv,front+du+dv)));
+        ivec3 hi=max(front,max(front+du,max(front+dv,front+du+dv)));
+        if(lo[u]>=0 && hi[u]<32 && lo[v]>=0 && hi[v]<32){
+            uint slot=chunkSlot;ChunkSlot page=slots[slot];
+            if(front[axis]<0 || front[axis]>=32){
+                int side=axis*2+int(front[axis]>=32);
+                int link=side<4?page.xa[side]:page.zb[side-4];
+                slot=link<0?uint(slots.length()):voxelNeighborSlot(page.origin.w,link);
+                if(slot<uint(slots.length()))page=slots[slot];
+            }
+            uint flags=uint(page.origin.w);
+            if(slot<uint(slots.length()) && (flags&(VOXEL_UNIFORM_BLOCK|VOXEL_UNIFORM_LIGHT))==(VOXEL_UNIFORM_BLOCK|VOXEL_UNIFORM_LIGHT)){
+                uint id=page.source.x&65535u;
+                if((materials[id].flags&32u)==0u){
+                    uint value=uint(page.zb.w)&255u;
+                    light=vec2(float(value>>4u),float(value&15u))/15.0;ao=1.0;return;
+                }
+            }
+        }
+        fourStates[0]=sampleLight(chunkSlot,front,four[0]);
+        fourStates[1]=sampleLight(chunkSlot,front+du,four[1]);
+        fourStates[2]=sampleLight(chunkSlot,front+dv,four[2]);
+        fourStates[3]=sampleLight(chunkSlot,front+du+dv,four[3]);
+        softFour(f,four,fourStates,light,coarse,coarseAO);
+        light=coarse;ao=mix(coarseAO,1.0,atmosphericDistance(range)*.55);return;
+    }
     vec2 samples[9];uint states[9];
     for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){
-        ivec3 q=cell+n;q[u]+=x;q[v]+=y;
-        int k=(y+1)*3+x+1;
+        ivec3 q=front;q[u]+=x;q[v]+=y;int k=(y+1)*3+x+1;
         states[k]=sampleLight(chunkSlot,q,samples[k]);
     }
     vec2 corners[4];float cornerAO[4];
     for(int y=0;y<2;++y)for(int x=0;x<2;++x){
-        int du=x==0?-1:1,dv=y==0?-3:3;
-        int a=4+du,b=4+dv,c=4+du+dv;
-        int indices[4]=int[4](4,a,b,c);
-        vec2 sum=vec2(0);float count=0.0;
-        for(int j=0;j<4;++j){int k=indices[j];if(states[k]==1u){sum+=samples[k];count+=1.0;}}
-        int k=y*2+x;
-        corners[k]=count>0.0?sum/count:light;
+        int a=4+(x==0?-1:1),b=4+(y==0?-3:3),c=a+b-4;
+        int indices[4]=int[4](4,a,b,c);vec2 sum=vec2(0);float count=0.0;
         bool sa=states[a]==2u,sb=states[b]==2u,sc=states[c]==2u;
+        for(int j=0;j<4;++j){int k=indices[j];if(states[k]==1u && !(j==3 && sa && sb)){sum+=samples[k];count+=1.0;}}
+        int k=y*2+x;corners[k]=count>0.0?sum/count:light;
         float level=sa&&sb?0.0:3.0-float(int(sa)+int(sb)+int(sc));
-        cornerAO[k]=mix(0.45,1.0,level/3.0);
+        cornerAO[k]=mix(.55,1.0,level/3.0);
     }
-    float fade=1.0-smoothstep(20.0,32.0,range);
-    vec2 smoothLight=mix(mix(corners[0],corners[1],f.x),mix(corners[2],corners[3],f.x),f.y);
-    light=mix(light,smoothLight,fade);
-    ao=mix(1.0,mix(mix(cornerAO[0],cornerAO[1],f.x),mix(cornerAO[2],cornerAO[3],f.x),f.y),fade);
+    vec2 fine=mix(mix(corners[0],corners[1],f.x),mix(corners[2],corners[3],f.x),f.y);
+    float fineAO=mix(mix(cornerAO[0],cornerAO[1],f.x),mix(cornerAO[2],cornerAO[3],f.x),f.y);
+    if(range<=20.0){light=fine;ao=fineAO;return;}
+    int a=4+du[u],b=4+3*dv[v];int ids[4]=int[4](4,a,b,a+b-4);
+    for(int k=0;k<4;++k){four[k]=samples[ids[k]];fourStates[k]=states[ids[k]];}
+    softFour(f,four,fourStates,light,coarse,coarseAO);
+    float fade=smoothstep(20.0,32.0,range);
+    light=mix(fine,coarse,fade);ao=mix(fineAO,mix(coarseAO,1.0,atmosphericDistance(range)*.55),fade);
 }
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
 void main(){
     // Explicit gradients avoid the implicit-derivative discontinuity at tile
     // repeats; mipmaps were built independently per atlas tile.
+    vec3 eyeDelta=worldPosition-camera.eyeAmbient.xyz;
+    float range2=dot(eyeDelta,eyeDelta),range=sqrt(range2),ao;
     vec2 tile=vTileUv;vec4 rect=vAtlasRect;uint packedLight=vPackedLight;
     if(surfaceLod!=0u)lodSurface(tile,rect,packedLight);
     vec2 scale=rect.zw-rect.xy;
@@ -134,19 +180,19 @@ void main(){
     vec2 uv=clamp(rect.xy+tiled*scale,
                   min(rect.xy,rect.zw)+texelHalf,
                   max(rect.xy,rect.zw)-texelHalf);
-    vec4 texel=textureGrad(atlas,uv,
-                           dFdx(tile)*scale,dFdy(tile)*scale);
+    // Compute derivatives before divergent return; fully fogged fragments
+    // need neither the atlas sample nor any lighting/AO computation.
+    vec2 dx=dFdx(tile)*scale,dy=dFdy(tile)*scale;
+    if(range>=camera.fogEnd.x){outColor=vec4(atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,1.0),1.0);return;}
+    vec4 texel=textureGrad(atlas,uv,dx,dy);
     vec2 light=vec2(float((packedLight>>4u)&15u),float(packedLight&15u))/15.0;
-    float range=distance(worldPosition,camera.eyeAmbient.xyz),ao;
     smoothFaceLight(range,light,ao);
-    vec3 sun=camera.fogEnd.yzw;
-    float direct=mix(1.0,mix(0.80,1.08,max(dot(vNormal,sun),0.0)),smoothstep(-0.12,0.10,sun.y));
-    vec3 lighting=worldLightResponse(light.x,light.y,camera.eyeAmbient.w,direct);
-    float faceShade=vNormal.y>0.9?1.0:vNormal.y<-0.9?0.5:0.7;
-    vec3 directLighting=scenePointLighting(worldPosition,vNormal,light.y,camera.eyeAmbient.xyz);
-    vec3 held=dynamicLight(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight);
-    vec3 shade=faceShade*max(min(lighting+0.40*directLighting,vec3(1.55)),held)*ao;
-    vec3 shaded=mix(texel.rgb*shade,camera.fogColorStart.rgb,
-        smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range));
+    vec3 lighting=atmosphericLight(light.x,light.y,camera.eyeAmbient.w,vNormal,camera.fogEnd.yzw,atmosphericDistance(range));
+    vec3 directLighting=scenePointLightingAtRange(worldPosition,vNormal,light.y,range2);
+    vec3 held=dynamicLightAtRange(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight,range);
+    vec3 shade=max(min(lighting+.40*directLighting,vec3(1.55)),held)*ao;
+    float fogAmount=smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range);
+    vec3 fogTint=atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,fogAmount);
+    vec3 shaded=mix(texel.rgb*shade,fogTint,fogAmount);
     outColor=vec4(shaded,1.0);
 }

@@ -163,6 +163,7 @@ bool World_File::load(World_Settings& settings) const {
     const auto pz = read_float_field(contents, "player_z");
     settings.has_player_position = px && py && pz;
     if (settings.has_player_position) { settings.player_x = *px; settings.player_y = *py; settings.player_z = *pz; }
+    settings.player_effects=read_string_field(contents,"player_effects").value_or("");
     if (const auto dt = read_float_field(contents, "day_time")) settings.day_time = *dt;
     if (const auto dc = read_float_field(contents, "day_count")) settings.day_count = static_cast<int>(*dc);
 
@@ -203,6 +204,7 @@ bool World_File::save(const World_Settings& settings) const {
              << "  \"player_y\": " << settings.player_y << ",\n"
              << "  \"player_z\": " << settings.player_z << ",\n";
     }
+    file << "  \"player_effects\": \"" << escape_json(settings.player_effects) << "\",\n";
     file << "  \"day_time\": " << settings.day_time << ",\n"
          << "  \"day_count\": " << settings.day_count << "\n"
          << "}\n";

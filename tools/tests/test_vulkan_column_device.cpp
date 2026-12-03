@@ -1,5 +1,5 @@
 // Real Vulkan smoke test: catches initialization failures hidden by CPU fallback.
-#include "rendering/vulkan/VulkanColumnMaterialRuntime.h"
+#include "rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.h"
 #include <iostream>
 #include <vector>
 #include <stdexcept>

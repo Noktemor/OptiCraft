@@ -13,6 +13,11 @@
 //    (разбросанные объекты). Деревни его не используют.
 
 #include <cstdint>
+#include "world/structures/Dungeon_Layout.h"
+#include "world/structures/Mine_Layout.h"
+#include "world/structures/Temple_Layout.h"
+#include "world/structures/Ocean_Layout.h"
+#include "world/structures/Fortress_Layout.h"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -21,6 +26,27 @@
 
 class River_Network;
 struct Village_Plan;
+struct Dungeon_Plan {
+    int x=0,y=0,z=0;
+    Dungeon_Layout layout;
+};
+
+struct Mine_Plan {
+    int x=0,y=0,z=0;
+    Mine_Layout layout;
+};
+
+struct Temple_Plan {
+    int x=0,y=0,z=0;
+    Temple_Layout layout;
+};
+
+struct Ocean_Plan {
+    int x=0,y=0,z=0;
+    Ocean_Layout layout;
+};
+
+struct Fortress_Plan {int x=0,y=0,z=0;Fortress_Layout layout;};
 
 struct Village_Site {
     int x = 0;
@@ -52,6 +78,14 @@ public:
     // Деревня, чья территория (пузырь) содержит колонку; при перекрытии — ближайший центр (F1).
     std::optional<Village_Site> village_territory_at(int world_x, int world_z) const;
 
+    // Подземелье в региональной ячейке. Планы неизменяемы и общие для потоков.
+    std::shared_ptr<const Dungeon_Plan> dungeon_plan_in_cell(int cell_x,int cell_z) const;
+    std::shared_ptr<const Mine_Plan> mine_plan_in_cell(int cell_x,int cell_z) const;
+    std::shared_ptr<const Temple_Plan> temple_plan_in_cell(int cell_x,int cell_z) const;
+    std::shared_ptr<const Ocean_Plan> ocean_plan_in_cell(int cell_x,int cell_z) const;
+
+    std::shared_ptr<const Fortress_Plan> fortress_plan_in_cell(int cell_x,int cell_z) const;
+
     // Микрошум для структур, не привязанных к области: value-noise в [0, 1], масштаб в блоках.
     static double micro_noise(uint32_t seed, int world_x, int world_z, int scale);
 
@@ -67,6 +101,11 @@ private:
     mutable std::mutex m_mutex;
     mutable std::unordered_map<int64_t, std::optional<Village_Site>> m_cells;
     mutable std::unordered_map<int64_t, std::shared_ptr<const Village_Plan>> m_plans;
+    mutable std::unordered_map<int64_t, std::shared_ptr<const Dungeon_Plan>> m_dungeons;
+    mutable std::unordered_map<int64_t, std::shared_ptr<const Mine_Plan>> m_mines;
+    mutable std::unordered_map<int64_t, std::shared_ptr<const Temple_Plan>> m_temples;
+    mutable std::unordered_map<int64_t, std::shared_ptr<const Ocean_Plan>> m_oceans;
+    mutable std::unordered_map<int64_t, std::shared_ptr<const Fortress_Plan>> m_fortresses;
 };
 
 #endif // OPTICRAFT_STRUCTURE_PLACEMENT_H

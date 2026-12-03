@@ -2,9 +2,15 @@
 
 #include "world/generation/River_Network.h"
 #include "world/generation/Village_Layout.h"
+#include "world/structures/Dungeon_Regions.h"
+#include "world/structures/Mine_Regions.h"
+#include "world/structures/Temple_Regions.h"
+#include "world/structures/Ocean_Regions.h"
+#include "world/structures/Fortress_Regions.h"
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 
 namespace {
@@ -64,6 +70,11 @@ void Structure_Placement::clear_cache() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_cells.clear();
     m_plans.clear();
+    m_dungeons.clear();
+    m_mines.clear();
+    m_temples.clear();
+    m_oceans.clear();
+    m_fortresses.clear();
     t_last_cell.valid = false;
 }
 
@@ -173,4 +184,186 @@ std::shared_ptr<const Village_Plan> Structure_Placement::village_plan_in_cell(in
         auto [it, inserted] = m_plans.emplace(key, plan);
         return it->second;
     }
+}
+
+std::shared_ptr<const Dungeon_Plan> Structure_Placement::dungeon_plan_in_cell(int cell_x,int cell_z) const {
+    const auto key=cell_key(cell_x,cell_z);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if(const auto it=m_dungeons.find(key);it!=m_dungeons.end())return it->second;
+    }
+    std::shared_ptr<const Dungeon_Plan> plan;
+    // Хэш сначала отсекает 58% ячеек; тяжёлый вызов height() не нужен там, где нет подземелья.
+    if(int64_t(cell_x)*Dungeon_Regions::cell_size>int64_t(INT32_MIN)+512 &&
+       int64_t(cell_z)*Dungeon_Regions::cell_size>int64_t(INT32_MIN)+512 &&
+       int64_t(cell_x)*Dungeon_Regions::cell_size<int64_t(INT32_MAX)-512 &&
+       int64_t(cell_z)*Dungeon_Regions::cell_size<int64_t(INT32_MAX)-512 &&
+       Dungeon_Regions::region_hash(m_seed,cell_x,cell_z,0xD0D07Eull)%100u<42u){
+        const auto [x,z]=Dungeon_Regions::centre(m_seed,cell_x,cell_z);
+        const int surface=m_height(x,z);
+        if(const auto site=Dungeon_Regions::site(m_seed,cell_x,cell_z,surface,m_sea_level)){
+            auto mutable_plan=std::make_shared<Dungeon_Plan>();
+            mutable_plan->x=site->x;mutable_plan->y=site->y;mutable_plan->z=site->z;
+            mutable_plan->layout=make_dungeon_layout(site->layout_seed);
+            plan=std::move(mutable_plan);
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if(m_dungeons.size()>=96)m_dungeons.clear();
+    return m_dungeons.emplace(key,std::move(plan)).first->second;
+}
+
+
+std::shared_ptr<const Mine_Plan> Structure_Placement::mine_plan_in_cell(int cell_x,int cell_z) const {
+    const int64_t key=cell_key(cell_x,cell_z);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if(const auto it=m_mines.find(key);it!=m_mines.end())return it->second;
+    }
+    std::shared_ptr<const Mine_Plan> plan;
+    // Fast rejection before the costly height query / layout allocation.
+    if(Mine_Regions::valid_region(cell_x,cell_z)&&Mine_Regions::candidate(m_seed,cell_x,cell_z)){
+        const auto [x,z]=Mine_Regions::centre(m_seed,cell_x,cell_z);
+        const int surface=m_height(x,z);
+        if(const auto site=Mine_Regions::site(m_seed,cell_x,cell_z,surface,m_sea_level)){
+            auto made=std::make_shared<Mine_Plan>();
+            made->x=site->x;made->y=site->y;made->z=site->z;
+            made->layout=make_mine_layout(site->layout_seed);
+            plan=std::move(made);
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if(m_mines.size()>=48)m_mines.clear();
+    return m_mines.emplace(key,std::move(plan)).first->second;
+}
+
+// Surface complexes use the same bounded immutable-layout cache as deep sites.
+std::shared_ptr<const Temple_Plan> Structure_Placement::temple_plan_in_cell(int cell_x,int cell_z) const {
+    const int64_t key=cell_key(cell_x,cell_z);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if(const auto it=m_temples.find(key);it!=m_temples.end())return it->second;
+    }
+    std::shared_ptr<const Temple_Plan> plan;
+    if(Temple_Regions::valid_region(cell_x,cell_z)&&Temple_Regions::candidate(m_seed,cell_x,cell_z)){
+        const auto [cx,cz]=Temple_Regions::centre(m_seed,cell_x,cell_z);
+        const int center_height=m_height(cx,cz);
+        if(const auto site=Temple_Regions::site(m_seed,cell_x,cell_z,center_height,m_sea_level)){
+            bool valid=true;
+            // Buildings should not straddle cliff faces or active river beds.
+            int lo=center_height,hi=center_height;
+            for(const auto [dx,dz]:{std::pair{16,0},std::pair{-16,0},std::pair{0,16},std::pair{0,-16},
+                                   std::pair{16,16},std::pair{-16,16},std::pair{16,-16},std::pair{-16,-16}}){
+                const int h=m_height(cx+dx,cz+dz);
+                lo=std::min(lo,h);hi=std::max(hi,h);
+                if(m_rivers && m_rivers->column_at(cx+dx,cz+dz).river){valid=false;break;}
+            }
+            if(hi-lo>(site->ruin?7:4))valid=false;
+            if(valid && m_rivers && m_rivers->column_at(cx,cz).river)valid=false;
+            // Exclude entire village footprints plus a small pedestrian buffer.
+            if(valid){
+                constexpr int guard=Structure_Placement::kRadiusMax+Temple_Regions::half_extent+12;
+                for(int z=floordiv(cz-guard,kCellSize);z<=floordiv(cz+guard,kCellSize)&&valid;++z)
+                    for(int x=floordiv(cx-guard,kCellSize);x<=floordiv(cx+guard,kCellSize);++x){
+                        const auto village=village_in_cell(x,z);
+                        if(!village)continue;
+                        const int64_t dx=int64_t(cx)-village->x,dz=int64_t(cz)-village->z;
+                        const int64_t sep=village->radius+Temple_Regions::half_extent+12;
+                        if(dx*dx+dz*dz<sep*sep){valid=false;break;}
+                    }
+            }
+            if(valid){
+                auto made=std::make_shared<Temple_Plan>();
+                made->x=site->x;made->y=site->y;made->z=site->z;
+                made->layout=make_temple_layout(site->layout_seed,site->ruin);
+                plan=std::move(made);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if(m_temples.size()>=64)m_temples.clear();
+    return m_temples.emplace(key,std::move(plan)).first->second;
+}
+
+
+// Deep-water complexes. Expensive height and river checks happen only for
+// candidate hash cells, and the immutable layout is shared by chunk workers.
+std::shared_ptr<const Ocean_Plan> Structure_Placement::ocean_plan_in_cell(int cell_x,int cell_z) const {
+    const int64_t key=cell_key(cell_x,cell_z);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if(const auto it=m_oceans.find(key);it!=m_oceans.end())return it->second;
+    }
+    std::shared_ptr<const Ocean_Plan> plan;
+    if(Ocean_Regions::valid_region(cell_x,cell_z)&&Ocean_Regions::candidate(m_seed,cell_x,cell_z)){
+        const auto [cx,cz]=Ocean_Regions::centre(m_seed,cell_x,cell_z);
+        const int seabed=m_height(cx,cz);
+        if(const auto site=Ocean_Regions::site(m_seed,cell_x,cell_z,seabed,m_sea_level)){
+            bool valid=true;
+            int lo=seabed,hi=seabed;
+            for(const auto [dx,dz]:{std::pair{18,0},std::pair{-18,0},std::pair{0,18},std::pair{0,-18},
+                                   std::pair{18,18},std::pair{-18,18},std::pair{18,-18},std::pair{-18,-18}}){
+                const int h=m_height(cx+dx,cz+dz);
+                lo=std::min(lo,h);hi=std::max(hi,h);
+                if(h>m_sea_level-18 || h<m_sea_level-53){valid=false;break;}
+                if(m_rivers && m_rivers->column_at(cx+dx,cz+dz).river){valid=false;break;}
+            }
+            if(hi-lo>5)valid=false;
+            if(valid && m_rivers && m_rivers->column_at(cx,cz).river)valid=false;
+            // Ocean candidates are separated from village territory, including
+            // rare inland lakes that pass the simple height-only site check.
+            if(valid){
+                constexpr int guard=Structure_Placement::kRadiusMax+Ocean_Regions::half_extent+16;
+                for(int z=floordiv(cz-guard,kCellSize);z<=floordiv(cz+guard,kCellSize)&&valid;++z)
+                    for(int x=floordiv(cx-guard,kCellSize);x<=floordiv(cx+guard,kCellSize);++x){
+                        const auto village=village_in_cell(x,z);
+                        if(!village)continue;
+                        const int64_t dx=int64_t(cx)-village->x,dz=int64_t(cz)-village->z;
+                        const int64_t sep=village->radius+Ocean_Regions::half_extent+16;
+                        if(dx*dx+dz*dz<sep*sep){valid=false;break;}
+                    }
+            }
+            if(valid){
+                auto made=std::make_shared<Ocean_Plan>();
+                made->x=site->x;made->y=site->y;made->z=site->z;
+                made->layout=make_ocean_layout(site->layout_seed,site->ruin);
+                plan=std::move(made);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if(m_oceans.size()>=64)m_oceans.clear();
+    return m_oceans.emplace(key,std::move(plan)).first->second;
+}
+
+std::shared_ptr<const Fortress_Plan> Structure_Placement::fortress_plan_in_cell(int cell_x,int cell_z) const {
+ const int64_t key=cell_key(cell_x,cell_z);
+ {std::lock_guard<std::mutex> lock(m_mutex);if(auto it=m_fortresses.find(key);it!=m_fortresses.end())return it->second;}
+ std::shared_ptr<const Fortress_Plan> plan;
+ if(Fortress_Regions::valid_region(cell_x,cell_z)&&Fortress_Regions::candidate(m_seed,cell_x,cell_z)){
+  const auto [cx,cz]=Fortress_Regions::centre(m_seed,cell_x,cell_z);
+  const int ground=m_height(cx,cz);
+  if(auto site=Fortress_Regions::site(m_seed,cell_x,cell_z,ground,m_sea_level)){
+   bool valid=true;int lo=ground,hi=ground;
+   for(const auto [dx,dz]:{std::pair{25,0},std::pair{-25,0},std::pair{0,25},std::pair{0,-25},std::pair{25,25},std::pair{-25,25},std::pair{25,-25},std::pair{-25,-25}}){
+    const int h=m_height(cx+dx,cz+dz);lo=std::min(lo,h);hi=std::max(hi,h);
+    if(h<m_sea_level+5 || (m_rivers&&m_rivers->column_at(cx+dx,cz+dz).river)){valid=false;break;}
+   }
+   if(hi-lo>6 || (m_rivers&&m_rivers->column_at(cx,cz).river))valid=false;
+   if(valid){
+    constexpr int guard=Structure_Placement::kRadiusMax+Fortress_Regions::half_extent+20;
+    for(int z=floordiv(cz-guard,kCellSize);z<=floordiv(cz+guard,kCellSize)&&valid;++z)
+     for(int x=floordiv(cx-guard,kCellSize);x<=floordiv(cx+guard,kCellSize);++x){
+      const auto village=village_in_cell(x,z);if(!village)continue;
+      const int64_t dx=int64_t(cx)-village->x,dz=int64_t(cz)-village->z;
+      const int64_t sep=village->radius+Fortress_Regions::half_extent+20;
+      if(dx*dx+dz*dz<sep*sep){valid=false;break;}
+     }
+   }
+   if(valid){auto made=std::make_shared<Fortress_Plan>();made->x=site->x;made->y=site->y;made->z=site->z;made->layout=make_fortress_layout(site->layout_seed,site->ruined);plan=std::move(made);}
+  }
+ }
+ std::lock_guard<std::mutex> lock(m_mutex);
+ if(m_fortresses.size()>=48)m_fortresses.clear();
+ return m_fortresses.emplace(key,std::move(plan)).first->second;
 }

@@ -13,7 +13,7 @@ void main() {
         int lx=x+k;uint bit=1u<<uint(lx&31),kind=0u;
         if((masks[row*2u+uint(lx/32)]&bit)!=0u) {
             if(y<=-63) kind=(masks[26976u+row*2u+uint(lx/32)]&bit)!=0u?4u:3u;
-            else if(y>=-60) {
+            else if(y>=-62) {
                 int h=(z+1)*50+lx+1,center=heights[h];
                 bool wet=y<=sea && (y>heights[h+1] || y>heights[h-1] ||
                     (y+1<=sea && y+1>center) || (y-1<=sea && y-1>center) ||

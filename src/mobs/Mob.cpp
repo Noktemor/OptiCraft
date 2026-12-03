@@ -3,6 +3,7 @@
 #include "utils/logging/Logger.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <cctype>
 #include <cmath>
@@ -49,6 +50,78 @@ glm::quat sample_quat(const std::vector<Anim_Key<glm::quat>>& keys, float time, 
 }
 
 } // namespace
+
+namespace {
+struct Armor_Render_State {
+    GLuint vao = 0, vbo = 0;
+    std::array<GLuint, 5> textures{};
+    bool ready = false;
+};
+Armor_Render_State& armor_state(){ static Armor_Render_State s; return s; }
+GLuint make_color_texture(unsigned char r,unsigned char g,unsigned char b){
+    GLuint id=0; const unsigned char pixel[4]{r,g,b,255};
+    glGenTextures(1,&id); glBindTexture(GL_TEXTURE_2D,id);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+    glBindTexture(GL_TEXTURE_2D,0); return id;
+}
+void ensure_armor_resources(){
+    auto& s=armor_state(); if(s.ready) return;
+    constexpr float v[]={
+        -0.5f,-0.5f, 0.5f, 0,0,1, 0,0,  0.5f,-0.5f, 0.5f, 0,0,1, 1,0,  0.5f, 0.5f, 0.5f, 0,0,1, 1,1,
+         0.5f, 0.5f, 0.5f, 0,0,1, 1,1, -0.5f, 0.5f, 0.5f, 0,0,1, 0,1, -0.5f,-0.5f, 0.5f, 0,0,1, 0,0,
+        -0.5f,-0.5f,-0.5f, 0,0,-1, 1,0, -0.5f, 0.5f,-0.5f, 0,0,-1, 1,1,  0.5f, 0.5f,-0.5f, 0,0,-1, 0,1,
+         0.5f, 0.5f,-0.5f, 0,0,-1, 0,1,  0.5f,-0.5f,-0.5f, 0,0,-1, 0,0, -0.5f,-0.5f,-0.5f, 0,0,-1, 1,0,
+        -0.5f, 0.5f, 0.5f,-1,0,0, 1,1, -0.5f, 0.5f,-0.5f,-1,0,0, 0,1, -0.5f,-0.5f,-0.5f,-1,0,0, 0,0,
+        -0.5f,-0.5f,-0.5f,-1,0,0, 0,0, -0.5f,-0.5f, 0.5f,-1,0,0, 1,0, -0.5f, 0.5f, 0.5f,-1,0,0, 1,1,
+         0.5f, 0.5f, 0.5f, 1,0,0, 0,1,  0.5f,-0.5f,-0.5f, 1,0,0, 1,0,  0.5f, 0.5f,-0.5f, 1,0,0, 1,1,
+         0.5f,-0.5f,-0.5f, 1,0,0, 1,0,  0.5f, 0.5f, 0.5f, 1,0,0, 0,1,  0.5f,-0.5f, 0.5f, 1,0,0, 0,0,
+        -0.5f, 0.5f,-0.5f, 0,1,0, 0,1, -0.5f, 0.5f, 0.5f, 0,1,0, 0,0,  0.5f, 0.5f, 0.5f, 0,1,0, 1,0,
+         0.5f, 0.5f, 0.5f, 0,1,0, 1,0,  0.5f, 0.5f,-0.5f, 0,1,0, 1,1, -0.5f, 0.5f,-0.5f, 0,1,0, 0,1,
+        -0.5f,-0.5f,-0.5f, 0,-1,0, 1,1,  0.5f,-0.5f, 0.5f, 0,-1,0, 0,0, -0.5f,-0.5f, 0.5f, 0,-1,0, 1,0,
+         0.5f,-0.5f, 0.5f, 0,-1,0, 0,0, -0.5f,-0.5f,-0.5f, 0,-1,0, 1,1,  0.5f,-0.5f,-0.5f, 0,-1,0, 0,1
+    };
+    glGenVertexArrays(1,&s.vao); glGenBuffers(1,&s.vbo);
+    glBindVertexArray(s.vao); glBindBuffer(GL_ARRAY_BUFFER,s.vbo); glBufferData(GL_ARRAY_BUFFER,sizeof(v),v,GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)(3*sizeof(float)));
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)(6*sizeof(float)));
+    glBindVertexArray(0);
+    s.textures[0]=make_color_texture(120,78,54);   // leather
+    s.textures[1]=make_color_texture(232,195,56);  // gold
+    s.textures[2]=make_color_texture(187,191,198); // iron/chain
+    s.textures[3]=make_color_texture(92,219,217);  // diamond
+    s.textures[4]=make_color_texture(126,126,126); // fallback
+    s.ready=true;
+}
+int armor_material_index(Block_Types type){
+    switch(type){
+        case Block_Types::Leather_Helmet: case Block_Types::Leather_Chestplate: case Block_Types::Leather_Leggings: case Block_Types::Leather_Boots: return 0;
+        case Block_Types::Gold_Helmet: case Block_Types::Gold_Chestplate: case Block_Types::Gold_Leggings: case Block_Types::Gold_Boots: return 1;
+        case Block_Types::Iron_Helmet: case Block_Types::Iron_Chestplate: case Block_Types::Iron_Leggings: case Block_Types::Iron_Boots: return 2;
+        case Block_Types::Diamond_Helmet: case Block_Types::Diamond_Chestplate: case Block_Types::Diamond_Leggings: case Block_Types::Diamond_Boots: return 3;
+        default: return 4;
+    }
+}
+struct ArmorBox { glm::vec3 center{}, size{}; Block_Types type=Block_Types::Air; };
+void draw_armor_box(const Shader& shader, const glm::mat4& root, const ArmorBox& box){
+    if (box.type==Block_Types::Air) return;
+    ensure_armor_resources();
+    const auto& s=armor_state();
+    glm::mat4 m = root;
+    m = glm::translate(m, box.center);
+    m = glm::scale(m, box.size);
+    shader.set_mat4("model", m);
+    shader.set_int("has_skin", 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s.textures[armor_material_index(box.type)]);
+    glBindVertexArray(s.vao);
+    glDrawArrays(GL_TRIANGLES,0,36);
+}
+}
 
 namespace {
 // static locals имеют static storage duration — живут до конца процесса,
@@ -242,6 +315,52 @@ void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& p
                            reinterpret_cast<const void*>(range.first_index * sizeof(uint32_t)));
         }
     }
+    glBindVertexArray(0);
+    render_equipment(shader, view, projection, ambient_intensity, model_matrix);
+}
+
+void Mob::render_equipment(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity, const glm::mat4& model_matrix) const {
+    if (!m_anthropomorphic) return;
+    const auto* eq = equipment();
+    if (!eq) return;
+    bool any = false;
+    for (const auto& slot : eq->slots) any = any || !slot.is_empty();
+    if (!any) return;
+
+    glm::vec3 lo(-0.3f, 0.0f, -0.15f), hi(0.3f, 1.8f, 0.15f);
+    (void)get_local_bounds(lo, hi);
+    const float width = std::max(0.55f, hi.x - lo.x);
+    const float depth = std::max(0.25f, hi.z - lo.z);
+    const float height = std::max(1.6f, hi.y - lo.y);
+    const float cx = 0.5f * (lo.x + hi.x);
+    const float cz = 0.5f * (lo.z + hi.z);
+    const float foot_y = lo.y;
+    const float head_h = height * 0.26f;
+    const float torso_h = height * 0.36f;
+    const float leg_h = height * 0.28f;
+    const float boot_h = height * 0.13f;
+
+    shader.use();
+    shader.set_mat4("view", view);
+    shader.set_mat4("projection", projection);
+    shader.set_float("ambient", ambient_intensity);
+    shader.set_float("hurt_flash", m_hurt_flash);
+    shader.set_int("albedo_texture", 0);
+    std::vector<glm::mat4> identity(1, glm::mat4(1.0f));
+    shader.set_mat4_array("bones", identity);
+
+    const ArmorBox helmet{{cx, foot_y + height - head_h * 0.52f, cz}, {width * 0.98f, head_h * 0.92f, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Helmet).type};
+    const ArmorBox chest{{cx, foot_y + boot_h + leg_h + torso_h * 0.50f, cz}, {width * 1.10f, torso_h, depth * 1.55f}, eq->get(Mob_Equipment_Slot::Chestplate).type};
+    const ArmorBox legs{{cx, foot_y + boot_h + leg_h * 0.50f, cz}, {width * 1.02f, leg_h, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Leggings).type};
+    const Block_Types bootsType = eq->get(Mob_Equipment_Slot::Boots).type;
+    const ArmorBox bootL{{cx - width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType};
+    const ArmorBox bootR{{cx + width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType};
+
+    draw_armor_box(shader, model_matrix, helmet);
+    draw_armor_box(shader, model_matrix, chest);
+    draw_armor_box(shader, model_matrix, legs);
+    draw_armor_box(shader, model_matrix, bootL);
+    draw_armor_box(shader, model_matrix, bootR);
     glBindVertexArray(0);
 }
 

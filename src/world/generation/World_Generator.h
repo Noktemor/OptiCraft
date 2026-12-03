@@ -161,6 +161,21 @@ public:
     bool may_decorate_chunk(int chunk_x, int chunk_y, int chunk_z) const;
     // Existing finalization stage: apply immutable settlement plans clipped to this chunk.
     void place_villages_in_chunk(Generation_Overlay& chunk) const;
+    void place_dungeons_in_chunk(Generation_Overlay& chunk) const;
+    void place_mines_in_chunk(Generation_Overlay& chunk) const;
+    void place_temples_in_chunk(Generation_Overlay& chunk) const;
+    void place_oceans_in_chunk(Generation_Overlay& chunk) const;
+    void place_fortresses_in_chunk(Generation_Overlay& chunk) const;
+    void place_nether_features_in_chunk(Generation_Overlay& chunk) const;
+    void place_nether_structures_in_chunk(Generation_Overlay& chunk) const;
+    bool nether_chest_at(int x,int y,int z) const;
+    // Эти запросы не создают чанков и не читают данные GPU/CPU мира.
+    bool dungeon_chest_at(int x,int y,int z) const;
+    bool mine_chest_at(int x,int y,int z) const;
+    bool temple_chest_at(int x,int y,int z) const;
+    bool ocean_chest_at(int x,int y,int z) const;
+    bool fortress_chest_at(int x,int y,int z) const;
+    std::vector<glm::ivec3> nearby_dungeon_spawners(int x,int z,int radius) const;
     Block_Types get_block(int world_x, int world_y, int world_z) const;
     void decorate_column(Generation_Overlay& chunk, int world_x, int world_z) const;
     bool is_solid(int world_x, int world_y, int world_z) const;
@@ -259,10 +274,18 @@ public:
                                          double water_connection,
                                          double surface_connection) const;
     std::string get_biome_name(int world_x, int world_y, int world_z) const;
+    int get_nether_biome(int world_x,int world_z) const;
+
     // Биом в точке — тот же, что показывает F3 и что используют спавн мобов.
     Biome_Id biome_id(int world_x, int world_y, int world_z) const;
     // Non-blocking variant: empty while required regional cave data is unavailable.
     std::optional<Biome_Id> try_biome_id(int world_x, int world_y, int world_z) const;
+    // Ready-only hydrology probe; no synchronous region generation.
+    std::optional<bool> try_inland_water(int x,int y,int z) const {
+        if(!m_dimension->rivers||!m_river_network)return false;
+        auto c=m_river_network->try_column_at(x,z);if(!c)return {};
+        return (c->river||c->lake)&&y>c->bed&&y<=c->water;
+    }
     bool cave_at(int world_x, int world_y, int world_z) const;
 
 private:

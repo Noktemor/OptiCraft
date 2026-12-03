@@ -1,9 +1,11 @@
 #include "world/blocks/Block_Entity_Store.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include "world/blocks/Block_Types.h"
+#include "world/crafting/Infusion.h"
 #include "utils/text/Json.h"
 #include "utils/logging/Logger.h"
 
@@ -26,6 +28,7 @@ namespace {
         out << "{\"slot\":" << slot_index
             << ",\"item\":\"" << escape_json_string(name) << "\""
             << ",\"count\":" << stack.count;
+        if(!stack.custom_name.empty())out << ",\"custom_name\":\"" << escape_json_string(sanitize_item_name(stack.custom_name)) << "\"";
         if (stack.damage > 0) out << ",\"damage\":" << stack.damage;
         if (stack.enchant_durability) out << ",\"unbreaking\":" << stack.enchant_durability;
         if (stack.enchant_efficiency) out << ",\"efficiency\":" << stack.enchant_efficiency;
@@ -80,6 +83,14 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
         entity.burn_time_left = json_read_float(entry.find("burn_left") ? *entry.find("burn_left") : Json_Value{}, 0.0f);
         entity.burn_time_total = json_read_float(entry.find("burn_total") ? *entry.find("burn_total") : Json_Value{}, 0.0f);
         entity.cook_progress = json_read_float(entry.find("cook") ? *entry.find("cook") : Json_Value{}, 0.0f);
+        if (entity_type == Block_Entity_Type::Hopper) {
+            if (const auto* cooldown = entry.find("hopper_cooldown_ticks"); cooldown && cooldown->is_number()) {
+                // Avoid undefined conversion of malformed huge JSON numbers.
+                const double v = cooldown->number_value;
+                if (std::isfinite(v))
+                    entity.hopper_cooldown_ticks = static_cast<uint8_t>(std::clamp(v, 0.0, 8.0));
+            }
+        }
 
         const Json_Value* slots = entry.find("slots");
         if (slots && slots->is_array()) {
@@ -113,8 +124,25 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
                 stack.enchant_protection=read_enchant("protection",5);
                 stack.enchant_looting=read_enchant("looting",3);
                 stack.enchant_feather_falling=read_enchant("feather_falling",4);
+                if(const auto* n=slot_entry.find("custom_name");n&&n->is_string()&&max_stack_for(stack.type)==1)stack.custom_name=sanitize_item_name(n->string_value);
                 entity.slots[slot_index] = stack;
             }
+        }
+
+        if (entity_type == Block_Entity_Type::Infusion_Station) {
+            const auto read_id = [&](const char* key) {
+                const auto* v = entry.find(key);
+                return v ? json_read_int(*v, -1) : -1;
+            };
+            const auto& a = entity.slots[0];
+            const auto& b = entity.slots[1];
+            if (!a.is_empty() && !b.is_empty() && Infusion::result(a.type,b.type) != Block_Types::Air &&
+                read_id("infusion_input") == static_cast<int>(a.type) &&
+                read_id("infusion_reagent") == static_cast<int>(b.type) &&
+                std::isfinite(entity.cook_progress) && entity.cook_progress >= 0 && entity.cook_progress < Infusion::seconds) {
+                entity.infusion_input = a.type;
+                entity.infusion_reagent = b.type;
+            } else entity.cook_progress = 0;
         }
 
         const glm::ivec3 world_pos{
@@ -149,6 +177,14 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
                 << ",\"burn_total\":" << entity.burn_time_total
                 << ",\"cook\":" << entity.cook_progress;
         }
+        if (entity.type == Block_Entity_Type::Hopper && entity.hopper_cooldown_ticks != 0) {
+            out << ",\"hopper_cooldown_ticks\":" << unsigned(entity.hopper_cooldown_ticks);
+        }
+        if (entity.type == Block_Entity_Type::Infusion_Station) {
+            out << ",\"cook\":" << (std::isfinite(entity.cook_progress) ? entity.cook_progress : 0.f)
+                << ",\"infusion_input\":" << static_cast<int>(entity.infusion_input)
+                << ",\"infusion_reagent\":" << static_cast<int>(entity.infusion_reagent);
+        }
         out
             << ",\"slots\":[";
 
@@ -162,12 +198,29 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
     }
     out << "]}";
 
-    std::ofstream file(path, std::ios::trunc);
-    if (!file.is_open()) {
-        LOG_ERROR("Block_Entity_Store::save: failed to open " + path.string() + " for writing");
+    // Never truncate the live container snapshot before the replacement is ready.
+    // This does not make chunk + block-entity saves one transaction, but an
+    // interrupted write cannot leave a half-written container JSON in place.
+    const auto temp = std::filesystem::path(path.string() + ".tmp");
+    {
+        std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+        if (!file.is_open()) {
+            LOG_ERROR("Block_Entity_Store::save: failed to open " + temp.string() + " for writing");
+            return false;
+        }
+        file << out.str();
+        file.flush();
+        if (!file) {
+            LOG_ERROR("Block_Entity_Store::save: write failed for " + temp.string());
+            return false;
+        }
+    }
+    std::error_code rename_error;
+    std::filesystem::rename(temp, path, rename_error);
+    if (rename_error) {
+        LOG_ERROR("Block_Entity_Store::save: rename failed: " + rename_error.message());
         return false;
     }
-    file << out.str();
     return true;
 }
 

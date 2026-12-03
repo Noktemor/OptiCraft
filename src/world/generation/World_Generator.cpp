@@ -16,6 +16,12 @@
 #include "world/generation/Gpu_Village_Overlay.h"
 #include "world/generation/Village_Layout.h"
 #include "world/generation/Structure_Pack.h"
+#include "world/structures/Dungeon_Regions.h"
+#include "world/structures/Mine_Regions.h"
+#include "world/structures/Temple_Regions.h"
+#include "world/structures/Ocean_Regions.h"
+#include "world/structures/Fortress_Regions.h"
+#include "world/structures/Nether_Structures.h"
 #include "utils/logging/Logger.h"
 
 #include <algorithm>
@@ -1138,9 +1144,10 @@ World_Generator::End_Column_Shape World_Generator::end_column_shape(int x, int z
     }
     const double d = std::hypot(static_cast<double>(x), static_cast<double>(z));
     double radius_factor = 0.0;
-    const double jitter = m_terrain.noise2(x * .019, z * .019) * 8.0;
-    if (d < 85.0 + jitter) radius_factor = (85.0 + jitter - d) / 85.0;
-    if (d > 160.0) {
+    const double jitter = m_terrain.noise2(x * .009, z * .009) * 22.0;
+    if (d < 310.0 + jitter) radius_factor = (310.0 + jitter - d) / 310.0;
+    // Leave the whole 1000-block ring empty; external islands begin outside it.
+    if (d > 1000.0) {
         constexpr int cell = 105;
         const int cx = static_cast<int>(std::floor(static_cast<double>(x) / cell));
         const int cz = static_cast<int>(std::floor(static_cast<double>(z) / cell));
@@ -1180,7 +1187,15 @@ Block_Types World_Generator::end_column_block(const End_Column_Shape& shape, int
 // Coordinates are absolute: chunk generation is deterministic regardless of load order.
 Block_Types World_Generator::dimension_block(int x, int y, int z) const {
     if (m_dimension->terrain == Terrain_Mode::Nether) {
-        if(m_generation_algorithm==4){const std::array<uint32_t,7> ids{uint32_t(Block_Types::Mantle_Stone),uint32_t(Block_Types::Nether_Rock),uint32_t(Block_Types::Nether_Ember),uint32_t(Block_Types::Basalt),uint32_t(Block_Types::Lava),uint32_t(Block_Types::End_Stone),uint32_t(Block_Types::Obsidian)};return Block_Types(m_fp32_dimensions->dimensionNetherBlock(x,y,z,ids));}
+        if(m_generation_algorithm==4){const std::array<uint32_t,20> ids{
+            uint32_t(Block_Types::Mantle_Stone),uint32_t(Block_Types::Nether_Rock),uint32_t(Block_Types::Nether_Ember),
+            uint32_t(Block_Types::Basalt),uint32_t(Block_Types::Lava),uint32_t(Block_Types::End_Stone),
+            uint32_t(Block_Types::Obsidian),uint32_t(Block_Types::Bloodroot_Soil),uint32_t(Block_Types::Azure_Spore_Soil),
+            uint32_t(Block_Types::Cinder_Ash),uint32_t(Block_Types::Echo_Sand),uint32_t(Block_Types::Scoria),
+            uint32_t(Block_Types::Blackglass),uint32_t(Block_Types::Nether_Quartz),uint32_t(Block_Types::Ember_Fungus_Stem),
+            uint32_t(Block_Types::Ember_Fungus_Crown),uint32_t(Block_Types::Azure_Fungus_Stem),
+            uint32_t(Block_Types::Azure_Fungus_Crown),uint32_t(Block_Types::Glow_Shard),uint32_t(Block_Types::Ancient_Alloy_Ore)};
+            return Block_Types(m_fp32_dimensions->dimensionNetherBlock(x,y,z,m_seed,ids));}
         if (y < 0 || y > 512) return Block_Types::Air;
         if (y == 0 || y == 512) return Block_Types::Mantle_Stone;
         // The spawn chamber has an illuminated floor and keeps the first entry safe.
@@ -1197,9 +1212,19 @@ Block_Types World_Generator::dimension_block(int x, int y, int z) const {
                                 std::max(0.0, (y - 485.0) / 22.0);
         const bool rock = (large * 0.78 + detail * 0.22 + boundary * 0.70) > 0.06;
         if (!rock) return y <= 31 ? Block_Types::Lava : Block_Types::Air;
-        // Basalt/ash variation controlled by slow 2D climate noise.
-        if (y <= 35 && m_detail.noise2(x * .011, z * .011) > 0.45)
-            return Block_Types::Basalt;
+        const int biome=m_fp32_dimensions->dimensionNetherBiome(x,z,m_seed);
+        const uint32_t ore=m_fp32_dimensions->dimensionNetherOre(x,y,z,m_seed);
+        if(ore==19u && large*.78+detail*.22+boundary*.70>.20)return Block_Types::Ancient_Alloy_Ore;
+        if(ore==13u && large*.78+detail*.22+boundary*.70>.20)return Block_Types::Nether_Quartz;
+        if(y<=35 && biome==4)return Block_Types::Scoria;
+        if(y<=35 && m_detail.noise2(x*.011,z*.011)>.45)return Block_Types::Basalt;
+        if(large*.78+detail*.22+boundary*.70<.21 && y>=32 && y<=440){
+            if(biome==1)return Block_Types::Bloodroot_Soil;
+            if(biome==2)return Block_Types::Azure_Spore_Soil;
+            if(biome==3)return ((x^z)&3)==0?Block_Types::Cinder_Ash:Block_Types::Echo_Sand;
+            if(biome==4)return ((x^z)&7)==0?Block_Types::Blackglass:Block_Types::Scoria;
+        }
+        if(biome==4 && large*.78+detail*.22+boundary*.70<.45)return Block_Types::Scoria;
         return Block_Types::Nether_Rock;
     }
     if (m_dimension->terrain == Terrain_Mode::End) {
@@ -1386,7 +1411,17 @@ std::optional<Biome_Id> World_Generator::try_biome_id(int world_x, int world_y, 
     return biome_at(world_x, world_y, world_z, column, cave);
 }
 
+int World_Generator::get_nether_biome(int world_x,int world_z) const {
+    return m_dimension->terrain==Terrain_Mode::Nether
+         ? m_fp32_dimensions->dimensionNetherBiome(world_x,world_z,m_seed) : 0;
+}
 std::string World_Generator::get_biome_name(int world_x, int world_y, int world_z) const {
+    if(m_dimension->terrain==Terrain_Mode::Nether){
+        static constexpr std::array<const char*,5> names={
+            "Ember Barrens","Bloodroot Groves","Azure Sporewoods","Echo Valleys","Obsidian Deltas"
+        };
+        return names[size_t(get_nether_biome(world_x,world_z))];
+    }
     if (m_dimension->terrain != Terrain_Mode::Noise) return m_dimension->display_name;
     const Column column = column_at(world_x, world_z);
     const Cave_Kind cave = m_dimension->caves
@@ -2010,11 +2045,26 @@ void World_Generator::generate_prepared_chunk_impl(
         return;
     }
     if (prepared->terrain == Terrain_Mode::Nether) {
+        std::array<int,N*N> biomes{};
+        if(m_generation_algorithm==4)
+            for(int z=0;z<N;++z)for(int x=0;x<N;++x)
+                biomes[size_t(z)*N+x]=m_fp32_dimensions->dimensionNetherBiome(start_x+x,start_z+z,m_seed);
+        static constexpr std::array<uint32_t,20> ids={
+            uint32_t(Block_Types::Mantle_Stone),uint32_t(Block_Types::Nether_Rock),uint32_t(Block_Types::Nether_Ember),
+            uint32_t(Block_Types::Basalt),uint32_t(Block_Types::Lava),uint32_t(Block_Types::End_Stone),
+            uint32_t(Block_Types::Obsidian),uint32_t(Block_Types::Bloodroot_Soil),uint32_t(Block_Types::Azure_Spore_Soil),
+            uint32_t(Block_Types::Cinder_Ash),uint32_t(Block_Types::Echo_Sand),uint32_t(Block_Types::Scoria),
+            uint32_t(Block_Types::Blackglass),uint32_t(Block_Types::Nether_Quartz),uint32_t(Block_Types::Ember_Fungus_Stem),
+            uint32_t(Block_Types::Ember_Fungus_Crown),uint32_t(Block_Types::Azure_Fungus_Stem),
+            uint32_t(Block_Types::Azure_Fungus_Crown),uint32_t(Block_Types::Glow_Shard),uint32_t(Block_Types::Ancient_Alloy_Ore)};
         for (int y = 0; y < H; ++y) {
             const int wy = start_y + y;
             if (wy < Config::world_min_y || wy > Config::world_max_y) continue;
             for (int z = 0; z < N; ++z) for (int x = 0; x < N; ++x) {
-                const Block_Types type = dimension_block(start_x + x, wy, start_z + z);
+                const Block_Types type = m_generation_algorithm==4
+                    ? Block_Types(m_fp32_dimensions->dimensionNetherBlockWithBiome(
+                        start_x+x,wy,start_z+z,m_seed,biomes[size_t(z)*N+x],ids))
+                    : dimension_block(start_x + x, wy, start_z + z);
                 if (type == Block_Types::Air) continue;
                 flat[static_cast<size_t>(y) * Layer + z * N + x] = static_cast<Block_ID>(type);
                 ++layer_non_air[y];
@@ -2306,6 +2356,207 @@ bool World_Generator::export_gpu_village_overlay(int cx,int cy,int cz,Gpu_Templa
             if(plan){plans.push_back(plan.get());keep.push_back(std::move(plan));}
         }
     return Gpu_Template_Overlay::compile_villages(plans,pack,cx,cy,cz,out);
+}
+
+// ---------------------------------------------------------------------------
+// Подземелья: независимый региональный план, пересекающий границы чанков.
+// Каждый поток записывает только собственный чанк; соседний никогда не меняется.
+void World_Generator::place_dungeons_in_chunk(Generation_Overlay& chunk) const {
+    if (!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t xx=int64_t(chunk.get_chunk_x())*N,zz=int64_t(chunk.get_chunk_z())*N;
+    const int y0=chunk.get_chunk_y()*H;
+    if(xx<INT32_MIN+256 || zz<INT32_MIN+256 || xx>INT32_MAX-256 || zz>INT32_MAX-256 ||
+       y0>126 || y0+H<=12)return;
+    const int x0=int(xx),z0=int(zz),x1=x0+N-1,z1=z0+N-1;
+    const int y1=y0+H-1;
+    constexpr int reach=Dungeon_Regions::reach;
+    for(int cz=Dungeon_Regions::floor_div(z0-reach,Dungeon_Regions::cell_size);
+        cz<=Dungeon_Regions::floor_div(z1+reach,Dungeon_Regions::cell_size);++cz)
+      for(int cx=Dungeon_Regions::floor_div(x0-reach,Dungeon_Regions::cell_size);
+          cx<=Dungeon_Regions::floor_div(x1+reach,Dungeon_Regions::cell_size);++cx){
+        const auto plan=m_structures->dungeon_plan_in_cell(cx,cz);
+        if(!plan)continue;
+        if(plan->x>x1 || plan->x+plan->layout.size_x-1<x0 ||
+           plan->z>z1 || plan->z+plan->layout.size_z-1<z0 ||
+           plan->y>y1 || plan->y+plan->layout.size_y-1<y0)continue;
+        for(const Dungeon_Block& b:plan->layout.blocks){
+            const int x=plan->x+b.x,y=plan->y+b.y,z=plan->z+b.z;
+            if(x>=x0&&x<=x1&&y>=y0&&y<=y1&&z>=z0&&z<=z1)
+                chunk.set_block(x-x0,y-y0,z-z0,b.type);
+        }
+    }
+}
+
+bool World_Generator::dungeon_chest_at(int x,int y,int z) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return false;
+    constexpr int reach=Dungeon_Regions::reach;
+    for(int cz=Dungeon_Regions::floor_div(z-reach,Dungeon_Regions::cell_size);
+        cz<=Dungeon_Regions::floor_div(z+reach,Dungeon_Regions::cell_size);++cz)
+      for(int cx=Dungeon_Regions::floor_div(x-reach,Dungeon_Regions::cell_size);
+          cx<=Dungeon_Regions::floor_div(x+reach,Dungeon_Regions::cell_size);++cx){
+        const auto plan=m_structures->dungeon_plan_in_cell(cx,cz);
+        if(!plan||y!=plan->y+1 || x<plan->x || x>=plan->x+plan->layout.size_x ||
+           z<plan->z || z>=plan->z+plan->layout.size_z)continue;
+        for(const auto& chest:plan->layout.chests)
+            if(x==plan->x+chest.x && z==plan->z+chest.z)return true;
+    }
+    return false;
+}
+
+std::vector<glm::ivec3> World_Generator::nearby_dungeon_spawners(int x,int z,int radius) const {
+    std::vector<glm::ivec3> out;
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return out;
+    const int64_t minx=int64_t(x)-radius-Dungeon_Regions::reach,maxx=int64_t(x)+radius+Dungeon_Regions::reach;
+    const int64_t minz=int64_t(z)-radius-Dungeon_Regions::reach,maxz=int64_t(z)+radius+Dungeon_Regions::reach;
+    if(minx<INT32_MIN+512 || maxx>INT32_MAX-512 || minz<INT32_MIN+512 || maxz>INT32_MAX-512)return out;
+    for(int cz=Dungeon_Regions::floor_div(int(minz),Dungeon_Regions::cell_size);
+        cz<=Dungeon_Regions::floor_div(int(maxz),Dungeon_Regions::cell_size);++cz)
+      for(int cx=Dungeon_Regions::floor_div(int(minx),Dungeon_Regions::cell_size);
+          cx<=Dungeon_Regions::floor_div(int(maxx),Dungeon_Regions::cell_size);++cx){
+        const auto plan=m_structures->dungeon_plan_in_cell(cx,cz);
+        if(!plan)continue;
+        const auto& s=plan->layout.spawner;
+        const glm::ivec3 world{plan->x+s.x,plan->y+s.y,plan->z+s.z};
+        if(std::abs(int64_t(world.x)-x)<=radius && std::abs(int64_t(world.z)-z)<=radius)
+            out.push_back(world);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Abandoned mines: two levels, cross-chunk corridors and sparse chests.
+// The same ordered overlay is consumed by CPU and native GPU worldgen.
+void World_Generator::place_mines_in_chunk(Generation_Overlay& chunk) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t xx=int64_t(chunk.get_chunk_x())*N,zz=int64_t(chunk.get_chunk_z())*N;
+    const int64_t yy=int64_t(chunk.get_chunk_y())*H;
+    if(xx<INT32_MIN+1024 || zz<INT32_MIN+1024 || xx>INT32_MAX-1024 || zz>INT32_MAX-1024 ||
+       yy>120 || yy+H<=12)return;
+    const int x0=int(xx),z0=int(zz),x1=x0+N-1,z1=z0+N-1;
+    const int y0=int(yy),y1=y0+H-1;
+    constexpr int reach=Mine_Regions::reach;
+    for(int cz=Mine_Regions::floor_div(z0-reach,Mine_Regions::cell_size);
+        cz<=Mine_Regions::floor_div(z1+reach,Mine_Regions::cell_size);++cz)
+      for(int cx=Mine_Regions::floor_div(x0-reach,Mine_Regions::cell_size);
+          cx<=Mine_Regions::floor_div(x1+reach,Mine_Regions::cell_size);++cx){
+        if(!Mine_Regions::valid_region(cx,cz)||!Mine_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Mine_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)+Mine_Regions::half_extent<x0 ||
+           int64_t(center_x)-Mine_Regions::half_extent>x1 ||
+           int64_t(center_z)+Mine_Regions::half_extent<z0 ||
+           int64_t(center_z)-Mine_Regions::half_extent>z1)continue;
+        const auto plan=m_structures->mine_plan_in_cell(cx,cz);
+        if(!plan)continue;
+        if(plan->x>x1 || plan->x+plan->layout.size_x-1<x0 ||
+           plan->z>z1 || plan->z+plan->layout.size_z-1<z0 ||
+           plan->y>y1 || plan->y+plan->layout.size_y-1<y0)continue;
+        // Pre-binned 16x16 XZ tiles. A chunk overlaps at most 3x3 tiles,
+        // so distant galleries never incur a full-plan scan.
+        const auto& layout=plan->layout;
+        const int lx0=std::max(0,x0-plan->x),lx1=std::min(layout.size_x-1,x1-plan->x);
+        const int lz0=std::max(0,z0-plan->z),lz1=std::min(layout.size_z-1,z1-plan->z);
+        for(int tz=lz0/Mine_Layout::tile_size;tz<=lz1/Mine_Layout::tile_size;++tz)
+          for(int tx=lx0/Mine_Layout::tile_size;tx<=lx1/Mine_Layout::tile_size;++tx){
+            const int tile=tz*Mine_Layout::tile_count+tx;
+            for(uint32_t i=layout.tile_offsets[std::size_t(tile)];
+                i<layout.tile_offsets[std::size_t(tile+1)];++i){
+                const Mine_Block& b=layout.blocks[i];
+                const int64_t x=int64_t(plan->x)+b.x,y=int64_t(plan->y)+b.y,z=int64_t(plan->z)+b.z;
+                if(x>=x0&&x<=x1&&y>=y0&&y<=y1&&z>=z0&&z<=z1)
+                    chunk.set_block(int(x)-x0,int(y)-y0,int(z)-z0,b.type);
+            }
+          }
+    }
+}
+
+bool World_Generator::mine_chest_at(int x,int y,int z) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return false;
+    const int64_t xx=x,zz=z;
+    if(xx<INT32_MIN+1024 || zz<INT32_MIN+1024 || xx>INT32_MAX-1024 || zz>INT32_MAX-1024)return false;
+    constexpr int reach=Mine_Regions::reach;
+    for(int cz=Mine_Regions::floor_div(z-reach,Mine_Regions::cell_size);
+        cz<=Mine_Regions::floor_div(z+reach,Mine_Regions::cell_size);++cz)
+      for(int cx=Mine_Regions::floor_div(x-reach,Mine_Regions::cell_size);
+          cx<=Mine_Regions::floor_div(x+reach,Mine_Regions::cell_size);++cx){
+        const auto plan=m_structures->mine_plan_in_cell(cx,cz);
+        if(!plan || y<plan->y || y>=plan->y+plan->layout.size_y ||
+           x<plan->x || x>=plan->x+plan->layout.size_x ||
+           z<plan->z || z>=plan->z+plan->layout.size_z)continue;
+        for(const auto& chest:plan->layout.chests)
+            if(x==plan->x+chest.x && y==plan->y+chest.y && z==plan->z+chest.z)return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Surface sanctuaries and ruins: sparse tile-indexed, deterministically
+// placed after natural decorations in the shared CPU/native GPU overlay.
+void World_Generator::place_temples_in_chunk(Generation_Overlay& chunk) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t xx=int64_t(chunk.get_chunk_x())*N,zz=int64_t(chunk.get_chunk_z())*N;
+    const int64_t yy=int64_t(chunk.get_chunk_y())*H;
+    if(xx<INT32_MIN+2048 || zz<INT32_MIN+2048 || xx>INT32_MAX-2048 || zz>INT32_MAX-2048 ||
+       yy>256 || yy+H<=kSeaLevel-12)return;
+    const int x0=int(xx),z0=int(zz),x1=x0+N-1,z1=z0+N-1;
+    const int y0=int(yy),y1=y0+H-1;
+    constexpr int reach=Temple_Regions::reach;
+    for(int cz=Temple_Regions::floor_div(z0-reach,Temple_Regions::cell_size);
+        cz<=Temple_Regions::floor_div(z1+reach,Temple_Regions::cell_size);++cz)
+      for(int cx=Temple_Regions::floor_div(x0-reach,Temple_Regions::cell_size);
+          cx<=Temple_Regions::floor_div(x1+reach,Temple_Regions::cell_size);++cx){
+        if(!Temple_Regions::valid_region(cx,cz)||!Temple_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Temple_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)+Temple_Regions::half_extent<x0 ||
+           int64_t(center_x)-Temple_Regions::half_extent>x1 ||
+           int64_t(center_z)+Temple_Regions::half_extent<z0 ||
+           int64_t(center_z)-Temple_Regions::half_extent>z1)continue;
+        const auto plan=m_structures->temple_plan_in_cell(cx,cz);
+        if(!plan)continue;
+        const auto& layout=plan->layout;
+        if(plan->x>x1 || int64_t(plan->x)+layout.size_x-1<x0 ||
+           plan->z>z1 || int64_t(plan->z)+layout.size_z-1<z0 ||
+           plan->y>y1 || int64_t(plan->y)+layout.size_y-1<y0)continue;
+        const int lx0=std::max(0,x0-plan->x),lx1=std::min(layout.size_x-1,x1-plan->x);
+        const int lz0=std::max(0,z0-plan->z),lz1=std::min(layout.size_z-1,z1-plan->z);
+        for(int tz=lz0/Temple_Layout::tile_size;tz<=lz1/Temple_Layout::tile_size;++tz)
+          for(int tx=lx0/Temple_Layout::tile_size;tx<=lx1/Temple_Layout::tile_size;++tx){
+            const int tile=tz*Temple_Layout::tile_count+tx;
+            for(uint32_t i=layout.tile_offsets[size_t(tile)];i<layout.tile_offsets[size_t(tile+1)];++i){
+                const Temple_Block& b=layout.blocks[i];
+                const int64_t x=int64_t(plan->x)+b.x,y=int64_t(plan->y)+b.y,z=int64_t(plan->z)+b.z;
+                if(x>=x0&&x<=x1&&y>=y0&&y<=y1&&z>=z0&&z<=z1)
+                    chunk.set_block(int(x)-x0,int(y)-y0,int(z)-z0,b.type);
+            }
+          }
+    }
+}
+
+bool World_Generator::temple_chest_at(int x,int y,int z) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return false;
+    const int64_t xx=x,zz=z;
+    if(xx<INT32_MIN+2048 || zz<INT32_MIN+2048 || xx>INT32_MAX-2048 || zz>INT32_MAX-2048)return false;
+    constexpr int reach=Temple_Regions::reach;
+    for(int cz=Temple_Regions::floor_div(z-reach,Temple_Regions::cell_size);
+        cz<=Temple_Regions::floor_div(z+reach,Temple_Regions::cell_size);++cz)
+      for(int cx=Temple_Regions::floor_div(x-reach,Temple_Regions::cell_size);
+          cx<=Temple_Regions::floor_div(x+reach,Temple_Regions::cell_size);++cx){
+        if(!Temple_Regions::valid_region(cx,cz)||!Temple_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Temple_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)-Temple_Regions::half_extent>x ||
+           int64_t(center_x)+Temple_Regions::half_extent<x ||
+           int64_t(center_z)-Temple_Regions::half_extent>z ||
+           int64_t(center_z)+Temple_Regions::half_extent<z)continue;
+        const auto plan=m_structures->temple_plan_in_cell(cx,cz);
+        if(!plan || y<plan->y || y>=plan->y+plan->layout.size_y ||
+           x<plan->x || x>=plan->x+plan->layout.size_x ||
+           z<plan->z || z>=plan->z+plan->layout.size_z)continue;
+        for(const auto& chest:plan->layout.chests)
+            if(x==plan->x+chest.x && y==plan->y+chest.y && z==plan->z+chest.z)return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -2862,4 +3113,262 @@ bool World_Generator::export_gpu_layer_reference(int chunk_x,int chunk_z,
             Gpu_Layer_Dispatch::pack(static_cast<Block_ID>(top),static_cast<Block_ID>(mantle))};
     }
     out=next;return true;
+}
+
+
+// The same tile-indexed placement commands are replayed by CPU and by native
+// GPU material generation. There is no second, approximate ocean generator.
+void World_Generator::place_oceans_in_chunk(Generation_Overlay& chunk) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t xx=int64_t(chunk.get_chunk_x())*N,zz=int64_t(chunk.get_chunk_z())*N;
+    const int64_t yy=int64_t(chunk.get_chunk_y())*H;
+    if(xx<INT32_MIN+4096||zz<INT32_MIN+4096||xx>INT32_MAX-4096||zz>INT32_MAX-4096 ||
+       yy>kSeaLevel+8 || yy+H<kSeaLevel-60)return;
+    const int x0=int(xx),z0=int(zz),x1=x0+N-1,z1=z0+N-1;
+    const int y0=int(yy),y1=y0+H-1;
+    constexpr int reach=Ocean_Regions::reach;
+    for(int cz=Ocean_Regions::floor_div(z0-reach,Ocean_Regions::cell_size);
+        cz<=Ocean_Regions::floor_div(z1+reach,Ocean_Regions::cell_size);++cz)
+      for(int cx=Ocean_Regions::floor_div(x0-reach,Ocean_Regions::cell_size);
+          cx<=Ocean_Regions::floor_div(x1+reach,Ocean_Regions::cell_size);++cx){
+        if(!Ocean_Regions::valid_region(cx,cz)||!Ocean_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Ocean_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)+Ocean_Regions::half_extent<x0 ||
+           int64_t(center_x)-Ocean_Regions::half_extent>x1 ||
+           int64_t(center_z)+Ocean_Regions::half_extent<z0 ||
+           int64_t(center_z)-Ocean_Regions::half_extent>z1)continue;
+        const auto plan=m_structures->ocean_plan_in_cell(cx,cz);
+        if(!plan)continue;
+        const auto& layout=plan->layout;
+        if(plan->x>x1 || int64_t(plan->x)+layout.size_x-1<x0 ||
+           plan->z>z1 || int64_t(plan->z)+layout.size_z-1<z0 ||
+           plan->y>y1 || int64_t(plan->y)+layout.size_y-1<y0)continue;
+        const int lx0=std::max(0,x0-plan->x),lx1=std::min(layout.size_x-1,x1-plan->x);
+        const int lz0=std::max(0,z0-plan->z),lz1=std::min(layout.size_z-1,z1-plan->z);
+        for(int tz=lz0/Ocean_Layout::tile_size;tz<=lz1/Ocean_Layout::tile_size;++tz)
+          for(int tx=lx0/Ocean_Layout::tile_size;tx<=lx1/Ocean_Layout::tile_size;++tx){
+            const int tile=tz*Ocean_Layout::tile_count+tx;
+            for(uint32_t i=layout.tile_offsets[size_t(tile)];i<layout.tile_offsets[size_t(tile+1)];++i){
+                const Ocean_Block& b=layout.blocks[i];
+                const int64_t x=int64_t(plan->x)+b.x,y=int64_t(plan->y)+b.y,z=int64_t(plan->z)+b.z;
+                if(x>=x0&&x<=x1&&y>=y0&&y<=y1&&z>=z0&&z<=z1)
+                    chunk.set_block(int(x)-x0,int(y)-y0,int(z)-z0,b.type);
+            }
+          }
+    }
+}
+
+bool World_Generator::ocean_chest_at(int x,int y,int z) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return false;
+    if(int64_t(x)<INT32_MIN+4096||int64_t(z)<INT32_MIN+4096||
+       int64_t(x)>INT32_MAX-4096||int64_t(z)>INT32_MAX-4096)return false;
+    if(y<kSeaLevel-60 || y>kSeaLevel+8)return false;
+    constexpr int reach=Ocean_Regions::reach;
+    for(int cz=Ocean_Regions::floor_div(z-reach,Ocean_Regions::cell_size);
+        cz<=Ocean_Regions::floor_div(z+reach,Ocean_Regions::cell_size);++cz)
+      for(int cx=Ocean_Regions::floor_div(x-reach,Ocean_Regions::cell_size);
+          cx<=Ocean_Regions::floor_div(x+reach,Ocean_Regions::cell_size);++cx){
+        if(!Ocean_Regions::valid_region(cx,cz)||!Ocean_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Ocean_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)-Ocean_Regions::half_extent>x ||
+           int64_t(center_x)+Ocean_Regions::half_extent<x ||
+           int64_t(center_z)-Ocean_Regions::half_extent>z ||
+           int64_t(center_z)+Ocean_Regions::half_extent<z)continue;
+        const auto plan=m_structures->ocean_plan_in_cell(cx,cz);
+        if(!plan||y<plan->y||y>=plan->y+plan->layout.size_y ||
+           x<plan->x||x>=plan->x+plan->layout.size_x||
+           z<plan->z||z>=plan->z+plan->layout.size_z)continue;
+        for(const auto& chest:plan->layout.chests)
+            if(x==plan->x+chest.x && y==plan->y+chest.y && z==plan->z+chest.z)return true;
+    }
+    return false;
+}
+
+void World_Generator::place_fortresses_in_chunk(Generation_Overlay& chunk) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t xx=int64_t(chunk.get_chunk_x())*N,zz=int64_t(chunk.get_chunk_z())*N;
+    const int64_t yy=int64_t(chunk.get_chunk_y())*H;
+    if(xx<INT32_MIN+4096||zz<INT32_MIN+4096||xx>INT32_MAX-4096||zz>INT32_MAX-4096 ||
+       yy>kSeaLevel+160 || yy+H<kSeaLevel)return;
+    const int x0=int(xx),z0=int(zz),x1=x0+N-1,z1=z0+N-1;
+    const int y0=int(yy),y1=y0+H-1;
+    constexpr int reach=Fortress_Regions::reach;
+    for(int cz=Fortress_Regions::floor_div(z0-reach,Fortress_Regions::cell_size);
+        cz<=Fortress_Regions::floor_div(z1+reach,Fortress_Regions::cell_size);++cz)
+      for(int cx=Fortress_Regions::floor_div(x0-reach,Fortress_Regions::cell_size);
+          cx<=Fortress_Regions::floor_div(x1+reach,Fortress_Regions::cell_size);++cx){
+        if(!Fortress_Regions::valid_region(cx,cz)||!Fortress_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Fortress_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)+Fortress_Regions::half_extent<x0 ||
+           int64_t(center_x)-Fortress_Regions::half_extent>x1 ||
+           int64_t(center_z)+Fortress_Regions::half_extent<z0 ||
+           int64_t(center_z)-Fortress_Regions::half_extent>z1)continue;
+        const auto plan=m_structures->fortress_plan_in_cell(cx,cz);
+        if(!plan)continue;
+        const auto& layout=plan->layout;
+        if(plan->x>x1 || int64_t(plan->x)+layout.size_x-1<x0 ||
+           plan->z>z1 || int64_t(plan->z)+layout.size_z-1<z0 ||
+           plan->y>y1 || int64_t(plan->y)+layout.size_y-1<y0)continue;
+        const int lx0=std::max(0,x0-plan->x),lx1=std::min(layout.size_x-1,x1-plan->x);
+        const int lz0=std::max(0,z0-plan->z),lz1=std::min(layout.size_z-1,z1-plan->z);
+        for(int tz=lz0/Fortress_Layout::tile_size;tz<=lz1/Fortress_Layout::tile_size;++tz)
+          for(int tx=lx0/Fortress_Layout::tile_size;tx<=lx1/Fortress_Layout::tile_size;++tx){
+            const int tile=tz*Fortress_Layout::tile_count+tx;
+            for(uint32_t i=layout.tile_offsets[size_t(tile)];i<layout.tile_offsets[size_t(tile+1)];++i){
+                const Fortress_Block& b=layout.blocks[i];
+                const int64_t x=int64_t(plan->x)+b.x,y=int64_t(plan->y)+b.y,z=int64_t(plan->z)+b.z;
+                if(x>=x0&&x<=x1&&y>=y0&&y<=y1&&z>=z0&&z<=z1)
+                    chunk.set_block(int(x)-x0,int(y)-y0,int(z)-z0,b.type);
+            }
+          }
+    }
+}
+
+bool World_Generator::fortress_chest_at(int x,int y,int z) const {
+    if(!m_structures || !m_dimension->ground || m_dimension->terrain!=Terrain_Mode::Noise)return false;
+    if(int64_t(x)<INT32_MIN+4096||int64_t(z)<INT32_MIN+4096||
+       int64_t(x)>INT32_MAX-4096||int64_t(z)>INT32_MAX-4096)return false;
+    if(y<kSeaLevel || y>kSeaLevel+150)return false;
+    constexpr int reach=Fortress_Regions::reach;
+    for(int cz=Fortress_Regions::floor_div(z-reach,Fortress_Regions::cell_size);
+        cz<=Fortress_Regions::floor_div(z+reach,Fortress_Regions::cell_size);++cz)
+      for(int cx=Fortress_Regions::floor_div(x-reach,Fortress_Regions::cell_size);
+          cx<=Fortress_Regions::floor_div(x+reach,Fortress_Regions::cell_size);++cx){
+        if(!Fortress_Regions::valid_region(cx,cz)||!Fortress_Regions::candidate(m_seed,cx,cz))continue;
+        const auto [center_x,center_z]=Fortress_Regions::centre(m_seed,cx,cz);
+        if(int64_t(center_x)-Fortress_Regions::half_extent>x ||
+           int64_t(center_x)+Fortress_Regions::half_extent<x ||
+           int64_t(center_z)-Fortress_Regions::half_extent>z ||
+           int64_t(center_z)+Fortress_Regions::half_extent<z)continue;
+        const auto plan=m_structures->fortress_plan_in_cell(cx,cz);
+        if(!plan||y<plan->y||y>=plan->y+plan->layout.size_y ||
+           x<plan->x||x>=plan->x+plan->layout.size_x||
+           z<plan->z||z>=plan->z+plan->layout.size_z)continue;
+        for(const auto& chest:plan->layout.chests)
+            if(x==plan->x+chest.x && y==plan->y+chest.y && z==plan->z+chest.z)return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Nether ecology + underground architecture. Runs in the same deterministic
+// overlay stage as all other structures. No worker-local RNG or chunk mutation.
+// ---------------------------------------------------------------------------
+void World_Generator::place_nether_features_in_chunk(Generation_Overlay& overlay) const {
+    if(m_dimension->terrain!=Terrain_Mode::Nether)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t x64=int64_t(overlay.get_chunk_x())*N;
+    const int64_t y64=int64_t(overlay.get_chunk_y())*H;
+    const int64_t z64=int64_t(overlay.get_chunk_z())*N;
+    if(x64<INT32_MIN+4096||z64<INT32_MIN+4096||x64>INT32_MAX-4096||z64>INT32_MAX-4096||
+       y64+H-1<40||y64>218)return;
+    const int x0=int(x64),z0=int(z64),y0=int(y64);
+    constexpr int cell=32,reach=9;
+    // Chunk-agnostic anchor scan: neighbouring chunks see exactly the same tree.
+    for(int cz=Nether_Structures::floor_div(z0-reach,cell);
+            cz<=Nether_Structures::floor_div(z0+N-1+reach,cell);++cz)
+      for(int cx=Nether_Structures::floor_div(x0-reach,cell);
+              cx<=Nether_Structures::floor_div(x0+N-1+reach,cell);++cx){
+        const uint64_t h=Nether_Structures::hash(m_seed,cx,cz,0x4e45544846454154ull);
+        const int ax=cx*cell+4+int((h>>6u)%24u);
+        const int az=cz*cell+4+int((h>>22u)%24u);
+        if(std::abs(int64_t(ax))<=42 && std::abs(int64_t(az))<=42)continue;
+        const int biome=m_fp32_dimensions->dimensionNetherBiome(ax,az,m_seed);
+        if(biome==0)continue;
+        const bool forest=biome==1||biome==2;
+        // Require a real accessible rock/soil surface: no floating roots.
+        int ground=-1;
+        for(int y=188;y>=42;--y){
+            const auto type=dimension_block(ax,y,az);
+            if(type==Block_Types::Air||type==Block_Types::Lava)continue;
+            if(dimension_block(ax,y+1,az)==Block_Types::Air &&
+               dimension_block(ax,y+4,az)==Block_Types::Air){ground=y;break;}
+        }
+        if(ground<0)continue;
+        const int height=forest?6+int((h>>37u)%5u):7+int((h>>39u)%8u);
+        if(ground+height+4<y0||ground>y0+H-1)continue;
+        const auto put=[&](int wx,int wy,int wz,Block_Types type){
+            overlay.set_block(wx-x0,wy-y0,wz-z0,type);
+        };
+        if(forest){
+            const auto stem=biome==1?Block_Types::Ember_Fungus_Stem:Block_Types::Azure_Fungus_Stem;
+            const auto cap=biome==1?Block_Types::Ember_Fungus_Crown:Block_Types::Azure_Fungus_Crown;
+            for(int y=1;y<=height;++y)put(ax,ground+y,az,stem);
+            // Layered cap, not a flat Minecraft mushroom silhouette.
+            for(int dy=-1;dy<=2;++dy){
+                const int radius=dy==2?2:dy==-1?2:3;
+                for(int dz=-radius;dz<=radius;++dz)
+                  for(int dx=-radius;dx<=radius;++dx){
+                    if(dx*dx+dz*dz > radius*radius+2)continue;
+                    if(dx==0&&dz==0&&dy<=0)continue;
+                    put(ax+dx,ground+height+dy,az+dz,cap);
+                  }
+            }
+            if((h&3u)==0u)put(ax+4,ground+1,az,Block_Types::Glow_Shard);
+        }else if(biome==3){
+            for(int yy=1;yy<=height;++yy){
+                put(ax,ground+yy,az,Block_Types::Nether_Fossil);
+                if(yy>=3&&yy<=height-2&&yy%3==0){
+                    put(ax+1,ground+yy,az,Block_Types::Nether_Fossil);
+                    put(ax-1,ground+yy,az,Block_Types::Nether_Fossil);
+                }
+            }
+            put(ax,ground+height+1,az,Block_Types::Glow_Shard);
+        }else if(biome==4){
+            for(int yy=1;yy<=height;++yy){
+                put(ax,ground+yy,az,Block_Types::Basalt);
+                if(yy<height/2){
+                    put(ax+1,ground+yy,az,Block_Types::Scoria);
+                    put(ax,ground+yy,az+1,Block_Types::Scoria);
+                }
+            }
+            put(ax,ground+height+1,az,Block_Types::Glow_Shard);
+        }
+    }
+}
+
+void World_Generator::place_nether_structures_in_chunk(Generation_Overlay& chunk) const {
+    if(m_dimension->terrain!=Terrain_Mode::Nether)return;
+    constexpr int N=Config::chunk_size,H=Config::chunk_height;
+    const int64_t xx=int64_t(chunk.get_chunk_x())*N,zz=int64_t(chunk.get_chunk_z())*N;
+    const int64_t yy=int64_t(chunk.get_chunk_y())*H;
+    if(xx<INT32_MIN+4096||zz<INT32_MIN+4096||xx>INT32_MAX-4096||zz>INT32_MAX-4096||
+       yy>150||yy+H<55)return;
+    const int x0=int(xx),z0=int(zz),x1=x0+N-1,z1=z0+N-1,y0=int(yy),y1=y0+H-1;
+    constexpr int reach=Nether_Structures::half_extent;
+    for(int cz=Nether_Structures::floor_div(z0-reach,Nether_Structures::cell_size);
+            cz<=Nether_Structures::floor_div(z1+reach,Nether_Structures::cell_size);++cz)
+      for(int cx=Nether_Structures::floor_div(x0-reach,Nether_Structures::cell_size);
+              cx<=Nether_Structures::floor_div(x1+reach,Nether_Structures::cell_size);++cx){
+        auto site=Nether_Structures::site(m_seed,cx,cz);
+        if(!site)continue;
+        site->kind=Nether_Structures::choose_kind(m_fp32_dimensions->dimensionNetherBiome(site->x,site->z,m_seed),site->layout_seed);
+        if(site->x+reach<x0||site->x-reach>x1||site->z+reach<z0||site->z-reach>z1||
+           site->y+Nether_Structures::max_height<y0||site->y-4>y1)continue;
+        const int lx=std::max(x0,site->x-reach),hx=std::min(x1,site->x+reach);
+        const int lz=std::max(z0,site->z-reach),hz=std::min(z1,site->z+reach);
+        const int ly=std::max(y0,site->y-4),hy=std::min(y1,site->y+Nether_Structures::max_height-1);
+        for(int y=ly;y<=hy;++y)for(int z=lz;z<=hz;++z)for(int x=lx;x<=hx;++x)
+            if(const auto type=Nether_Structures::block_at(*site,x,y,z))
+                chunk.set_block(x-x0,y-y0,z-z0,*type);
+    }
+}
+
+bool World_Generator::nether_chest_at(int x,int y,int z) const {
+    if(m_dimension->terrain!=Terrain_Mode::Nether || y<55 || y>150 ||
+       int64_t(x)<INT32_MIN+4096||int64_t(z)<INT32_MIN+4096||
+       int64_t(x)>INT32_MAX-4096||int64_t(z)>INT32_MAX-4096)return false;
+    constexpr int reach=Nether_Structures::half_extent;
+    for(int cz=Nether_Structures::floor_div(z-reach,Nether_Structures::cell_size);
+            cz<=Nether_Structures::floor_div(z+reach,Nether_Structures::cell_size);++cz)
+      for(int cx=Nether_Structures::floor_div(x-reach,Nether_Structures::cell_size);
+              cx<=Nether_Structures::floor_div(x+reach,Nether_Structures::cell_size);++cx){
+        auto site=Nether_Structures::site(m_seed,cx,cz);
+        if(!site)continue;
+        site->kind=Nether_Structures::choose_kind(m_fp32_dimensions->dimensionNetherBiome(site->x,site->z,m_seed),site->layout_seed);
+        if(Nether_Structures::chest_at(*site,x,y,z))return true;
+    }
+    return false;
 }

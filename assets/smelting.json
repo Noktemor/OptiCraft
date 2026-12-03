@@ -155,6 +155,24 @@
       "output": "Green Dye",
       "count": 1,
       "time": 10
+    },
+    {
+      "input": "Potato",
+      "output": "Baked Potato",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Raw Chicken",
+      "output": "Cooked Chicken",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Raw Fish",
+      "output": "Cooked Fish",
+      "count": 1,
+      "time": 10
     }
   ],
   "fuels": [

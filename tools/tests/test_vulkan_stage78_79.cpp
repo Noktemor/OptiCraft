@@ -1,4 +1,4 @@
-#include "rendering/vulkan/EntityBatchPlan.h"
+#include "rendering/vulkan/entities/EntityBatchPlan.h"
 #include <cassert>
 #include <iostream>
 using namespace OptiCraft::Vulkan;

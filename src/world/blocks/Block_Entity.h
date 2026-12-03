@@ -26,7 +26,8 @@ enum class Block_Entity_Type : uint8_t {
     Chest = 1,
     Crafting_Table = 2,
     Furnace = 3,
-    Enchanting_Table = 4
+    Enchanting_Table = 4,
+    Infusion_Station = 5, Anvil = 6, Hopper = 7, Copper_Dispenser = 8, Copper_Dropper = 9
 };
 
 // Печь: 2 слота, которыми управляет игрок (вход сверху, топливо снизу — как в Minecraft),
@@ -59,21 +60,35 @@ struct Block_Entity {
     float burn_time_left = 0.0f;
     float burn_time_total = 0.0f;
     float cook_progress = 0.0f;
+    // Remaining game ticks until this hopper may transfer again. Snapshot-only
+    // representation; during simulation Chunk_Manager maintains absolute deadlines.
+    // An absent field in older saves means immediately ready.
+    uint8_t hopper_cooldown_ticks = 0;
+    Block_Types infusion_input = Block_Types::Air, infusion_reagent = Block_Types::Air;
     bool is_burning() const { return burn_time_left > 0.0f; }
 
     static Block_Entity make(Block_Entity_Type entity_type) {
         Block_Entity entity;
         entity.type = entity_type;
         switch (entity_type) {
+            case Block_Entity_Type::Copper_Dispenser:
+            case Block_Entity_Type::Copper_Dropper:
+                entity.slots.resize(9);
+                break;
+            case Block_Entity_Type::Hopper:
+                entity.slots.resize(5);
+                break;
             case Block_Entity_Type::Chest:
                 entity.slots.assign(Block_Entity_Slots::chest, Item_Stack{});
                 break;
             case Block_Entity_Type::Crafting_Table:
                 entity.slots.assign(Block_Entity_Slots::crafting_table, Item_Stack{});
                 break;
+            case Block_Entity_Type::Anvil:
             case Block_Entity_Type::Enchanting_Table:
                 entity.slots.assign(Block_Entity_Slots::enchanting_table, Item_Stack{});
                 break;
+            case Block_Entity_Type::Infusion_Station:
             case Block_Entity_Type::Furnace:
                 entity.slots.assign(Block_Entity_Slots::furnace, Item_Stack{});
                 break;

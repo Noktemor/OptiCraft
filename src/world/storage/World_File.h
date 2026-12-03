@@ -20,6 +20,7 @@ struct World_Settings {
     std::string last_played;             // "YYYY-MM-DD HH:MM", для списка миров
     bool has_player_position{false};
     float player_x{0.0f}, player_y{0.0f}, player_z{0.0f};
+    std::string player_effects; // versioned fixed-tick status snapshot
     float day_time{0.0f};                // нормализованное время суток [0,1)
     int day_count{0};                    // сколько полных суток прошло (для фаз луны/солнца)
 };

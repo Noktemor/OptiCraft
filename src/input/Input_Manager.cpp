@@ -109,10 +109,13 @@ void Input_Manager::reset_mouse_tracking() {
 }
 
 void Input_Manager::latch_tick_input(bool enabled) {
+    if(!enabled)m_drop_pending=0;
+    else if(is_key_pressed(GLFW_KEY_Q))m_drop_pending=(is_key_held(GLFW_KEY_LEFT_CONTROL)||is_key_held(GLFW_KEY_RIGHT_CONTROL))?2:1;
     for (int b=0; b<=GLFW_MOUSE_BUTTON_LAST; ++b)
         m_tick_pending[b] = enabled && (m_tick_pending[b] || is_mouse_button_pressed(b));
 }
 void Input_Manager::begin_tick_input() {
+    m_drop_pressed=m_drop_pending;m_drop_pending=0;
     m_tick_pressed = m_tick_pending;
     m_tick_pending.fill(false);
     m_tick_input_active = true;
@@ -155,6 +158,7 @@ void Input_Manager::rebind_window(GLFWwindow* window_ptr) {
     m_window_ptr = window_ptr;
     m_key_current.clear(); m_key_previous.clear();
     m_mouse_current.clear(); m_mouse_previous.clear();
+    m_drop_pending=m_drop_pressed=0;
     m_scroll_accum = m_scroll_frame = 0.0f;
     reset_mouse_tracking();
 }

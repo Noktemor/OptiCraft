@@ -1,5 +1,5 @@
-#include "rendering/vulkan/VulkanVillageTileRuntime.h"
-#include "rendering/vulkan/VulkanAllocationLedger.h"
+#include "rendering/vulkan/worldgen/villages/VulkanVillageTileRuntime.h"
+#include "rendering/vulkan/core/VulkanAllocationLedger.h"
 #include <array>
 #include <cassert>
 #include <cstring>

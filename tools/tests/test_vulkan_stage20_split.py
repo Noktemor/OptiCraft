@@ -71,7 +71,7 @@ for split in (0,1):
     cases+=1
 # Structural contracts: unchanged capacity of geometry index buffer, no new
 # storage descriptor, and split is recorded after Hi-Z before both draw lists.
-r=ns['ROOT'];cpp=(r/'src/rendering/vulkan/VulkanAlphaSort.cpp').read_text();frame=(r/'src/rendering/vulkan/VulkanLiveWorldRenderer.cpp').read_text();vert=(r/'assets/vulkan_shaders/voxel_misc.vert').read_text()
+r=ns['ROOT'];cpp=(r/'src/rendering/vulkan/visibility/VulkanAlphaSort.cpp').read_text();frame=(r/'src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp').read_text();vert=(r/'assets/vulkan_shaders/voxel_misc.vert').read_text()
 assert 'commandBytes*2' in cpp and 'quadBytes/8' in cpp and 'f.commands.size()' in cpp
 assert 'VK_ACCESS_INDIRECT_COMMAND_READ_BIT' in cpp and 'VK_PIPELINE_STAGE_VERTEX_SHADER_BIT' in cpp
 assert 'OPTICRAFT_VULKAN_SPLIT_MISC' in cpp and 'params[3]=splitCutout_?1.0f:0.0f' in cpp

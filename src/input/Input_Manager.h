@@ -31,6 +31,10 @@ private:
 
     std::array<bool, GLFW_MOUSE_BUTTON_LAST+1> m_tick_pending{}, m_tick_pressed{};
     bool m_tick_input_active = false;
+    unsigned m_drop_pending = 0, m_drop_pressed = 0;
+public:
+    unsigned tick_drop_request() const { return m_drop_pressed; }
+private:
     // Настройки
     float m_mouse_sensitivity;
 

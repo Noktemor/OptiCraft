@@ -426,7 +426,8 @@ namespace {
             }
 
             if (container_open) {
-                if (game.is_key_pressed(GLFW_KEY_ESCAPE) || game.is_key_pressed(GLFW_KEY_E)) {
+                if(game.handle_anvil_name_input())return;
+                if (game.is_key_pressed(GLFW_KEY_ESCAPE) || game.is_key_pressed(GLFW_KEY_E) || game.is_key_pressed(GLFW_KEY_F)) {
                     game.close_container();
                     return;
                 }
@@ -474,6 +475,7 @@ namespace {
             if (!m_is_paused && game.is_key_pressed(GLFW_KEY_E)) {
                 m_inventory_open = !m_inventory_open;
                 if (!m_inventory_open) game.on_inventory_closed();
+                else game.on_inventory_opened();
                 game.set_gameplay_input_active(!m_inventory_open);
                 return;
             }
@@ -483,6 +485,7 @@ namespace {
                 if (game.is_key_pressed(GLFW_KEY_LEFT))  { game.inventory_change_page(-1); return; }
                 if (left_clicked(game)) game.inventory_click(false);
                 else if (game.is_mouse_button_pressed(GLFW_MOUSE_BUTTON_RIGHT)) game.inventory_click(true);
+                else game.inventory_release();
                 return;
             }
 
@@ -525,6 +528,7 @@ namespace {
                     m_application.request_push(Game_State_Id::Iso_Capture);
                 }
             }
+            if(game.is_container_open())game.update_text_input(delta_time);
             game.update_chat(delta_time); // тикает и на паузе: строки лога затухают
             game.update_gameplay(delta_time, !m_is_paused,
                                  !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
@@ -653,11 +657,12 @@ namespace {
         static constexpr int k_idx_vignette = 8;
         static constexpr int k_idx_gui_scale = 9;
         static constexpr int k_idx_language = 10;
-        static constexpr int k_idx_mode = 11;         // только внутри мира
-        static constexpr int k_idx_renderer = 12;     // OpenGL-only meshlet renderer
-        static constexpr int k_idx_difficulty = 13;
-        static constexpr int k_idx_gpu_backend = 14;
-        int done_index() const { return in_game() ? 15 : 11; }
+        static constexpr int k_idx_volume = 11;
+        static constexpr int k_idx_mode = 12;         // только внутри мира
+        static constexpr int k_idx_renderer = 13;     // OpenGL-only meshlet renderer
+        static constexpr int k_idx_difficulty = 14;
+        static constexpr int k_idx_gpu_backend = 15;
+        int done_index() const { return in_game() ? 16 : 12; }
 
         static constexpr int k_vertical_positions = Config::vertical_render_max - Config::vertical_render_min + 2;
 
@@ -728,6 +733,8 @@ namespace {
                 tr("options.gui_scale", {gs == 0 ? tr("options.gui_scale_auto") : std::to_string(gs) + "x"})));
             screen.widgets.push_back(Hud_Widget::button(
                 tr("options.language", {Localization::get().get_language_display_name(Localization::get().get_language())})));
+            { auto w=Hud_Widget::slider(tr("options.audio_volume"),std::to_string(int(std::lround(game.audio_volume()*100.f)))+"%",game.audio_volume());
+              w.enabled=game.audio_available();screen.widgets.push_back(std::move(w)); }
             if (in_game()) {
                 screen.widgets.push_back(Hud_Widget::button(
                     tr("options.mode", {tr(game.get_game_mode() == Game_Mode::Survival ? "mode.survival" : "mode.creative")})));
@@ -793,6 +800,9 @@ namespace {
                 }
                 case k_idx_sensitivity:
                     game.set_mouse_sensitivity(k_sens_min + t * (k_sens_max - k_sens_min));
+                    break;
+                case k_idx_volume:
+                    game.set_audio_volume(t);
                     break;
                 case k_idx_grain:
                     game.set_film_grain(t);

@@ -19,12 +19,12 @@ by_name = {b['name']:b for b in blocks}
 assert len(by_name) >= len(blocks)-1, 'Unexpected duplicate block name'
 assert len({b['id'] for b in blocks}) == len(blocks), 'Duplicate block IDs'
 assert len({r['name'] for r in recipes}) == len(recipes), 'Duplicate recipe names'
-assert all(b['id'] not in {508, 509, 510} for b in blocks), 'Reserved future tiers already assigned'
+assert {501,508,509,510,678,679}.issubset({b['id'] for b in blocks}), 'Missing enchanting or forge IDs'
 assert len(blocks) >= 507 and len(recipes) >= 367
 assert by_name['Experience Orb']['creative'] is False
 assert by_name['Reed']['drop'] == 'Sugar Cane'
 assert by_name['Lapis Ore']['drop'] == 'Lapis Lazuli'
-for name in ['Enchanting Table I', 'Lapis Ore', 'Lapis Lazuli', 'Experience Orb', 'Sugar Cane', 'Paper', 'Book']:
+for name in ['Enchanting Table I', 'Enchanting Table II', 'Enchanting Table III', 'Enchanting Table IV', 'Anvil', 'Enchanted Book', 'Lapis Ore', 'Lapis Lazuli', 'Experience Orb', 'Sugar Cane', 'Paper', 'Book']:
     b = by_name[name]
     for face in ['top','side','bottom']:
         sprite=b['texture'][face]
@@ -46,8 +46,8 @@ for r in recipes:
     if r['type']=='shapeless':
         for ing in r['ingredients']:
             assert ing['item'] in by_name or ing['item'].startswith('#'),(r['name'],ing)
-new_recipes={r['name']:r for r in recipes[-3:]}
-assert set(new_recipes)=={'sugar_cane_to_paper','book','enchanting_table_tier_1'}
+new_recipes={r['name']:r for r in recipes}
+assert {'sugar_cane_to_paper','book','enchanting_table_tier_1','enchanting_table_tier_2','enchanting_table_tier_3','enchanting_table_tier_4','anvil_forge'}.issubset(new_recipes)
 assert by_name[new_recipes['enchanting_table_tier_1']['output']['item']]['id']==501
 if len(sys.argv)>1:
     with zipfile.ZipFile(sys.argv[1]) as z:
@@ -59,4 +59,4 @@ if len(sys.argv)>1:
             assert area == rect(atlas[key]), ('Moved old sprite',key)
             assert before.crop(area).tobytes() == image.crop(area).tobytes(), ('Changed old sprite',key)
         print(f'Old sprite pixels unchanged: {len(base)}')
-print(f'OK: {len(blocks)} blocks, {len(recipes)} recipes, {len(atlas)} atlas sprites, 7 enchanting-related entries')
+print(f'OK: {len(blocks)} blocks, {len(recipes)} recipes, {len(atlas)} atlas sprites, enchanting and forge entries')

@@ -1,5 +1,5 @@
-#include "rendering/vulkan/WorldResidencyBudget.h"
-#include "rendering/vulkan/AdaptiveWorldWorkBudget.h"
+#include "rendering/vulkan/streaming/WorldResidencyBudget.h"
+#include "rendering/vulkan/streaming/AdaptiveWorldWorkBudget.h"
 #include <cassert>
 #include <iostream>
 #include <limits>

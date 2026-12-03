@@ -124,7 +124,7 @@ glm::vec3 Horse::get_hitbox_max() const { glm::vec3 lo, hi; compute_hitbox(lo, h
 
 bool Horse::take_drowning_damage(float amount) {
     if (m_dying || amount <= 0.0f) return false;
-    m_health -= amount;
+    m_health -= amount*m_effects.damage_factor();
     m_hurt_flash_timer = 0.4f;
     if (m_health <= 0.0f) {
         kill();
@@ -136,6 +136,7 @@ bool Horse::take_drowning_damage(float amount) {
 bool Horse::take_damage(float amount, const glm::vec3& attacker_position) {
     if (m_dying || amount <= 0.0f || m_invulnerable_timer > 0.0f) return false;
 
+    amount*=m_effects.damage_factor();
     m_health -= amount;
     m_invulnerable_timer = Config::horse_invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
@@ -488,7 +489,7 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager) {
 
     // Вода: лошадь плывёт (всплывает), течение сносит её, воздух тратится под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, Config::horse_height);
-    if (const int events = m_breath.tick(dt, wet.head_in_liquid, Config::breath_max_seconds)) {
+    if (const int events = m_breath.tick(dt, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
         take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
     }
     if (wet.body_in_liquid) {
@@ -523,7 +524,7 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager) {
 
     // Упёрлась в уступ в один блок на ходу — перепрыгивает (раньше лошадь застревала у каждой ступеньки).
     if ((blocked || m_nav_jump_requested) && m_on_ground && glm::length(horizontal) > 0.8f && !m_dying) {
-        m_vertical_velocity = 7.0f;
+        m_vertical_velocity = 7.0f*m_effects.jump_factor();
         m_on_ground = false;
     }
 
@@ -547,6 +548,7 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
                    const Horse_Context& context, const Horse_Ride_Input& ride_input, Mob_Nav::System* nav) {
     const int regen_ticks = m_effects.update(dt);
     if (!m_dying && regen_ticks > 0) m_health = std::min(Config::horse_max_health, m_health + static_cast<float>(regen_ticks));
+    if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     if (m_dying) {
         m_death_timer += dt;
         const float fall_t = std::clamp(m_death_timer / (Config::horse_death_seconds * 0.75f), 0.0f, 1.0f);
@@ -616,4 +618,9 @@ void Horse::on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill) {
     m_ai.add_fear(witnessed_kill ? 90.0f : 40.0f, attacker);
     // A kill takes precedence over grazing, hunting and breeding.
     m_ai.enter_state(witnessed_kill ? Horse_State::Flee : Horse_State::Scared);
+}
+
+void Horse::restore_tamed(float hp,float yaw,const Breeding_State& breeding,Block_Types last,Block_Types a,Block_Types b) {
+    m_tamed=true;m_taming_progress=1.f;m_has_rider=false;m_health=hp;m_yaw=glm::radians(yaw);m_mob.set_yaw_degrees(yaw);m_breeding=breeding;m_mob.set_scale(breeding.size_factor());
+    m_last_food=last;m_parent_food_a=a;m_parent_food_b=b;m_ai.set_fear(0.f);m_ai.enter_state(Horse_State::Idle);
 }

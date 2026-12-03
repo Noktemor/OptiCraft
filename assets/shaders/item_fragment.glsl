@@ -13,6 +13,11 @@ uniform float ambient;
 uniform float maxLightLevel;
 
 void main() {
+    if(BlockLight<0.0){
+        float power=clamp(-BlockLight/15.0,0.0,1.0);
+        vec3 copper=mix(vec3(.25,.105,.035),vec3(1.0,.68,.24),power);
+        FragColor=vec4(copper,1.0);return;
+    }
     vec4 tex_color = texture(textureAtlas, TexCoord);
     if (tex_color.a < 0.1) discard;
 
@@ -23,7 +28,9 @@ void main() {
     float packed_light = floor(BlockLight + 0.5);
     float block_light = mod(packed_light, 16.0);
     float sky_light = floor(packed_light / 16.0);
-    float scene_light = max(max((sky_light / 15.0) * ambient, block_light / maxLightLevel), 0.34);
+    float normalAmbient=ambient>=4.0?ambient-4.0:(ambient>=2.0?ambient-2.0:ambient);
+    float vision=ambient>=4.0?.72:(ambient>=2.0?.48:0.0);
+    float scene_light = max(max((sky_light / 15.0) * normalAmbient, block_light / maxLightLevel), max(0.34,vision));
 
     FragColor = vec4(tex_color.rgb * light_intensity * scene_light, tex_color.a);
 }

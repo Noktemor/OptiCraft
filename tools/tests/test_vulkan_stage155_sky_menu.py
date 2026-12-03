@@ -49,8 +49,8 @@ print('Stage155 Mesa/EGL: sun, background, full/new moon and eclipse PASS')
 settings=(R/'src/core/app/Application.cpp').read_text()
 game=(R/'src/core/game/Game.cpp').read_text()
 hud=(R/'src/hud/Hud_Screens.cpp').read_text()
-mirror=(R/'src/rendering/vulkan/VulkanGameMirror.cpp').read_text()
-renderer=(R/'src/rendering/vulkan/VulkanLiveWorldRenderer.cpp').read_text()
+mirror=(R/'src/rendering/vulkan/core/VulkanGameMirror.cpp').read_text()
+renderer=(R/'src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp').read_text()
 assert 'toggle_generation_folder' not in game and 'k_idx_generation' not in settings
 assert 'World_Generator>(m_generation_folder' in game or 'm_generation_folder' in game
 assert settings.count('w.enabled=!vulkan')==3

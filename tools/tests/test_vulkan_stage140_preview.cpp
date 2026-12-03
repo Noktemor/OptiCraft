@@ -1,4 +1,4 @@
-#include "rendering/vulkan/PreviewLightInvalidation.h"
+#include "rendering/vulkan/lighting/PreviewLightInvalidation.h"
 #include <cassert>
 #include <cstdint>
 #include <iostream>

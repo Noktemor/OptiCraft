@@ -146,7 +146,19 @@ public:
 // Shared placement order for CPU and GPU finalization.
 template<class Generator>
 void collect_generation_overlay(const Generator& generator, Generation_Overlay& overlay) {
-    if(overlay.capture_native_scene())return;
+    if(overlay.capture_native_scene()) {
+        // Native GPU-сцена декораций не отменяет независимые подземные постройки.
+        generator.place_dungeons_in_chunk(overlay);
+        generator.place_mines_in_chunk(overlay);
+        generator.place_temples_in_chunk(overlay);
+        generator.place_oceans_in_chunk(overlay);
+        generator.place_fortresses_in_chunk(overlay);
+        if constexpr (requires { generator.place_nether_features_in_chunk(overlay); })
+            generator.place_nether_features_in_chunk(overlay);
+        if constexpr (requires { generator.place_nether_structures_in_chunk(overlay); })
+            generator.place_nether_structures_in_chunk(overlay);
+        return;
+    }
     const int x0 = overlay.get_chunk_x() * Config::chunk_size;
     const int z0 = overlay.get_chunk_z() * Config::chunk_size;
     if (generator.may_decorate_chunk(overlay.get_chunk_x(), overlay.get_chunk_y(), overlay.get_chunk_z())) {
@@ -155,4 +167,13 @@ void collect_generation_overlay(const Generator& generator, Generation_Overlay& 
                 generator.decorate_column(overlay, x0 + x, z0 + z);
     }
     generator.place_villages_in_chunk(overlay);
+    generator.place_dungeons_in_chunk(overlay);
+    generator.place_mines_in_chunk(overlay);
+    generator.place_temples_in_chunk(overlay);
+    generator.place_oceans_in_chunk(overlay);
+    generator.place_fortresses_in_chunk(overlay);
+    if constexpr (requires { generator.place_nether_features_in_chunk(overlay); })
+        generator.place_nether_features_in_chunk(overlay);
+    if constexpr (requires { generator.place_nether_structures_in_chunk(overlay); })
+        generator.place_nether_structures_in_chunk(overlay);
 }

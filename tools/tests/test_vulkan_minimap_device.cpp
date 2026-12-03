@@ -1,4 +1,4 @@
-#include "rendering/vulkan/VulkanMinimap.h"
+#include "rendering/vulkan/ui/VulkanMinimap.h"
 #include "utils/configs/Config_World.h"
 #include <fstream>
 #include <iostream>

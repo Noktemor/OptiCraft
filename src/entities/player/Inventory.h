@@ -10,6 +10,7 @@
 #include <string>
 #include <cstdint>
 #include "world/blocks/Block_Types.h"
+#include "utils/text/Utf8.h"
 
 // Режим игры. Инвентарь ОДИН для обоих режимов: хотбар и хранилище хранят реальные стаки.
 // Creative добавляет палитру всех блоков как бесконечный источник: взятое оттуда попадает
@@ -36,8 +37,16 @@ struct Item_Stack {
     int enchant_looting = 0;
     int enchant_feather_falling = 0;
 
+    std::string custom_name;
     bool is_empty() const { return count <= 0 || type == Block_Types::Air; }
 };
+
+inline std::string sanitize_item_name(const std::string& input) {
+    std::string out; size_t n=0;
+    for(size_t i=0;i<input.size()&&n<24;){const auto cp=Utf8::next(input,i);if(Utf8::is_supported_by_font(cp)){Utf8::append(out,cp);++n;}}
+    const auto first=out.find_first_not_of(' ');
+    return first==std::string::npos?std::string{}:out.substr(first,out.find_last_not_of(' ')-first+1);
+}
 
 // Прочность с учётом зачарования; 0 — у предмета нет прочности.
 inline int effective_max_durability(const Item_Stack& stack) {
@@ -48,7 +57,7 @@ inline int effective_max_durability(const Item_Stack& stack) {
 
 // Размер стака: инструменты (есть прочность) не стакаются, всё остальное — до 64.
 inline int max_stack_for(Block_Types type) {
-    return get_block_props(type).max_durability > 0 ? 1 : 64;
+    return type == Block_Types::Enchanted_Book || get_block_props(type).max_durability > 0 ? 1 : 64;
 }
 
 class Inventory {
@@ -93,10 +102,12 @@ public:
     Item_Stack get_panel_slot(size_t index) const;
 
     // Палитра Creative: 27 блоков текущей страницы (бесконечный источник, count = 0 в HUD).
-    static constexpr size_t k_palette_slots = k_panel_storage_slots;
+    static constexpr size_t k_palette_slots = 45;
     Item_Stack get_palette_slot(size_t index) const;
     // Клик по палитре: ЛКМ — полный стак на курсор, ПКМ — один предмет. Creative only.
     void click_palette_slot(size_t index, bool right = false);
+    bool discard_carried_creative();
+    Item_Stack take_panel_stack(size_t index, bool whole);
 
     // Клик по слоту панели. Модель одна для обоих режимов и обеих строк — как
     // курсор в Minecraft: пустая рука берёт стак из слота, занятая кладёт его
@@ -126,6 +137,7 @@ public:
     void next_page();
     void previous_page();
     static constexpr size_t k_creative_category_count = 6;
+    static constexpr size_t k_personal_category = k_creative_category_count;
     size_t get_creative_category() const { return m_creative_category; }
     void set_creative_category(size_t category);
     static const char* creative_category_name(size_t category);

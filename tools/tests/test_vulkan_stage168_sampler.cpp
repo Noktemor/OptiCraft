@@ -1,4 +1,4 @@
-#include "rendering/vulkan/VulkanVillageSamplerRuntime.h"
+#include "rendering/vulkan/worldgen/villages/VulkanVillageSamplerRuntime.h"
 #include "world/generation/Gpu_Village_Layout.h"
 #include "world/generation/Gpu_Village_Sites.h"
 #include <array>

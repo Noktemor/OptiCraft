@@ -29,7 +29,7 @@ Player::Player()
 {}
 
 void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
-    if (m_health > 0) heal(m_effects.update(delta_time));
+    if (m_health > 0) {heal(m_effects.update(delta_time));const int poison=m_effects.take_poison_ticks();if(poison>0&&m_health>1&&m_fall_damage_enabled)m_health=std::max(1,m_health-poison);}
 
     if (m_is_riding) {
         // Сидит в седле: позицию выставляет лошадь, собственная физика не нужна.
@@ -292,7 +292,7 @@ void Player::tick_breath(float delta_time, bool head_in_liquid) {
         m_breath = Liquid_Physics::Breath{};
         return;
     }
-    const int events = m_breath.tick(delta_time, head_in_liquid, Config::breath_max_seconds);
+    const int events = m_breath.tick(delta_time, head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds);
     for (int i = 0; i < events; ++i) {
         take_damage(static_cast<int>(Config::drown_damage));
     }
@@ -458,7 +458,7 @@ bool Player::would_fit_at_height(float height, const Chunk_Manager& chunk_manage
 
 void Player::take_damage(int amount) {
     if (amount <= 0 || !is_alive()) return;
-    m_health = std::max(0, m_health - amount);
+    m_health = std::max(0, m_health - std::max(1,int(std::lround(amount*m_effects.damage_factor()))));
     add_exhaustion(Config::exhaustion_damage);
 }
 

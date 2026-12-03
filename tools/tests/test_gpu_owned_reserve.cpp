@@ -1,4 +1,4 @@
-#include "rendering/vulkan/GpuOwnedReservePolicy.h"
+#include "rendering/vulkan/streaming/GpuOwnedReservePolicy.h"
 #include "world/chunks/Gpu_World_Distances.h"
 #include <cassert>
 #include <cstdint>

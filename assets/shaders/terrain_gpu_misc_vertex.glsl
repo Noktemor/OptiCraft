@@ -15,6 +15,7 @@ uniform mat4 view_projection;
 uniform float time;
 // Длительность появления чанка (сек), задаётся из настроек игры.
 uniform float appearDuration;
+uniform int waterMistPass;
 uniform int u_kind;   // 1 shaped, 2 flora, 3 liquid
 
 out vec2 Local;       // shaped: 0..1 по грани бокса
@@ -134,5 +135,8 @@ void main() {
     BlockLight = float(packed_light & 15u);
     Rect = rect;
     LiquidIsLava = (u_kind == 3) ? ((rec.y >> 15u) & 1u) : 0u;
-    gl_Position = view_projection * vec4(p, 1.0);
+    gl_Position = waterMistPass!=0
+            ? ((u_kind==3 && normal_y>.9 && ((rec.y>>15u)&1u)==0u && (packed_light>>4u)>=12u)
+                ? view_projection*vec4(p+vec3(0,.85,0),1.0) : vec4(2,0,0,1))
+            : view_projection*vec4(p,1.0);
 }

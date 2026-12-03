@@ -1,7 +1,7 @@
 #pragma once
 #include "world/generation/Gpu_Tree_Overlay_Catalog.h"
 #include "world/generation/Gpu_Native_Flora.h"
-#include "rendering/vulkan/VulkanRegionalWorldgen.h"
+#include "rendering/vulkan/worldgen/VulkanRegionalWorldgen.h"
 #include <fstream>
 #include <functional>
 // Real production overlay SPIR-V, immutable asset catalog and device-only

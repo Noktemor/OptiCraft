@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run(['g++','-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=1','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I',str(root/'src'),str(f),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 # Check actual host ABI and worker hookup rather than claiming a mock Vulkan driver test.
-backend=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()
+backend=(root/'src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp').read_text()
 manager=(root/'src/world/chunks/Chunk_Manager.cpp').read_text()
 assert '(9*(voxels/2)+9)*sizeof(uint32_t)' in backend and 'output.resize(count_*(voxels/2))' in backend
 assert 'encoding = Gpu_Material_Result::Encoding::Packed16' in manager

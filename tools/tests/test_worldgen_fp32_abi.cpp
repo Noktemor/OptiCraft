@@ -2,7 +2,7 @@
 #include "world/generation/Gpu_Layer_Data.h"
 #include "world/generation/Gpu_Cave_Data.h"
 #include "world/generation/Gpu_Fp32_Material.h"
-#include "rendering/vulkan/GpuColumnMaterialPlan.h"
+#include "rendering/vulkan/worldgen/GpuColumnMaterialPlan.h"
 #include <array>
 #include <bit>
 #include <cassert>

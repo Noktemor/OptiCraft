@@ -6028,6 +6028,311 @@
         "item": "Smithing Table",
         "count": 1
       }
+    },
+    {
+      "name": "bone_meal_from_bone",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Bone",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Bone Meal",
+        "count": 3
+      }
+    },
+    {
+      "name": "bread_from_wheat",
+      "type": "shaped",
+      "pattern": [
+        "WWW"
+      ],
+      "key": {
+        "W": "Wheat"
+      },
+      "output": {
+        "item": "Bread",
+        "count": 1
+      }
+    },
+    {
+      "name": "slime_block_from_slimeballs",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Slimeball",
+          "count": 9
+        }
+      ],
+      "output": {
+        "item": "Slime Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "slimeballs_from_slime_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Slime Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Slimeball",
+        "count": 9
+      }
+    },
+    {
+      "name": "sugar_from_cane",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sugar Cane",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Sugar",
+        "count": 1
+      }
+    },
+    {
+      "name": "infusion_station",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Iron Ingot",
+          "count": 2
+        },
+        {
+          "item": "Cobblestone",
+          "count": 1
+        },
+        {
+          "item": "Glass",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Infusion Station",
+        "count": 1
+      }
+    },
+    {
+      "name": "infusion_vessels",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Glass",
+          "count": 3
+        }
+      ],
+      "output": {
+        "item": "Infusion Vessel",
+        "count": 3
+      }
+    },
+    {
+      "name": "recurve_bow",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Stick",
+          "count": 3
+        },
+        {
+          "item": "White Wool",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Recurve Bow",
+        "count": 1
+      }
+    },
+    {
+      "name": "arrow",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Stick",
+          "count": 1
+        },
+        {
+          "item": "Feather",
+          "count": 1
+        },
+        {
+          "item": "Cobblestone",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Arrow",
+        "count": 4
+      }
+    },
+    {
+      "name": "snowball",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Snow Layer",
+          "count": 2
+        }
+      ],
+      "output": {
+        "item": "Snowball",
+        "count": 1
+      }
+    },
+    {
+      "name": "enchanting_table_tier_2",
+      "type": "shaped",
+      "pattern": [
+        " L ",
+        "MTM",
+        " O "
+      ],
+      "key": {
+        "L": "Lapis Lazuli",
+        "M": "Gold Block",
+        "T": "Enchanting Table I",
+        "O": "Obsidian"
+      },
+      "output": {
+        "item": "Enchanting Table II",
+        "count": 1
+      }
+    },
+    {
+      "name": "enchanting_table_tier_3",
+      "type": "shaped",
+      "pattern": [
+        " L ",
+        "MTM",
+        " O "
+      ],
+      "key": {
+        "L": "Lapis Lazuli",
+        "M": "Diamond",
+        "T": "Enchanting Table II",
+        "O": "Obsidian"
+      },
+      "output": {
+        "item": "Enchanting Table III",
+        "count": 1
+      }
+    },
+    {
+      "name": "enchanting_table_tier_4",
+      "type": "shaped",
+      "pattern": [
+        " L ",
+        "MTM",
+        " O "
+      ],
+      "key": {
+        "L": "Lapis Lazuli",
+        "M": "Rare Mineral",
+        "T": "Enchanting Table III",
+        "O": "Obsidian"
+      },
+      "output": {
+        "item": "Enchanting Table IV",
+        "count": 1
+      }
+    },
+    {
+      "name": "anvil_forge",
+      "type": "shaped",
+      "pattern": [
+        "BBB",
+        " I ",
+        "III"
+      ],
+      "key": {
+        "B": "Iron Block",
+        "I": "Iron Ingot"
+      },
+      "output": {
+        "item": "Anvil",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_meter",
+      "type": "shaped",
+      "pattern": [
+        " C ",
+        "CWC",
+        "SSS"
+      ],
+      "key": {
+        "C": "Signal Clamp",
+        "W": "Copper Wire",
+        "S": "Stone"
+      },
+      "output": {
+        "item": "Copper Meter",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_dispenser",
+      "type": "shaped",
+      "pattern": [
+        "SSS",
+        "SBS",
+        "SWS"
+      ],
+      "key": {
+        "S": "Cobblestone",
+        "B": "Recurve Bow",
+        "W": "Copper Wire"
+      },
+      "output": {
+        "item": "Copper Dispenser",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_dropper",
+      "type": "shaped",
+      "pattern": [
+        "SSS",
+        "S S",
+        "SWS"
+      ],
+      "key": {
+        "S": "Cobblestone",
+        "W": "Copper Wire"
+      },
+      "output": {
+        "item": "Copper Dropper",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_daylight",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "WWW",
+        "SSS"
+      ],
+      "key": {
+        "G": "Glass",
+        "W": "Copper Wire",
+        "S": "Stone"
+      },
+      "output": {
+        "item": "Copper Daylight",
+        "count": 1
+      }
     }
   ]
 }

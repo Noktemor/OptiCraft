@@ -63,10 +63,10 @@ shader=read('assets/vulkan_shaders/voxel_hiz.comp');culler=read('assets/vulkan_s
 assert 'nearest>farthest+0.0001' in shader and 'if(unsafe)return false' in shader
 assert 'vec3(96.0)' in shader and 'vec3(96.0)' in culler
 assert 'texelFetch' in shader and 'd=max(d,' in shader
-frame=read('src/rendering/vulkan/VulkanLiveWorldRenderer.cpp')
+frame=read('src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp')
 assert 'live>=hizMinResidents_ && hiz_.ready()' in frame and 'OPTICRAFT_VULKAN_HIZ' in frame
 assert frame.index('runtime.endColorPass(frame);')<frame.index('hiz_.record')<frame.index('runtime.resumeColorPass')<frame.index('miscPipeline_.recordDraws')
-cpp=read('src/rendering/vulkan/VulkanHiZ.cpp');runtime=read('src/rendering/vulkan/VulkanFrameRuntime.cpp')
+cpp=read('src/rendering/vulkan/visibility/VulkanHiZ.cpp');runtime=read('src/rendering/vulkan/core/VulkanFrameRuntime.cpp')
 assert 'VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL' in cpp and 'VK_ACCESS_INDIRECT_COMMAND_READ_BIT' in cpp
 assert 'VK_ATTACHMENT_STORE_OP_STORE' in runtime and 'VK_ATTACHMENT_LOAD_OP_LOAD' in runtime
 assert 'voxel_hiz.comp' in read('CMakeLists.txt') and 'VulkanHiZ.cpp' in read('CMakeLists.txt')

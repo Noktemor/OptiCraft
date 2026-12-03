@@ -13,11 +13,18 @@
 #include "world/chunks/Gpu_World_Distances.h"
 #include "world/generation/Gpu_Worldgen.h"
 #include "world/generation/Generation_Overlay.h"
+#include "world/structures/Dungeon_Loot.h"
+#include "world/structures/Mine_Loot.h"
+#include "world/structures/Temple_Loot.h"
+#include "world/structures/Ocean_Loot.h"
+#include "world/structures/Fortress_Loot.h"
+#include "world/structures/Nether_Loot.h"
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
-#include "rendering/vulkan/VulkanMaterialWorldgen.h"
-#include "rendering/vulkan/VulkanFrameRuntime.h"
+#include "rendering/vulkan/worldgen/VulkanMaterialWorldgen.h"
+#include "rendering/vulkan/core/VulkanFrameRuntime.h"
 #endif
 #include "world/crafting/Smelting.h"
+#include "world/logic/Hopper_Cooldown.h"
 #include "utils/logging/Logger.h"
 #include "math/Math_Helpers.h"
 #include "rendering/atlas/Texture_Atlas.h"
@@ -291,7 +298,80 @@ void Chunk_Manager::save_all() {
     // Только после этого сбрасываем Region_File на диск.
     m_chunk_io->drain();
     m_world_file.flush_chunks(m_generation_folder);
+    snapshot_hopper_cooldowns();
     Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
+}
+
+void Chunk_Manager::snapshot_hopper_cooldowns() {
+    // Only at save/switch: never scan all block entities during an active tick.
+    for (auto& [pos, entity] : m_block_entities) {
+        if (entity.type != Block_Entity_Type::Hopper) continue;
+        const std::array<int,3> key{pos.x,pos.y,pos.z};
+        const auto ready = m_hopper_ready.find(key);
+        entity.hopper_cooldown_ticks = ready == m_hopper_ready.end() ? 0 :
+            Hopper_Cooldown::remaining(ready->second,
+                m_hopper_paused_at.contains(key) ? m_hopper_paused_at.at(key) : m_hopper_step);
+    }
+}
+
+void Chunk_Manager::restore_hopper_cooldowns() {
+    m_hoppers.clear();
+    m_hoppers_resident.clear();
+    m_hopper_step = 0;
+    m_hopper_ready.clear();
+    m_hopper_paused_at.clear();
+    for (const auto& [pos, entity] : m_block_entities) {
+        if (entity.type != Block_Entity_Type::Hopper) continue;
+        const std::array<int,3> key{pos.x,pos.y,pos.z};
+        m_hoppers.insert(key);
+        const auto chunk = get_chunk_coords_for_world(pos.x, pos.y, pos.z);
+        const bool resident = is_chunk_loaded(chunk.x, chunk.y, chunk.z) &&
+                              get_block_world(pos.x, pos.y, pos.z) == Block_Types::Hopper;
+        if (resident) m_hoppers_resident.insert(key);
+        if (entity.hopper_cooldown_ticks != 0) {
+            m_hopper_ready.emplace(key, Hopper_Cooldown::deadline(0, entity.hopper_cooldown_ticks));
+            if (!resident) m_hopper_paused_at.emplace(key, 0);
+        }
+    }
+}
+
+void Chunk_Manager::set_hopper_chunk_active(int cx, int cy, int cz, bool active) {
+    // Chunk transitions are relatively rare. Search only the x-range in the
+    // ordered hopper index; no scan of all hoppers on a simulation tick.
+    const int x_begin = cx * 32, x_end = x_begin + 32;
+    const int y_begin = cy * 32, y_end = y_begin + 32;
+    const int z_begin = cz * 32, z_end = z_begin + 32;
+    // The order across chunks follows their arrival to the resident world.
+    // On a chunk reload, use deterministic positional hash order rather than
+    // global coordinate order. Exact Java map collision order is still pending.
+    std::vector<Hopper_Schedule::Key> reloaded;
+    auto it = m_hoppers.lower_bound({x_begin, std::numeric_limits<int>::min(),
+                                    std::numeric_limits<int>::min()});
+    while (it != m_hoppers.end() && (*it)[0] < x_end) {
+        const auto key = *it++;
+        if (key[1] < y_begin || key[1] >= y_end || key[2] < z_begin || key[2] >= z_end) continue;
+        if (active && get_block_world(key[0], key[1], key[2]) == Block_Types::Hopper)
+            reloaded.push_back(key);
+        else m_hoppers_resident.erase(key);
+        auto deadline = m_hopper_ready.find(key);
+        if (deadline == m_hopper_ready.end()) continue;
+        if (!active) {
+            // Do not overwrite an earlier pause on repeated unloads.
+            m_hopper_paused_at.try_emplace(key, m_hopper_step);
+        } else if (auto paused = m_hopper_paused_at.find(key); paused != m_hopper_paused_at.end()) {
+            deadline->second = Hopper_Cooldown::resume_after_unload(
+                deadline->second, paused->second, m_hopper_step);
+            m_hopper_paused_at.erase(paused);
+        }
+    }
+    if (active) {
+        std::sort(reloaded.begin(), reloaded.end(), [](const auto& a, const auto& b) {
+            const auto ah = Hopper_Schedule::reload_bucket(a);
+            const auto bh = Hopper_Schedule::reload_bucket(b);
+            return ah == bh ? a < b : ah > bh;
+        });
+        for (const auto& key : reloaded) m_hoppers_resident.insert(key);
+    }
 }
 
 void Chunk_Manager::set_world_storage(const World_File& world_file, const std::string& generation_folder) {
@@ -302,6 +382,7 @@ void Chunk_Manager::set_world_storage(const World_File& world_file, const std::s
     // содержимое контейнеров ПРЕДЫДУЩЕГО пресета, прежде чем переключиться на новый набор,
     // иначе то, что игрок успел положить в сундук, молча терялось бы при возврате назад.
     if (!m_generation_folder.empty() && m_generation_folder != generation_folder) {
+        snapshot_hopper_cooldowns();
         Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
     }
 
@@ -309,6 +390,7 @@ void Chunk_Manager::set_world_storage(const World_File& world_file, const std::s
     m_generation_folder = generation_folder;
 
     Block_Entity_Store::load(get_block_entities_path(), m_block_entities);
+    restore_hopper_cooldowns();
 }
 
 std::filesystem::path Chunk_Manager::get_block_entities_path() const {
@@ -318,8 +400,34 @@ std::filesystem::path Chunk_Manager::get_block_entities_path() const {
 }
 
 Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) {
-    const auto it = m_block_entities.find(glm::ivec3{wx, wy, wz});
-    return it == m_block_entities.end() ? nullptr : &it->second;
+    const auto key=glm::ivec3{wx,wy,wz};
+    if (const auto it=m_block_entities.find(key);it!=m_block_entities.end())return &it->second;
+    // Генерация пишет блоки непосредственно в Chunk_Block_Grid. Не создаём
+    // Block_Entity для каждого такого сундука при генерации: инициализируем
+    // только подтверждённый сундук подземелья или шахты при первом обращении.
+    if(!m_world_generator)return nullptr;
+    const auto c=get_chunk_coords_for_world(wx,wy,wz);
+    if(!is_chunk_loaded(c.x,c.y,c.z) || get_block_world(wx,wy,wz)!=Block_Types::Chest)return nullptr;
+    // Placement order is dungeon -> mine -> temple. The most recently
+    // generated structure takes precedence if rare site footprints overlap.
+    const bool nether=m_world_generator->nether_chest_at(wx,wy,wz);
+    const bool fortress=!nether && m_world_generator->fortress_chest_at(wx,wy,wz);
+    const bool ocean=!fortress && m_world_generator->ocean_chest_at(wx,wy,wz);
+    const bool temple=!fortress && !ocean && m_world_generator->temple_chest_at(wx,wy,wz);
+    const bool mine=!fortress && !ocean && !temple && m_world_generator->mine_chest_at(wx,wy,wz);
+    const bool dungeon=!fortress && !ocean && !temple && !mine && m_world_generator->dungeon_chest_at(wx,wy,wz);
+    if(!dungeon && !mine && !temple && !ocean && !fortress && !nether)return nullptr;
+    sync_block_entity(wx,wy,wz,Block_Types::Air,Block_Types::Chest);
+    if(auto* chest=get_block_entity(wx,wy,wz)) {
+        if(nether)Nether_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(fortress)Fortress_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(ocean)Ocean_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(temple)Temple_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(mine)Mine_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
+        else Dungeon_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
+        return chest;
+    }
+    return nullptr;
 }
 
 const Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) const {
@@ -359,6 +467,7 @@ void Chunk_Manager::sync_block_entity(int wx, int wy, int wz, Block_Types old_ty
         // тот, кто ломает блок (Block_Interaction забирает слоты ДО set_block_world и передаёт
         // их в Dropped_Item_Manager::spawn_block_drops).
         m_block_entities.erase(world_pos);
+        if(old_entity_type==Block_Entity_Type::Hopper){m_hoppers.erase({wx,wy,wz});m_hoppers_resident.erase({wx,wy,wz});m_hopper_ready.erase({wx,wy,wz});m_hopper_paused_at.erase({wx,wy,wz});}
     }
 
     if (new_entity_type != Block_Entity_Type::None) {
@@ -388,6 +497,7 @@ void Chunk_Manager::sync_block_entity(int wx, int wy, int wz, Block_Types old_ty
         }
 
         m_block_entities[world_pos] = std::move(entity);
+        if(new_entity_type==Block_Entity_Type::Hopper){m_hoppers.insert({wx,wy,wz});m_hoppers_resident.insert({wx,wy,wz});}
     }
 }
 
@@ -433,17 +543,84 @@ void Chunk_Manager::update_fluids(float delta_time) {
     OC_PLOT("Fluid pending cells", m_fluids.pending_count());
 }
 
-void Chunk_Manager::update_block_entities(float delta_time) {
+#include "world/crafting/Infusion.h"
+#include "world/logic/Hopper.h"
+#include "world/logic/Hopper_Schedule.h"
+
+void Chunk_Manager::ensure_hopper(glm::ivec3 p) {
+    const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);
+    if(!is_chunk_loaded(c.x,c.y,c.z)||get_block_world(p.x,p.y,p.z)!=Block_Types::Hopper)return;
+    if(!get_block_entity(p.x,p.y,p.z))sync_block_entity(p.x,p.y,p.z,Block_Types::Air,Block_Types::Hopper);
+}
+
+void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powered,const std::function<bool(glm::ivec3,Block_Entity&)>& collect) {
+    OC_ZONE("ChunkMgr::hoppers");
+    ++m_hopper_step;
+    if(m_hoppers_resident.empty())return;
+    const auto loaded=[this](glm::ivec3 p){
+        if(p.y<Config::world_min_y||p.y>Config::world_max_y)return false;
+        const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);return is_chunk_loaded(c.x,c.y,c.z);
+    };
+    const auto entity_at=[&](glm::ivec3 p)->Block_Entity*{
+        if(!loaded(p))return nullptr;
+        auto* e=get_block_entity(p.x,p.y,p.z);
+        return e&&block_entity_type_for(get_block_world(p.x,p.y,p.z))==e->type?e:nullptr;
+    };
+    const auto paired=[&](glm::ivec3 p,Block_Entity& e)->Block_Entity*{
+        if(e.type!=Block_Entity_Type::Chest||!e.has_pair())return nullptr;
+        auto* other=entity_at(p+glm::ivec3(e.paired_dx,0,e.paired_dz));
+        return other&&other->type==e.type&&other->paired_dx==-e.paired_dx&&other->paired_dz==-e.paired_dz?other:nullptr;
+    };
+    const auto& recipes=Smelting_Registry::get_instance();
+    // Every resident hopper receives one update on its actual game tick.
+    // The old 128-per-tick round-robin silently stretched 8gt cooldowns as
+    // soon as a warehouse exceeded 128 hoppers, breaking item sorters.
+    m_hoppers_resident.tick(m_hopper_step,[&](const auto& k){
+        // Cooldown lookup is cheaper than loading the chunk and evaluating its
+        // full copper power network. Defer those only until the deadline.
+        if(const auto ready=m_hopper_ready.find(k);
+           ready!=m_hopper_ready.end()&&ready->second>m_hopper_step)return;
+        const glm::ivec3 p{k[0],k[1],k[2]};
+        auto* h=entity_at(p);
+        if(!h||h->type!=Block_Entity_Type::Hopper||powered(p))return;
+        bool moved=false;
+        const auto d=Hopper::offset(get_block_meta_world(p.x,p.y,p.z));
+        const auto target=p+d,above=p+glm::ivec3(0,1,0);
+        if(auto* dst=entity_at(target)){
+            const bool empty=std::all_of(dst->slots.begin(),dst->slots.end(),[](const auto& s){return s.is_empty();});
+            moved=Hopper::push(*h,*dst,d.y==-1,recipes);
+            if(moved&&empty&&dst->type==Block_Entity_Type::Hopper){
+                const Hopper_Schedule::Key receiver{target.x,target.y,target.z};
+                auto& ready=m_hopper_ready[receiver];
+                // The receiver may be anywhere in the visit order, including
+                // another chunk. Only its actual visit in THIS tick matters.
+                Hopper_Schedule::reset_empty_receiver_deadline(
+                    m_hoppers_resident,receiver,m_hopper_step,ready);
+            }
+            if(!moved)if(auto* other=paired(target,*dst))moved=Hopper::push(*h,*other,d.y==-1,recipes);
+        }
+        if(auto* src=entity_at(above)){
+            bool pulled=Hopper::pull(*src,*h);if(!pulled)if(auto* other=paired(above,*src))pulled=Hopper::pull(*other,*h);
+            moved|=pulled;
+        }else if(collect&&loaded(above)&&!get_block_props(get_block_world(above.x,above.y,above.z)).is_solid)moved|=collect(p,*h);
+        if(moved)m_hopper_ready[k]=m_hopper_step+Hopper_Cooldown::transfer_ticks;
+    });
+}
+
+
+void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* audio) {
+    auto emit=[&](glm::ivec3 pos,bool completed){if(!audio||audio->count>=audio->events.size())return;auto d=glm::vec3(pos)+glm::vec3(.5f)-audio->listener;if(glm::dot(d,d)<=48.f*48.f)audio->events[audio->count++]={pos,completed};};
     OC_ZONE("ChunkMgr::update_block_entities");
     const Smelting_Registry& smelting = Smelting_Registry::get_instance();
     constexpr int k_max_stack = 64;
 
     for (auto& [pos, entity] : m_block_entities) {
-        if (entity.type != Block_Entity_Type::Furnace) continue;
+        if (entity.type != Block_Entity_Type::Furnace && entity.type != Block_Entity_Type::Infusion_Station) continue;
 
         const glm::ivec3 chunk = get_chunk_coords_for_world(pos.x, pos.y, pos.z);
         if (!is_chunk_loaded(chunk.x, chunk.y, chunk.z)) continue;
 
+        if(entity.type==Block_Entity_Type::Infusion_Station){if(Infusion::tick(entity,delta_time))emit(pos,true);continue;}
         Item_Stack& input = entity.slots[Block_Entity_Slots::furnace_input];
         Item_Stack& fuel = entity.slots[Block_Entity_Slots::furnace_fuel];
         Item_Stack& output = entity.slots[Block_Entity_Slots::furnace_output];
@@ -457,6 +634,7 @@ void Chunk_Manager::update_block_entities(float delta_time) {
         if (!entity.is_burning() && can_smelt && !fuel.is_empty()) {
             const float fuel_time = smelting.get_fuel_time(fuel.type);
             if (fuel_time > 0.0f) {
+                emit(pos,false);
                 entity.burn_time_left = fuel_time;
                 entity.burn_time_total = fuel_time;
                 fuel.count -= 1;
@@ -469,6 +647,7 @@ void Chunk_Manager::update_block_entities(float delta_time) {
             if (can_smelt) {
                 entity.cook_progress += delta_time;
                 if (entity.cook_progress >= recipe->time_seconds) {
+                    emit(pos,true);
                     entity.cook_progress = 0.0f;
                     if (output.is_empty()) {
                         output = Item_Stack{recipe->output, recipe->output_count};
@@ -1578,6 +1757,7 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
                       std::to_string(cx) + " " + std::to_string(cy) + " " + std::to_string(cz));
         }
         m_unloaded_since_last_query.push_back({cx, cy, cz});
+        set_hopper_chunk_active(cx, cy, cz, false);
         m_chunks.erase(cx, cy, cz);
         m_light_sources.erase({cx, cy, cz});   // при следующей загрузке чанка источники найдутся заново
         bool column_still_loaded = false;
@@ -2584,6 +2764,7 @@ void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
                                               result.position.z, std::move(result.chunk));
     }
     new_chunk->set_view_ring(view_ring_of(result.position), m_view_generation);
+    set_hopper_chunk_active(result.position.x, result.position.y, result.position.z, true);
 
     // The first mesh is latency-critical: schedule it immediately. Only resident
     // neighbour snapshots are used; missing neighbours are air. On arrival, a
@@ -3520,6 +3701,7 @@ bool Chunk_Manager::set_block_meta_world(int wx, int wy, int wz, uint8_t meta) {
     }
     // Метаданные влияют только на грани самого блока (соседние чанки не пересобираем).
     request_urgent_mesh_rebuild(cx, cy, cz);
+    if(m_block_change_listener)m_block_change_listener({wx,wy,wz});
     return true;
 }
 
@@ -3640,12 +3822,14 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
 
     // Соседние жидкости должны отреагировать на правку (вода хлынет в пробитую стену).
     m_fluids.notify_changed(*this, world_pos);
+    if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(world_pos);
 
     return true;
 }
 
 void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
-                                           std::vector<glm::ivec3>& out_changed) {
+                                           std::vector<glm::ivec3>& out_changed, const std::vector<uint8_t>* metadata) {
+    if (metadata && metadata->size()!=writes.size()) return;
     const Block_Registry& registry = Block_Registry::get_instance();
     const bool* transparency = registry.transparent_table();
     const bool* sky_transparent = registry.sky_transparent_table();
@@ -3656,8 +3840,10 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
     // Несколько клеток одной массовой операции часто лежат в одном чанке.
     // Сохраним каждый затронутый чанк один раз после завершения пакетного изменения.
     std::unordered_set<Chunk*> chunks_to_save;
+    std::unordered_set<glm::ivec3,Chunk_Key_Hash> dirty_meshes;
 
-    for (const auto& [pos, type] : writes) {
+    for (size_t i=0;i<writes.size();++i) {
+        const auto& [pos,type]=writes[i];
         if (pos.y < Config::world_min_y || pos.y > Config::world_max_y) continue;
         const int cx = Math_Helpers::floor_div(pos.x, Config::chunk_size);
         const int cy = Math_Helpers::floor_div(pos.y, Config::chunk_height);
@@ -3684,13 +3870,15 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
             }
         }
         const bool geometry_changed = chunk->set_block(lx, ly, lz, type);
+        const bool meta_changed=metadata && chunk->get_meta(lx,ly,lz)!=(*metadata)[i];
+        if(meta_changed)chunk->set_meta(lx,ly,lz,(*metadata)[i]);
         sync_block_entity(pos.x, pos.y, pos.z, old_type, type);
         chunk->mark_modified();
         chunks_to_save.insert(chunk);
 
         // A fully enclosed opaque-cube replacement is invisible and does not dirty the
         // section. All other edits rebuild only their marked section mask.
-        if (geometry_changed) request_urgent_mesh_rebuild(cx, cy, cz);
+        if (geometry_changed || meta_changed) dirty_meshes.insert({cx,cy,cz});
         if (lx == 0 || lx == Config::chunk_size - 1 || ly == 0 || ly == Config::chunk_height - 1 ||
             lz == 0 || lz == Config::chunk_size - 1) {
             for (int dz = -1; dz <= 1; ++dz)
@@ -3700,7 +3888,7 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
                         if ((dx < 0 && lx != 0) || (dx > 0 && lx != Config::chunk_size - 1)) continue;
                         if ((dy < 0 && ly != 0) || (dy > 0 && ly != Config::chunk_height - 1)) continue;
                         if ((dz < 0 && lz != 0) || (dz > 0 && lz != Config::chunk_size - 1)) continue;
-                        if (get_chunk(cx + dx, cy + dy, cz + dz)) request_urgent_mesh_rebuild(cx + dx, cy + dy, cz + dz);
+                        dirty_meshes.insert({cx + dx, cy + dy, cz + dz});
                     }
         }
 
@@ -3723,7 +3911,10 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
 
         m_fluids.notify_changed(*this, pos);
         out_changed.push_back(pos);
+        if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(pos);
     }
+
+    for(const auto& p:dirty_meshes) request_urgent_mesh_rebuild(p.x,p.y,p.z);
 
     // Один пересчёт света на коробку всех изменений с запасом max_light_level (как для одной правки).
     if (any_light_change) {

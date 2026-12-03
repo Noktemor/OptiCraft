@@ -3,9 +3,9 @@
 from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 cmake = (root / 'CMakeLists.txt').read_text()
-header = (root / 'src/rendering/vulkan/VulkanFrameRuntime.h').read_text()
-cpp = (root / 'src/rendering/vulkan/VulkanFrameRuntime.cpp').read_text()
-probe = (root / 'src/rendering/vulkan/VulkanProbe.cpp').read_text()
+header = (root / 'src/rendering/vulkan/core/VulkanFrameRuntime.h').read_text()
+cpp = (root / 'src/rendering/vulkan/core/VulkanFrameRuntime.cpp').read_text()
+probe = (root / 'src/rendering/vulkan/core/VulkanProbe.cpp').read_text()
 assert 'project(OptiCraft VERSION 0.13)' in cmake
 assert 'VulkanFrameRuntime.cpp' in cmake and 'add_executable(OptiCraft_Vulkan' in cmake
 assert 'add_library(OptiCraft_VulkanWindow STATIC' in cmake

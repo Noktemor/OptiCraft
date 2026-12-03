@@ -16,16 +16,16 @@ for fragment in (
     'shared uint laneMaterial[64]',
 ):
     assert fragment in shader, fragment
-runtime=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()
+runtime=(root/'src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp').read_text()
 for frag in ('worldgen_material.comp.spv','Gpu_Fp32_Material::encode',
              'Gpu_Fp32_Material::reconcile', 'VK_ACCESS_HOST_WRITE_BIT',
              'fp32References.size()!=count_', 'vkGetFenceStatus'):
     assert frag in runtime,frag
-producer=(root/'src/rendering/vulkan/OwnedColumnProducer.h').read_text()
+producer=(root/'src/rendering/vulkan/streaming/OwnedColumnProducer.h').read_text()
 assert 'poll_base_certificate(certs,batch_->fp32References)' in producer
 world=(root/'src/world/generation/World_Generator.cpp').read_text()
 assert world.count('generate_prepared_chunk(prepared,')>=2
-renderer=(root/'src/rendering/vulkan/VulkanLiveWorldRenderer.cpp').read_text()
+renderer=(root/'src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp').read_text()
 assert '!runtime_->supportsShaderFloat64() || !manager.world_generator()' not in renderer
 with tempfile.TemporaryDirectory() as d:
     binary=Path(d)/'gpu_fp32_material_contract'

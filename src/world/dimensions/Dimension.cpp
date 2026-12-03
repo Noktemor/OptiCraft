@@ -126,7 +126,7 @@ namespace {
         auto& end = table[static_cast<size_t>(Dimension_Id::End)];
         end.id = Dimension_Id::End;
         end.name = "end";
-        end.display_name = "The End";
+        end.display_name = "Разлом";
         end.terrain = Terrain_Mode::End;
         end.decorations = false;
         end.has_sky_light = false;
@@ -256,7 +256,8 @@ std::vector<std::string> dimension_names() {
     std::lock_guard lock(dimension_mutex());
     std::vector<std::string> names;
     names.reserve(dimension_table().size() + custom_dimensions().size());
-    for (const Dimension_Info& info : dimension_table()) names.emplace_back(info.name);
+    for (const Dimension_Info& info : dimension_table())
+        names.emplace_back(info.id == Dimension_Id::End ? "rift" : info.name);
     for (const auto& entry : custom_dimensions()) names.push_back(entry.name);
     return names;
 }
@@ -273,6 +274,9 @@ const Dimension_Info& get_dimension_info(Dimension_Id id) {
 
 const Dimension_Info* find_dimension_info(const std::string& name) {
     ensure_dynamic_loaded();
+    // Public name is Rift (Разлом); 'end' stays the save/portal namespace.
+    if (name == "rift" || name == "разлом")
+        return &dimension_table()[static_cast<size_t>(Dimension_Id::End)];
     for (const Dimension_Info& info : dimension_table())
         if (name == info.name) return &info;
     std::lock_guard lock(dimension_mutex());

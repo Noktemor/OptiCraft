@@ -8,6 +8,8 @@
 #include <glm/glm.hpp>
 #include "mobs/Mob.h"
 #include "mobs/Knight_Adaptive_Tactics.h"
+#include "mobs/Boss_State_Save.h"
+#include "mobs/Knight_Combat_Planner.h"
 #include "entities/effects/Status_Effects.h"
 
 class Chunk_Manager;
@@ -20,6 +22,7 @@ struct Knight_Player_View {
     glm::vec3 forward{0.0f, 0.0f, -1.0f};
     float eye_height = 1.62f;
     bool alive = true;
+    float visibility_factor = 1.f;
 };
 
 struct Knight_Tick_Result {
@@ -88,8 +91,11 @@ public:
     // Вызывается только после реально зарегистрированного попадания игрока.
     void observe_player_hit(const glm::vec3& attacker_position);
     bool kill();
+    const Status_Effects& effects() const{return m_effects;}
     void apply_effect(Status_Effect effect, float duration, int amplifier) { m_effects.apply(effect, duration, amplifier); }
 
+    Boss_State_Save::Knight_Record persistent_state() const;
+    bool restore_state(const Boss_State_Save::Knight_Record&);
     const std::string& name() const { return m_name; }
     bool equip(Mob_Equipment_Slot slot, const Item_Stack& item) { return m_model.equip(slot, item); }
     const Mob_Equipment* equipment() const { return m_model.equipment(); }
@@ -103,6 +109,8 @@ public:
     float get_learning_confidence() const { return m_learning_confidence; }
     float get_pattern_evidence() const;
     int learned_dodge_events() const { return m_tactics.dodge_events(); }
+    Knight_Attack planned_followup() const { return m_planned_followup; }
+    unsigned tactical_observations() const { return m_planner.observations(); }
     bool is_dying() const { return m_dying; }
     bool is_removable() const { return m_dying && m_death_timer >= 3.0f; }
 
@@ -148,7 +156,6 @@ private:
     int m_phase = 1;
     Knight_State m_state = Knight_State::Dormant;
     Knight_Attack m_current_attack = Knight_Attack::None;
-    Knight_Attack m_last_attack = Knight_Attack::None;
     bool m_has_target = false;
     bool m_grounded = true;
     // Одноразовые флаги окон попадания: один приём может нанести урон один, два или три раза.
@@ -180,11 +187,17 @@ private:
     float m_player_hit_event_cooldown = 0.0f;
     Knight_Adaptive_Tactics m_tactics;
     float m_feint_remaining = 0.0f;
-    bool m_feint_started = false;
     bool m_attack_connected = false;
     uint32_t m_attack_sequence = 0;
     Knight_Attack m_planned_followup = Knight_Attack::None;
-    float m_followup_timer = 0.0f;
+    Knight_Planning::Model m_planner;
+    Knight_Planning::Observation m_observation{}, m_attack_start{};
+    bool m_observation_visible = false;
+    bool m_previous_connected = false;
+    int m_previous_completed = 0;
+    float m_dealt = 0.f, m_received = 0.f;
+    float m_model_decay_timer = 0.f;
+    void finish_tactical_attack();
 
     // Габарит тела используется и коллизией перемещения, и внешней системой hitbox.
     static constexpr float BODY_HALF_X = 1.15f;
@@ -214,8 +227,7 @@ private:
     void begin_jump(const glm::vec3& target, int phase, bool attack_landing);
     void update_jump(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks, Knight_Tick_Result& result);
     void start_attack(Knight_Attack attack, const Knight_Player_View& player);
-    Knight_Attack choose_attack(const Knight_Player_View& player, const Chunk_Manager& chunks);
-    bool attack_is_available(Knight_Attack attack, float distance) const;
+    Knight_Attack choose_attack(const Knight_Player_View& player);
     // Обработчики отдельных участков конечного автомата атаки и общего поведения.
     void update_windup(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks);
     void update_attack(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks, Knight_Tick_Result& result);

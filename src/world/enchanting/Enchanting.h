@@ -1,7 +1,7 @@
 #ifndef OPTICRAFT_ENCHANTING_H
 #define OPTICRAFT_ENCHANTING_H
 
-// Data-driven tier limits; tiers II-IV can be registered as blocks later.
+// Data-driven tier limits.
 // No bookshelves are required: the table tier alone determines maximum strength.
 #include <array>
 #include <algorithm>
@@ -23,7 +23,7 @@ namespace Enchanting {
     inline int tier_of(Block_Types block) {
         switch (block) {
             case Block_Types::Enchanting_Table_I: return 1;
-            // Reserved IDs for future tables (not catalog entries yet).
+            // Higher table tiers.
             case Block_Types::Enchanting_Table_II: return 2;
             case Block_Types::Enchanting_Table_III: return 3;
             case Block_Types::Enchanting_Table_IV: return 4;
@@ -32,6 +32,7 @@ namespace Enchanting {
     }
     inline bool supports(Kind kind, const Item_Stack& item) {
         if (item.is_empty()) return false;
+        if (item.type == Block_Types::Book || item.type == Block_Types::Enchanted_Book) return item.count == 1;
         const auto& p = get_block_props(item.type);
         if (p.max_durability <= 0) return false;
         switch (kind) {
@@ -81,6 +82,7 @@ namespace Enchanting {
         if (!supports(kind,item)) return false;
         const int lvl = std::clamp(desired, 1, maximum(kind));
         if (level(item,kind) >= lvl) return false;
+        if (item.type == Block_Types::Book) item.type = Block_Types::Enchanted_Book;
         switch (kind) {
             case Kind::Unbreaking: item.enchant_durability = lvl; break;
             case Kind::Efficiency: item.enchant_efficiency = lvl; break;
@@ -108,20 +110,21 @@ namespace Enchanting {
         std::vector<Kind> choices;
         for (int i=0;i<7;++i) {
             const Kind kind = static_cast<Kind>(i);
-            if (supports(kind,item) && level(item,kind)<maximum(kind)) choices.push_back(kind);
+            if (supports(kind,item) && level(item,kind)<std::min(maximum(kind),t.max_enchantment_level)) choices.push_back(kind);
         }
         if (choices.empty()) return out;
         uint32_t state = seed ^ (static_cast<uint32_t>(item.type)*2654435761u) ^
                          (static_cast<uint32_t>(item.damage)*40503u);
+        if (!state) state=0x9e3779b9u;
         auto next = [&]() {state ^= state << 13;state ^= state >> 17;state ^= state << 5;return state;};
         for (int i=0;i<3;++i) {
             Offer& o=out[static_cast<size_t>(i)];
             o.kind=choices[next()%choices.size()];
             o.required_level=t.required_xp[static_cast<size_t>(i)];
             o.xp_cost=i+1; o.lapis_cost=i+1;
-            const int power=std::min(t.max_enchantment_level, 1 + i + static_cast<int>(next()%2));
+            const int power=std::min(t.max_enchantment_level, std::max(1, t.max_enchantment_level - 2 + i + static_cast<int>(next()%2)));
             o.level=std::min(maximum(o.kind),power);
-            if (level(item,o.kind)>=o.level) o.level=std::min(maximum(o.kind),level(item,o.kind)+1);
+            if (level(item,o.kind)>=o.level) o.level=std::min({maximum(o.kind),t.max_enchantment_level,level(item,o.kind)+1});
             o.available=level(item,o.kind)<o.level;
             // Prefer distinct enchantments when the item has several candidates.
             for (int tries=0;tries<static_cast<int>(choices.size()) && choices.size()>static_cast<size_t>(i);++tries) {
@@ -130,7 +133,7 @@ namespace Enchanting {
                 if (!duplicate) break;
                 o.kind=choices[next()%choices.size()];
                 o.level=std::min(maximum(o.kind),power);
-                if (level(item,o.kind)>=o.level) o.level=std::min(maximum(o.kind),level(item,o.kind)+1);
+                if (level(item,o.kind)>=o.level) o.level=std::min({maximum(o.kind),t.max_enchantment_level,level(item,o.kind)+1});
                 o.available=level(item,o.kind)<o.level;
             }
         }

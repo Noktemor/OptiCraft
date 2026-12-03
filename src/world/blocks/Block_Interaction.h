@@ -34,6 +34,8 @@ struct Broken_Block_Event {
     bool allow_drops = true;
 };
 
+struct Block_Sound_Event { glm::ivec3 position; Block_Types type; bool toggle=false; };
+
 class Block_Interaction {
 public:
     Block_Interaction();
@@ -83,15 +85,29 @@ public:
         return pos;
     }
 
-    // Красная логика: ПКМ по рычагу/кнопке/повторителю и только что поставленный узел.
-    std::optional<glm::ivec3> take_redstone_interact() {
-        auto r = m_redstone_interact;
-        m_redstone_interact.reset();
+    // Медная логика: ПКМ по рычагу/кнопке/повторителю и только что поставленный узел.
+    // Готовый компост, который не поместился в инвентарь, передаётся Game для дропа.
+    std::optional<glm::ivec3> take_compost_drop() {
+        auto event=m_compost_drop;
+        m_compost_drop.reset();
+        return event;
+    }
+
+    // Sleeping is handled by Game: it owns the clock, dimension and player spawn.
+    std::optional<glm::ivec3> take_bed_sleep_request() {
+        auto result=m_bed_sleep_request;
+        m_bed_sleep_request.reset();
+        return result;
+    }
+
+    std::optional<glm::ivec3> take_copper_logic_interact() {
+        auto r = m_copper_logic_interact;
+        m_copper_logic_interact.reset();
         return r;
     }
-    std::optional<glm::ivec3> take_redstone_placed() {
-        auto r = m_redstone_placed;
-        m_redstone_placed.reset();
+    std::optional<glm::ivec3> take_copper_logic_placed() {
+        auto r = m_copper_logic_placed;
+        m_copper_logic_placed.reset();
         return r;
     }
 
@@ -99,7 +115,8 @@ public:
     // blast_resistance блоков (как в Minecraft). Ломает пробитые блоки, кроме unbreakable.
     // Возвращает координаты сломанных блоков.
     std::vector<glm::ivec3> explode(const glm::ivec3& center, float radius,
-                                    Chunk_Manager& chunk_manager, Renderer& renderer);
+                                    Chunk_Manager& chunk_manager, Renderer& renderer,
+                                    std::vector<glm::ivec3>& chain);
 
     // Блоки, сломанные с прошлого вызова — забирает Game каждый кадр (в Creative — без дропа).
     std::vector<Broken_Block_Event> take_broken_blocks() {
@@ -110,9 +127,11 @@ public:
 
     // Сбросить накопленное (смена режима, пауза, открытие экрана): иначе полоска добычи/еды
     // «зависла» бы на прежнем значении.
+    std::optional<Block_Sound_Event> take_sound_event() { auto e=m_sound_event; m_sound_event.reset(); return e; }
     void cancel_actions();
 
 private:
+    std::optional<Block_Sound_Event> m_sound_event;
     Raycast_Hit m_current_hit;
     float m_action_cooldown = 0.0f;
     static constexpr float k_action_delay = 0.15f;
@@ -124,8 +143,10 @@ private:
     Crop_Manager* m_crop_manager = nullptr;
     Sapling_Manager* m_sapling_manager = nullptr;
     std::optional<glm::ivec3> m_container_open_request;
-    std::optional<glm::ivec3> m_redstone_interact;
-    std::optional<glm::ivec3> m_redstone_placed;
+    std::optional<glm::ivec3> m_bed_sleep_request;
+    std::optional<glm::ivec3> m_compost_drop;
+    std::optional<glm::ivec3> m_copper_logic_interact;
+    std::optional<glm::ivec3> m_copper_logic_placed;
 
     // Добыча в Survival
     bool m_is_mining = false;

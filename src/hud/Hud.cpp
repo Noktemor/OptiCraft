@@ -1,4 +1,5 @@
 #include "hud/Hud.h"
+#include "hud/Item_Use_Pose.h"
 #include "utils/logging/Logger.h"
 #include "utils/text/Utf8.h"
 #include "rendering/atlas/Atlas_Registry.h"
@@ -687,6 +688,50 @@ void Hud::draw_boss_bar(int window_width, int window_height, const std::string& 
     end_ui();
 }
 
+void Hud::draw_effect_status(int w,int h,const Status_Effects& effects){
+    if(effects.empty())return;
+    begin_ui(w,h);const float s=float(get_gui_scale(w,h));
+    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f}};
+    float y=58.f*s;for(const auto& effect:effects.slots()){
+        const int sec=int(std::ceil(effect.remaining));
+        const auto label=std::string(effect_name(effect.effect))+" "+std::to_string(effect.amplifier+1)+"  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60);
+        const float width=get_text_width(label,s)+16*s,x=4*s;
+        draw_rect(x,y,width,13*s,glm::vec4(.03f,.04f,.05f,.72f));
+        draw_rect(x+2*s,y+3*s,7*s,7*s,glm::vec4(colors[static_cast<unsigned>(effect.effect)],1));
+        draw_text(label,x+12*s,y+3*s,s);y+=15*s;
+    }end_ui();
+}
+
+void Hud::draw_copper_signal(int w,int h,std::optional<int> signal){
+    if(w<=0||h<=0)return;
+    begin_ui(w,h);
+    const float s=static_cast<float>(std::max(1,get_gui_scale(w,h)-1));
+    const int level=signal?std::clamp(*signal,0,15):0;
+    const std::string label=signal?"Copper signal: "+std::to_string(level)+" / 15":"Copper signal: pending";
+    const float width=get_text_width(label,s)+8.f*s;
+    const float x=std::max(2.f*s,float(w)-width-4.f*s),y=float(h)*.5f;
+    draw_rect(x,y,width,16.f*s,glm::vec4(.035f,.04f,.05f,.84f));
+    const glm::vec4 color=signal?glm::mix(glm::vec4(.68f,.68f,.68f,1),glm::vec4(1,.66f,.24f,1),float(level)/15.f):glm::vec4(.68f,.68f,.68f,1);
+    draw_text(label,x+4.f*s,y+2.f*s,s,color);
+    if(signal){
+        draw_rect(x+4.f*s,y+12.f*s,width-8.f*s,2.f*s,glm::vec4(.25f,.25f,.25f,1));
+        if(level>0)draw_rect(x+4.f*s,y+12.f*s,(width-8.f*s)*float(level)/15.f,2.f*s,color);
+    }
+    end_ui();
+}
+
+void Hud::draw_item_use(int w,int h,const Texture_Atlas& atlas,const glm::vec4& uv,bool bow,float fraction){
+    if(w<=0||h<=0||fraction<=0.f)return;
+    const auto pose=Item_Use_Pose::sample(bow,fraction);
+    const glm::vec2 center{w*pose.x,h*pose.y};
+    const float half=std::min(float(w),float(h))*pose.size*.5f;
+    const float c=std::cos(pose.angle),s=std::sin(pose.angle);
+    const auto at=[&](float x,float y){return center+half*glm::vec2(c*x-s*y,s*x+c*y);};
+    begin_ui(w,h);begin_icon_batch(atlas);
+    quad_skewed(at(-1,-1),at(1,-1),at(1,1),at(-1,1),uv,glm::vec4(1));
+    end_icon_batch();end_ui();
+}
+
 void Hud::draw_action_progress(int window_width, int window_height, float fraction, const glm::vec4& color) {
     begin_ui(window_width, window_height);
     const float s = static_cast<float>(get_gui_scale(window_width, window_height));
@@ -903,7 +948,8 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
         lines.emplace_back(buffer);
         std::snprintf(buffer, sizeof(buffer), stats.vulkan_gpu_world?"GPU frame work: %.2f ms (async)":"GPU chunk pass: %.2f ms (async)", stats.render_gpu_ms);
         lines.emplace_back(buffer);
-        std::snprintf(buffer, sizeof(buffer), "TPS: %.1f (target 20)", stats.tps);
+        std::snprintf(buffer, sizeof(buffer), "TPS: %.1f (target %.1f) | debt %u | dropped %llu", stats.tps, stats.tps_target,
+                      stats.tick_backlog, static_cast<unsigned long long>(stats.tick_dropped));
         lines.emplace_back(buffer);
         std::snprintf(buffer, sizeof(buffer), "Mobs alive: hostile %d / passive %d",
                       stats.hostile_count, stats.passive_count);
@@ -1030,16 +1076,18 @@ int Hud::get_panel_enchant_button_at(int window_width, int window_height,
     return -1;
 }
 
+namespace {
+Hud_Rect creative_tab(Hud_Rect panel,float s,int i) {
+    return {panel.x+(i==6?166.f:8.f+30.f*float(i))*s,
+            panel.y+(i==6?190.f:0.f)*s,28.f*s,24.f*s};
+}
+}
 int Hud::get_panel_category_button_at(int window_width, int window_height,
                                       const Hud_Panel_Layout& layout, float mx, float my) {
     if (!layout.category_tabs) return -1;
     const Hud_Rect panel = get_panel_rect(window_width, window_height, layout);
     const float s = get_panel_scale(window_width, window_height, layout);
-    for (int i = 0; i < 6; ++i) {
-        const Hud_Rect tab{panel.x + (8.0f + 27.0f * i) * s, panel.y + 18.0f * s,
-                           26.0f * s, 17.0f * s};
-        if (tab.contains(mx, my)) return i;
-    }
+    for (int i=0;i<7;++i) if(creative_tab(panel,s,i).contains(mx,my))return i;
     return -1;
 }
 
@@ -1068,7 +1116,8 @@ void Hud::draw_panel_screen(int window_width, int window_height,
 
     draw_gradient(0, 0, static_cast<float>(window_width), static_cast<float>(window_height),
                   glm::vec4(0.03f, 0.03f, 0.05f, 0.62f), glm::vec4(0.03f, 0.03f, 0.05f, 0.74f));
-    draw_nine_slice("panel", panel.x, panel.y, panel.w, panel.h, 4.0f, s);
+    if(layout.category_tabs) draw_nine_slice("panel",panel.x,panel.y+24.f*s,panel.w,panel.h-48.f*s,4.f,s);
+    else draw_nine_slice("panel", panel.x, panel.y, panel.w, panel.h, 4.0f, s);
 
     const glm::vec4 label_color(0.22f, 0.22f, 0.21f, 1.0f);
     if (!title.empty()) {
@@ -1092,19 +1141,14 @@ void Hud::draw_panel_screen(int window_width, int window_height,
 
     // Minecraft-like category tabs, with the active section raised and highlighted.
     if (layout.category_tabs) {
-        static const char* labels[] = {"B", "D", "N", "I", "C", "M"};
-        for (int i = 0; i < 6; ++i) {
-            const float x = panel.x + (8.0f + 27.0f * i) * s;
-            const float y = panel.y + 18.0f * s;
-            const bool active = layout.selected_category == i;
-            const bool hover = get_panel_category_button_at(window_width, window_height, layout, cursor_x, cursor_y) == i;
-            draw_rect(x, y, 26.0f*s, 17.0f*s, glm::vec4(.17f,.15f,.13f,1.0f));
-            draw_rect(x+s, y+s, 24.0f*s, 15.0f*s,
-                      active ? glm::vec4(.71f,.64f,.42f,1.0f) :
-                      hover ? glm::vec4(.54f,.50f,.44f,1.0f) : glm::vec4(.38f,.36f,.33f,1.0f));
-            draw_text_centered(labels[i], x + 13.0f*s, y + 5.0f*s, s,
-                               active ? glm::vec4(.11f,.09f,.07f,1.0f) : glm::vec4(.95f,.93f,.87f,1.0f), false);
+        for(int i=0;i<7;++i){
+            auto r=creative_tab(panel,s,i);
+            bool active=layout.selected_category==i, hover=r.contains(cursor_x,cursor_y);
+            draw_nine_slice("panel",r.x,r.y,r.w,r.h,3.f,s,active?glm::vec4(1):hover?glm::vec4(.92f,.92f,.92f,1):glm::vec4(.77f,.77f,.77f,1));
         }
+        begin_icon_batch(block_atlas);
+        for(int i=0;i<7;++i){auto r=creative_tab(panel,s,i);if(!layout.category_icons[i].empty)draw_slot_icon(layout.category_icons[i],r.x+6*s,r.y+4*s,16*s);}
+        end_icon_batch();
     }
 
     if (layout.enchant_choices) {
@@ -1134,6 +1178,10 @@ void Hud::draw_panel_screen(int window_width, int window_height,
             draw_nine_slice("slot", x - 4.0f * s, y - 4.0f * s, 26.0f * s, 26.0f * s, 1.0f, s);
         } else {
             draw_sprite("slot", x, y, 18.0f * s, 18.0f * s);
+        }
+        if(layout.category_tabs && slot.id==500){
+            draw_rect(x+s,y+s,16*s,16*s,glm::vec4(.73f,.38f,.37f,1));
+            draw_text_centered("X",x+9*s,y+5*s,s,glm::vec4(.22f,.06f,.06f,1),false);
         }
         if (static_cast<int>(i) == hovered_slot) {
             draw_rect(x + s, y + s, 16.0f * s, 16.0f * s, glm::vec4(1.0f, 1.0f, 1.0f, 0.5f));
@@ -1206,6 +1254,13 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         ty = std::max(ty, 2.0f);
         draw_nine_slice("tooltip", tx, ty, bw, bh, 3.0f, s);
         draw_text(name, tx + 4.0f * s, ty + 3.0f * s, s);
+    }
+
+    if(layout.category_tabs && (!carried_slot || carried_slot->empty)){
+        int tab=get_panel_category_button_at(window_width,window_height,layout,cursor_x,cursor_y);
+        if(tab>=0){const auto& name=layout.category_icons[size_t(tab)].name;float width=get_text_width(name,s)+8*s;
+            float x=std::max(0.f,std::min(cursor_x+12*s,float(window_width)-width));float y=std::max(0.f,cursor_y-16*s);
+            draw_nine_slice("tooltip",x,y,width,14*s,3,s);draw_text(name,x+4*s,y+3*s,s);}
     }
 
     // Стак «в руке».

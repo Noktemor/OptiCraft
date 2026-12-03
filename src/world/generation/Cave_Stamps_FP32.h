@@ -51,6 +51,9 @@ public:
         auto div=[](int x){return x/144-((x<0&&x%144!=0)?1:0);};
         for(int z=div(regionZ_-64);z<=div(regionZ_+320);++z)
             for(int x=div(regionX_-64);x<=div(regionX_+320);++x)caveSpawnSealed(x,z,seed);
+        auto giantDiv=[](int x){return x/384-((x<0&&x%384!=0)?1:0);};
+        for(int z=giantDiv(regionZ_-384);z<=giantDiv(regionZ_+640);++z)
+            for(int x=giantDiv(regionX_-384);x<=giantDiv(regionX_+640);++x)caveSpawnGiant(x,z,seed);
     }
 };
 }

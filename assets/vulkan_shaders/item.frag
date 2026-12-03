@@ -11,14 +11,24 @@ layout(location=0) out vec4 color;
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
 void main(){
+    if(light<0.0){
+        float power=clamp(-light/15.0,0.0,1.0);
+        vec3 copper=mix(vec3(.25,.105,.035),vec3(1.0,.68,.24),power);
+        vec3 delta=worldPos-camera.eyeAmbient.xyz;
+        float fogAmount=smoothstep(camera.fogColorStart.w,camera.fogEnd.x,length(delta));
+        color=vec4(mix(copper,atmosphericFogColor(camera.fogColorStart.rgb,delta,camera.fogEnd.yzw,fogAmount),fogAmount),1.0);return;
+    }
     vec4 c=texture(atlas,texCoord);if(c.a<0.1)discard;
     float packedValue=floor(light+0.5);
     float sky=floor(packedValue/16.0)/15.0;
     float block=mod(packedValue,16.0)/15.0;
-    vec3 brightness=worldLightResponse(sky,block,camera.eyeAmbient.w,1.0);
-    float shade=n.y>0.9?1.0:(n.y<-0.9?0.55:0.8);
-    vec3 directLight=scenePointLighting(worldPos,normalize(n),block,camera.eyeAmbient.xyz);
-    vec3 lit=c.rgb*max(min(brightness+0.40*directLight,vec3(1.55)),dynamicLight(worldPos,n,camera.eyeAmbient.xyz,camera.heldLight))*shade;
-    vec3 shaded=mix(lit,camera.fogColorStart.rgb,smoothstep(camera.fogColorStart.w,camera.fogEnd.x,distance(worldPos,camera.eyeAmbient.xyz)));
+    vec3 normal=normalize(n),delta=worldPos-camera.eyeAmbient.xyz;
+    float range2=dot(delta,delta),range=sqrt(range2);
+    vec3 brightness=atmosphericLight(sky,block,camera.eyeAmbient.w,normal,camera.fogEnd.yzw,atmosphericDistance(range));
+    vec3 directLight=scenePointLightingAtRange(worldPos,normal,block,range2);
+    vec3 lit=c.rgb*max(min(brightness+.40*directLight,vec3(1.55)),dynamicLightAtRange(worldPos,normal,camera.eyeAmbient.xyz,camera.heldLight,range));
+    float fogAmount=smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range);
+    vec3 fogTint=atmosphericFogColor(camera.fogColorStart.rgb,worldPos-camera.eyeAmbient.xyz,camera.fogEnd.yzw,fogAmount);
+    vec3 shaded=mix(lit,fogTint,fogAmount);
     color=vec4(shaded,c.a);
 }

@@ -1,4 +1,4 @@
-#include "rendering/vulkan/OwnedWorldStartup.h"
+#include "rendering/vulkan/streaming/OwnedWorldStartup.h"
 #include "world/generation/Gpu_Overlay_Work.h"
 #include <cassert>
 #include <random>

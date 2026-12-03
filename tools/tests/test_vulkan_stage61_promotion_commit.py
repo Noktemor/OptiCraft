@@ -39,7 +39,7 @@ pre=r'''
 #include "world/generation/Gpu_Worldgen_Data.h"
 #include "world/generation/Gpu_Owned_Worldgen_Input.h"
 #include "world/generation/Gpu_Overlay_Reference.h"
-#include "rendering/vulkan/DeviceMemoryUsage.h"
+#include "rendering/vulkan/core/DeviceMemoryUsage.h"
 #include "world/generation/Gpu_Village_Parity_Reference.h"
 #include "world/generation/Gpu_Village_Sites.h"
 namespace glm { struct ivec3 { int x=0,y=0,z=0; bool operator==(const ivec3&)const=default; auto operator<=>(const ivec3&)const=default; }; }
@@ -305,12 +305,12 @@ struct VulkanChunkStreamGpu {
 '''
 code=pre+cut((root/'src/world/storage/Region_File.cpp').read_text(),'bool Region_File::confirmed_absent','bool Region_File::read(')+cut((root/'src/world/storage/Chunk_IO.cpp').read_text(),'bool Chunk_IO::confirm_unsaved','void Chunk_IO::read_batch(')+cut(manager,'bool Chunk_Manager::promotion_reserved','void Chunk_Manager::collect_finished_chunks()')
 main=r'''
-#include "rendering/vulkan/OwnedChunkPromotion.h"
-#include "rendering/vulkan/PreparedOwnedOverlayProducer.h"
-#include "rendering/vulkan/OwnedColumnProducer.h"
-#include "rendering/vulkan/OwnedChunkPromotionScheduler.h"
-#include "rendering/vulkan/OwnedChunkPersistence.h"
-#include "rendering/vulkan/OwnedWorldRuntime.h"
+#include "rendering/vulkan/streaming/OwnedChunkPromotion.h"
+#include "rendering/vulkan/streaming/PreparedOwnedOverlayProducer.h"
+#include "rendering/vulkan/streaming/OwnedColumnProducer.h"
+#include "rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h"
+#include "rendering/vulkan/streaming/OwnedChunkPersistence.h"
+#include "rendering/vulkan/streaming/OwnedWorldRuntime.h"
 int main(int argc,char** argv){
     using namespace OptiCraft::Vulkan;
     assert(argc==2); World_Generator g,other;
@@ -829,9 +829,9 @@ for term in ('queue_sunlight_rebuild','m_chunks_pending_block_light.push_back','
     assert term in cut(manager,'void Chunk_Manager::register_arrived_chunk','bool Chunk_Manager::promotion_reserved')
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)
-    for name in ('world/chunks/Chunk.h','world/chunks/Chunk_Manager.h','rendering/vulkan/VulkanChunkStreamGpu.h','rendering/vulkan/VulkanMaterialWorldgen.h','world/blocks/Block_Types.h','world/generation/World_Generator.h'):
+    for name in ('world/chunks/Chunk.h','world/chunks/Chunk_Manager.h','rendering/vulkan/streaming/VulkanChunkStreamGpu.h','rendering/vulkan/worldgen/VulkanMaterialWorldgen.h','world/blocks/Block_Types.h','world/generation/World_Generator.h'):
         q=p/name;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('#pragma once\n')
-    (p/'rendering/vulkan/ResidentSkylightScheduler.h').write_text(r'''#pragma once
+    (p/'rendering/vulkan/lighting/ResidentSkylightScheduler.h').write_text(r'''#pragma once
 namespace OptiCraft::Vulkan {
 struct VulkanResidentLight {
     bool busy()const{return false;} uint32_t capacity()const{return 72;}

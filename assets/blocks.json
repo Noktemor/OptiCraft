@@ -171,9 +171,9 @@
       "state": "Solid",
       "texture": {
         "atlas": "blocks_main",
-        "top": "red_sand",
-        "side": "red_sand",
-        "bottom": "red_sand"
+        "top": "dynamite_top",
+        "side": "dynamite_side",
+        "bottom": "dynamite_bottom"
       }
     },
     {
@@ -4059,7 +4059,7 @@
       "id": 191,
       "name": "Cactus",
       "solid": true,
-      "opaque": false,
+      "opaque": true,
       "can_update": false,
       "hardness": 0.0,
       "blast_resistance": 0.0,
@@ -4068,9 +4068,9 @@
       "state": "Solid",
       "texture": {
         "atlas": "blocks_main",
-        "top": "cactus",
+        "top": "cactus_top",
         "side": "cactus",
-        "bottom": "cactus"
+        "bottom": "cactus_bottom"
       }
     },
     {
@@ -10730,6 +10730,66 @@
       "show_in_creative": true
     },
     {
+      "id": 508,
+      "name": "Enchanting Table II",
+      "item": false,
+      "solid": true,
+      "opaque": true,
+      "can_update": false,
+      "hardness": 4.0,
+      "blast_resistance": 8,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_enchant_2_top",
+        "side": "oc_enchant_2_side",
+        "bottom": "oc_enchant_2_bottom"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 509,
+      "name": "Enchanting Table III",
+      "item": false,
+      "solid": true,
+      "opaque": true,
+      "can_update": false,
+      "hardness": 4.0,
+      "blast_resistance": 8,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_enchant_3_top",
+        "side": "oc_enchant_3_side",
+        "bottom": "oc_enchant_3_bottom"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 510,
+      "name": "Enchanting Table IV",
+      "item": false,
+      "solid": true,
+      "opaque": true,
+      "can_update": false,
+      "hardness": 4.0,
+      "blast_resistance": 8,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_enchant_4_top",
+        "side": "oc_enchant_4_side",
+        "bottom": "oc_enchant_4_bottom"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
       "id": 511,
       "name": "Observer",
       "solid": true,
@@ -10954,9 +11014,9 @@
         "bottom": "oc_nether_portal"
       },
       "item": false,
-      "drop": "Air",
+      "drop": "none",
       "light_emission": 10,
-      "show_in_creative": false
+      "creative": false
     },
     {
       "id": 522,
@@ -10996,9 +11056,9 @@
         "bottom": "oc_end_portal"
       },
       "item": false,
-      "drop": "Air",
+      "drop": "none",
       "light_emission": 10,
-      "show_in_creative": false
+      "creative": false
     },
     {
       "id": 524,
@@ -11121,9 +11181,9 @@
         "bottom": "oc_fire"
       },
       "item": false,
-      "drop": "Air",
+      "drop": "none",
       "light_emission": 12,
-      "show_in_creative": false
+      "creative": false
     },
     {
       "id": 530,
@@ -11279,6 +11339,1713 @@
         "side": "egg_sun_princess",
         "bottom": "egg_sun_princess"
       }
+    },
+    {
+      "id": 612,
+      "name": "Bone",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_bone",
+        "side": "farm_0132_bone",
+        "bottom": "farm_0132_bone"
+      }
+    },
+    {
+      "id": 613,
+      "name": "Bone Meal",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_bone_meal",
+        "side": "farm_0132_bone_meal",
+        "bottom": "farm_0132_bone_meal"
+      }
+    },
+    {
+      "id": 614,
+      "name": "Bread",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_bread",
+        "side": "farm_0132_bread",
+        "bottom": "farm_0132_bread"
+      },
+      "food": 5,
+      "saturation": 6
+    },
+    {
+      "id": 615,
+      "name": "Potato",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_potato",
+        "side": "farm_0132_potato",
+        "bottom": "farm_0132_potato"
+      },
+      "food": 1,
+      "saturation": 0.6
+    },
+    {
+      "id": 616,
+      "name": "Baked Potato",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_baked_potato",
+        "side": "farm_0132_baked_potato",
+        "bottom": "farm_0132_baked_potato"
+      },
+      "food": 5,
+      "saturation": 6
+    },
+    {
+      "id": 617,
+      "name": "Potato Crop 0",
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "drop": "none",
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_potato_0",
+        "side": "farm_0132_potato_0",
+        "bottom": "farm_0132_potato_0"
+      },
+      "creative": false
+    },
+    {
+      "id": 618,
+      "name": "Potato Crop 1",
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "drop": "none",
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_potato_1",
+        "side": "farm_0132_potato_1",
+        "bottom": "farm_0132_potato_1"
+      },
+      "creative": false
+    },
+    {
+      "id": 619,
+      "name": "Potato Crop 2",
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "drop": "none",
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_potato_2",
+        "side": "farm_0132_potato_2",
+        "bottom": "farm_0132_potato_2"
+      },
+      "creative": false
+    },
+    {
+      "id": 620,
+      "name": "Potato Crop 3",
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "drop": "none",
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_potato_3",
+        "side": "farm_0132_potato_3",
+        "bottom": "farm_0132_potato_3"
+      },
+      "creative": false
+    },
+    {
+      "id": 621,
+      "name": "Raw Chicken",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_raw_chicken",
+        "side": "farm_0132_raw_chicken",
+        "bottom": "farm_0132_raw_chicken"
+      },
+      "food": 2,
+      "saturation": 1.2
+    },
+    {
+      "id": 622,
+      "name": "Cooked Chicken",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_cooked_chicken",
+        "side": "farm_0132_cooked_chicken",
+        "bottom": "farm_0132_cooked_chicken"
+      },
+      "food": 6,
+      "saturation": 7.2
+    },
+    {
+      "id": 623,
+      "name": "Feather",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_feather",
+        "side": "farm_0132_feather",
+        "bottom": "farm_0132_feather"
+      }
+    },
+    {
+      "id": 624,
+      "name": "Egg",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_egg",
+        "side": "farm_0132_egg",
+        "bottom": "farm_0132_egg"
+      }
+    },
+    {
+      "id": 625,
+      "name": "Chicken Spawn Egg",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "farm_0132_chicken_spawn_egg",
+        "side": "farm_0132_chicken_spawn_egg",
+        "bottom": "farm_0132_chicken_spawn_egg"
+      }
+    },
+    {
+      "id": 626,
+      "name": "Raw Fish",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "pet_raw_fish",
+        "side": "pet_raw_fish",
+        "bottom": "pet_raw_fish"
+      },
+      "food": 2,
+      "saturation": 0.4
+    },
+    {
+      "id": 627,
+      "name": "Cooked Fish",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "pet_cooked_fish",
+        "side": "pet_cooked_fish",
+        "bottom": "pet_cooked_fish"
+      },
+      "food": 5,
+      "saturation": 6
+    },
+    {
+      "id": 628,
+      "name": "Gunpowder",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_gunpowder",
+        "side": "hostile_gunpowder",
+        "bottom": "hostile_gunpowder"
+      }
+    },
+    {
+      "id": 629,
+      "name": "Rift Crystal",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_rift_crystal",
+        "side": "hostile_rift_crystal",
+        "bottom": "hostile_rift_crystal"
+      }
+    },
+    {
+      "id": 630,
+      "name": "Slimeball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_slimeball",
+        "side": "hostile_slimeball",
+        "bottom": "hostile_slimeball"
+      }
+    },
+    {
+      "id": 631,
+      "name": "Sugar",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_sugar",
+        "side": "hostile_sugar",
+        "bottom": "hostile_sugar"
+      }
+    },
+    {
+      "id": 632,
+      "name": "Spore Crawler Spawn Egg",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_spore_crawler_spawn_egg",
+        "side": "hostile_spore_crawler_spawn_egg",
+        "bottom": "hostile_spore_crawler_spawn_egg"
+      }
+    },
+    {
+      "id": 633,
+      "name": "Rift Scarab Spawn Egg",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_rift_scarab_spawn_egg",
+        "side": "hostile_rift_scarab_spawn_egg",
+        "bottom": "hostile_rift_scarab_spawn_egg"
+      }
+    },
+    {
+      "id": 634,
+      "name": "Witch Spawn Egg",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_witch_spawn_egg",
+        "side": "hostile_witch_spawn_egg",
+        "bottom": "hostile_witch_spawn_egg"
+      }
+    },
+    {
+      "id": 635,
+      "name": "Slime Spawn Egg",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "hostile_slime_spawn_egg",
+        "side": "hostile_slime_spawn_egg",
+        "bottom": "hostile_slime_spawn_egg"
+      }
+    },
+    {
+      "id": 636,
+      "name": "Binding Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "item_potion_binding",
+        "side": "item_potion_binding",
+        "bottom": "item_potion_binding"
+      }
+    },
+    {
+      "id": 637,
+      "name": "Infusion Station",
+      "solid": true,
+      "opaque": true,
+      "can_update": false,
+      "hardness": 3.5,
+      "blast_resistance": 3.5,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_station",
+        "side": "oc_station",
+        "bottom": "oc_station"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 638,
+      "name": "Infusion Vessel",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_alchemy_base",
+        "side": "oc_alchemy_base",
+        "bottom": "oc_alchemy_base"
+      }
+    },
+    {
+      "id": 639,
+      "name": "Venom Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_poison",
+        "side": "oc_poison",
+        "bottom": "oc_poison"
+      }
+    },
+    {
+      "id": 640,
+      "name": "Ward Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_resistance",
+        "side": "oc_resistance",
+        "bottom": "oc_resistance"
+      }
+    },
+    {
+      "id": 641,
+      "name": "Regeneration Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_regen_ii",
+        "side": "oc_regen_ii",
+        "bottom": "oc_regen_ii"
+      }
+    },
+    {
+      "id": 642,
+      "name": "Speed Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_speed_ii",
+        "side": "oc_speed_ii",
+        "bottom": "oc_speed_ii"
+      }
+    },
+    {
+      "id": 643,
+      "name": "Jump Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_jump_ii",
+        "side": "oc_jump_ii",
+        "bottom": "oc_jump_ii"
+      }
+    },
+    {
+      "id": 644,
+      "name": "Recurve Bow",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_bow",
+        "side": "oc_bow",
+        "bottom": "oc_bow"
+      },
+      "durability": 384
+    },
+    {
+      "id": 645,
+      "name": "Arrow",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_arrow",
+        "side": "oc_arrow",
+        "bottom": "oc_arrow"
+      }
+    },
+    {
+      "id": 646,
+      "name": "Snowball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_snow",
+        "side": "oc_snow",
+        "bottom": "oc_snow"
+      }
+    },
+    {
+      "id": 647,
+      "name": "Binding Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_slow_ii",
+        "side": "oc_slow_ii",
+        "bottom": "oc_slow_ii"
+      }
+    },
+    {
+      "id": 648,
+      "name": "Venom Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_poison_ii",
+        "side": "oc_poison_ii",
+        "bottom": "oc_poison_ii"
+      }
+    },
+    {
+      "id": 649,
+      "name": "Ward Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_resist_ii",
+        "side": "oc_resist_ii",
+        "bottom": "oc_resist_ii"
+      }
+    },
+    {
+      "id": 650,
+      "name": "Breath Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_650",
+        "side": "oc_infusion_650",
+        "bottom": "oc_infusion_650"
+      }
+    },
+    {
+      "id": 651,
+      "name": "Breath Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_651",
+        "side": "oc_infusion_651",
+        "bottom": "oc_infusion_651"
+      }
+    },
+    {
+      "id": 652,
+      "name": "Emberguard Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_652",
+        "side": "oc_infusion_652",
+        "bottom": "oc_infusion_652"
+      }
+    },
+    {
+      "id": 653,
+      "name": "Emberguard Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_653",
+        "side": "oc_infusion_653",
+        "bottom": "oc_infusion_653"
+      }
+    },
+    {
+      "id": 654,
+      "name": "Regeneration Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_654",
+        "side": "oc_infusion_654",
+        "bottom": "oc_infusion_654"
+      }
+    },
+    {
+      "id": 655,
+      "name": "Regeneration Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_655",
+        "side": "oc_infusion_655",
+        "bottom": "oc_infusion_655"
+      }
+    },
+    {
+      "id": 656,
+      "name": "Speed Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_656",
+        "side": "oc_infusion_656",
+        "bottom": "oc_infusion_656"
+      }
+    },
+    {
+      "id": 657,
+      "name": "Speed Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_657",
+        "side": "oc_infusion_657",
+        "bottom": "oc_infusion_657"
+      }
+    },
+    {
+      "id": 658,
+      "name": "Jump Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_658",
+        "side": "oc_infusion_658",
+        "bottom": "oc_infusion_658"
+      }
+    },
+    {
+      "id": 659,
+      "name": "Jump Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_659",
+        "side": "oc_infusion_659",
+        "bottom": "oc_infusion_659"
+      }
+    },
+    {
+      "id": 660,
+      "name": "Binding Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_660",
+        "side": "oc_infusion_660",
+        "bottom": "oc_infusion_660"
+      }
+    },
+    {
+      "id": 661,
+      "name": "Binding Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_661",
+        "side": "oc_infusion_661",
+        "bottom": "oc_infusion_661"
+      }
+    },
+    {
+      "id": 662,
+      "name": "Venom Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_662",
+        "side": "oc_infusion_662",
+        "bottom": "oc_infusion_662"
+      }
+    },
+    {
+      "id": 663,
+      "name": "Venom Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_663",
+        "side": "oc_infusion_663",
+        "bottom": "oc_infusion_663"
+      }
+    },
+    {
+      "id": 664,
+      "name": "Ward Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_664",
+        "side": "oc_infusion_664",
+        "bottom": "oc_infusion_664"
+      }
+    },
+    {
+      "id": 665,
+      "name": "Ward Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_665",
+        "side": "oc_infusion_665",
+        "bottom": "oc_infusion_665"
+      }
+    },
+    {
+      "id": 666,
+      "name": "Breath Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_666",
+        "side": "oc_infusion_666",
+        "bottom": "oc_infusion_666"
+      }
+    },
+    {
+      "id": 667,
+      "name": "Breath Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_667",
+        "side": "oc_infusion_667",
+        "bottom": "oc_infusion_667"
+      }
+    },
+    {
+      "id": 668,
+      "name": "Emberguard Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_668",
+        "side": "oc_infusion_668",
+        "bottom": "oc_infusion_668"
+      }
+    },
+    {
+      "id": 669,
+      "name": "Emberguard Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_669",
+        "side": "oc_infusion_669",
+        "bottom": "oc_infusion_669"
+      }
+    },
+    {
+      "id": 670,
+      "name": "Veil Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_670",
+        "side": "oc_infusion_670",
+        "bottom": "oc_infusion_670"
+      }
+    },
+    {
+      "id": 671,
+      "name": "Veil Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_671",
+        "side": "oc_infusion_671",
+        "bottom": "oc_infusion_671"
+      }
+    },
+    {
+      "id": 672,
+      "name": "Nightlight Ball",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_672",
+        "side": "oc_infusion_672",
+        "bottom": "oc_infusion_672"
+      }
+    },
+    {
+      "id": 673,
+      "name": "Nightlight Ball II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_673",
+        "side": "oc_infusion_673",
+        "bottom": "oc_infusion_673"
+      }
+    },
+    {
+      "id": 674,
+      "name": "Veil Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_674",
+        "side": "oc_infusion_674",
+        "bottom": "oc_infusion_674"
+      }
+    },
+    {
+      "id": 675,
+      "name": "Veil Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_675",
+        "side": "oc_infusion_675",
+        "bottom": "oc_infusion_675"
+      }
+    },
+    {
+      "id": 676,
+      "name": "Nightlight Draught",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_676",
+        "side": "oc_infusion_676",
+        "bottom": "oc_infusion_676"
+      }
+    },
+    {
+      "id": 677,
+      "name": "Nightlight Draught II",
+      "item": true,
+      "solid": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_infusion_677",
+        "side": "oc_infusion_677",
+        "bottom": "oc_infusion_677"
+      }
+    },
+    {
+      "id": 678,
+      "name": "Anvil",
+      "item": false,
+      "solid": true,
+      "opaque": true,
+      "can_update": false,
+      "hardness": 5.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_forge_top",
+        "side": "oc_forge_side",
+        "bottom": "oc_forge_bottom"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 679,
+      "name": "Enchanted Book",
+      "item": true,
+      "solid": false,
+      "opaque": false,
+      "can_update": false,
+      "hardness": 0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_enchanted_book",
+        "side": "oc_enchanted_book",
+        "bottom": "oc_enchanted_book"
+      },
+      "transparent": true,
+      "show_in_creative": false
+    },
+    {
+      "id": 680,
+      "name": "Copper Meter",
+      "solid": true,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.5,
+      "blast_resistance": 0,
+      "mesh_type": "Shaped",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "shape": "plate",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_copper_meter",
+        "side": "oc_copper_meter",
+        "bottom": "oc_copper_meter"
+      },
+      "drop": "self"
+    },
+    {
+      "id": 681,
+      "name": "Copper Dispenser",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2,
+      "blast_resistance": 3,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_copper_dispenser",
+        "side": "oc_copper_dispenser",
+        "bottom": "oc_copper_dispenser",
+        "front": "oc_copper_dispenser"
+      },
+      "drop": "self",
+      "effective_tool": "pickaxe",
+      "orientation": "facing"
+    },
+    {
+      "id": 682,
+      "name": "Copper Dropper",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2,
+      "blast_resistance": 3,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_copper_dropper",
+        "side": "oc_copper_dropper",
+        "bottom": "oc_copper_dropper",
+        "front": "oc_copper_dropper"
+      },
+      "drop": "self",
+      "effective_tool": "pickaxe",
+      "orientation": "facing"
+    },
+    {
+      "id": 683,
+      "name": "Copper Daylight",
+      "solid": true,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 2,
+      "blast_resistance": 3,
+      "mesh_type": "Shaped",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_copper_daylight",
+        "side": "oc_copper_daylight",
+        "bottom": "oc_copper_daylight"
+      },
+      "drop": "self",
+      "effective_tool": "pickaxe",
+      "shape": "plate"
+    },
+    {
+      "id": 684,
+      "name": "Rune Cage",
+      "solid": true,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 4,
+      "blast_resistance": 8,
+      "mesh_type": "Shaped",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "cave_crystal",
+        "side": "mossy_stone",
+        "bottom": "deep_stone"
+      },
+      "drop": "none",
+      "effective_tool": "pickaxe",
+      "shape": "lantern",
+      "show_in_creative": false
+    },
+    {
+      "id": 685,
+      "name": "Bloodroot Soil",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_bloodroot_soil",
+        "side": "oc_bloodroot_soil",
+        "bottom": "oc_bloodroot_soil"
+      },
+      "effective_tool": "shovel"
+    },
+    {
+      "id": 686,
+      "name": "Azure Spore Soil",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_azure_spore_soil",
+        "side": "oc_azure_spore_soil",
+        "bottom": "oc_azure_spore_soil"
+      },
+      "effective_tool": "shovel"
+    },
+    {
+      "id": 687,
+      "name": "Cinder Ash",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_cinder_ash",
+        "side": "oc_cinder_ash",
+        "bottom": "oc_cinder_ash"
+      },
+      "effective_tool": "shovel"
+    },
+    {
+      "id": 688,
+      "name": "Echo Sand",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_echo_sand",
+        "side": "oc_echo_sand",
+        "bottom": "oc_echo_sand"
+      },
+      "effective_tool": "shovel"
+    },
+    {
+      "id": 689,
+      "name": "Scoria",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_scoria",
+        "side": "oc_scoria",
+        "bottom": "oc_scoria"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 690,
+      "name": "Blackglass",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_blackglass",
+        "side": "oc_blackglass",
+        "bottom": "oc_blackglass"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 691,
+      "name": "Nether Quartz",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 3.6,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_nether_quartz",
+        "side": "oc_nether_quartz",
+        "bottom": "oc_nether_quartz"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 692,
+      "name": "Ember Fungus Stem",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_ember_stem",
+        "side": "oc_ember_stem",
+        "bottom": "oc_ember_stem"
+      },
+      "effective_tool": "axe"
+    },
+    {
+      "id": 693,
+      "name": "Ember Fungus Crown",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_ember_cap",
+        "side": "oc_ember_cap",
+        "bottom": "oc_ember_cap"
+      },
+      "effective_tool": "axe"
+    },
+    {
+      "id": 694,
+      "name": "Azure Fungus Stem",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_azure_stem",
+        "side": "oc_azure_stem",
+        "bottom": "oc_azure_stem"
+      },
+      "effective_tool": "axe"
+    },
+    {
+      "id": 695,
+      "name": "Azure Fungus Crown",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_azure_cap",
+        "side": "oc_azure_cap",
+        "bottom": "oc_azure_cap"
+      },
+      "effective_tool": "axe"
+    },
+    {
+      "id": 696,
+      "name": "Glow Shard",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_glow_shard",
+        "side": "oc_glow_shard",
+        "bottom": "oc_glow_shard"
+      },
+      "effective_tool": "pickaxe",
+      "light_emission": 12
+    },
+    {
+      "id": 697,
+      "name": "Ancient Alloy Ore",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 3.6,
+      "blast_resistance": 12,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_ancient_alloy",
+        "side": "oc_ancient_alloy",
+        "bottom": "oc_ancient_alloy"
+      },
+      "effective_tool": "pickaxe"
+    },
+    {
+      "id": 698,
+      "name": "Nether Fossil",
+      "solid": true,
+      "opaque": true,
+      "transparent": false,
+      "can_update": false,
+      "hardness": 2.0,
+      "blast_resistance": 10,
+      "mesh_type": "Solid",
+      "mesh_style": "Block",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_nether_fossil",
+        "side": "oc_nether_fossil",
+        "bottom": "oc_nether_fossil"
+      },
+      "effective_tool": "pickaxe"
     }
   ]
 }

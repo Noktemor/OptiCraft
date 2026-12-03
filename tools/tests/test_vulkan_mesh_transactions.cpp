@@ -1,5 +1,5 @@
-#include "rendering/vulkan/GpuMeshTransactions.h"
-#include "rendering/vulkan/MeshWorkBudget.h"
+#include "rendering/vulkan/meshing/GpuMeshTransactions.h"
+#include "rendering/vulkan/meshing/MeshWorkBudget.h"
 #include <cassert>
 #include <array>
 #include <iostream>

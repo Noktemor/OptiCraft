@@ -33,7 +33,7 @@
 #include <memory>
 #include "rendering/atlas/Texture.h"
 #include "mobs/Mob_Hit_Zone.h"
-#include "rendering/vulkan/EntityDraw.h"
+#include "rendering/vulkan/entities/EntityDraw.h"
 
 // Максимум костей на одного моба — ограничение размера uniform-массива в
 // шейдере (см. assets/shaders/mob_vertex.glsl, bones[MAX_MOB_BONES]).

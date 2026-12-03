@@ -1,5 +1,9 @@
+#include "entities/effects/Environment_Damage.h"
+#include "mobs/Effect_Perception.h"
+#include "mobs/Effect_Particles.h"
 #include "core/game/Tick.h"
 #include "mobs/village/Village_System.h"
+#include "mobs/village/Village_Farming.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "entities/player/Inventory.h"
 #include "world/blocks/Block_Types.h"
@@ -39,7 +43,8 @@ namespace {
         return data;
     }
     bool mature_crop(Block_Types block) {
-        return block==Block_Types::Wheat_Crop_3||block==Block_Types::Carrot_Crop_3;
+        return block==Block_Types::Wheat_Crop_3||block==Block_Types::Carrot_Crop_3||
+               block==Block_Types::Potato_Crop_3;
     }
     glm::vec3 neighbor_of(const glm::vec3& pos,float radius) {
         const float angle=random_float(0.0f,6.2831853f);
@@ -294,7 +299,7 @@ void Village_System::maintain_golems(const glm::vec3& player,Chunk_Manager& worl
 }
 
 void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,Mob_Nav::System& nav,
-                                      const std::vector<glm::vec3>& enemies) {
+                                      const std::vector<glm::vec3>& enemies,Crop_Manager* crops,Tick_Result& result) {
     for (auto& r:m_residents) {
         if (!r->alive()) continue;
         const glm::vec3 pos=r->mob.get_position();
@@ -303,9 +308,28 @@ void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,M
         r->panic_timer=std::max(0.0f,r->panic_timer-dt);
         if (r->age>=180.0f && r->mob.get_scale()<0.99f)r->mob.set_scale(1.0f);
         if (!loaded(world,{static_cast<int>(std::floor(pos.x)),static_cast<int>(std::floor(pos.y)),static_cast<int>(std::floor(pos.z))})) continue;
+        r->health=std::min(20.f,r->health+float(r->effects.update(dt)));
+        if(const int poison=r->effects.take_poison_ticks();poison>0&&r->health>1.f)r->health=std::max(1.f,r->health-float(poison));
+        const float drown=Environment_Damage::drowning(world,r->breath,pos,1.88f*r->mob.get_scale(),dt,r->effects);
+        if(drown>0.f){r->health=std::max(0.f,r->health-drown);r->mob.set_hurt_flash(.8f);if(!r->alive())continue;}
         for (const auto& danger:enemies)
             if (near(pos,danger,5.0f)) {r->danger=danger;r->panic_timer=5.0f;break;}
         r->wander_timer-=dt;
+        r->farmer_timer=std::max(0.f,r->farmer_timer-dt);
+        if (crops && !night && r->panic_timer<=0.f && r->adult() && r->has_job &&
+            r->profession==Village::Profession::Farmer && r->farmer_timer<=0.f &&
+            near(pos,feet(r->job_site),12.f)) {
+            // Только один участок за интервал: соседние фермеры не создают пик нагрузки.
+            const auto plot=Village_Farming::work_once(world,*crops,
+                {r->job_site.x,r->job_site.y,r->job_site.z});
+            if (plot && !plot->planted) {
+                const auto p=glm::vec3(plot->position)+glm::vec3(.5f,.2f,.5f);
+                const Block_Types item=plot->kind==Crop_Kind::Wheat?Block_Types::Wheat:
+                    plot->kind==Crop_Kind::Carrot?Block_Types::Carrot:Block_Types::Potato;
+                result.farm_drops.emplace_back(p,Item_Stack{item,plot->surplus});
+            }
+            r->farmer_timer=7.f+float(r->id%4);
+        }
         const auto it=std::find_if(m_homes.begin(),m_homes.end(),[&](const Village::Home& h){return r->has_home && h.bed==r->home;});
         if (r->panic_timer>0) {
             glm::vec3 away=pos-r->danger;away.y=0.0f;
@@ -330,37 +354,39 @@ void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,M
             }
         }
         if (!night && it!=m_homes.end() && near(pos,feet(it->door),3.0f))open_door(world,it->door);
-        walk(r->mob,r->navigation,dt,r->goal,r->panic_timer>0?3.5f:1.7f,0.58f,1.88f,world,nav);
+        walk(r->mob,r->navigation,dt,r->goal,(r->panic_timer>0?3.5f:1.7f)*r->effects.speed_factor(),0.58f,1.88f,world,nav);
         r->mob.update(dt);
     }
 }
 
 int Village_System::update_golems(float dt,const glm::vec3& player,Chunk_Manager& world,Mob_Nav::System& nav,
                                   const std::vector<glm::vec3>& enemies,
-                                  const std::function<bool(const glm::vec3&,float,float)>& damage_enemy) {
+                                  const std::function<bool(const glm::vec3&,float,float)>& damage_enemy,float player_visibility,
+                          Crop_Manager* crops) {
     int player_damage=0;
     for(auto& g:m_golems) {
         if (g->health<=0)continue;
         const glm::vec3 pos=g->mob.get_position();
         if (!loaded(world,{static_cast<int>(std::floor(pos.x)),static_cast<int>(std::floor(pos.y)),static_cast<int>(std::floor(pos.z))}))continue;
+        g->health=std::min(100.f,g->health+float(g->effects.update(dt)));
+        if(const int poison=g->effects.take_poison_ticks();poison>0&&g->health>1.f)g->health=std::max(1.f,g->health-float(poison));
         g->attack_timer=std::max(0.0f,g->attack_timer-dt);
         g->player_aggro_timer=std::max(0.0f,g->player_aggro_timer-dt);
-        glm::vec3 target{};bool aggro=false;
+        glm::vec3 target{};bool aggro=false,target_player=false;
         float best=16.0f;
         for(const auto& hostile:enemies) {
             if (!near(hostile,g->home,35.0f)) continue;
             const float d=horizontal_distance(hostile,pos);
             if(d<best){best=d;target=hostile;aggro=true;}
         }
-        if(g->player_aggro_timer>0 && near(player,pos,18.0f)){
-            aggro=true;target=player;best=horizontal_distance(player,pos);
+        if(g->player_aggro_timer>0 && near(player,pos,Effect_Perception::range(18.f,player_visibility))){
+            aggro=true;target_player=true;target=player;best=horizontal_distance(player,pos);
         }
         if(aggro){
             g->goal=target;
             if(best<2.6f && g->attack_timer<=0.0f){
-                if(g->player_aggro_timer>0 && std::abs(player.y-pos.y)<3.5f) {
-                    g->player_hostile=true;
-                    player_damage+=12;
+                if(target_player){
+                    if(std::abs(player.y-pos.y)<3.5f){g->player_hostile=true;player_damage+=12;}
                 } else damage_enemy(pos,3.5f,12.0f);
                 g->attack_timer=1.3f;
             }
@@ -371,7 +397,7 @@ int Village_System::update_golems(float dt,const glm::vec3& player,Chunk_Manager
                 g->wander_timer=random_float(5.0f,11.0f);
             }
         }
-        walk(g->mob,g->navigation,dt,g->goal,aggro?3.2f:1.3f,1.2f,2.75f,world,nav);
+        walk(g->mob,g->navigation,dt,g->goal,(aggro?3.2f:1.3f)*g->effects.speed_factor(),1.2f,2.75f,world,nav);
         g->mob.update(dt);
     }
     return player_damage;
@@ -379,7 +405,8 @@ int Village_System::update_golems(float dt,const glm::vec3& player,Chunk_Manager
 
 Village_System::Tick_Result Village_System::tick(float dt,const glm::vec3& player,bool night,Chunk_Manager& world,
                           Mob_Nav::System& nav,const std::vector<glm::vec3>& enemies,
-                          const std::function<bool(const glm::vec3&,float,float)>& damage_enemy) {
+                          const std::function<bool(const glm::vec3&,float,float)>& damage_enemy,float player_visibility,
+                          Crop_Manager* crops) {
     if(dt<=0.0f)return {};
     dt=std::min(dt,0.10f);m_scan_timer-=dt;m_breed_timer-=dt;m_golem_timer-=dt;
     if (m_attack_cooldown > 0) --m_attack_cooldown;
@@ -408,8 +435,9 @@ Village_System::Tick_Result Village_System::tick(float dt,const glm::vec3& playe
         maintain_golems(player,world);
         m_golem_timer=5.0f;
     }
-    update_residents(dt,night,world,nav,enemies);
-    const int golem_damage=update_golems(dt,player,world,nav,enemies,damage_enemy);
+    Tick_Result result;
+    update_residents(dt,night,world,nav,enemies,crops,result);
+    const int golem_damage=update_golems(dt,player,world,nav,enemies,damage_enemy,player_visibility);
     // Close doors once the house is occupied at night. A resident approaching its
     // entrance reopens it; daytime doors are left under player/AI control.
     if(night) for(const auto& h:m_homes) {
@@ -420,12 +448,13 @@ Village_System::Tick_Result Village_System::tick(float dt,const glm::vec3& playe
         }
         if(home && !approaching)close_door(world,h.door);
     }
-    return {golem_damage};
+    result.player_damage=golem_damage;
+    return result;
 }
 
-void Village_System::render(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient) const {
-    for(const auto& v:m_residents)if(v->alive())v->mob.render(shader,view,projection,ambient);
-    for(const auto& g:m_golems)if(g->health>0)g->mob.render(shader,view,projection,ambient);
+void Village_System::render(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient,Effect_Particles* particles) const {
+    for(const auto& v:m_residents)if(v->alive()&&!v->effects.has(Status_Effect::Invisibility)){if(particles)particles->append(v->effects,v->mob.get_position(),v->adult()?1.88f:1.05f,v->adult()?.42f:.26f);v->mob.render(shader,view,projection,ambient);}
+    for(const auto& g:m_golems)if(g->health>0&&!g->effects.has(Status_Effect::Invisibility)){if(particles)particles->append(g->effects,g->mob.get_position(),2.75f,.72f);g->mob.render(shader,view,projection,ambient);}
 }
 float Village_System::aim(const glm::vec3& eye,const glm::vec3& direction,float reach) {
     m_aim_id=0;m_aim_golem=false;float best=-1.0f;
@@ -446,7 +475,7 @@ const Village_System::Resident* Village_System::trader() const {
     return nullptr;
 }
 bool Village_System::interact(bool right,bool left,const glm::vec3& player,const Item_Stack& held,
-                              bool survival,std::string& feedback) {
+                              bool survival,std::string& feedback,float projectile_damage) {
     if(m_aim_id==0)return false;
     if(right) {
         if(m_aim_golem)return false;
@@ -456,18 +485,18 @@ bool Village_System::interact(bool right,bool left,const glm::vec3& player,const
             m_open_trader=r->id;return true;
         }
     }
-    if(left && m_attack_cooldown<=0.0f) {
+    if(left && (projectile_damage>0.f||m_attack_cooldown<=0.0f)) {
         float damage=survival?std::max(1.0f,get_block_props(held.type).attack_damage):1000.0f;
-        m_attack_cooldown=Tick::cooldown_ticks(0.55);
+        if(projectile_damage>0.f)damage=projectile_damage;else m_attack_cooldown=Tick::cooldown_ticks(0.55);
         if(m_aim_golem) {
             for(auto& g:m_golems)if(g->id==m_aim_id && g->health>0){
-                g->health-=damage;g->player_aggro_timer=20.0f;g->player_hostile=true;
+                g->health-=damage*g->effects.damage_factor();g->player_aggro_timer=20.0f;g->player_hostile=true;
                 g->mob.set_hurt_flash(0.8f);
                 return true;
             }
         } else {
             for(auto& r:m_residents)if(r->id==m_aim_id && r->alive()) {
-                r->health-=damage;r->mob.set_hurt_flash(0.8f);
+                r->health-=damage*r->effects.damage_factor();r->mob.set_hurt_flash(0.8f);
                 alert_at(r->mob.get_position(),player,r->health<=0);
                 for(auto& g:m_golems)if(near(g->home,r->mob.get_position(),38.0f)){
                     g->player_hostile=true;g->player_aggro_timer=25.0f;
@@ -512,37 +541,66 @@ std::string Village_System::serialize() const {
         out<<"R "<<r->id<<' '<<p.x<<' '<<p.y<<' '<<p.z<<' '<<static_cast<int>(r->profession)<<' '
            <<r->home.x<<' '<<r->home.y<<' '<<r->home.z<<' '<<r->has_home<<' '
            <<r->job_site.x<<' '<<r->job_site.y<<' '<<r->job_site.z<<' '<<r->has_job<<' '
-           <<r->age<<' '<<r->health<<' '<<r->breeding_cooldown<<'\n';
+           <<r->age<<' '<<r->health<<' '<<r->breeding_cooldown<<' '<<std::quoted(r->effects.serialize())<<'\n';
     }
     for(const auto& g:m_golems)if(g->health>0){
         const glm::vec3 p=g->mob.get_position();
         out<<"G "<<g->id<<' '<<p.x<<' '<<p.y<<' '<<p.z<<' '
-           <<g->home.x<<' '<<g->home.y<<' '<<g->home.z<<' '<<g->health<<'\n';
+           <<g->home.x<<' '<<g->home.y<<' '<<g->home.z<<' '<<g->health<<' '<<std::quoted(g->effects.serialize())<<'\n';
     }
     return out.str();
 }
 void Village_System::deserialize(const std::string& data) {
     clear();std::istringstream in(data);std::string header;uint64_t next=1;
     if(!(in>>header>>next) || header!="VILLAGE_1")return;
-    std::string type;
-    while(in>>type) {
+    std::string line;std::getline(in,line);
+    while(std::getline(in,line)) {
+        std::istringstream row(line);std::string type;if(!(row>>type))continue;
         if(type=="R"){
             uint64_t id;glm::vec3 pos;int profession,has_home,has_job;
             Cell home,job;float age,hp,cooldown;
-            if(!(in>>id>>pos.x>>pos.y>>pos.z>>profession>>home.x>>home.y>>home.z>>has_home>>
-                 job.x>>job.y>>job.z>>has_job>>age>>hp>>cooldown))break;
+            if(!(row>>id>>pos.x>>pos.y>>pos.z>>profession>>home.x>>home.y>>home.z>>has_home>>
+                 job.x>>job.y>>job.z>>has_job>>age>>hp>>cooldown))continue;
             if(!std::isfinite(pos.x)||!std::isfinite(pos.y)||!std::isfinite(pos.z)||hp<=0 || m_residents.size()>=256)continue;
             auto* v=spawn_villager(pos,static_cast<Village::Profession>(std::clamp(profession,0,6)),age>=180.0f);
             v->id=id;v->home=home;v->job_site=job;v->has_home=has_home!=0;v->has_job=has_job!=0;
             v->age=age;v->health=std::min(hp,20.0f);v->breeding_cooldown=std::max(0.0f,cooldown);
+            std::string snapshot;if(row>>std::quoted(snapshot))v->effects.deserialize(snapshot);
             m_next_id=std::max(m_next_id,id+1);
         } else if(type=="G"){
             uint64_t id;glm::vec3 pos,home;float hp;
-            if(!(in>>id>>pos.x>>pos.y>>pos.z>>home.x>>home.y>>home.z>>hp))break;
+            if(!(row>>id>>pos.x>>pos.y>>pos.z>>home.x>>home.y>>home.z>>hp))continue;
             if(!std::isfinite(pos.x)||hp<=0 || m_golems.size()>=96)continue;
             auto* g=spawn_golem(pos);g->id=id;g->home=home;g->health=std::min(hp,100.0f);
+            std::string snapshot;if(row>>std::quoted(snapshot))g->effects.deserialize(snapshot);
             m_next_id=std::max(m_next_id,id+1);
-        } else break;
+        } else continue;
     }
     m_next_id=std::max(m_next_id,next);
+}
+
+int Village_System::splash_potion(glm::vec3 center,float radius,const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible){
+    int count=0;
+    auto apply=[&](auto& m,float width,float height){
+        const auto p=m.mob.get_position();if(m.health<=0||glm::distance(p,center)>radius+height+width)return;
+        auto nearest=glm::clamp(center,p-glm::vec3(width*.5f,0,width*.5f),p+glm::vec3(width*.5f,height,width*.5f));
+        const float d=glm::distance(nearest,center);if(d>radius||(visible&&!visible(center,nearest)))return;
+        m.effects.apply(potion.effect,potion.duration*std::clamp(1.f-d/radius,.25f,1.f),potion.amplifier);++count;
+    };
+    for(auto& r:m_residents)apply(*r,r->adult()?.58f:.32f,r->adult()?1.88f:1.04f);
+    for(auto& g:m_golems)apply(*g,1.2f,2.75f);return count;
+}
+
+void Village_System::damage_environment(const glm::vec3& center,const Chunk_Manager& chunks){
+    auto apply=[&](auto& list,float width,float height){for(auto& m:list){const auto p=m->mob.get_position(),d=p-center;if(m->health<=0||glm::dot(d,d)>144.f*144.f)continue;const int n=Environment_Damage::contact_body(chunks,p,width*.5f*m->mob.get_scale(),height*m->mob.get_scale(),m->effects);if(n){m->health=std::max(0.f,m->health-n*m->effects.damage_factor());m->mob.set_hurt_flash(.8f);}}};
+    apply(m_residents,.58f,1.88f);apply(m_golems,1.2f,2.75f);
+}
+
+void Village_System::stage_piston_entities(Piston_Entities::Transaction& tx){
+    using namespace Piston_Entities;
+    auto apply=[&](auto& list,float width,float height){for(auto& m:list){if(!tx.valid())return;if(m->health<=0)continue;
+        auto* body=m.get();const float scale=body->mob.get_scale();
+        tx.consider(feet_box(body->mob.get_position(),width*.5f*scale,height*scale),[body](Push p){body->mob.set_position(body->mob.get_position()+p.delta);body->navigation.reset();});
+    }};
+    apply(m_residents,.58f,1.88f);apply(m_golems,1.2f,2.75f);
 }

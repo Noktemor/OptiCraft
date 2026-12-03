@@ -20,6 +20,7 @@ class Shader;
 
 class Player_Model {
 public:
+    static constexpr bool enabled = false; // Temporary player visual disable.
     // Пытается загрузить модель один раз. Повторные вызовы ничего не делают.
     void ensure_loaded();
     bool is_loaded() const { return m_loaded; }

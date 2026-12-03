@@ -17,6 +17,8 @@ void main(){
     vec3 local=scenePointLighting(worldPos,normalize(n),lighting.y,camera.eyeAmbient.xyz);
     vec3 lit=c.rgb*max(min(baseline+0.40*local,vec3(1.55)),dynamicLight(worldPos,normalize(n),camera.eyeAmbient.xyz,camera.heldLight));
     lit=mix(lit,vec3(1.0,0.15,0.15),clamp(lighting.x,0.0,1.0)*0.55);
-    vec3 shaded=mix(lit,camera.fogColorStart.rgb,smoothstep(camera.fogColorStart.w,camera.fogEnd.x,distance(worldPos,camera.eyeAmbient.xyz)));
+    float fogAmount=smoothstep(camera.fogColorStart.w,camera.fogEnd.x,distance(worldPos,camera.eyeAmbient.xyz));
+    vec3 fogTint=atmosphericFogColor(camera.fogColorStart.rgb,worldPos-camera.eyeAmbient.xyz,camera.fogEnd.yzw,fogAmount);
+    vec3 shaded=mix(lit,fogTint,fogAmount);
     color=vec4(shaded,c.a);
 }

@@ -1,20 +1,20 @@
 // Host-only Vulkan API simulation. It validates descriptor source ABI,
 // buffer offsets, batch copying and slot lifecycle. It is NOT GPU validation.
-#include "rendering/vulkan/VulkanChunkStreamGpu.h"
-#include "rendering/vulkan/VulkanGpuCuller.h"
-#include "rendering/vulkan/SurfaceLod.h"
-#include "rendering/vulkan/MeshDispatchRuns.h"
-#include "rendering/vulkan/VulkanGpuMesher.h"
-#include "rendering/vulkan/VulkanResidentLight.h"
-#include "rendering/vulkan/ResidentLightScheduler.h"
-#include "rendering/vulkan/ResidentSkylightScheduler.h"
-#include "rendering/vulkan/VulkanMiscMesher.h"
-#include "rendering/vulkan/VulkanMaterialTables.h"
-#include "rendering/vulkan/VulkanBlockAtlas.h"
+#include "rendering/vulkan/streaming/VulkanChunkStreamGpu.h"
+#include "rendering/vulkan/visibility/VulkanGpuCuller.h"
+#include "rendering/vulkan/rendering/SurfaceLod.h"
+#include "rendering/vulkan/meshing/MeshDispatchRuns.h"
+#include "rendering/vulkan/meshing/VulkanGpuMesher.h"
+#include "rendering/vulkan/lighting/VulkanResidentLight.h"
+#include "rendering/vulkan/lighting/ResidentLightScheduler.h"
+#include "rendering/vulkan/lighting/ResidentSkylightScheduler.h"
+#include "rendering/vulkan/meshing/VulkanMiscMesher.h"
+#include "rendering/vulkan/resources/VulkanMaterialTables.h"
+#include "rendering/vulkan/resources/VulkanBlockAtlas.h"
 
-#include "rendering/vulkan/VulkanColumnMaterialRuntime.h"
-#include "rendering/vulkan/VulkanEntityPipeline.h"
-#include "rendering/vulkan/VulkanItemPipeline.h"
+#include "rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.h"
+#include "rendering/vulkan/entities/VulkanEntityPipeline.h"
+#include "rendering/vulkan/entities/VulkanItemPipeline.h"
 #include <fstream>
 #include <cassert>
 #include <cstring>
@@ -22,8 +22,8 @@
 #include <memory>
 #include <vector>
 #include <unordered_set>
-#include "rendering/vulkan/FrameVoxelDescriptors.h"
-#include "rendering/vulkan/VulkanOpaqueMaterialPipeline.h"
+#include "rendering/vulkan/lighting/FrameVoxelDescriptors.h"
+#include "rendering/vulkan/rendering/VulkanOpaqueMaterialPipeline.h"
 #include <unordered_map>
 using namespace OptiCraft::Vulkan;
 namespace {

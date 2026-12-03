@@ -19,7 +19,7 @@ class Dimensions {
 public:
  Dimensions(Climate& climate,const Gpu_Noise_Tables& terrain,const Gpu_Noise_Tables& caves):climate_(climate){if(!terrain_.initialize(terrain)||!caves_.initialize(caves))throw std::runtime_error("FP32 dimension tables");}
 #define precise
-#define WG_DIM_IDS const std::array<uint32_t,7>& ids
+#define WG_DIM_IDS const std::array<uint32_t,20>& ids
 #include "shared/Dimension_FP32.inl"
 #undef WG_DIM_IDS
 #undef precise

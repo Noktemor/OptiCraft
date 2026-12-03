@@ -19,7 +19,7 @@ layout(std430,binding=0) readonly buffer Tables {uint data[];};
 layout(std430,binding=1) readonly buffer Levels {int levels[];};
 layout(std430,binding=2) buffer Output {uint blocks[];};
 layout(std430,binding=3) buffer Shapes {vec4 shapes[];};
-layout(push_constant) uniform Params {int origin_x,origin_z,min_y,max_y;uint count,mode,seed,phase;uint ids[7];};
+layout(push_constant) uniform Params {int origin_x,origin_z,min_y,max_y;uint count,mode,seed,phase;uint ids[20];};
 struct LatticeNode {vec4 delta;ivec4 offsets,next;};
 struct Lattice {vec4 delta;ivec4 offsets;};
 uint hd(int f,int k){return data[8+f*8+k];}
@@ -34,18 +34,27 @@ Lattice dimLattice(int i){uint p=data[5]+uint(i)*8u;return Lattice(load4(p),ivec
 '''+noise+climate+'''
 float dimensionNoise3(int f,vec3 p){return open_simplex3(f,p);}
 float dimensionNoise2(int f,float x,float z){return noise2d(f==0?5:6,x,z);}
-#define WG_DIM_IDS uint ids[7]
+#define WG_DIM_IDS uint ids[20]
 '''+(shared/'Dimension_FP32.inl').read_text()+'''
 uint blockAt(int x,int y,int z){
  if(y<min_y||y>max_y)return 0u;
- if(mode==3u)return dimensionNetherBlock(x,y,z,ids);
+ if(mode==3u){
+   int bio=(x>=origin_x&&x<origin_x+32&&z>=origin_z&&z<origin_z+32)
+      ?int(shapes[(z-origin_z)*32+x-origin_x].x):dimensionNetherBiome(x,z,seed);
+   return dimensionNetherBlockWithBiome(x,y,z,seed,bio,ids);
+ }
  if(mode==4u){vec4 c=shapes[(z-origin_z)*32+x-origin_x];EndShape shape;shape.top=c.x;shape.bottom=c.y;shape.pillar=int(c.z);shape.island=uint(c.w);return dimensionEndBlock(shape,y,ids);}
  if(y==min_y)return ids[0];
  if(mode==1u){int bottom=int(data[1]);for(uint i=0u;i<data[0];++i){uint p=data[2]+i*2u;int top=bottom+int(data[p+1]);if(y>=bottom&&y<top)return data[p];bottom=top;}}
  return 0u;
 }
 void main(){uint i=gl_GlobalInvocationID.x;
- if(phase==0u){if(i>=1024u)return;EndShape shape=dimensionEndShape(origin_x+int(i%32u),origin_z+int(i/32u),seed);shapes[i]=vec4(shape.top,shape.bottom,float(shape.pillar),float(shape.island));return;}
+ if(phase==0u){if(i>=1024u)return;
+  int x=origin_x+int(i%32u),z=origin_z+int(i/32u);
+  if(mode==3u){shapes[i]=vec4(float(dimensionNetherBiome(x,z,seed)),0,0,0);return;}
+  EndShape shape=dimensionEndShape(x,z,seed);
+  shapes[i]=vec4(shape.top,shape.bottom,float(shape.pillar),float(shape.island));return;
+ }
  uint total=count*16384u;if(i>=total)return;uint v=i*2u,level=v/32768u;
  int y=levels[level]*32+int(v%32768u)/1024,z=origin_z+int(v/32u)%32,x=origin_x+int(v%32u);
  blocks[i]=blockAt(x,y,z)|(blockAt(x+1,y,z)<<16u);

@@ -38,6 +38,7 @@ enum class Block_Types : Block_ID {
     Birch_Log = 15,
     Birch_Leaves = 17,
     Spruce_Log = 18,
+    Spruce_Planks = 19,
     Spruce_Leaves = 20,
     Jungle_Log = 21,
     Jungle_Leaves = 23,
@@ -68,6 +69,7 @@ enum class Block_Types : Block_ID {
 
     // Блоки-контейнеры ("блок внутри блока" — см. Block_Entity.h): у каждого из них есть
     // Block_Entity с инвентарём, который живёт отдельно от самого Chunk_Block_Grid.
+    Hopper = 419,
     Chest = 50,
     Crafting_Table = 51,
     Furnace = 52,
@@ -87,6 +89,11 @@ enum class Block_Types : Block_ID {
     Carrot_Crop_0 = 66, Carrot_Crop_1 = 67, Carrot_Crop_2 = 68, Carrot_Crop_3 = 69,
 
     // Предметы и материалы.
+    Bone = 612, Bone_Meal = 613, Bread = 614, Potato = 615, Baked_Potato = 616,
+    Potato_Crop_0 = 617, Potato_Crop_1 = 618, Potato_Crop_2 = 619, Potato_Crop_3 = 620,
+    Raw_Chicken = 621, Cooked_Chicken = 622, Feather = 623, Egg = 624, Chicken_Spawn_Egg = 625,
+    Raw_Fish = 626, Cooked_Fish = 627,
+    Gunpowder = 628, Rift_Crystal = 629, Slimeball = 630, Sugar = 631, SporeCrawler_Spawn_Egg = 632, RiftScarab_Spawn_Egg = 633, Witch_Spawn_Egg = 634, Slime_Spawn_Egg = 635,
     Wheat_Seeds = 70,
     Wheat = 71,
     Carrot = 72,
@@ -116,8 +123,9 @@ enum class Block_Types : Block_ID {
     Enchanting_Table_I = 501,
     Lapis_Ore = 502, Lapis_Lazuli = 503, Experience_Orb = 504,
     Sugar_Cane = 505, Paper = 506, Book = 507,
-    // Future tiers: deliberately without JSON entries until implemented.
+    // Registered enchanting tiers.
     Enchanting_Table_II = 508, Enchanting_Table_III = 509, Enchanting_Table_IV = 510,
+    Anvil = 678, Enchanted_Book = 679,
     Shears = 439,
     Pig_Spawn_Egg = 491,
     Cow_Spawn_Egg = 492,
@@ -154,7 +162,15 @@ enum class Block_Types : Block_ID {
     Potion_Regeneration = 135,
     Potion_Speed = 136,
     Potion_Jump = 137,
+    Potion_Slowness = 636,
+    Alchemy_Station = 637, Alchemy_Base = 638, Potion_Poison = 639, Potion_Resistance = 640,
+    Potion_Regeneration_II = 641, Potion_Speed_II = 642, Potion_Jump_II = 643,
+    Bow = 644, Arrow = 645, Snowball = 646, Potion_Slowness_II = 647, Potion_Poison_II = 648, Potion_Resistance_II = 649,
 
+    Potion_Breath = 650, Potion_Breath_II = 651, Potion_Fireward = 652, Potion_Fireward_II = 653,
+    Drink_First = 654, Drink_Last = 669,
+    Potion_Veil = 670, Potion_Veil_II = 671, Potion_Night = 672, Potion_Night_II = 673,
+    Drink_Extra_First = 674, Drink_Extra_Last = 677,
     // Уголь: предмет (топливо, рецепты) и руда (даёт Coal, кирка из дерева).
     Coal = 138,
     Coal_Ore = 139,
@@ -180,7 +196,7 @@ enum class Block_Types : Block_ID {
     // Медный провод: блок-пластинка 1/16 толщиной на всю клетку. Ставится только на твёрдую
     // опору снизу (см. Logic_Manager); без опоры отрывается и падает предметом.
     Copper_Wire = 156,
-    // Красная логика (см. Logic_Manager): рычаг и кнопка, зажиматель сигнала (инвертор) и
+    // Медная логика (см. Logic_Manager): рычаг и кнопка, зажиматель сигнала (инвертор) и
     // повторитель. Пары On/Off — разные типы блоков, чтобы состояние было видно по текстуре.
     Lever = 157,
     Lever_On = 158,
@@ -199,6 +215,10 @@ enum class Block_Types : Block_ID {
     Piston_Head = 514,
     Copper_Lamp = 515,
     Copper_Lamp_On = 516,
+    Copper_Meter = 680,
+    Copper_Dispenser = 681, Copper_Dropper = 682, Copper_Daylight = 683,
+    Dungeon_Spawner = 684, // Руническая клетка: активирует охранников подземелья.
+    Mine_Rail = 415, Mine_Lantern = 416, // Рельсы и фонарь заброшенных шахт.
 
     // Мантийный камень: нижний слой мира, нельзя сломать и взорвать (аналог бедрока).
     Mantle_Stone = 165,
@@ -253,7 +273,7 @@ enum class Block_Types : Block_ID {
     Cherry_Stairs = 253, Cherry_Slab = 254,
     Aspen_Stairs = 255, Aspen_Slab = 256,
 
-    // Динамит: взрывается по сигналу красной логики (соседний включённый узел).
+    // Динамит: взрывается по сигналу медной логики (соседний включённый узел).
     Dynamite = 8,
 
     White_Wool = 261, // шерсть из овцы; прочие новые блоки описаны в assets/blocks.json
@@ -261,6 +281,12 @@ enum class Block_Types : Block_ID {
     Nether_Rock = 517, Basalt = 518, End_Stone = 519, Obsidian = 520,
     Nether_Portal = 521, End_Portal_Frame = 522, End_Portal = 523,
     Nether_Ember = 524,
+    // Nether's five ecology palettes and local rare resources (stable saved IDs).
+    Bloodroot_Soil = 685, Azure_Spore_Soil = 686, Cinder_Ash = 687, Echo_Sand = 688,
+    Scoria = 689, Blackglass = 690, Nether_Quartz = 691,
+    Ember_Fungus_Stem = 692, Ember_Fungus_Crown = 693,
+    Azure_Fungus_Stem = 694, Azure_Fungus_Crown = 695,
+    Glow_Shard = 696, Ancient_Alloy_Ore = 697, Nether_Fossil = 698,
     Flint_And_Steel = 525, Eye_Of_Ender = 526, End_Portal_Frame_Filled = 527,
     Lighter = 528, Fire = 529,
     Fletching_Table = 530, Hunter_Bench = 531, Smoker = 532,

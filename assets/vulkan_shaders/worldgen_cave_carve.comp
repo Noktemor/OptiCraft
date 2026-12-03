@@ -41,7 +41,7 @@ void main() {
     precise float margin=s.rxz*(sealed?1.10:1.0);
     int xa=max(origin_x,int(floor(s.x-margin))),xb=min(origin_x+31,int(ceil(s.x+margin)));
     int za=max(origin_z,int(floor(s.z-margin))),zb=min(origin_z+31,int(ceil(s.z+margin)));
-    int ya=max(sealed?-150:-60,int(floor(s.y-s.ry))),yb=min(sealed?-63:130,int(ceil(s.y+s.ry)));
+    int ya=max(sealed?-150:-62,int(floor(s.y-s.ry))),yb=min(sealed?-63:130,int(ceil(s.y+s.ry)));
     if(xa>xb || za>zb || ya>yb) return;
     uint width=uint(xb-xa+1), area=width*uint(zb-za+1);
     for(uint i=gl_LocalInvocationID.x;i<area;i+=64u) {
@@ -55,7 +55,7 @@ void main() {
         if(sealed) {
             precise float nx=float(x)*0.037+s.x*0.001,nz=float(z)*0.037+s.z*0.001;
             precise float n=noise2d(0,nx,nz);
-            rough=0.91+0.13*n;vertical=1.0+0.10*n;
+            rough=0.91+0.22*n;vertical=1.0+0.16*n;
         } else top=min(top,heights[(lz+1)*34+lx+1]-(s.type==1u?0:5));
         for(int y=ya;y<=top;++y) {
             precise float dy=(float(y)+0.5-s.y)/s.ry, dy2=dy*dy;

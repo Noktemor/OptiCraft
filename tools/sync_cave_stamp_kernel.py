@@ -37,7 +37,12 @@ void main(){
  if(i<196u){caveSpawnCell(region_x/64-5+int(i%14u),region_z/64-5+int(i/14u),seed);return;}
  i-=196u;int x0=floorDiv(region_x-64,144),z0=floorDiv(region_z-64,144);
  int w=floorDiv(region_x+320,144)-x0+1,h=floorDiv(region_z+320,144)-z0+1;
- if(i<uint(w*h))caveSpawnSealed(x0+int(i%uint(w)),z0+int(i/uint(w)),seed);
+ if(i<uint(w*h)){caveSpawnSealed(x0+int(i%uint(w)),z0+int(i/uint(w)),seed);return;}
+ i-=uint(w*h);
+ int gx0=floorDiv(region_x-384,384),gz0=floorDiv(region_z-384,384);
+ int gw=floorDiv(region_x+640,384)-gx0+1;
+ int gh=floorDiv(region_z+640,384)-gz0+1;
+ if(i<uint(gw*gh))caveSpawnGiant(gx0+int(i%uint(gw)),gz0+int(i/uint(gw)),seed);
 }
 '''
 p=root/'assets/vulkan_shaders/worldgen_cave_stamps.comp'

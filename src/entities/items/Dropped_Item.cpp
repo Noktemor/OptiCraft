@@ -1,4 +1,6 @@
+#include "mobs/Mob_Hit_Zone.h"
 #include "core/game/Tick.h"
+#include "entities/hostile/Hostile_Extras.h"
 #include "utils/configs/Config_Effects.h"
 #include "utils/configs/Config_Items.h"
 #include "utils/configs/Config_Mobs.h"
@@ -238,6 +240,7 @@ void Dropped_Item_Manager::try_pickup(Dropped_Item& item, const glm::vec3& playe
 
     if (item.experience>0) {
         inventory.add_xp(item.experience);
+        m_xp_sound=true;
         item.collecting=true;
         item.collect_time=0.0f;
         item.collect_from=item.position;
@@ -245,6 +248,7 @@ void Dropped_Item_Manager::try_pickup(Dropped_Item& item, const glm::vec3& playe
     }
     const int accepted = inventory.try_add_stack(item.stack);
     if (accepted <= 0) return; // инвентарь полон — предмет остаётся лежать
+    m_pickup_sound=true;
 
     if (accepted >= item.stack.count) {
         item.collecting = true;
@@ -288,22 +292,27 @@ void Dropped_Item_Manager::merge_nearby() {
 void Dropped_Item_Manager::enforce_limit() {
     while (static_cast<int>(m_items.size()) > Config::dropped_item_max_count) {
         const auto oldest = std::max_element(m_items.begin(), m_items.end(),
-            [](const Dropped_Item& lhs, const Dropped_Item& rhs) { return lhs.age < rhs.age; });
+            [](const Dropped_Item& lhs, const Dropped_Item& rhs) {
+                // Hostile projectiles must never evict loot from the existing item budget.
+                if(lhs.thrown!=rhs.thrown)return !lhs.thrown;
+                return lhs.age < rhs.age;
+            });
         m_items.erase(oldest);
     }
 }
 
-void Dropped_Item_Manager::spawn_thrown(const Item_Stack& stack, const glm::vec3& position,
-                                        const glm::vec3& velocity) {
-    if (stack.is_empty()) return;
+bool Dropped_Item_Manager::spawn_thrown(const Item_Stack& stack, const glm::vec3& position,
+                                        const glm::vec3& velocity,bool hostile,float damage,bool automated) {
+    if (stack.is_empty()||m_items.size()>=Config::dropped_item_max_count||!std::isfinite(glm::length(velocity))) return false;
     Dropped_Item item;
     item.stack = stack;
     item.position = position;
     item.velocity = velocity;
     item.thrown = true;
+    item.hostile_throw=hostile;item.automated_throw=automated;item.projectile_damage=damage;
     item.pickup_delay = std::numeric_limits<float>::max();
     m_items.push_back(item);
-    enforce_limit();
+    return true;
 }
 
 std::vector<Thrown_Hit> Dropped_Item_Manager::take_thrown_hits() {
@@ -312,26 +321,57 @@ std::vector<Thrown_Hit> Dropped_Item_Manager::take_thrown_hits() {
     return out;
 }
 
-void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item, float delta_time, const Chunk_Manager& chunk_manager,
-                                           const std::function<bool(const glm::vec3&)>& mob_hit) {
-    if (item.age >= Config::potion_thrown_lifetime) {
-        m_thrown_hits.push_back({item.position, item.stack.type});
-        item.shattered = true;
-        return;
+void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chunk_Manager& chunks,const std::function<float(glm::vec3,glm::vec3,float)>& mob_hit,const glm::vec3& player,float height){
+    if(item.age>=Config::potion_thrown_lifetime){item.shattered=true;return;}
+    const auto cell=glm::ivec3(glm::floor(item.position+glm::vec3(0,k_half,0)));
+    auto c=chunks.get_chunk_coords_for_world(cell.x,cell.y,cell.z);
+    if(chunks.is_chunk_loaded(c.x,c.y,c.z)&&get_block_props(chunks.get_block_world(cell.x,cell.y,cell.z)).state==Block_State::Liquid)item.velocity*=std::exp(-3.f*dt);
+    const auto start=item.position,delta=Hostile_Extras::displacement(item.velocity,dt,Config::mob_gravity);
+    item.velocity.y+=Config::mob_gravity*dt;
+    const float length=glm::length(delta);if(length<1e-6f)return;
+    const auto dir=delta/length;const auto steps=Hostile_Extras::segment_steps(delta);
+    bool block=false,missing=false;
+    for(unsigned i=1;i<=steps;++i){const auto next=start+delta*(float(i)/float(steps));
+        auto lo=glm::ivec3(glm::floor(next-glm::vec3(k_half,0,k_half))),hi=glm::ivec3(glm::floor(next+glm::vec3(k_half,Config::dropped_item_size,k_half)));
+        for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){auto c=chunks.get_chunk_coords_for_world(x,y,z);if(!chunks.is_chunk_loaded(c.x,c.y,c.z))missing=true;}
+        if(missing)break;
+        if(collides_at(next,chunks)){block=true;break;}item.position=next;
     }
-    item.velocity.y += Config::mob_gravity * delta_time;
-    const glm::vec3 next = item.position + item.velocity * delta_time;
-    // Задел блок — разбился в последней свободной точке.
-    if (collides_at(next, chunk_manager)) {
-        m_thrown_hits.push_back({item.position, item.stack.type});
-        item.shattered = true;
-        return;
+    const float reach=glm::length(item.position-start);
+    float hit=-1.f;
+    bool player_hit=item.hostile_throw;
+    if(reach>0.f){
+        if(item.hostile_throw||item.automated_throw)hit=mob_ray_aabb(start,dir,player-glm::vec3(.35f,.15f,.35f),player+glm::vec3(.35f,height,.35f),reach);
+        if(item.automated_throw)player_hit=hit>=0.f;
+        if((!item.hostile_throw||item.automated_throw)&&mob_hit&&item.stack.type!=Block_Types::Rift_Crystal){
+            const float mob=mob_hit(start,dir,reach);
+            if(mob>=0.f&&(hit<0.f||mob<hit)){hit=mob;player_hit=false;}
+        }
     }
-    item.position = next;
-    if (mob_hit && mob_hit(item.position)) {
-        m_thrown_hits.push_back({item.position, item.stack.type});
-        item.shattered = true;
+    if(hit>=0.f&&hit<=reach){item.position=start+dir*hit;m_thrown_hits.push_back({item.position,item.stack.type,player_hit,true,start,dir,reach,item.projectile_damage,item.automated_throw});item.shattered=true;return;}
+    if(missing){item.shattered=true;return;}
+    if(block){m_thrown_hits.push_back({item.position,item.stack.type,item.hostile_throw,false,start,dir,reach,item.projectile_damage,item.automated_throw});item.shattered=true;}
+}
+
+#include "world/logic/Hopper.h"
+Dropped_Item_Manager::Hopper_Index Dropped_Item_Manager::hopper_index() const {
+    Hopper_Index index;
+    for(size_t i=0;i<m_items.size();++i){const auto& item=m_items[i];
+        if(item.collecting||item.thrown||item.shattered||item.experience>0||item.stack.is_empty())continue;
+        const auto p=glm::ivec3(glm::floor(item.position));
+        index[{p.x,p.y,p.z}].push_back(i);
     }
+    return index;
+}
+bool Dropped_Item_Manager::collect_hopper(glm::ivec3 p,Block_Entity& entity,const Hopper_Index& index){
+    bool moved=false;
+    for(int y=p.y;y<=p.y+1;++y){auto it=index.find({p.x,y,p.z});if(it==index.end())continue;
+        for(auto i:it->second){auto& item=m_items[i];if(item.shattered||item.collecting||item.thrown||item.stack.is_empty())continue;
+            if(item.position.y>float(p.y)+1.5f)continue;
+            if(Hopper::insert_stack(item.stack,entity)>0){moved=true;if(item.stack.is_empty())item.shattered=true;}
+        }
+    }
+    return moved;
 }
 
 void Dropped_Item_Manager::update(float delta_time,
@@ -339,7 +379,7 @@ void Dropped_Item_Manager::update(float delta_time,
                                   const glm::vec3& player_position,
                                   float player_height,
                                   Inventory* pickup_inventory,
-                                  const std::function<bool(const glm::vec3&)>& mob_hit) {
+                                  const std::function<float(glm::vec3,glm::vec3,float)>& mob_hit) {
     m_time += delta_time;
     m_collect_target = player_position + glm::vec3(0.0f, player_height * 0.6f, 0.0f);
 
@@ -347,6 +387,7 @@ void Dropped_Item_Manager::update(float delta_time,
     // projectile event vectors or the chunk collection. Commit follows in original item order.
     Tick::parallel_for(m_items.size(), 24, [&](std::size_t i) {
         auto& item = m_items[i];
+        if(item.shattered)return;
         if (item.collecting) { item.collect_time += delta_time; return; }
         if (!is_chunk_loaded_at(item.position, chunk_manager) || item.thrown) return;
         item.age += delta_time;
@@ -354,10 +395,11 @@ void Dropped_Item_Manager::update(float delta_time,
         simulate(item, delta_time, chunk_manager);
     });
     for (auto& item : m_items) {
-        if (item.collecting || !is_chunk_loaded_at(item.position, chunk_manager)) continue;
+        if(item.collecting||item.shattered)continue;
+        if(!is_chunk_loaded_at(item.position,chunk_manager)){if(item.thrown)item.shattered=true;continue;}
         if (item.thrown) {
             item.age += delta_time;
-            simulate_thrown(item, delta_time, chunk_manager, mob_hit);
+            simulate_thrown(item, delta_time, chunk_manager, mob_hit,player_position,player_height);
         } else if (pickup_inventory) {
             try_pickup(item, player_position, player_height, *pickup_inventory);
         }
@@ -396,7 +438,7 @@ void Dropped_Item_Manager::build_mesh(std::vector<Chunk_Vertex>& out, const Chun
         const float sin_yaw = std::sin(yaw);
 
         // Покачивание вверх-вниз, как в Minecraft (0 .. 0.08 блока над землёй).
-        const float bob = 0.04f + 0.04f * std::sin(t * 2.6f);
+        const float bob = item.thrown?0.f:0.04f + 0.04f * std::sin(t * 2.6f);
         glm::vec3 center = item.position + glm::vec3(0.0f, render_half + 0.02f + bob, 0.0f);
         float scale = 1.0f;
 
@@ -420,6 +462,14 @@ void Dropped_Item_Manager::build_mesh(std::vector<Chunk_Vertex>& out, const Chun
         for (int copy = 0; copy < copies; ++copy) {
             const glm::vec3 c = center + k_copy_offsets[copy];
 
+            if(item.thrown&&item.stack.type==Block_Types::Arrow&&glm::length(item.velocity)>.001f){
+                const auto axis=glm::normalize(item.velocity);const auto ref=std::abs(axis.y)>.9f?glm::vec3(1,0,0):glm::vec3(0,1,0);
+                const auto u=glm::normalize(glm::cross(axis,ref));const auto v=glm::cross(axis,u);
+                // The texture arrow runs diagonally from lower left to upper right.
+                for(auto side:{u,v}){auto right=(axis+side)*.26f,up=(axis-side)*.26f;
+                    emit_quad(out,c-right-up,c+right-up,c+right+up,c-right+up,glm::normalize(glm::cross(right,up)),props.uv_top,light);}
+                continue;
+            }
             if (sprite) {
                 // Плоский двусторонний спрайт (GL_CULL_FACE на время рисования предметов выключен).
                 const glm::vec3 right = rotate_y(glm::vec3(h, 0.0f, 0.0f), cos_yaw, sin_yaw);
@@ -444,5 +494,16 @@ void Dropped_Item_Manager::build_mesh(std::vector<Chunk_Vertex>& out, const Chun
             emit_quad(out, P(-1, 1, 1), P( 1, 1, 1), P( 1, 1,-1), P(-1, 1,-1), N(0, 1, 0), props.uv_top, light);
             emit_quad(out, P(-1,-1,-1), P( 1,-1,-1), P( 1,-1, 1), P(-1,-1, 1), N(0,-1, 0), props.uv_bottom, light);
         }
+    }
+}
+
+void Dropped_Item_Manager::stage_piston_entities(Piston_Entities::Transaction& tx){
+    using namespace Piston_Entities;
+    for(auto& item:m_items){if(!tx.valid())return;if(item.collecting||item.shattered||item.thrown)continue;
+        auto* body=&item;
+        tx.consider(feet_box(body->position,Config::dropped_item_size*.5f,Config::dropped_item_size),[body](Push p){
+            body->position+=p.delta;body->on_ground=false;
+            if(p.slime)for(int i=0;i<3;++i)if(p.delta[i]!=0)body->velocity[i]=p.delta[i]>0?20.f:-20.f;
+        });
     }
 }

@@ -452,11 +452,14 @@ void Block_Registry::load_from_file(const std::string& path) {
                 properties.drop_chance = std::clamp(read_float(*v, properties.drop_chance), 0.0f, 1.0f);
             }
             if (const auto* v = entry.find("drop"); v && v->is_string()) {
-                // "self" (по умолчанию) — сам блок, "none" — ничего, иначе имя другого блока/предмета.
+                // "self" — сам блок; "none" и прежнее "Air" — отсутствие добычи.
+                // ID Air также возвращается для неизвестного имени; не передаём
+                // специальные значения в обычный поиск, чтобы не получить self-drop.
                 const std::string drop_name = trim(v->string_value);
-                if (drop_name == "none") {
-                    properties.drop_id = 0;
-                } else if (!drop_name.empty() && drop_name != "self") {
+                const std::string keyword = lower(drop_name);
+                if (keyword == "none" || keyword == "air") {
+                    properties.drop_id = static_cast<int>(Block_Types::Air);
+                } else if (!drop_name.empty() && keyword != "self") {
                     pending_drops.emplace_back(id, drop_name);
                 }
             }
@@ -628,7 +631,12 @@ const glm::vec4& Block_Properties::resolve_face_uv(int face, uint8_t meta, bool&
     if (orientation == Block_Orientation::Facing && t.has_front) {
         static constexpr int k_front_face[4] = {Block_Face::neg_z, Block_Face::pos_x,
                                                 Block_Face::pos_z, Block_Face::neg_x};
-        if (face == k_front_face[direction]) return t.front;
+        int front=k_front_face[direction];
+        // Existing orientation enum and cached block definitions stay compatible.
+        if ((meta&7u)>=4u && (meta&7u)<=5u &&
+            (name=="Piston"||name=="Sticky Piston"||name=="Observer"||name=="Copper Dispenser"||name=="Copper Dropper"))
+            front=(meta&7u)==4u?Block_Face::pos_y:Block_Face::neg_y;
+        if (face == front) return t.front;
     }
 
     if (face == Block_Face::pos_y) return t.top;

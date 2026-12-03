@@ -109,5 +109,9 @@ void main(){
     texCoord.y=1.0-texCoord.y;
     localPosition=cell+p;chunkSlot=a.x;
     worldPosition=vec3(slots[a.x].origin.xyz)+localPosition;
-    gl_Position=projection.vp*vec4(worldPosition,1.0);
+    // Negative held-light radius is reserved for the morning mist draw only.
+    if(projection.heldLight.w<0.0){
+        bool topWater=(kind&8u)!=0u && alphaScale<.99 && face==2u && (packedLight>>4u)>=12u;
+        gl_Position=topWater?projection.vp*vec4(worldPosition+vec3(0,.85,0),1.0):vec4(2,0,0,1);
+    }else gl_Position=projection.vp*vec4(worldPosition,1.0);
 }

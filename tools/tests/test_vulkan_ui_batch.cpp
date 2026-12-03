@@ -1,4 +1,4 @@
-#include "rendering/vulkan/VulkanUiBatch.h"
+#include "rendering/vulkan/ui/VulkanUiBatch.h"
 #include <array>
 #include <cassert>
 #include <iostream>

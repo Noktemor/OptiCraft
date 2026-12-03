@@ -26,8 +26,8 @@
 
 - `src/world/generation/Gpu_Village_Source_Validity.h`
 - `src/world/generation/Gpu_Village_Publication_Transaction.h`
-- `src/rendering/vulkan/OwnedWorldRuntime.h`
-- `src/rendering/vulkan/VulkanMaterialWorldgen.cpp`
+- `src/rendering/vulkan/streaming/OwnedWorldRuntime.h`
+- `src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp`
 - `tools/tests/test_vulkan_stage195_source_validity.cpp`
 - `tools/tests/test_vulkan_stage192_publication_transaction.cpp`
 - `tools/tests/test_vulkan_stage61_promotion_commit.py`

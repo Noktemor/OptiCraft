@@ -1,13 +1,15 @@
 #ifndef OPTICRAFT_HUD_H
 #define OPTICRAFT_HUD_H
 
+#include <optional>
 #include <glm/glm.hpp>
 #include "hud/Minimap.h"
+#include "entities/effects/Status_Effects.h"
 #include <array>
 #include <functional>
 #include <span>
 #include <utility>
-#include "rendering/vulkan/VulkanUiBatch.h"
+#include "rendering/vulkan/ui/VulkanUiBatch.h"
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -60,7 +62,10 @@ struct Hud_Debug_Stats {
     float update_cpu_ms = 0.0f;  // input + gameplay/state update, без render
     float render_cpu_ms = 0.0f;  // CPU time spent issuing the frame and swapping buffers
     float render_gpu_ms = 0.0f;  // async GL_TIME_ELAPSED result for chunk rendering
-    float tps = 0.0f;            // тиков симуляции в секунду (цель — 20)
+    float tps = 0.0f;            // тиков симуляции в секунду
+    float tps_target = 20.0f;
+    unsigned tick_backlog = 0;
+    uint64_t tick_dropped = 0;
     int hostile_count = 0;       // живые враги
     int passive_count = 0;       // живые мирные: свиньи, коровы, овцы, лошади
     size_t chunk_mesh_pending = 0;
@@ -196,6 +201,7 @@ struct Hud_Panel_Layout {
     // Листание страниц Creative: две кнопки и подпись между ними.
     bool category_tabs = false;
     int selected_category = 0;
+    std::array<Hud_Inventory_Slot,7> category_icons{};
     // Tabs are 26x16 GUI px with 1px gap, starting at (8,18).
     bool page_controls = false;
     glm::vec2 page_prev_pos{0, 0};
@@ -275,6 +281,9 @@ public:
                             int food, int max_food,
                             float air = 0.0f, float max_air = 0.0f);
     // Тонкая полоска под прицелом: прогресс ломания блока / поедания еды (fraction 0..1).
+    void draw_effect_status(int w,int h,const Status_Effects& effects);
+    void draw_copper_signal(int w,int h,std::optional<int> signal);
+    void draw_item_use(int width,int height,const Texture_Atlas& atlas,const glm::vec4& uv,bool bow,float fraction);
     void draw_action_progress(int window_width, int window_height, float fraction, const glm::vec4& color);
     void draw_hotbar(int window_width, int window_height,
                      const Texture_Atlas& block_atlas,

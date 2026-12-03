@@ -7,20 +7,6 @@
 namespace Panel_Layouts {
 
     namespace {
-        // --- инвентарь: Creative ---
-        // Сверху палитра блоков (3 ряда по 9), под ней листалка страниц, ниже — тот же
-        // хранилище + хотбар, что и в Survival: предметы из палитры попадают в них.
-        constexpr float k_creative_height = 198.0f;
-        constexpr float k_creative_palette_y = 42.0f;
-        // Отдельная строка листания теперь помещается между палитрой и хранилищем:
-        // кнопки не накрывают верхние слоты первой строки.
-        constexpr float k_creative_storage_y = 116.0f;
-        constexpr float k_creative_hotbar_y = 174.0f;
-        constexpr glm::vec2 k_creative_page_prev{8.0f, 96.0f};
-        constexpr glm::vec2 k_creative_page_next{152.0f, 96.0f};
-        // Верх текста: центр строки совпадает с центром квадратных кнопок 16x16.
-        constexpr glm::vec2 k_creative_page_text{88.0f, 100.0f};
-
         // --- инвентарь: Survival ---
         constexpr float k_survival_height = 166.0f;
         constexpr glm::vec4 k_player_preview{32.0f, 8.0f, 44.0f, 70.0f};  // x, y, w, h (правее столбца брони)
@@ -87,23 +73,33 @@ namespace Panel_Layouts {
     Hud_Panel_Layout inventory_creative(size_t page_count, size_t current_page, int hotbar_start,
                                        int category, const std::string& category_name) {
         Hud_Panel_Layout layout;
-        layout.size = {k_panel_width, k_creative_height};
-        layout.category_tabs = true;
-        layout.selected_category = category;
-        if (page_count > 1) {
-            layout.page_controls = true;
-            layout.page_prev_pos = k_creative_page_prev;
-            layout.page_next_pos = k_creative_page_next;
-            layout.page_text = category_name + " " + std::to_string(current_page + 1) + "/" + std::to_string(page_count);
-            layout.page_text_pos = k_creative_page_text;
+        constexpr int personal = 6;
+        if (category == personal) {
+            layout = inventory_survival(hotbar_start);
+            for (auto& slot : layout.slots) {
+                if (slot.id >= 300 && slot.id < 304) {
+                    int k=slot.id-300;
+                    slot.pos = {k<2?8.f:72.f, 12.f+float(k%2)*25.f};
+                }
+                if (slot.id >= 100 && slot.id < 104) slot.pos.x += 22.f;
+                if (slot.id == 200) slot.pos.x += 22.f;
+                slot.pos.y += 24.f;
+            }
+            for(auto& label:layout.labels){label.pos.x+=22.f;label.pos.y+=24.f;}
+            for(auto& progress:layout.progress){progress.pos.x+=22.f;progress.pos.y+=24.f;}
+            layout.preview_rect = {30.f,34.f,40.f,60.f};
+            layout.slots.push_back({{176.f,166.f},Panel_Slot_Ids::k_creative_trash,false});
+        } else {
+            layout.labels.push_back({category_name,{8.f,29.f}});
+            for (int i=0;i<Panel_Slot_Ids::k_creative_palette_count;++i)
+                layout.slots.push_back({{8.f+18.f*float(i%9),43.f+18.f*float(i/9)},Panel_Slot_Ids::k_creative_palette_base+i,false});
+            layout.page_controls=page_count>1;
+            layout.page_prev_pos={8.f,136.f};layout.page_next_pos={152.f,136.f};
+            layout.page_text_pos={88.f,140.f};
+            layout.page_text=std::to_string(current_page+1)+" / "+std::to_string(page_count);
+            append_player_slots(layout,8.f,0.f,166.f,false,0,hotbar_start);
         }
-        if (page_count <= 1) layout.labels.push_back({category_name, {40.0f, 99.0f}});
-        for (int i = 0; i < Panel_Slot_Ids::k_creative_palette_count; ++i) {
-            layout.slots.push_back({{k_panel_margin + k_slot_pitch * static_cast<float>(i % k_slots_per_row),
-                                     k_creative_palette_y + k_slot_pitch * static_cast<float>(i / k_slots_per_row)},
-                                    Panel_Slot_Ids::k_creative_palette_base + i, false});
-        }
-        append_player_slots(layout, k_panel_margin, k_creative_storage_y, k_creative_hotbar_y, true, 0, hotbar_start);
+        layout.size={198.f,214.f};layout.category_tabs=true;layout.selected_category=category;
         return layout;
     }
 
@@ -154,6 +150,18 @@ namespace Panel_Layouts {
         return layout;
     }
 
+    Hud_Panel_Layout anvil(int player_offset,int hotbar_start) {
+        Hud_Panel_Layout layout;
+        layout.slots.push_back({{20.f,34.f},0,false});
+        layout.slots.push_back({{62.f,34.f},1,false});
+        layout.slots.push_back({{136.f,34.f},Panel_Slot_Ids::k_container_output,true});
+        layout.labels.push_back({"Item",{20.f,22.f}});
+        layout.labels.push_back({"Donor",{54.f,22.f}});
+        layout.labels.push_back({"+",{46.f,38.f}});
+        layout.labels.push_back({"=>",{104.f,38.f}});
+        finish_container(layout,84.f,true,player_offset,hotbar_start);
+        return layout;
+    }
     Hud_Panel_Layout enchanting_table(int player_offset, int hotbar_start) {
         Hud_Panel_Layout layout;
         layout.enchant_choices = true;

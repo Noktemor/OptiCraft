@@ -1,5 +1,5 @@
 #include "world/generation/Gpu_Owned_Column_Batch.h"
-#include "rendering/vulkan/ItemQuadIndexPlan.h"
+#include "rendering/vulkan/entities/ItemQuadIndexPlan.h"
 #include <cassert>
 #include <iostream>
 class World_Generator {

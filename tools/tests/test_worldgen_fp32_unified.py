@@ -14,14 +14,14 @@ assert not (vk/'worldgen_material_fp32.comp').exists()
 for path in shaders+[root/'assets/shaders/worldgen_material.comp']:
     src=path.read_text()
     assert not re.search(r'\b(?:double|dvec[234])\b|(?<=\d)lf\b',src),path
-vulk=(root/'src/rendering/vulkan/VulkanMaterialWorldgen.cpp').read_text()
+vulk=(root/'src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp').read_text()
 assert 'supportsShaderFloat64' not in vulk
 assert 'worldgen_material_fp32.comp.spv' not in vulk
 assert 'Gpu_Fp32_Material::reconcile(observed,expected)' in vulk
 assert 'vkCmdCopyBuffer(cmd_,source.buffer,buffers_[6].buffer(),1,&copy)' in vulk
 assert 'const auto source=buffers_[6].buffer()' in vulk
 assert 'VK_BUFFER_USAGE_TRANSFER_DST_BIT' in vulk
-owned=(root/'src/rendering/vulkan/OwnedWorldRuntime.h').read_text()
+owned=(root/'src/rendering/vulkan/streaming/OwnedWorldRuntime.h').read_text()
 assert 'prep_(manager,*manager.world_generator(),true)' in owned
 sys.path.insert(0,str(root/'tools/tests'))
 import test_vulkan_stage90_93_climate as gl

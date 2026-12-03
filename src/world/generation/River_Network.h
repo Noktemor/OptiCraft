@@ -18,6 +18,7 @@
 
 #include "world/generation/Region_Cache.h"
 #include "world/generation/Gpu_River_Data.h"
+#include <optional>
 
 #include <cstdint>
 #include <functional>
@@ -54,6 +55,7 @@ public:
     River_Network& operator=(const River_Network&) = delete;
 
     Column column_at(int world_x, int world_z) const;
+    std::optional<Column> try_column_at(int world_x,int world_z) const;
     River_Kind kind_at(int world_x, int world_y, int world_z) const;
     void clear_cache() const;
     void use_fp32_contract(bool enabled);

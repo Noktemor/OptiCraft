@@ -81,7 +81,7 @@ assert abs(ybottom-(9+(8-4)/9))<0.003,ybottom
 print('Stage154 waterfall: real compute quad + real vertex, skirt depth',d0,d1,'world bottom',ybottom,'PASS')
 
 # Assert production attachment point: world/sky, alpha then vignette then HUD.
-src=(R/'src/rendering/vulkan/VulkanLiveWorldRenderer.cpp').read_text()
+src=(R/'src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp').read_text()
 assert src.index('if(drawWorld)vignettePipeline_.draw(frame,vignetteStrength)') < src.index('uiPipeline_.draw(frame,ui,atlasSet_)')
 assert src.index('miscPipeline_.recordDraws(frame.cmd,meshing_.miscSet()',src.index('if(drawWorld){entityPipeline_')) < src.index('if(drawWorld)vignettePipeline_.draw(frame,vignetteStrength)')
 assert 'vignettePipeline_.recreate(frame.renderPass' in src and 'vignettePipeline_.initialize(' in src

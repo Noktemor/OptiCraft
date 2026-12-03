@@ -22,7 +22,7 @@
 
 class Chunk_Manager;
 
-enum class Passive_Kind { Cow, Sheep };
+enum class Passive_Kind { Cow, Sheep, Chicken };
 
 // Числа одного вида. Берутся из Config в passive_stats(); здесь только форма данных.
 struct Passive_Stats {
@@ -61,6 +61,7 @@ public:
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
+    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; }
     const std::string& get_name() const { return m_name; }
 
     glm::vec3 get_hitbox_min() const;
@@ -73,6 +74,9 @@ public:
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умер.
     bool take_drowning_damage(float amount);
     bool is_dying() const { return m_dying; }
+    void restore_wild(float hp,float yaw,const Breeding_State& b,bool wool,float wool_time,float egg_time){m_health=std::clamp(hp,.01f,stats().max_health);m_breeding=b;m_has_wool=wool;m_wool_regrow_seconds=wool_time;m_egg_timer=egg_time;m_mob.set_scale(b.size_factor());m_mob.set_yaw_degrees(yaw);}
+    float wild_yaw()const{return m_mob.get_yaw_degrees();}
+    float wool_time()const{return m_wool_regrow_seconds;} float egg_time()const{return m_egg_timer;}
     float get_health() const { return m_health; }
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
@@ -91,6 +95,7 @@ public:
     bool has_wool() const { return m_kind == Passive_Kind::Sheep && m_has_wool; }
     // One fleece per shearing; regenerates after grazing time (no sheep recoloring yet).
     bool shear();
+    bool take_egg_ready() { if (!m_egg_ready || m_dying) return false; m_egg_ready=false; return true; }
     void seek_towards(const glm::vec3& target);
     void on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill);
 
@@ -102,6 +107,8 @@ private:
     std::mt19937 m_rng;
     Breeding_State m_breeding;
 
+    float m_egg_timer = 360.f;
+    bool m_egg_ready = false;
     bool m_has_wool = true;
     float m_wool_regrow_seconds = 0.0f;
     float m_health;

@@ -162,6 +162,7 @@ private:
     // в uniform mat4 bones[] шейдера.
     void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const Animation_Clip* clip, float time) const;
     void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices) const;
+    void render_equipment(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity, const glm::mat4& model_matrix) const;
 };
 
 #endif //OPTICRAFT_MOB_H

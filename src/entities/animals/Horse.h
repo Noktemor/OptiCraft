@@ -45,6 +45,7 @@ struct Horse_Context {
 struct Horse_Ride_Input {
     glm::vec3 wish_dir{0.0f};  // горизонтальный единичный вектор желаемого курса; (0,0,0) — не рулить
     float throttle = 0.0f;     // +1 — W (газ), -1 — S (тормоз/задний ход)
+    float vertical = 0.f; // continuous flight input for slime carriers
     bool jump = false;         // пробел нажат В ЭТОМ кадре (фронт, не удержание) — прыжок
     bool handbrake = false;    // Ctrl, удержание — ручник: сцепление падает, лошадь скользит боком (дрифт)
     bool sprint_toggle = false; // Ctrl, короткий клик — переключить бег (фронт, не удержание)
@@ -69,11 +70,13 @@ public:
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
+    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; if(slime){if(delta.x!=0)m_ride_velocity.x=(delta.x>0?20.f:-20.f);if(delta.z!=0)m_ride_velocity.z=(delta.z>0?20.f:-20.f);} }
     const Horse_AI& get_ai() const { return m_ai; }
 
     // --- Езда ------------------------------------------------------------------------
     bool has_rider() const { return m_has_rider; }
     bool is_tamed() const { return m_tamed; }
+    void restore_tamed(float hp,float yaw,const Breeding_State& breeding,Block_Types last,Block_Types a,Block_Types b);
     bool is_drifting() const { return m_drifting; }
     bool is_sprinting() const { return m_sprinting; }
     // Скорость по земле, блоков/сек (для отладки/HUD).
@@ -125,6 +128,7 @@ public:
     bool take_damage(float amount, const glm::vec3& attacker_position);
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умерла.
     bool take_drowning_damage(float amount);
+    void restore_wild(float hp,float yaw,const Breeding_State& b,Block_Types last,Block_Types a,Block_Types c){restore_tamed(std::clamp(hp,.01f,Config::horse_max_health),yaw,b,last,a,c);m_tamed=false;m_taming_progress=0.f;}
     float get_health() const { return m_health; }
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }

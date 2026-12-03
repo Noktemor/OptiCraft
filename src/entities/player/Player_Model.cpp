@@ -8,7 +8,7 @@ namespace {
 }
 
 void Player_Model::ensure_loaded() {
-    if (m_tried) return;
+    if (!enabled || m_tried) return;
     m_tried = true;
     if (!std::filesystem::exists(k_model_path)) {
         // Модели нет — это не ошибка: в инвентаре останется плоский силуэт.

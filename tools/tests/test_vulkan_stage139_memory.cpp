@@ -1,5 +1,5 @@
-#include "rendering/vulkan/VulkanAllocationLedger.h"
-#include "rendering/vulkan/VulkanDeviceBuffer.h"
+#include "rendering/vulkan/core/VulkanAllocationLedger.h"
+#include "rendering/vulkan/core/VulkanDeviceBuffer.h"
 #include <cassert>
 #include <iostream>
 #include <thread>

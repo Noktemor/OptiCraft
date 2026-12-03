@@ -106,9 +106,9 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)
     # Compile the actual inline promotion adapter with deliberately small stubs.
-    for f in ('rendering/vulkan/VulkanChunkStreamGpu.h','world/chunks/Chunk.h'):
+    for f in ('rendering/vulkan/streaming/VulkanChunkStreamGpu.h','world/chunks/Chunk.h'):
         q=p/f;q.parent.mkdir(parents=True,exist_ok=True);q.write_text('#pragma once\n')
-    code=pre+cut(h,'class Chunk_Block_Grid {','using Chunk_Neighbor_Lookup')+stub+cut(cpp,'void Chunk_Block_Grid::apply_bits(','Chunk::Chunk(')+cut(cpp,'void Chunk::recalculate_metadata()','// Строит карту высот')+cut(cpp,'std::unique_ptr<Chunk> Chunk::from_resident_words(','// ---------------------------------------------------------------------------\n//  Подготовка меша')+'\n#include "rendering/vulkan/ResidentChunkPromotion.h"\n'+main
+    code=pre+cut(h,'class Chunk_Block_Grid {','using Chunk_Neighbor_Lookup')+stub+cut(cpp,'void Chunk_Block_Grid::apply_bits(','Chunk::Chunk(')+cut(cpp,'void Chunk::recalculate_metadata()','// Строит карту высот')+cut(cpp,'std::unique_ptr<Chunk> Chunk::from_resident_words(','// ---------------------------------------------------------------------------\n//  Подготовка меша')+'\n#include "rendering/vulkan/streaming/ResidentChunkPromotion.h"\n'+main
     (p/'test.cpp').write_text(code)
     subprocess.run(['g++','-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(p),'-I',str(root/'src'),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
     subprocess.run([str(p/'test')],check=True)

@@ -8,8 +8,8 @@
 #include "NativeSceneDevice.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "world/generation/Village_Layout.h"
-#include "rendering/vulkan/VulkanRegionalWorldgen.h"
-#include "rendering/vulkan/VulkanColumnMaterialRuntime.h"
+#include "rendering/vulkan/worldgen/VulkanRegionalWorldgen.h"
+#include "rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.h"
 #include "world/generation/Climate_FP32.h"
 #include "world/generation/Cave_Stamps_FP32.h"
 #include <memory>

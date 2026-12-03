@@ -22,6 +22,7 @@
 #include "world/chunks/Chunk_Manager.h"
 #include "math/Hash_Utils.h"
 #include "rendering/atlas/Texture_Atlas.h"
+#include "rendering/atlas/Texture.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "utils/concurrency/Render_Worker_Pool.h"
 
@@ -33,6 +34,10 @@ private:
     Shader* m_occlusion_shader_ptr = nullptr;
     Shader* m_mob_shader_ptr = nullptr;
     Shader* m_item_shader_ptr = nullptr;
+    Texture m_sun_texture;
+    Texture m_moon_texture;
+    Texture m_night_sky_texture;
+    Texture m_cloud_texture;
     unsigned int m_item_vao = 0;
     unsigned int m_item_vbo = 0;
     size_t m_item_vbo_capacity = 0; // в вершинах
@@ -603,7 +608,10 @@ public:
                   const glm::vec3& moon_direction,
                   float moon_illumination,
                   float sun_darkness,
-                  float moon_darkness);
+                  float moon_darkness,
+                  float animation_time,
+                  float sky_brightness,
+                  float cloudiness);
 
     // Выпавшие предметы (см. entities/Dropped_Item.h): вершины уже в мировых координатах,
     // пересобираются каждый кадр (предметы крутятся), поэтому VBO динамический.

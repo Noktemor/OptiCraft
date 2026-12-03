@@ -1,7 +1,7 @@
-#include "rendering/vulkan/VulkanGameChunkFeed.h"
+#include "rendering/vulkan/streaming/VulkanGameChunkFeed.h"
 #include "world/chunks/Chunk_Manager.h"
-#include "rendering/vulkan/SurfaceLod.h"
-#include "rendering/vulkan/VulkanChunkStreamPlan.h"
+#include "rendering/vulkan/rendering/SurfaceLod.h"
+#include "rendering/vulkan/streaming/VulkanChunkStreamPlan.h"
 #include <cassert>
 #include <cstdlib>
 #include <iostream>

@@ -36,6 +36,7 @@
 namespace Tick {
     constexpr double STEP = 1.0 / 20.0;
     constexpr float SECONDS = static_cast<float>(STEP);  // длительность одного тика: 20 TPS
+    constexpr int MAX_BACKLOG = 20;          // one second of simulation debt, bounded
     constexpr int MAX_PER_FRAME = 4;         // предел тиков за кадр (защита от спирали смерти)
 }
 
@@ -110,8 +111,10 @@ class Tick_Clock {
 public:
     // Возвращает, сколько тиков выполнить в этом кадре (0..MAX_PER_FRAME).
     int advance(double frame_dt, double speed = 1.0);
+    void return_unexecuted(int ticks);
+    unsigned backlog_ticks() const;
     std::uint64_t dropped_ticks() const { return m_dropped_ticks; }
-    // Доля незавершённого тика [0, 1) — для будущей интерполяции визуала между тиками.
+    // Доля незавершённого тика [0, 1]; при долге отображаем последнюю физическую позу.
     float alpha() const;
     void reset();
 
@@ -151,7 +154,8 @@ public:
     Tick_Event_Bus& events() { return m_events; }
     float alpha() const { return m_clock.alpha(); }
     std::uint64_t total_ticks() const { return m_total_ticks; }
-    std::uint64_t dropped_ticks() const { return m_dropped_ticks + m_clock.dropped_ticks(); }
+    std::uint64_t dropped_ticks() const { return m_clock.dropped_ticks(); }
+    unsigned backlog_ticks() const { return m_clock.backlog_ticks(); }
     std::size_t system_count() const { return m_systems.size(); }
 
 private:
@@ -173,7 +177,6 @@ private:
     bool m_reset_requested = false;
     Tick_Event_Bus m_events;
     std::uint64_t m_total_ticks = 0;
-    std::uint64_t m_dropped_ticks = 0;
 };
 
 #endif //OPTICRAFT_TICK_H

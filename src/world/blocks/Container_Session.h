@@ -22,13 +22,16 @@
 #include "world/blocks/Block_Entity.h"
 #include "world/crafting/Recipe.h"
 #include "world/crafting/Smelting.h"
+#include "world/crafting/Infusion.h"
 #include "world/enchanting/Enchanting.h"
+#include "world/enchanting/Anvil.h"
 #include "entities/player/Inventory.h"
 
 class Container_Session {
 public:
     void open(Block_Entity& entity) {
         m_entity = &entity;
+        m_anvil_name.reset();
     }
 
     // Стак на курсоре не должен потеряться, если экран закрыли, пока в руке что-то
@@ -40,6 +43,7 @@ public:
             m_carried = Item_Stack{};
         }
         m_entity = nullptr;
+        m_anvil_name.reset();
     }
 
     bool is_open() const { return m_entity != nullptr; }
@@ -70,6 +74,25 @@ public:
         return Item_Stack{ recipe->output_type, recipe->output_count };
     }
 
+    Anvil::Offer anvil_offer() const {
+        if (!m_entity || m_entity->type!=Block_Entity_Type::Anvil || m_entity->slots.size()!=2) return {};
+        return Anvil::offer(m_entity->slots[0],m_entity->slots[1],m_anvil_name);
+    }
+    void set_anvil_name(const std::string& name){m_anvil_name=sanitize_item_name(name);}
+    const std::optional<std::string>& anvil_name()const{return m_anvil_name;}
+    bool take_anvil_output(Inventory& inventory,bool quick) {
+        const auto o=anvil_offer();
+        if(o.result.is_empty() || (!quick&&!m_carried.is_empty()))return false;
+        const bool creative=inventory.get_mode()==Game_Mode::Creative;
+        if(!creative&&inventory.xp_level()<o.cost)return false;
+        if(quick){if(inventory.try_add_stack(o.result)!=1)return false;}else m_carried=o.result;
+        if(!creative)inventory.spend_levels(o.cost);
+        m_entity->slots[0]={};
+        auto& donor=m_entity->slots[1];
+        donor.count-=o.donor_count;if(donor.count<=0)donor={};
+        m_anvil_name.reset();
+        return true;
+    }
     Item_Stack get_carried() const { return m_carried; }
     bool has_carried() const { return !m_carried.is_empty(); }
 
@@ -81,15 +104,23 @@ public:
         const size_t own_count = m_entity->slots.size();
         const size_t paired_count = paired ? paired->slots.size() : 0;
 
+        if (m_entity->type==Block_Entity_Type::Anvil && index==k_output_slot) {take_anvil_output(inventory,false);return;}
         if (has_output_slot() && index == get_output_slot_index()) {
             click_crafting_output();
             return;
         }
 
         if (index < own_count) {
+            if(m_entity->type==Block_Entity_Type::Anvil&&!m_carried.is_empty()&&!(index==0?Anvil::target(m_carried):Anvil::donor(m_carried)))return;
             if (m_entity->type == Block_Entity_Type::Enchanting_Table && !m_carried.is_empty()) {
-                if (index==0 && !Enchanting::supports(Enchanting::Kind::Unbreaking,m_carried)) return;
+                if (index==0 && !Enchanting::supports(Enchanting::Kind::Unbreaking,m_carried)) {
+                    if(m_carried.type!=Block_Types::Book||!right||!m_entity->slots[0].is_empty())return;
+                }
+                if (index==0 && m_carried.type==Block_Types::Book && m_entity->slots[0].type==Block_Types::Book) return;
                 if (index==1 && m_carried.type!=Block_Types::Lapis_Lazuli) return;
+            }
+            if (m_entity->type == Block_Entity_Type::Infusion_Station && !m_carried.is_empty()) {
+                if(index==2||(index==0&&!Infusion::base(m_carried.type))||(index==1&&!Infusion::reagent(m_carried.type)))return;
             }
             if (m_entity->type == Block_Entity_Type::Furnace) {
                 // Выход печи — только забрать: класть туда руками нельзя (как в Minecraft).
@@ -102,6 +133,7 @@ public:
                     return;
                 }
             }
+            if(m_entity->type==Block_Entity_Type::Anvil&&index==0)m_anvil_name.reset();
             click_container_slot(m_entity->slots[index], right);
             return;
         }
@@ -129,6 +161,7 @@ public:
     void quick_move(size_t index, Inventory& inventory, Block_Entity* paired = nullptr) {
         if (!m_entity) return;
 
+        if (m_entity->type==Block_Entity_Type::Anvil && index==k_output_slot) {take_anvil_output(inventory,true);return;}
         if (has_output_slot() && index == get_output_slot_index()) {
             for (int guard = 0; guard < 64; ++guard) {
                 const Recipe* recipe = find_matching_recipe();
@@ -155,6 +188,7 @@ public:
             const int added = inventory.try_add_stack(slot);
             slot.count -= added;
             if (slot.count <= 0) slot = Item_Stack{};
+            if(m_entity->type==Block_Entity_Type::Anvil&&index==0&&added>0)m_anvil_name.reset();
             return;
         }
 
@@ -163,9 +197,22 @@ public:
 
         // Куда можно класть: печь — топливо или вход; остальные — любые слоты.
         std::vector<Item_Stack*> targets;
+        if(m_entity->type==Block_Entity_Type::Anvil) {
+            auto& a=m_entity->slots[0];auto& b=m_entity->slots[1];
+            if(a.is_empty()&&Anvil::target(*source)){a=*source;*source={};m_anvil_name.reset();return;}
+            if(!Anvil::donor(*source))return;
+            if(b.is_empty()){b=*source;*source={};}
+            else if(Anvil::material(source->type)&&b.type==source->type){const int n=std::min(source->count,std::max(0,max_stack_for(b.type)-b.count));b.count+=n;source->count-=n;if(source->count<=0)*source={};}
+            return;
+        }
         if (m_entity->type == Block_Entity_Type::Enchanting_Table) {
+            if(source->type==Block_Types::Book){if(m_entity->slots[0].is_empty()){m_entity->slots[0]=*source;m_entity->slots[0].count=1;if(--source->count<=0)*source={};}return;}
             if (source->type==Block_Types::Lapis_Lazuli) targets.push_back(&m_entity->slots[1]);
             else if (Enchanting::supports(Enchanting::Kind::Unbreaking,*source)) targets.push_back(&m_entity->slots[0]);
+            else return;
+        } else if (m_entity->type == Block_Entity_Type::Infusion_Station) {
+            if(Infusion::base(source->type))targets.push_back(&m_entity->slots[0]);
+            else if(Infusion::reagent(source->type))targets.push_back(&m_entity->slots[1]);
             else return;
         } else if (m_entity->type == Block_Entity_Type::Furnace) {
             const bool fuel = Smelting_Registry::get_instance().get_fuel_time(source->type) > 0.0f;
@@ -198,6 +245,7 @@ public:
 private:
     Block_Entity* m_entity = nullptr;
     Item_Stack m_carried;
+    std::optional<std::string> m_anvil_name;
 
     void click_container_slot(Item_Stack& slot, bool right = false) {
         if (right) {

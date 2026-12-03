@@ -1,6 +1,6 @@
-#include "rendering/vulkan/VulkanVillageOverlayRuntime.h"
-#include "rendering/vulkan/OverlaySnapshot.h"
-#include "rendering/vulkan/VulkanVillageExecutionRuntime.h"
+#include "rendering/vulkan/worldgen/villages/VulkanVillageOverlayRuntime.h"
+#include "rendering/vulkan/streaming/OverlaySnapshot.h"
+#include "rendering/vulkan/worldgen/villages/VulkanVillageExecutionRuntime.h"
 #include <array>
 #include <cassert>
 #include <cstring>

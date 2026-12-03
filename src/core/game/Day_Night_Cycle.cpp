@@ -59,20 +59,13 @@ glm::vec3 Day_Night_Cycle::get_sun_direction() const {
 }
 
 glm::vec3 Day_Night_Cycle::get_sky_color() const {
-    // Осознанное упрощение первой версии: только плавный переход между цветом неба днём
-    // и ночью по высоте солнца (smoothstep) — без отдельного оранжевого тона рассвета/заката
-    // поверх. Работает достаточно хорошо на глаз, а для честного рассвет/закатного неба
-    // потребовался бы отдельный третий опорный цвет и более сложная кривая смешивания.
-    static const glm::vec3 day_color(0.55f, 0.75f, 0.95f);
-    static const glm::vec3 night_color(0.05f, 0.07f, 0.16f);
-
-    const float elevation = sun_elevation();
-    // smoothstep по высоте солнца: полностью "ночь" ниже -0.2, полностью "день" выше 0.3,
-    // плавный переход между ними — это и есть рассвет/закат по ощущениям, просто без
-    // отдельного цвета.
-    const float t = std::clamp((elevation + 0.2f) / 0.5f, 0.0f, 1.0f);
-    const float smooth_t = t * t * (3.0f - 2.0f * t);
-    return lerp_color(night_color, day_color, smooth_t);
+    const glm::vec3 day(0.55f,0.75f,0.95f), night(0.05f,0.07f,0.16f);
+    const float e=sun_elevation();
+    const float daylight=glm::smoothstep(-0.20f,0.30f,e);
+    const float twilight=glm::smoothstep(-.28f,-.075f,e)*(1.f-glm::smoothstep(.045f,.34f,e));
+    const bool dawn=std::cos(2.f*PI*get_normalized_time())>0.f;
+    const glm::vec3 zenith=dawn?glm::vec3(.27f,.36f,.61f):glm::vec3(.24f,.24f,.46f);
+    return lerp_color(lerp_color(night,day,daylight),zenith,twilight*.65f);
 }
 
 float Day_Night_Cycle::get_ambient_intensity() const {

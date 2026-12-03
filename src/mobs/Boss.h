@@ -9,8 +9,10 @@
 #include <string>
 #include <vector>
 #include "mobs/Mob.h"
+#include "entities/effects/Status_Effects.h"
 #include "mobs/Celestial_Boss_Rules.h"
 #include "mobs/Boss_Choreography.h"
+#include "mobs/Boss_State_Save.h"
 
 class Chunk_Manager;
 
@@ -36,6 +38,7 @@ struct Boss_Player_View {
     glm::vec3 position{0.0f};
     glm::vec3 forward{0.0f, 0.0f, -1.0f};
     bool alive = true;
+    float visibility_factor = 1.f;
 };
 struct Boss_Tick_Result { int player_damage = 0; };
 
@@ -48,6 +51,8 @@ public:
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const;
 
     Boss_Kind kind() const { return m_kind; }
+    Boss_State_Save::Boss_Record persistent_state() const;
+    bool restore_state(const Boss_State_Save::Boss_Record&);
     const std::string& name() const { return m_name; }
     const glm::vec3& get_position() const { return m_position; }
     float get_health() const { return m_health; }
@@ -63,6 +68,8 @@ public:
     // satellite index 0..3, -1 = core. Moon core invulnerable while any shield survives.
     bool take_damage(float amount, const glm::vec3& attacker_position, int satellite = -1);
     bool kill();
+    Status_Effects& effects(){return m_effects;}
+    const Status_Effects& effects() const{return m_effects;}
     bool is_dying() const { return m_dying; }
     bool is_removable() const { return m_dying && m_death_timer >= 3.0f; }
 
@@ -79,6 +86,7 @@ private:
     Mob m_mob;
     glm::vec3 m_position;
     float m_health;
+    Status_Effects m_effects;
     bool m_dying = false;
     float m_death_timer = 0.0f;
     float m_hurt_timer = 0.0f;

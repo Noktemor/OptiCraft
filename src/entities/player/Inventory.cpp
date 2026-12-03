@@ -9,6 +9,7 @@
 #include <array>
 #include <sstream>
 #include <cctype>
+#include <iomanip>
 
 namespace {
     bool includes_any(const std::string& s, std::initializer_list<const char*> tokens) {
@@ -79,25 +80,26 @@ const char* Inventory::creative_category_name(size_t index) {
 }
 
 void Inventory::set_creative_category(size_t category) {
-    if (category >= k_creative_category_count || m_creative_category == category) return;
+    if (category > k_personal_category || m_creative_category == category) return;
     m_creative_category = category;
     m_creative_page = 0;
 }
 
 // --- Панель 9 x 4 ----------------------------------------------------------
 Block_Types Inventory::creative_block_at(size_t panel_index) const {
-    if (panel_index >= k_panel_storage_slots) return Block_Types::Air;
-    const size_t absolute = m_creative_page * k_panel_storage_slots + panel_index;
+    if (panel_index >= k_palette_slots) return Block_Types::Air;
+    if (m_creative_category >= k_creative_category_count) return Block_Types::Air;
+    const size_t absolute = m_creative_page * k_palette_slots + panel_index;
     const auto& section = m_creative_sections[m_creative_category];
     if (absolute >= section.size()) return Block_Types::Air;
     return section[absolute];
 }
 
 size_t Inventory::get_page_count() const {
-    if (m_mode != Game_Mode::Creative) return 1;
+    if (m_mode != Game_Mode::Creative || m_creative_category >= k_creative_category_count) return 1;
     const size_t size = m_creative_sections[m_creative_category].size();
     if (size == 0) return 1;
-    return (size + k_panel_storage_slots - 1) / k_panel_storage_slots;
+    return (size + k_palette_slots - 1) / k_palette_slots;
 }
 
 void Inventory::next_page() {
@@ -131,33 +133,16 @@ Item_Stack Inventory::get_palette_slot(size_t index) const {
 }
 
 void Inventory::place_infinite(Item_Stack& slot, bool right) {
-    const Block_Types type = m_carried.type;
-    if (slot.is_empty()) {
-        slot = Item_Stack{ type, 0, 0 };
-    } else if (slot.type != type || slot.damage != 0) {
-        // Занятый слот другого предмета: забираем его на курсор, ничего не теряя.
-        m_carried = slot;
-        slot = Item_Stack{};
-        m_carried_infinite = false;
-        return;
-    }
-    const int max_stack = max_stack_for(type);
-    if (right) {
-        if (slot.count < max_stack) slot.count += 1;
-    } else {
-        slot.count = max_stack;
-    }
+    if (right) right_click_stack(slot, m_carried);
+    else left_click_stack(slot, m_carried);
+    m_carried_infinite = false;
 }
 
 void Inventory::click_palette_slot(size_t index, bool right) {
     if (m_mode != Game_Mode::Creative || index >= k_palette_slots) return;
-    // Реальный стак с курсора сначала пытаемся вернуть в инвентарь, иначе он пропадёт.
-    if (!m_carried.is_empty() && !m_carried_infinite) {
-        const int added = try_add_stack(m_carried);
-        m_carried.count -= added;
-        if (m_carried.count > 0) return;
-        m_carried = Item_Stack{};
-    }
+    if (m_creative_category == k_personal_category) return;
+    // Catalog is a source AND a sink. Never reinsert a returned stack.
+    if (discard_carried_creative()) return;
     const Block_Types block = creative_block_at(index);
     if (block == Block_Types::Air) {
         m_carried = Item_Stack{};
@@ -166,6 +151,21 @@ void Inventory::click_palette_slot(size_t index, bool right) {
     }
     m_carried = Item_Stack{ block, right ? 1 : max_stack_for(block) };
     m_carried_infinite = true;
+}
+
+bool Inventory::discard_carried_creative() {
+    if (m_mode != Game_Mode::Creative || m_carried.is_empty()) return false;
+    m_carried = {}; m_carried_infinite = false; return true;
+}
+
+Item_Stack Inventory::take_panel_stack(size_t index, bool whole) {
+    auto* slot = get_panel_slot_mutable(index);
+    if (!slot || slot->is_empty()) return {};
+    Item_Stack result = *slot;
+    if (!whole) result.count = 1;
+    slot->count -= result.count;
+    if (slot->count <= 0) *slot = {};
+    return result;
 }
 
 void Inventory::click_panel_slot(size_t index) {
@@ -239,7 +239,6 @@ Item_Stack Inventory::get_craft_slot(size_t index) const {
 }
 
 Item_Stack Inventory::peek_craft_output() const {
-    if (m_mode != Game_Mode::Survival) return {};
     std::array<Item_Stack, 9> grid{};
     grid[0] = m_craft_grid[0];
     grid[1] = m_craft_grid[1];
@@ -251,7 +250,8 @@ Item_Stack Inventory::peek_craft_output() const {
 }
 
 void Inventory::click_craft_slot(size_t index, bool right) {
-    if (index >= k_craft_size || m_mode != Game_Mode::Survival) return;
+    if (index >= k_craft_size) return;
+    m_carried_infinite = false;
     if (right) right_click_stack(m_craft_grid[index], m_carried);
     else left_click_stack(m_craft_grid[index], m_carried);
 }
@@ -269,6 +269,7 @@ void Inventory::click_craft_output() {
         cell.count -= 1;
         if (cell.count <= 0) cell = Item_Stack{};
     }
+    m_carried_infinite=false;
     if (m_carried.is_empty()) m_carried = result;
     else m_carried.count += result.count;
 }
@@ -286,8 +287,9 @@ namespace {
 }
 
 void Inventory::click_armor_slot(size_t index, bool right) {
-    if (index >= k_armor_count || m_mode != Game_Mode::Survival) return;
+    if (index >= k_armor_count) return;
     if (!fits_armor_slot(m_carried, index)) return;
+    m_carried_infinite = false;
     if (right) right_click_stack(m_armor[index], m_carried);
     else left_click_stack(m_armor[index], m_carried);
 }
@@ -353,7 +355,8 @@ const std::string& Inventory::get_selected_block_name() const {
     static const std::string empty_name = "-";
     const Block_Types block = get_selected_block();
     if (block == Block_Types::Air) return empty_name;
-    return get_block_props(block).name;
+    const auto& slot=m_hotbar[static_cast<size_t>(m_selected_index)];
+    return slot.custom_name.empty()?get_block_props(block).name:slot.custom_name;
 }
 
 void Inventory::merge_into(std::vector<Item_Stack>& slots, Block_Types type, int& remaining) {
@@ -524,6 +527,7 @@ std::string Inventory::serialize() const {
     out << "sel " << m_selected_index << "\n";
     out << "xp " << m_experience << "\n";
     auto write_extra = [&](char group, size_t i, const Item_Stack& stack) {
+        if(!stack.custom_name.empty())out<<"name "<<group<<" "<<i<<" "<<std::quoted(sanitize_item_name(stack.custom_name))<<"\n";
         if (stack.enchant_efficiency || stack.enchant_fortune || stack.enchant_sharpness ||
             stack.enchant_protection || stack.enchant_looting || stack.enchant_feather_falling)
             out << "ench " << group << " " << i << " " << stack.enchant_efficiency << " "
@@ -561,6 +565,15 @@ void Inventory::deserialize(const std::string& text) {
     while (in >> tag) {
         if (tag == "xp") {
             int v=0; in >> v; m_experience=std::clamp(v,0,2000000000);
+        } else if(tag=="name"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);char group;size_t i;std::string name;
+            if(row>>group>>i>>std::quoted(name)){
+                Item_Stack* dest=nullptr;
+                if(group=='h'&&i<m_hotbar.size())dest=&m_hotbar[i];
+                if(group=='s'&&i<m_storage.size())dest=&m_storage[i];
+                if(group=='a'&&i<m_armor.size())dest=&m_armor[i];
+                if(dest&&!dest->is_empty()&&max_stack_for(dest->type)==1)dest->custom_name=sanitize_item_name(name);
+            }
         } else if (tag == "ench") {
             char group='h'; size_t i=0;int e=0,f=0,sh=0,p=0,l=0,ff=0;
             in >> group >> i >> e >> f >> sh >> p >> l >> ff;
@@ -631,7 +644,7 @@ void Inventory::quick_move_panel(size_t index) {
 }
 
 void Inventory::quick_move_craft_slot(size_t index) {
-    if (index >= k_craft_size || m_mode != Game_Mode::Survival) return;
+    if (index >= k_craft_size) return;
     Item_Stack& cell = m_craft_grid[index];
     if (cell.is_empty()) return;
     const int added = try_add_stack(cell);

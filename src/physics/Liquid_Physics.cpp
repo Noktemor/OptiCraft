@@ -1,5 +1,6 @@
 #include "utils/configs/Config_Physics.h"
 #include "physics/Liquid_Physics.h"
+#include "entities/effects/Environment_Damage.h"
 
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
@@ -7,6 +8,12 @@
 #include <algorithm>
 #include <cmath>
 
+std::optional<Block_Types> Environment_Damage::resident_block(const Chunk_Manager& chunks,int x,int y,int z){
+    if(y<Config::world_min_y||y>Config::world_max_y)return {};
+    const auto c=chunks.get_chunk_coords_for_world(x,y,z);
+    const auto* chunk=chunks.get_chunk(c.x,c.y,c.z);if(!chunk)return {};
+    return chunk->get_block(x-c.x*Config::chunk_size,y-c.y*Config::chunk_height,z-c.z*Config::chunk_size);
+}
 namespace Liquid_Physics {
 
     namespace {
@@ -18,7 +25,7 @@ namespace Liquid_Physics {
 
         // Уровень жидкости клетки: источник и падающая вода — 8, течение — 8 - level, не жидкость — 0.
         int fluid_amount(const Chunk_Manager& chunks, int x, int y, int z) {
-            const Block_Types type = chunks.get_block_world(x, y, z);
+            const Block_Types type = Environment_Damage::resident_block(chunks,x,y,z).value_or(Block_Types::Air);
             if (!is_liquid(type)) return 0;
             const uint8_t meta = chunks.get_block_meta_world(x, y, z);
             if (meta & Block_Meta::fluid_falling_bit) return 8;
@@ -34,15 +41,17 @@ namespace Liquid_Physics {
         const int body_y = static_cast<int>(std::floor(feet.y + height * 0.5f));
         const int head_y = static_cast<int>(std::floor(feet.y + height * 0.9f));
 
-        s.body_in_liquid = is_liquid(chunks.get_block_world(x, body_y, z));
-        s.head_in_liquid = is_liquid(chunks.get_block_world(x, head_y, z));
+        const auto body=Environment_Damage::resident_block(chunks,x,body_y,z).value_or(Block_Types::Air);
+        const auto head=Environment_Damage::resident_block(chunks,x,head_y,z).value_or(Block_Types::Air);
+        s.body_in_liquid = is_liquid(body);
+        s.head_in_liquid = head==Block_Types::Water; // heat, not drowning, is the hazard in lava
         if (!s.body_in_liquid) return s;
 
         // Течение: тянет к соседним клеткам жидкости с меньшим уровнем (только между жидкостями).
         const int here = fluid_amount(chunks, x, body_y, z);
         glm::vec3 flow(0.0f);
         for (const glm::ivec3& d : k_horizontal) {
-            const int there_amount = is_liquid(chunks.get_block_world(x + d.x, body_y, z + d.z))
+            const int there_amount = Environment_Damage::resident_block(chunks,x+d.x,body_y,z+d.z)==body
                 ? fluid_amount(chunks, x + d.x, body_y, z + d.z)
                 : -1;
             if (there_amount < 0) continue;
@@ -81,7 +90,9 @@ namespace Liquid_Physics {
 
     int Breath::tick(float dt, bool head_in_liquid, float max_air) {
         if (head_in_liquid) {
+            const float spent=std::min(air,dt);
             air = std::max(0.0f, air - dt);
+            dt-=spent;
         } else {
             air = std::min(max_air, air + dt * Config::breath_refill_per_second);
             drown_timer = 0.0f;
