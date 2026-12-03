@@ -1,6 +1,11 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="OptiCraft GPU Parity Intel" type="CMakeRunConfiguration" factoryName="Application" PROJECT_NAME="OptiCraft" TARGET_NAME="OptiCraft" CONFIG_NAME="GPU-Parity-Intel" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="OptiCraft" WORKING_DIR="$PROJECT_DIR$" PASS_PARENT_ENVS_2="true">
-    <envs><env name="OPTICRAFT_VULKAN_GPU" value="integrated" /><env name="VK_ICD_FILENAMES" value="/usr/share/vulkan/icd.d/intel_icd.json" /></envs>
-    <method v="2"><option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" /></method>
+  <configuration default="false" name="OptiCraft GPU Parity Intel" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" WORKING_DIR="$PROJECT_DIR$" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="OptiCraft" CONFIG_NAME="GPU-Parity-Intel" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="OptiCraft">
+    <envs>
+      <env name="OPTICRAFT_VULKAN_GPU" value="integrated" />
+      <env name="VK_ICD_FILENAMES" value="/usr/share/vulkan/icd.d/intel_icd.json" />
+    </envs>
+    <method v="2">
+      <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+    </method>
   </configuration>
 </component>

@@ -2,7 +2,7 @@
 // Встроенные измерения определены в Dimension.cpp; дополнительные задаются в
 // assets/dimensions.json или регистрируются из C++ (register_dimension).
 // Переходы игроков и портальные конструкции: Game::switch_dimension и portal helpers.
-// Документация: documentation/DIMENSIONS_AND_PORTALS.md.
+// Документация: documentation/TECHNICAL_DOCUMENTATION.md.
 
 #ifndef OPTICRAFT_DIMENSION_H
 #define OPTICRAFT_DIMENSION_H

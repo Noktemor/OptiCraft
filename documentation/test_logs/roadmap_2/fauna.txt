@@ -1,2 +1,0 @@
-Cargo layout 27/54/81 slots: PASS
-All biome IDs, density budget, giant/slime geometry, three-chest capacity, roundtrip of cargo + enchantments and malformed records: PASS
