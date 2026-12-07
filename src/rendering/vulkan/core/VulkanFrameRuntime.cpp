@@ -1,4 +1,6 @@
 #include <cstdlib>
+#include <chrono>
+#include <fstream>
 #include <string_view>
 #include "rendering/vulkan/core/VulkanAllocationLedger.h"
 #define GLFW_INCLUDE_VULKAN
@@ -664,7 +666,17 @@ void VulkanFrameRuntime::endFrame(const Frame& frame) {
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
         recreateRequested_ = true;
     else check(result, "vkQueuePresentKHR");
-    if(result==VK_SUCCESS || result==VK_SUBOPTIMAL_KHR)++framesPresented_;
+    if(result==VK_SUCCESS || result==VK_SUBOPTIMAL_KHR){
+        ++framesPresented_;
+        // Present cadence is independent of the gameplay loop cadence.
+        static std::ofstream csv([]{const char* p=std::getenv("OPTICRAFT_FRAME_CSV");return p?std::string(p)+".present.csv":std::string{};}());
+        if(csv){
+            const auto now=std::chrono::steady_clock::now();
+            static auto previous=now;
+            if(framesPresented_>1)csv << framesPresented_ << ',' << std::chrono::duration<double,std::milli>(now-previous).count() << '\n';
+            previous=now;
+        }
+    }
     frameOpen_ = false;
     colorPassRecorded_ = false;
     acquiredImage_ = UINT32_MAX;

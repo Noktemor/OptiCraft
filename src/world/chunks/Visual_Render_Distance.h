@@ -3,12 +3,18 @@
 #include "utils/configs/Config_Camera.h"
 #include <algorithm>
 
-// Radii are in chunks. The ordinary radius is the CPU interactive zone.
-// Visual radius extends it only for the Vulkan GPU-owned world; OpenGL uses
-// the ordinary radius. Clamp both before giving them to the streaming window.
+// One user-facing render radius in 32^3 chunks. Vulkan automatically uses
+// a bounded CPU interaction ring and GPU-accelerated streaming outside it.
+// OpenGL continues using the full selected radius for CPU world loading.
 namespace Visual_Render_Distance {
 constexpr int clamp(int chunks) noexcept {
     return std::clamp(chunks, Config::render_distance_min, Config::render_distance_max);
+}
+// The public setting is the total visible square. Keep game/physics and
+// authoritative storage within a bounded CPU ring when Vulkan acceleration
+// is active, without silently reducing OpenGL render distance.
+constexpr int interactive(int visible, bool vulkan) noexcept {
+    return vulkan ? std::min(clamp(visible), 8) : clamp(visible);
 }
 constexpr int visual(int ordinary, int requestedVisual) noexcept {
     return std::max(clamp(ordinary), clamp(requestedVisual));

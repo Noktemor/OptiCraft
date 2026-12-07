@@ -27,6 +27,7 @@ class Gpu_Owned_Worldgen_Input {
     Gpu_Overlay_Work overlay_;
     std::vector<uint32_t> fp32Oracle_; // CPU reference, prepared off the render thread
     std::shared_ptr<const Gpu_Cave_Dispatch::Packet> cave_;
+    bool cpuPreparedRegion_ = false; // CPU resolved climate, caves and river profiles; GPU builds voxels.
 public:
     int x() const noexcept {return x_;}
     int y() const noexcept {return y_;}
@@ -35,6 +36,7 @@ public:
     const auto& columns() const noexcept {return columns_;}
     const auto& region() const noexcept {return region_;}
     const auto& cave() const noexcept {return cave_;}
+    bool cpuPreparedRegion() const noexcept {return cpuPreparedRegion_;}
     const auto& overlay() const noexcept {return overlay_;}
     const auto& fp32Oracle() const noexcept {return fp32Oracle_;}
 };

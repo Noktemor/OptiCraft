@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OptiCraft VERSION 0.13.2)
+project(OptiCraft VERSION 0.13.3)
 
 option(OPTICRAFT_WORLDGEN_PARITY_AUDIT "Compare every GPU-generated chunk with CPU and count mismatches" OFF)
 # Release never contains the CPU oracle, even if a stale cache enables the option.
@@ -475,6 +475,23 @@ if(OPTICRAFT_VULKAN)
                 endif()
                 list(APPEND OC_VK_SPVS "${output}")
             endforeach()
+            # Experimental opaque-plane row mask path. The same shader body
+            # is compiled with subgroup ballot enabled; runtime selects this
+            # only when the physical device supports compute subgroup ballots.
+            foreach(meshShader voxel_count voxel_emit)
+                set(meshInput "${OC_VK_SHADER_DIR}/${meshShader}.comp")
+                set(meshOutput "${OC_VK_SPV_DIR}/${meshShader}_ballot.comp.spv")
+                add_custom_command(OUTPUT "${meshOutput}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${OC_VK_SPV_DIR}"
+                    COMMAND ${OPTICRAFT_GLSLANG_VALIDATOR} -V --target-env vulkan1.2
+                        "-I${OC_VK_SHADER_DIR}" -DMESH_SUBGROUP_ROW_MASKS=1
+                        -o "${meshOutput}" "${meshInput}"
+                    DEPENDS "${meshInput}" "${OC_VK_SHADER_DIR}/voxel_row_runs.glsl"
+                        "${OC_VK_SHADER_DIR}/mesher_common.glsl"
+                        "${OC_VK_SHADER_DIR}/voxel_address.glsl"
+                    VERBATIM)
+                list(APPEND OC_VK_SPVS "${meshOutput}")
+            endforeach()
             add_custom_target(OptiCraft_Vulkan_Shaders DEPENDS ${OC_VK_SPVS})
             add_dependencies(OptiCraft_VulkanBackend OptiCraft_Vulkan_Shaders)
 
@@ -496,3 +513,33 @@ endif()
 # The game stream adapter consumes pure core serialization, not Vulkan API
 # calls. Keep its code available even when no Vulkan SDK is installed.
 target_link_libraries(${PROJECT_NAME} PRIVATE OptiCraft_VulkanCore)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(opticraft_gpu_region_streaming_order_test tests/gpu_region_streaming_order.cpp)
+    target_include_directories(opticraft_gpu_region_streaming_order_test PRIVATE src)
+    add_test(NAME gpu_region_streaming_order COMMAND opticraft_gpu_region_streaming_order_test)
+    add_executable(opticraft_resumable_worldgen_budget_test tests/resumable_worldgen_budget.cpp)
+    target_include_directories(opticraft_resumable_worldgen_budget_test PRIVATE src)
+    add_test(NAME resumable_worldgen_budget COMMAND opticraft_resumable_worldgen_budget_test)
+endif()
+if(BUILD_TESTING)
+    add_executable(opticraft_square_chunk_window_test tests/square_chunk_window.cpp)
+    target_include_directories(opticraft_square_chunk_window_test PRIVATE src)
+    add_test(NAME square_chunk_window COMMAND opticraft_square_chunk_window_test)
+endif()
+if(BUILD_TESTING)
+    add_executable(opticraft_mesh_transactions_test
+        tests/mesh_transactions.cpp
+        src/rendering/vulkan/meshing/GpuMeshTransactions.cpp
+        src/rendering/vulkan/streaming/GpuWorldCore.cpp)
+    target_include_directories(opticraft_mesh_transactions_test PRIVATE src)
+    add_test(NAME mesh_transactions COMMAND opticraft_mesh_transactions_test)
+endif()
+if(BUILD_TESTING AND TARGET OptiCraft_VulkanBackend AND TARGET OptiCraft_Vulkan_Shaders)
+    add_executable(opticraft_gpu_mesh_geometry_test tests/gpu_mesh_geometry.cpp)
+    target_link_libraries(opticraft_gpu_mesh_geometry_test PRIVATE OptiCraft_VulkanBackend)
+    add_dependencies(opticraft_gpu_mesh_geometry_test OptiCraft_Vulkan_Shaders)
+    add_test(NAME gpu_mesh_geometry COMMAND opticraft_gpu_mesh_geometry_test "${OC_VK_SPV_DIR}")
+    set_tests_properties(gpu_mesh_geometry PROPERTIES LABELS "hardware;vulkan" TIMEOUT 240)
+endif()

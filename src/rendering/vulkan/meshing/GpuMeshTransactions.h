@@ -43,7 +43,7 @@ public:
     // Same 16-byte ABI as VkDrawIndirectCommand, independent of Vulkan headers.
     using FastDraw = std::array<uint32_t,4>;
     static_assert(sizeof(FastDraw)==16);
-    struct Stats {uint64_t published=0, stale=0, overflow=0, allocationFailures=0, allocationRetries=0, opaqueCacheHits=0, opaqueCacheOverflow=0, fastBatches=0, fastJobs=0, fastFallbacks=0, fastReservationMisses=0, fastMixedJobs=0, fastMiscOverflow=0, interactiveStarted=0, interactivePublished=0;};
+    struct Stats {uint64_t unscheduledMeshes=0, readyMeshes=0, nonemptyMeshes=0, awaitingMeshes=0, outdatedMeshes=0, pendingPublication=0; uint64_t countEmitErrors=0, verificationRetries=0, published=0, stale=0, overflow=0, allocationFailures=0, allocationRetries=0, opaqueCacheHits=0, opaqueCacheOverflow=0, fastBatches=0, fastJobs=0, fastFallbacks=0, fastReservationMisses=0, fastMixedJobs=0, fastMiscOverflow=0, interactiveStarted=0, interactivePublished=0;};
 
     GpuMeshTransactions(uint32_t maxSlots, uint64_t opaqueBytes, uint64_t miscBytes,
                         uint32_t maxBatch = 8, uint32_t workBudget = 0, uint32_t batchCount = 1);
@@ -88,10 +88,22 @@ public:
     uint32_t batchWork(bool eligibleOnly) const noexcept;
     [[nodiscard]] uint64_t opaqueUsed() const noexcept { return opaque_.used(); }
     [[nodiscard]] uint64_t miscUsed() const noexcept { return misc_.used(); }
-    [[nodiscard]] const Stats& stats() const noexcept { return stats_; }
+    [[nodiscard]] const Stats& stats() const noexcept {
+        stats_.unscheduledMeshes=stats_.readyMeshes=stats_.nonemptyMeshes=stats_.awaitingMeshes=stats_.outdatedMeshes=stats_.pendingPublication=0;
+        for(const auto& s:slots_)if(s.active){
+            if(s.publishedRevision==s.revision)++stats_.readyMeshes;
+            else {++stats_.awaitingMeshes;if(s.publishedRevision)++stats_.outdatedMeshes;
+                if(!s.pending && !s.inFlight && !s.retryOnRelease)++stats_.unscheduledMeshes;}
+            if(s.opaque || s.misc)++stats_.nonemptyMeshes;
+        }
+        for(const auto& b:batches_)if(b.phase==Phase::Emitting)
+            for(const auto& j:b.jobs)if(j.eligible && current(j))++stats_.pendingPublication;
+        return stats_;
+    }
 
 private:
     struct Resident {
+        uint64_t publishedRevision=0;
         uint32_t generation = 0;
         uint64_t revision = 0;
         bool active = false;
@@ -126,7 +138,7 @@ private:
     uint32_t maxBatch_ = 0, workBudget_ = 0;
     uint64_t completedFrames_ = 0;
     bool reclaimedSinceFrame_=false;
-    Stats stats_{};
+    mutable Stats stats_{};
 };
 
 } // namespace OptiCraft::Vulkan

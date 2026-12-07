@@ -1,5 +1,6 @@
 #pragma once
 #include "rendering/vulkan/worldgen/VulkanRegionalWorldgen.h"
+#include "rendering/vulkan/worldgen/ResumableWorldgenBudget.h"
 #include "rendering/vulkan/core/VulkanDeviceBuffer.h"
 #include "rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.h"
 #include "world/generation/Gpu_Worldgen_Data.h"
@@ -35,11 +36,11 @@ public:
     // Opt-in prepared regional base. Only positive certificates are returned;
     // rejected levels must use normal CPU generation. No full base readback.
     bool start_base_certificate(const World_Generator&,int,int,const std::array<Gpu_Material_Column,1024>&,
-                                const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr);
+                                const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr,bool cpuPreparedRegion=false);
     SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>&,
         std::span<const std::vector<uint32_t>> fp32References={});
     bool start_base_certificate_async(const World_Generator&,int,int,const std::array<Gpu_Material_Column,1024>&,
-                                const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr);
+                                const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr,bool cpuPreparedRegion=false);
     // Stage170: bounded GPU-only village execution on the SAME queue and
     // command/fence ownership as material worldgen; submit only when idle.
     // This is a certified producer, not automatic mutation of saved chunks.
@@ -81,32 +82,45 @@ public:
     OverlayReference overlay_reference() const noexcept {return lastOverlayReference_;}
     bool enabled()const noexcept{return !disabled_;}
     void setFrameGpuMs(double ms) noexcept {frameGpuMs_=ms;}
+    // Called every worldgen pump: this only gates NEW GPU slices, never
+    // completion of an in-flight fence or publication of an existing result.
+    void setBaseWorkGrant(bool granted) noexcept {baseWorkGrant_=granted;}
+    bool continuationHasHeadroom() const noexcept {
+        return frameGpuMs_ > 0.0 && frameGpuMs_ < ResumableWorldgenBudget::frameTargetMs * 0.70;
+    }
 private:
     void initialize(const World_Generator&);
     void initialize_commands();
     void initialize_overlay();
     bool start_impl(const World_Generator&,int,int,const std::array<Gpu_Material_Column,1024>&,
-                    const std::vector<int>&,const Gpu_Base_Region&,bool certify,const Gpu_Cave_Dispatch::Packet* =nullptr);
+                    const std::vector<int>&,const Gpu_Base_Region&,bool certify,const Gpu_Cave_Dispatch::Packet* =nullptr,bool cpuPreparedRegion=false);
     bool start_overlay_impl(const Gpu_Overlay_Work&,bool snapshotOnly,const Gpu_Certified_Base* certified=nullptr);
     bool recordPreparedBase(const World_Generator&,int x,int z,std::span<const int32_t> levels,
                             std::span<const uint32_t,10> ids,const Gpu_Cave_Dispatch::Packet*);
     VulkanColumnMaterialRuntime nativeColumn_;
     VulkanRegionalWorldgen regional_;
     bool regionalInitialized_=false,autonomousBase_=false,specializedBase_=false;
+    uint64_t regionCacheLogCounter_=0;
+    uint64_t baseRecordedLogCounter_=0,baseCompletedLogCounter_=0;
     std::vector<VkCommandBuffer> regionalSegments_;
     std::vector<VulkanRegionalWorldgen::SegmentPolicy> segmentPolicies_;
     std::array<uint32_t,81> probePlan_{};
     std::array<bool,9> floodFinished_{};
     bool probePlanReady_=false;
     size_t skippedSegments_=0;
+    size_t baseSubmitCount_=0, baseMeasuredBatches_=0;
+    double baseMeasuredGpuMs_=0.0;
     std::future<bool> baseRecording_;
     bool basePending_=false,baseInFlight_=false;
-    size_t baseNext_=0,baseBatchLimit_=1;
-    std::chrono::steady_clock::time_point baseBatchStarted_{},baseNotBefore_{},nextProgressLog_{};
+    size_t baseNext_=0,baseInFlightSegments_=0;
+    bool baseWorkGrant_=true, baseBudgetInitialized_=false;
+    ResumableWorldgenBudget baseSliceBudget_;
+    std::chrono::steady_clock::time_point baseBatchStarted_{},nextProgressLog_{};
     double frameGpuMs_=-1.0;
     VkResult pumpBaseSubmission();
     VkResult submitWork(VkQueue queue,uint32_t count,const VkCommandBuffer* commands);
     VkCommandBuffer submitRegionalSegment(VkCommandBuffer);
+    VkCommandBuffer submitMaterialSlice(VkCommandBuffer);
     bool recordAutonomousBase(const World_Generator&,int,int,std::span<const int32_t>,std::span<const uint32_t,10>);
     bool nativeInitialized_=false,nativeUnavailable_=false,nativeBase_=false;
     bool climateInitialized_=false,climateUnavailable_=false,climateReported_=false;

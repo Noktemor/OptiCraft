@@ -100,6 +100,10 @@ private:
     // never prevent the Vulkan producer from filling free owned slots.
     std::vector<glm::ivec3> m_gpu_visual_backlog;
     size_t m_gpu_visual_cursor = 0;
+    // Independent, persistent secondary scan: player movement reprioritizes
+    // nearby positions without permanently starving more distant GPU sections.
+    size_t m_gpu_visual_fair_cursor = 0;
+    uint64_t m_gpu_visual_probe_counter = 0;
     glm::ivec2 m_gpu_visual_center{std::numeric_limits<int>::min(),
                                    std::numeric_limits<int>::min()};
     int m_gpu_visual_center_y = std::numeric_limits<int>::min();
@@ -250,7 +254,10 @@ private:
     // Long-lived GPU authority, separate from the two in-flight readbacks.
     struct Gpu_Chunk_Claim { uint64_t serial=0; bool bound=false; bool policy=false; };
     std::unordered_map<glm::ivec3,Gpu_Chunk_Claim,Chunk_Key_Hash> m_gpu_chunk_claims;
-    static constexpr size_t k_max_gpu_chunk_claims=4096;
+    // Claims are only lightweight ownership tokens, not GPU allocations. The
+    // old 4096 ceiling could permanently block a 12K+ resident GPU ring;
+    // actual allocation remains capped by OwnedWorldRuntime residency budgets.
+    static constexpr size_t k_max_gpu_chunk_claims=32768;
     bool cpu_generation_excluded(const glm::ivec3& position) const;
     Gpu_Generation_Producer m_gpu_generation_producer;
     int m_gpu_generation_cpu_radius=6;
@@ -327,9 +334,9 @@ private:
     std::chrono::steady_clock::time_point m_last_pos_time{};
     std::chrono::steady_clock::time_point m_last_mesh_reprioritize_time{};
     bool m_has_last_pos = false;
-    // Полуширина вертикального окна в чанках (оба края включительно). Обычная величина задаётся
-    // настройкой (m_vertical_normal, по умолчанию 4 → 9 уровней); при быстром вертикальном движении
-    // окно сжимается до половины, а при малой горизонтальной дальности — до 2 (5 уровней).
+    // Полуширина вертикального окна в чанках (оба края включительно). Задаётся
+    // настройкой m_vertical_normal (по умолчанию 4 → 9 уровней) и одинакова
+    // для ВСЕХ X/Z колонок в квадрате прорисовки, даже во время полёта.
     int m_vertical_normal = 4;
     int m_vertical_half = 4;
     // Остались ли в окне незапрошенные чанки (load_around упёрся в лимит очереди). Тогда

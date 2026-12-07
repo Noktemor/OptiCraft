@@ -5,6 +5,7 @@
 #include "rendering/vulkan/lighting/VoxelChannelPages.h"
 #include "rendering/vulkan/meshing/VulkanGpuMesher.h"
 #include "rendering/vulkan/streaming/OverlaySnapshot.h"
+#include "rendering/vulkan/streaming/ExactVoxelSpanCache.h"
 
 #include <array>
 #include <atomic>
@@ -147,7 +148,7 @@ public:
     VkBuffer publishedDraws() const noexcept { return publishedDraws_.buffer(); }
     VkBuffer liveSlotIndices() const noexcept { return liveSlots_.buffer(); }
     uint32_t liveSlotCount() const noexcept { return liveSlotCount_; }
-    struct UploadStats {uint64_t copiedBytes=0, filledBytes=0, reusedBytes=0, inlineBytes=0, migratedBytes=0, overlayReusedBytes=0;};
+    struct UploadStats {uint64_t copiedBytes=0, filledBytes=0, reusedBytes=0, inlineBytes=0, migratedBytes=0, overlayReusedBytes=0, spanBytesSaved=0, spanPatchedRegions=0, spanFullFallbacks=0;};
     const UploadStats& uploadStats() const noexcept {return uploadStats_;}
     uint64_t denseVoxelBytes() const noexcept {
         if(!config_.indirectVoxelPages)return uint64_t(liveSlotCount_)*131072u;
@@ -228,6 +229,7 @@ private:
     UploadStats uploadStats_{};
     std::vector<uint32_t> dirtyGeometry_;
     std::vector<std::byte> stagingBytes_;
+    ExactVoxelSpanCache exactDelta_; // bounded CPU-owned block/meta shadows
 };
 
 } // namespace OptiCraft::Vulkan

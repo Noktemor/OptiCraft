@@ -201,9 +201,7 @@ private:
     // Текущая дальность прорисовки в чанках. Стартует с Config::chunk_load_radius
     // и меняется из меню настроек.
     int m_difficulty{1};
-    int m_render_distance{Config::chunk_load_radius}; // ordinary CPU draw distance
-    int m_visual_render_distance{Config::chunk_load_radius}; // extended Vulkan GPU draw distance
-    bool m_migrate_legacy_visual_distance = false;
+    int m_render_distance{Config::chunk_load_radius}; // single visible radius; Vulkan CPU ring is bounded automatically
     int m_flora_distance{Config::flora_render_distance_chunks};
     // Графика (меню настроек, options.txt). Значения по умолчанию совпадают с прежним видом игры.
     int m_vertical_distance_setting{0};
@@ -383,10 +381,8 @@ public:
     void set_difficulty(int value) { m_difficulty = value; save_options(); }
     int get_render_distance() const { return m_render_distance; }
     void set_render_distance(int chunks);
-    int get_visual_render_distance() const { return m_visual_render_distance; }
-    void set_visual_render_distance(int chunks);
     int get_effective_visual_distance() const;
-    bool is_gpu_visual_render_available() const;
+    int get_cpu_interaction_radius() const;
 
     // Дальность по высоте: 0 = «Авто» (считается от горизонтальной), иначе полуширина в чанках.
     int get_vertical_distance_setting() const { return m_vertical_distance_setting; }

@@ -35,10 +35,10 @@ void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& regis
         VulkanLiveWorldRenderer::Config config;
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(runtime_.physicalDevice(),&props);
-        config.streaming.maxResident=4096;
+        config.streaming.maxResident=16384;
         if(const char* slots=std::getenv("OPTICRAFT_VULKAN_MAX_RESIDENT")){
             char* end=nullptr;const auto value=std::strtoul(slots,&end,10);
-            if(end!=slots && *end=='\0' && value>=8u && value<=4096u)
+            if(end!=slots && *end=='\0' && value>=8u && value<=65535u)
                 config.streaming.maxResident=uint32_t(value);
         }
         config.streaming.uploadsPerFrame=8;

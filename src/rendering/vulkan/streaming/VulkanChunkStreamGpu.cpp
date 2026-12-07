@@ -49,11 +49,12 @@ std::optional<ChunkKey> neighborKey(ChunkKey k,int axis,int sign) {
 }
 void VulkanChunkStreamGpu::initialize(VkPhysicalDevice physical,VkDevice device,Config config) {
     if (device_ || !physical || !device || !config.maxResident ||
-        config.maxResident>4096 || !config.uploadsPerFrame ||
+        config.maxResident>65535 || !config.uploadsPerFrame ||
         config.uploadsPerFrame>config.maxResident || !config.maxQueued)
         throw std::invalid_argument("VulkanChunkStreamGpu: invalid config");
     device_=device;physical_=physical;
     config_=config;
+    exactDelta_.reset(config.maxResident);
     try {
         planner_=std::make_unique<VulkanChunkStreamPlan>(config.maxResident,config.maxQueued);
         const auto slots=VkDeviceSize(config.maxResident);
@@ -62,9 +63,10 @@ void VulkanChunkStreamGpu::initialize(VkPhysicalDevice physical,VkDevice device,
         std::array<VulkanDeviceBuffer*,3> buffers{&blockWords_,&metaWords_,&lightWords_};
         for(size_t k=0;k<buffers.size();++k){
             const bool dynamic=config.indirectVoxelPages && config.growVoxelArenas;
-            // Independent logical slots must not double the previous raw voxel
-            // budget. Inline channels use no physical pages.
-            const auto pageLimit=dynamic?std::min<VkDeviceSize>(slots,2048u):slots;
+            // Every logical slot may legitimately require a dense channel.
+            // Grow on demand up to the device descriptor limit; a fixed 2048
+            // page ceiling permanently stalls uploads in dense terrain.
+            const auto pageLimit=slots;
             maxPages_[k]=uint32_t(std::min<VkDeviceSize>(pageLimit,props.limits.maxStorageBufferRange/kChannelBytes[k]));
             if(!maxPages_[k] || (!dynamic && maxPages_[k]<slots))
                 throw std::invalid_argument("Voxel arena exceeds storage buffer range");
@@ -606,15 +608,35 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
     std::array<std::vector<Fill>,3> voxelFills;
     struct OverlayCopy {VkBuffer source; size_t kind; VkBufferCopy region;};
     std::vector<OverlayCopy> overlayCopies;
-    auto stageDense=[&](size_t kind,VkDeviceSize dest,const std::vector<uint32_t>& words,
+    auto stageDense=[&](uint32_t slot,size_t kind,VkDeviceSize dest,const std::vector<uint32_t>& words,
                         std::vector<VkBufferCopy>& copies,const std::shared_ptr<OverlaySnapshot>& source){
         if(source && kind<2){
+            exactDelta_.invalidate(slot,kind);
             const auto size=VkDeviceSize(words.size())*4;
             overlayCopies.push_back({source->buffer.buffer(),kind,{kind==0?0:OverlaySnapshot::blockBytes,dest,size}});
             uploadStats_.overlayReusedBytes+=size;
+        }else if(kind<2 && words.size()*sizeof(uint32_t)==kChannelBytes[kind]){
+            // Exact SPAN256/BRIDGE256 delta, only for authoritative CPU-owned
+            // block/meta arrays. Never infer a GPU-written light state.
+            const auto delta=exactDelta_.plan(slot,kind,uint64_t(dest/4),words);
+            if(delta.mode==ExactVoxelSpanCache::Mode::Reuse){
+                uploadStats_.reusedBytes+=VkDeviceSize(words.size())*4;
+                uploadStats_.spanBytesSaved+=VkDeviceSize(words.size())*4;
+            }else if(delta.mode==ExactVoxelSpanCache::Mode::Patches){
+                for(const auto& region:delta.spans)
+                    stage.push(copies,dest+VkDeviceSize(region.firstWord)*4,
+                               words.data()+region.firstWord,region.wordCount);
+                uploadStats_.copiedBytes+=delta.copiedBytes;
+                uploadStats_.spanBytesSaved+=VkDeviceSize(words.size())*4-delta.copiedBytes;
+                uploadStats_.spanPatchedRegions+=delta.spans.size();
+            }else{
+                stage.push(copies,dest,words.data(),words.size());
+                uploadStats_.copiedBytes+=VkDeviceSize(words.size())*4;
+                ++uploadStats_.spanFullFallbacks;
+            }
         }else{
             stage.push(copies,dest,words.data(),words.size());
-            uploadStats_.copiedBytes+=words.size()*4;
+            uploadStats_.copiedBytes+=VkDeviceSize(words.size())*4;
         }
     };
     auto channel=[&](uint32_t slot,size_t kind,VkDeviceSize bytes,
@@ -625,14 +647,16 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
             const auto old=pool.at(slot);
             const auto next=pool.set(slot,words.size()==1 && !forceDense,words[0]);
             if(next.uniform){
+                exactDelta_.invalidate(slot,kind);
                 if(old.active && old.uniform && old.value==next.value)uploadStats_.reusedBytes+=bytes;
                 else uploadStats_.inlineBytes+=bytes;
             }else{
                 if(words.size()==1){
+                    exactDelta_.invalidate(slot,kind);
                     voxelFills[kind].push_back({VkDeviceSize(next.value)*4,bytes,words[0]});
                     uploadStats_.filledBytes+=bytes;
                 }else{
-                    stageDense(kind,VkDeviceSize(next.value)*4,words,copies,source);
+                    stageDense(slot,kind,VkDeviceSize(next.value)*4,words,copies,source);
                 }
             }
             return;
@@ -640,6 +664,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         auto& old=repeated_[slot][kind];
         const auto dest=VkDeviceSize(slot)*bytes;
         if(words.size()==1){
+            exactDelta_.invalidate(slot,kind);
             if(old.known && old.word==words[0]) uploadStats_.reusedBytes+=bytes;
             else {
                 voxelFills[kind].push_back({dest,bytes,words[0]});
@@ -647,7 +672,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
             }
             old={words[0],true};
         }else{
-            stageDense(kind,dest,words,copies,source);
+            stageDense(slot,kind,dest,words,copies,source);
             old={};
         }
     };
@@ -657,12 +682,14 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         drawResets.push_back(release.slot);
         opaqueFaces_[release.slot]={};miscFaces_[release.slot]={};
         repeated_[release.slot]={};
+        exactDelta_.invalidateSlot(release.slot);
         skyRoofs_[release.slot]={};
         // Page ownership was already released by onRelease, before admission.
     }
     for (auto& upload:batch.uploads) {
         const auto slot=upload.slot;
         if(upload.resetDraw){
+            exactDelta_.invalidateSlot(slot);
             repeated_[slot]={};
             skyRoofs_[slot]={};
             if(config_.indirectVoxelPages)for(auto& pool:pages_)pool.release(slot);
@@ -678,6 +705,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
                     overlayLeases_[frameSlot].push_back(source);
                     if(config_.indirectVoxelPages)skyRoofs_[slot]=upload.packet.blockWords.empty()?source->skyRoof:SkyRoofPalette::fromBlocks(upload.packet.blockWords);
                     for(size_t kind=0;kind<2;++kind){
+                        exactDelta_.invalidate(slot,kind);
                         const auto& words=kind==0?upload.packet.blockWords:upload.packet.metaWords;
                         if(!words.empty()){
                             channel(slot,kind,kChannelBytes[kind],words,kind==0?regions.blocks:regions.meta);
@@ -847,7 +875,7 @@ void VulkanChunkStreamGpu::shutdown() noexcept {
     liveSlots_.destroy();publishedDraws_.destroy();miscSlots_.destroy();
     opaqueSlots_.destroy();lightWords_.destroy();metaWords_.destroy();blockWords_.destroy();
     opaqueFaces_.clear();miscFaces_.clear();dirtyGeometry_.clear();stagingBytes_.clear();
-    repeated_.clear();skyRoofs_.clear();for(auto& pool:pages_)pool.reset(0,1);uploadStats_={};
+    repeated_.clear();exactDelta_.clear();skyRoofs_.clear();for(auto& pool:pages_)pool.reset(0,1);uploadStats_={};
     liveSlotCount_=0;device_=VK_NULL_HANDLE;physical_=VK_NULL_HANDLE;
     maxPages_={};retryFrames_={};idleFrames_={};voxelEpoch_=growthCount_=shrinkCount_=admissionMisses_=0;
 }

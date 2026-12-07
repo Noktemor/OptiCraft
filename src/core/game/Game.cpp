@@ -333,6 +333,9 @@ void Game::run() {
                     << '/' << (m_vulkan_game_mirror->uploadStats().filledBytes/1024)
                     << '/' << (m_vulkan_game_mirror->uploadStats().reusedBytes/1024)
                     << '/' << (m_vulkan_game_mirror->uploadStats().inlineBytes/1024)
+                    << " | SPAN256 saved KiB " << (m_vulkan_game_mirror->uploadStats().spanBytesSaved/1024)
+                    << " regions " << m_vulkan_game_mirror->uploadStats().spanPatchedRegions
+                    << " full " << m_vulkan_game_mirror->uploadStats().spanFullFallbacks
                     << " overlay GPU KiB " << (m_vulkan_game_mirror->uploadStats().overlayReusedBytes/1024)
                     << " | voxel dense KiB " << (m_vulkan_game_mirror->denseVoxelBytes()/1024)
                     << " allocated KiB " << (m_vulkan_game_mirror->voxelAllocatedBytes()/1024)
@@ -340,11 +343,14 @@ void Game::run() {
                     << " shrinks " << m_vulkan_game_mirror->voxelShrinkCount()
                     << " migrated KiB " << (m_vulkan_game_mirror->uploadStats().migratedBytes/1024)
                     << " admission misses " << m_vulkan_game_mirror->voxelAdmissionMisses()
+                    << " | meshes ready/nonzero/waiting/old/publish " << mesh.readyMeshes << '/' << mesh.nonemptyMeshes << '/' << mesh.awaitingMeshes << '/' << mesh.outdatedMeshes << '/' << mesh.pendingPublication
+                    << " | unscheduled " << mesh.unscheduledMeshes
                     << " | mesh Q " << m_vulkan_game_mirror->pendingMeshes()
                     << " flight " << m_vulkan_game_mirror->inFlightMeshes()
                     << " | opaque cache " << mesh.opaqueCacheHits << " / overflow " << mesh.opaqueCacheOverflow
                     << " | fast mesh " << mesh.fastJobs << " fallback " << mesh.fastFallbacks
                     << " reserve miss " << mesh.fastReservationMisses << " mixed " << mesh.fastMixedJobs << " misc overflow " << mesh.fastMiscOverflow
+                    << " | Count/Emit errors " << mesh.countEmitErrors << " requeued " << mesh.verificationRetries
                     << " | published " << mesh.published << " stale " << mesh.stale
                     << " | edit mesh started/published " << mesh.interactiveStarted << '/' << mesh.interactivePublished
                     << " | alloc fail " << mesh.allocationFailures << " retry " << mesh.allocationRetries << " | overflow " << mesh.overflow
@@ -426,6 +432,16 @@ void Game::run() {
         }
 #endif
         m_last_render_cpu_ms = static_cast<float>((glfwGetTime() - render_begin) * 1000.0);
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+        // Optional buffered measurements; disabled without an explicit path.
+        static std::ofstream frameCsv([]{const char* p=std::getenv("OPTICRAFT_FRAME_CSV");return p?p:"";}());
+        if(frameCsv && m_vulkan_game_mirror && is_world_loaded()){
+            frameCsv << raw_frame_ms << ',' << m_last_update_cpu_ms << ',' << m_last_render_cpu_ms
+                     << ',' << m_vulkan_game_mirror->gpuTimes()[0] << ',' << m_vulkan_game_mirror->lastMeshGpuMs()
+                     << ',' << m_vulkan_game_mirror->residentCount() << ',' << m_vulkan_game_mirror->pendingUploads()
+                     << ',' << m_vulkan_game_mirror->pendingMeshes() << ',' << m_vulkan_game_mirror->inFlightMeshes() << '\n';
+        }
+#endif
         OC_PLOT("Frame CPU ms", raw_frame_ms);
         OC_PLOT("Update CPU ms", m_last_update_cpu_ms);
         OC_PLOT("Render CPU ms", m_last_render_cpu_ms);
@@ -452,6 +468,10 @@ void Game::run() {
             }
         }
 
+        // Optional test handoff: leave through normal shutdown and GPU fences.
+        if(const char* p=std::getenv("OPTICRAFT_EXIT_REQUEST");p && std::filesystem::exists(p)){
+            std::filesystem::remove(p);request_exit();
+        }
         // Отладочный хук: OPTICRAFT_CMDFILE — файл с командами (по строке, без '/'); выполняются
         // один раз, когда мир загружен, после чего файл удаляется.
         if (const char* cmd_file = std::getenv("OPTICRAFT_CMDFILE"); cmd_file && is_world_loaded() &&
@@ -758,7 +778,9 @@ namespace {
 void Game::load_options() {
     std::ifstream file(k_options_path);
     std::string line;
-    bool found_visual_distance = false;
+    // Read removed two-slider settings once, preserving the largest visible
+    // distance selected by existing worlds. Only render_distance is saved now.
+    int legacy_visual_distance = 0;
     while (std::getline(file, line)) {
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -770,10 +792,8 @@ void Game::load_options() {
             else if (key == "mouse_sensitivity") m_input_ptr->set_mouse_sensitivity(std::clamp(std::stof(value), 0.05f, 1.0f));
             else if (key == "difficulty") m_difficulty = std::clamp(std::stoi(value), 0, 2);
             else if (key == "render_distance") m_render_distance = Visual_Render_Distance::clamp(std::stoi(value));
-            else if (key == "visual_render_distance") {
-                m_visual_render_distance = Visual_Render_Distance::clamp(std::stoi(value));
-                found_visual_distance = true;
-            }
+            else if (key == "visual_render_distance")
+                legacy_visual_distance = Visual_Render_Distance::clamp(std::stoi(value));
             else if (key == "flora_distance") m_flora_distance = std::clamp(std::stoi(value), 2, Config::flora_render_distance_max);
             else if (key == "vertical_distance") {
                 // 0 — авто; иначе не меньше минимума (значение 1 из старых файлов даёт минимум).
@@ -798,11 +818,8 @@ void Game::load_options() {
             else if (key == "language") Localization::get().set_language(value);
         } catch (...) {}
     }
-    // Older options.txt files have only render_distance; preserve their prior
-    // visibility on upgrade rather than silently expanding the world window.
-    m_migrate_legacy_visual_distance = !found_visual_distance;
-    if (!found_visual_distance) m_visual_render_distance = m_render_distance;
-    m_visual_render_distance = Visual_Render_Distance::visual(m_render_distance, m_visual_render_distance);
+    if (legacy_visual_distance > 0)
+        m_render_distance = std::max(m_render_distance, legacy_visual_distance);
     Hud::set_gui_scale_setting(m_gui_scale_setting);
     m_renderer_ptr->set_gpu_compatibility_mode(m_gpu_backend_mode < 0
         ? m_renderer_ptr->is_gpu_compatibility_recommended() : m_gpu_backend_mode == 1);
@@ -822,7 +839,6 @@ void Game::save_options() const {
          << "mouse_sensitivity=" << m_input_ptr->get_mouse_sensitivity() << "\n"
          << "difficulty=" << m_difficulty << "\n"
          << "render_distance=" << m_render_distance << "\n"
-         << "visual_render_distance=" << m_visual_render_distance << "\n"
          << "flora_distance=" << m_flora_distance << "\n"
          << "vertical_distance=" << m_vertical_distance_setting << "\n"
          << "chunk_fade=" << m_chunk_fade_seconds << "\n"
@@ -911,56 +927,29 @@ void Game::set_meshlet_renderer_enabled(bool enabled) {
     save_options();
 }
 
-bool Game::is_gpu_visual_render_available() const {
-#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
-    // Allow configuring the value in the main menu before any world exists.
-    // Once a world exists, disable the slider when GPU-owned generation was
-    // rejected by the current device (otherwise extra distance burns CPU).
-    return is_vulkan_renderer() && (!m_chunk_manager_ptr ||
-        (m_vulkan_game_mirror && m_vulkan_game_mirror->ownedCapacity() > 0));
-#else
-    return false;
-#endif
+int Game::get_effective_visual_distance() const {
+    return m_render_distance;
 }
 
-int Game::get_effective_visual_distance() const {
-    return Visual_Render_Distance::effective(m_render_distance,m_visual_render_distance,
-                                             is_gpu_visual_render_available());
+int Game::get_cpu_interaction_radius() const {
+    // Vulkan renders the far ring via resident GPU sources, but only nearby
+    // CPU chunks participate in interaction, simulation and normal save IO.
+    return Visual_Render_Distance::interactive(m_render_distance,is_vulkan_renderer());
 }
 
 void Game::apply_render_distances() {
-    if (m_migrate_legacy_visual_distance && m_chunk_manager_ptr) {
-        // Legacy Vulkan used render_distance for the whole GPU window, with a
-        // six-chunk CPU near zone. Only migrate when GPU-owned world is active.
-        m_render_distance = Visual_Render_Distance::migrate_legacy_ordinary(
-            m_render_distance, is_gpu_visual_render_available());
-        m_migrate_legacy_visual_distance = false;
-    }
-    const int visual = get_effective_visual_distance();
+    const int visible = get_effective_visual_distance();
     if (m_chunk_manager_ptr) {
-        m_chunk_manager_ptr->set_gpu_generation_cpu_radius(m_render_distance);
-        m_chunk_manager_ptr->set_load_radius(visual);
+        m_chunk_manager_ptr->set_gpu_generation_cpu_radius(get_cpu_interaction_radius());
+        m_chunk_manager_ptr->set_load_radius(visible);
     }
-    if (m_renderer_ptr) m_renderer_ptr->set_render_distance(visual);
-    if (m_camera_ptr) {
-        // A square X/Z window has a diagonal longer than its side radius.
-        // The old fixed 1000-block far plane silently clipped visual=48.
-        m_camera_ptr->set_far_clip(Visual_Render_Distance::projection_far(visual));
-    }
+    if (m_renderer_ptr) m_renderer_ptr->set_render_distance(visible);
+    if (m_camera_ptr) m_camera_ptr->set_far_clip(Visual_Render_Distance::projection_far(visible));
     apply_vertical_distance();
 }
 
 void Game::set_render_distance(int chunks) {
-    m_migrate_legacy_visual_distance = false; // explicit user selection
     m_render_distance = Visual_Render_Distance::clamp(chunks);
-    // Raising the CPU radius must never put it outside the visual window.
-    m_visual_render_distance = Visual_Render_Distance::visual(m_render_distance, m_visual_render_distance);
-    apply_render_distances();
-}
-
-void Game::set_visual_render_distance(int chunks) {
-    m_migrate_legacy_visual_distance = false;
-    m_visual_render_distance = Visual_Render_Distance::visual(m_render_distance, chunks);
     apply_render_distances();
 }
 
@@ -1208,7 +1197,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position) {
             m_chunk_manager_ptr->get_block_world(p.x,p.y,p.z),
             m_chunk_manager_ptr->get_block_meta_world(p.x,p.y,p.z));
     });
-    m_chunk_manager_ptr->set_gpu_generation_cpu_radius(m_render_distance);
+    m_chunk_manager_ptr->set_gpu_generation_cpu_radius(get_cpu_interaction_radius());
     m_chunk_manager_ptr->set_vulkan_primary(m_window_ptr->is_vulkan());
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if(m_vulkan_game_mirror)m_chunk_manager_ptr->set_vulkan_worldgen(&m_vulkan_game_mirror->worldgenRuntime());
@@ -1953,7 +1942,7 @@ void Game::reload_world(const std::string& generation_folder) {
     // Пересоздание менеджера не должно сбрасывать дальность прорисовки к значению
     // по умолчанию — иначе выбранная в настройках дальность терялась при смене
     // пресета генерации (F6).
-    m_chunk_manager_ptr->set_gpu_generation_cpu_radius(m_render_distance);
+    m_chunk_manager_ptr->set_gpu_generation_cpu_radius(get_cpu_interaction_radius());
     apply_vertical_distance();
     m_chunk_manager_ptr->set_world_generator(*m_world_generator);
     m_chunk_manager_ptr->set_texture_atlas(m_renderer_ptr->get_texture_atlas());
@@ -2390,7 +2379,7 @@ void Game::register_tick_systems() {
 
 Mob_Player_View Game::mob_view() const {
     Mob_Player_View view;
-    view.spawn_radius = static_cast<float>(m_render_distance * Config::chunk_size) * 2.0f / 3.0f;
+    view.spawn_radius = static_cast<float>(get_cpu_interaction_radius() * Config::chunk_size) * 2.0f / 3.0f;
     view.difficulty = m_difficulty;
     view.position = m_player_ptr->get_position();
     view.eye_height = m_player_ptr->get_eye_height();
@@ -3251,17 +3240,9 @@ void Game::render_gameplay(bool show_gameplay_hud) {
         if(is_vulkan_renderer() && m_vulkan_game_mirror){
             stats.vulkan_gpu_world=true;
             stats.frame_time_ms=m_current_fps>0.0f?1000.0f/m_current_fps:0.0f;
-            stats.gpu_owned_chunks=m_vulkan_game_mirror->ownedCount();
-            stats.gpu_owned_capacity=m_vulkan_game_mirror->ownedCapacity();
-            stats.gpu_owned_cpu_radius_at_attach=m_vulkan_game_mirror->ownedCpuRadiusAtAttach();
-            stats.gpu_requested_window_slots=Gpu_World_Streaming::requestedGpuSlots(
-                m_chunk_manager_ptr->gpu_world_window());
-            stats.gpu_owned_pressure=m_vulkan_game_mirror->ownedPressure();
             stats.gpu_mesh_pending=m_vulkan_game_mirror->pendingMeshes();
             stats.gpu_generation_pending=m_vulkan_game_mirror->ownedGenerationPending();
-            stats.gpu_visual_scan_position=m_chunk_manager_ptr->gpu_visual_scan_position();
-            stats.gpu_visual_scan_total=m_chunk_manager_ptr->gpu_visual_scan_count();
-            stats.cpu_render_radius=m_render_distance;
+            stats.cpu_render_radius=get_cpu_interaction_radius();
             stats.visual_render_radius=get_effective_visual_distance();
         }
 #endif

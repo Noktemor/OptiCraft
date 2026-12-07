@@ -1,6 +1,7 @@
 #pragma once
 #include "rendering/vulkan/streaming/OwnedChunkPromotion.h"
 #include "rendering/vulkan/worldgen/VulkanMaterialWorldgen.h"
+#include "rendering/vulkan/rendering/SurfaceLod.h"
 #include "world/generation/Gpu_Owned_Column_Batch.h"
 #include <optional>
 #include <algorithm>
@@ -48,7 +49,7 @@ public:
         for(size_t i=0;i<count_;++i){requests_[i]=requests[i];pending_[i]=true;}
         world_=world;
         try {
-            if(backend_.start_base_certificate_async(*world_,batch_->x,batch_->z,batch_->columns,batch_->ys,batch_->region,batch_->cave.get())){
+            if(backend_.start_base_certificate_async(*world_,batch_->x,batch_->z,batch_->columns,batch_->ys,batch_->region,batch_->cave.get(),batch_->cpuPreparedRegion)){
                 phase_=Phase::Base;return true;
             }
         }catch(...){cancel();reset();backend_.abandon();throw;}
@@ -76,7 +77,7 @@ public:
     void cancel(){for(size_t i=0;i<count_;++i)release(i);}
     bool cancel(uint64_t claim){for(size_t i=0;i<count_;++i)if(pending_[i]&&requests_[i].claim==claim){release(i);return true;}return false;}
     Poll poll(std::optional<ClaimedGpuChunk>& output,std::array<uint32_t,32>* preview=nullptr,
-              std::weak_ptr<OverlaySnapshot>* villageWitness=nullptr){
+              std::weak_ptr<OverlaySnapshot>* villageWitness=nullptr,bool allowNewWork=true){
         if(!busy())return Poll::Idle;
         if(output)return Poll::Backpressure;
         using Status=VulkanMaterialWorldgen::SnapshotPoll;
@@ -108,7 +109,22 @@ public:
                 LiveChunkPacket packet;
                 packet.position={static_cast<int32_t>(req.dimension),req.position.x,req.position.y,req.position.z};
                 packet.chunkInstance=req.claim;packet.blocksVersion=1;packet.meshVersion=1;packet.priority=priority_;
-                packet.meshKinds=3;packet.lightWords={0u};packet.gpuBlockLightOwned=true;packet.lightOwnershipRevision=1;
+                // Renderer-only provisional daylight: newly published GPU geometry must
+                // not appear pitch black while the asynchronous sky scheduler
+                // waits for missing vertical/side neighbours. Exact skylight
+                // replaces this byte grid; CPU/promoted lighting is unchanged.
+                // Keep block emission at zero until its independent GPU pass.
+                // Apply safe surface LOD to GPU-owned terrain beyond ten chunks:
+                // opaque faces can merge while the fragment shader resolves
+                // exact block IDs, metadata, atlas UVs and front-cell lighting.
+                // Never request coarse geometry without a verified palette.
+                const auto window=manager_.gpu_world_window();
+                const int64_t dx=int64_t(req.position.x)-window.x;
+                const int64_t dy=int64_t(req.position.y)-window.y;
+                const int64_t dz=int64_t(req.position.z)-window.z;
+                const bool distant=(dx*dx+dy*dy+dz*dz)>=100;
+                packet.meshKinds=3u|(distant?kSurfaceLodFlag:0u);
+                packet.lightWords={0xf0f0f0f0u};packet.gpuBlockLightOwned=true;packet.lightOwnershipRevision=1;
                 packet.overlayReference={snapshot,snapshot->ticket};
                 auto owned=submitClaimedGpuChunk(manager_,stream_,req.claim,std::move(packet));
                 if(!owned){release(i);return Poll::Rejected;}
@@ -123,6 +139,9 @@ public:
                 if(worldgenParityAuditEnabled())LOG_INFO("Worldgen GPU publication chunk="+std::to_string(req.position.x)+","+std::to_string(req.position.y)+","+std::to_string(req.position.z));
                 pending_[i]=false;output=std::move(owned);return Poll::Published;
             }
+            // A completed overlay may be published while paused, but do not
+            // start the next level until the frame scheduler grants a slice.
+            if(cursor_<count_ && !allowNewWork)return Poll::Pending;
             while(cursor_<count_){
                 const auto i=cursor_;
                 if(!current(i) || !certificates_.levels[i]){release(i);++cursor_;continue;}

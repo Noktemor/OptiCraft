@@ -18,6 +18,8 @@
 #include "world/generation/Gpu_Village_Source_Validity.h"
 #include "utils/logging/Logger.h"
 #include <chrono>
+#include <cstdlib>
+#include <string_view>
 #include <future>
 #include <optional>
 
@@ -41,11 +43,25 @@ public:
     static WorldResidencyBudget::Limits limits(uint32_t reserve,uint64_t bytes) noexcept {
         return {reserve, reserve, std::min(8u,reserve/4u),bytes};
     }
+    // Integrated GPUs are material/voxel accelerators, not the owner of the
+    // expensive regional climate/river producer. Ignore the old autonomous
+    // benchmark switch on the iGPU. Dedicated GPUs may still benchmark it.
+    // High sky-island sections retain the specialized correct fallback until
+    // their separate CPU-prepared input path supports the same structures.
+    static bool hybridWorldgenEnabled(const VulkanFrameRuntime& runtime) noexcept {
+        if (runtime.physicalDevice()) {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(runtime.physicalDevice(),&props);
+            if (props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return true;
+        }
+        const char* mode=std::getenv("OPTICRAFT_VK_WORLDGEN_MODE");
+        return !mode || std::string_view(mode)!="autonomous";
+    }
     OwnedWorldRuntime(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,VulkanFrameRuntime& runtime,
                       uint32_t reserve=32,uint64_t voxelBudget=256ull<<20)
       :manager_(manager),stream_(stream),runtime_(runtime),dimension_(int32_t(manager.world_generator()->get_dimension_id())),
        hasSky_(manager.world_generator()->get_dimension().has_sky_light),backend_(runtime),
-       prep_(manager,*manager.world_generator(),true),producer_(manager,stream,backend_),promotion_(manager,stream),
+       prep_(manager,*manager.world_generator(),true,hybridWorldgenEnabled(runtime)),producer_(manager,stream,backend_),promotion_(manager,stream),
        persistence_(std::make_unique<OwnedChunkPersistence>(manager,stream)),
        capacity_(reserve),cpuRadiusAtAttach_(manager.gpu_generation_cpu_radius()),
        residency_(limits(reserve,voxelBudget)) {
@@ -71,6 +87,9 @@ public:
     }
     size_t generationPending()const {return preparationCount()+producer_.pendingCount();}
     uint32_t capacity()const noexcept{return capacity_;}
+    uint32_t requiredReservation()const noexcept {
+        return uint32_t(std::min<uint64_t>(capacity_,Gpu_World_Streaming::requestedGpuSlots(manager_.gpu_world_window())));
+    }
     int cpuRadiusAtAttach()const noexcept{return cpuRadiusAtAttach_;}
     bool pressure()const noexcept{return pressure_;}
     bool needsTransfers()const {
@@ -82,6 +101,9 @@ public:
     }
     void setFrameGpuMs(double ms) noexcept {backend_.setFrameGpuMs(ms);}
     void pumpPreparation(bool allowStart=true){
+        // The producer always polls in-flight fences, even when frame pressure
+        // suspends NEW Base/Overlay dispatches. Nothing is discarded on pause.
+        backend_.setBaseWorkGrant(allowStart);
         prep_.prune_stale();
 #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
         // Stage 193: a parity-certified preview is real GPU memory, not just
@@ -302,7 +324,10 @@ public:
         if(producer_.busy()){
             std::optional<ClaimedGpuChunk> result;std::array<uint32_t,32> top{};
             std::weak_ptr<OverlaySnapshot> witness;
-            const auto status=producer_.poll(result,&top,&witness);
+            // Continue an already owned column under spare GPU headroom even
+            // when the rotating allocator does not admit a *new* column.
+            const auto status=producer_.poll(result,&top,&witness,
+                allowStart || backend_.continuationHasHeadroom());
             if(result){
                 if(!hasSky_)top.fill(0);
                 entries_.push_back({*result,top,std::move(witness)});
@@ -314,7 +339,17 @@ public:
             std::vector<OwnedWorldgenPreparationQueue::Prepared> work;
             const auto poll=prep_.poll_column(work);
             if(poll==OwnedWorldgenPreparationQueue::Poll::Ready){
-                if(!producer_.start_prepared(work) && !backend_.enabled())stopAdmission();
+                const bool started=producer_.start_prepared(work);
+                if(!started && !backend_.enabled())stopAdmission();
+                if(started && (++preparedColumnLogCount_%32u)==1u){
+                    const auto stats=prep_.stats();
+                    const double average=stats.completedColumns
+                        ?double(stats.preparationMicroseconds)/double(stats.completedColumns)/1000.0:0.0;
+                    LOG_INFO("Vulkan worldgen preparation: columns="+std::to_string(stats.completedColumns)+
+                        " levels="+std::to_string(stats.preparedLevels)+
+                        " cumulative_cpu_ms/column="+std::to_string(average)+
+                        " mode="+(hybridWorldgenEnabled(runtime_)?"hybrid":"autonomous"));
+                }
 #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
             }else if(preparationCount()==0 && backend_.enabled()){
                 // Only use spare capacity, never delay actual chunk creation.
@@ -628,6 +663,7 @@ public:
 private:
     void stopAdmission(){if(accepting_){accepting_=false;manager_.set_gpu_generation_producer(manager_.gpu_generation_cpu_radius(),{});}}
     Chunk_Manager& manager_;VulkanChunkStreamGpu& stream_;VulkanFrameRuntime& runtime_;int32_t dimension_;bool hasSky_;
+    uint64_t preparedColumnLogCount_=0;
     VulkanMaterialWorldgen backend_;OwnedWorldgenPreparationQueue prep_;OwnedColumnProducer producer_;
     OwnedChunkPromotionScheduler promotion_;std::unique_ptr<OwnedChunkPersistence> persistence_;
     ResidentSkylightScheduler sky_;std::vector<Entry> entries_;std::vector<ClaimedGpuChunk> candidates_,outside_;

@@ -184,6 +184,8 @@ uint face_corner_light(uint hb, ivec3 cell, int axis, int sign, int normal_exten
             pts[2][va] += dv * v_extent;
             pts[3][ua] += du * u_extent;
             pts[3][va] += dv * v_extent;
+            const bool diagonalBlocked = occludes(hb, pts[1].x, pts[1].y, pts[1].z) ||
+                                         occludes(hb, pts[2].x, pts[2].y, pts[2].z);
             uint sky_sum = 0u;
             uint blk_sum = 0u;
             uint n = 0u;
@@ -191,7 +193,7 @@ uint face_corner_light(uint hb, ivec3 cell, int axis, int sign, int normal_exten
                 const ivec3 p = pts[i];
                 const int out_axes = int(p.x < 0 || p.x >= 32) + int(p.y < 0 || p.y >= 32) +
                                      int(p.z < 0 || p.z >= 32);
-                if (out_axes >= 2) continue;
+                if (out_axes >= 2 || (i == 3 && diagonalBlocked)) continue;
                 if (i > 0 && occludes(hb, p.x, p.y, p.z)) continue;
                 const uint pk = light_at(hb, p.x, p.y, p.z);
                 sky_sum += pk >> 4u;

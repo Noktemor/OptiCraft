@@ -98,9 +98,10 @@ void softFour(vec2 f,vec2 samples[4],uint states[4],vec2 fallback,out vec2 light
         sum+=samples[k]*w[k];total+=w[k];
     }
     light=states[0]==1u && total>0.0?sum/total:fallback;
-    float edge=max(a?2.0*t.x:0.0,b?2.0*t.y:0.0);
-    float corner=(a&&b?1.0:float(int(a)+int(b)+int(c))/3.0)*4.0*t.x*t.y;
-    ao=1.0-.26*max(edge*.55,corner);
+    // A weighted visibility field stays continuous across voxel edges.
+    // Max(edge, corner) produced a different value on either side of a seam.
+    float coverage=dot(w,vec4(states[0]==2u?1.0:0.0,a?1.0:0.0,b?1.0:0.0,c?1.0:0.0));
+    ao=1.0-.70*coverage;
 }
 void smoothFaceLight(float range,inout vec2 light,out float ao){
     ivec3 n=ivec3(round(vNormal));
@@ -139,7 +140,7 @@ void smoothFaceLight(float range,inout vec2 light,out float ao){
         fourStates[2]=sampleLight(chunkSlot,front+dv,four[2]);
         fourStates[3]=sampleLight(chunkSlot,front+du+dv,four[3]);
         softFour(f,four,fourStates,light,coarse,coarseAO);
-        light=coarse;ao=mix(coarseAO,1.0,atmosphericDistance(range)*.55);return;
+        light=coarse;ao=mix(coarseAO,1.0,atmosphericDistance(range)*.20);return;
     }
     vec2 samples[9];uint states[9];
     for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){
@@ -154,7 +155,7 @@ void smoothFaceLight(float range,inout vec2 light,out float ao){
         for(int j=0;j<4;++j){int k=indices[j];if(states[k]==1u && !(j==3 && sa && sb)){sum+=samples[k];count+=1.0;}}
         int k=y*2+x;corners[k]=count>0.0?sum/count:light;
         float level=sa&&sb?0.0:3.0-float(int(sa)+int(sb)+int(sc));
-        cornerAO[k]=mix(.55,1.0,level/3.0);
+        cornerAO[k]=mix(.30,1.0,level/3.0);
     }
     vec2 fine=mix(mix(corners[0],corners[1],f.x),mix(corners[2],corners[3],f.x),f.y);
     float fineAO=mix(mix(cornerAO[0],cornerAO[1],f.x),mix(cornerAO[2],cornerAO[3],f.x),f.y);
@@ -163,7 +164,7 @@ void smoothFaceLight(float range,inout vec2 light,out float ao){
     for(int k=0;k<4;++k){four[k]=samples[ids[k]];fourStates[k]=states[ids[k]];}
     softFour(f,four,fourStates,light,coarse,coarseAO);
     float fade=smoothstep(20.0,32.0,range);
-    light=mix(fine,coarse,fade);ao=mix(fineAO,mix(coarseAO,1.0,atmosphericDistance(range)*.55),fade);
+    light=mix(fine,coarse,fade);ao=mix(fineAO,mix(coarseAO,1.0,atmosphericDistance(range)*.20),fade);
 }
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
@@ -176,7 +177,8 @@ void main(){
     if(surfaceLod!=0u)lodSurface(tile,rect,packedLight);
     vec2 scale=rect.zw-rect.xy;
     vec2 tiled=fract(tile);
-    vec2 texelHalf=0.5/vec2(textureSize(atlas,0));
+    float coarseTexel=range>=320.0?4.0:(range>=128.0?2.0:1.0);
+    vec2 texelHalf=(0.5*coarseTexel)/vec2(textureSize(atlas,0));
     vec2 uv=clamp(rect.xy+tiled*scale,
                   min(rect.xy,rect.zw)+texelHalf,
                   max(rect.xy,rect.zw)-texelHalf);
@@ -184,9 +186,18 @@ void main(){
     // need neither the atlas sample nor any lighting/AO computation.
     vec2 dx=dFdx(tile)*scale,dy=dFdy(tile)*scale;
     if(range>=camera.fogEnd.x){outColor=vec4(atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,1.0),1.0);return;}
-    vec4 texel=textureGrad(atlas,uv,dx,dy);
+    // The atlas already contains tile-isolated mipmaps. Increase the sampling
+    // footprint only at distance to suppress subpixel texture noise without
+    // interpolating neighbouring block tiles or changing the near pixel art.
+    float mipScale=coarseTexel;
+    vec4 texel=textureGrad(atlas,uv,dx*mipScale,dy*mipScale);
     vec2 light=vec2(float((packedLight>>4u)&15u),float(packedLight&15u))/15.0;
-    smoothFaceLight(range,light,ao);
+    if(range>=96.0){
+        // At this distance per-pixel neighbour BFS light sampling is more
+        // expensive than the visual contribution of fine ambient occlusion.
+        // Keep the real front-cell sunlight/blocklight (not a guessed daylight).
+        ao=1.0;
+    }else smoothFaceLight(range,light,ao);
     vec3 lighting=atmosphericLight(light.x,light.y,camera.eyeAmbient.w,vNormal,camera.fogEnd.yzw,atmosphericDistance(range));
     vec3 directLighting=scenePointLightingAtRange(worldPosition,vNormal,light.y,range2);
     vec3 held=dynamicLightAtRange(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight,range);

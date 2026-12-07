@@ -62,7 +62,7 @@ public:
     bool minimapTile(int dim,int x,int z,std::array<uint32_t,64>& out){return minimap_.tile(stream_,dim,x,z,out);}
     bool minimapCaveTile(int dim,int x,int z,int y,std::array<uint32_t,64>& out){return minimap_.caveTile(stream_,dim,x,z,y,out);}
     bool hasOwnedWorld()const noexcept{return bool(ownedWorld_);}
-    uint32_t cpuMirrorCapacity() const {return residentCapacity()-(ownedWorld_?ownedWorld_->capacity():0);}
+    uint32_t cpuMirrorCapacity() const {return residentCapacity()-(ownedWorld_?ownedWorld_->requiredReservation():0);}
     void shutdown()noexcept; // AFTER Game callbacks detached and GPU idle
     const auto& entityStats() const noexcept {return entityPipeline_.stats();}
     const auto& itemStats() const noexcept {return itemPipeline_.stats();}

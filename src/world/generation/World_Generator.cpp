@@ -11,6 +11,7 @@
 #include "world/generation/Tree_Generator.h"
 #include "world/generation/Generation_Overlay.h"
 #include "world/generation/Gpu_Owned_Worldgen_Input.h"
+#include "world/generation/OwnedGpuRegionMode.h"
 #include "world/generation/Gpu_Climate_Data.h"
 #include "world/generation/Gpu_Layer_Ids.h"
 #include "world/generation/Gpu_Village_Overlay.h"
@@ -1588,10 +1589,16 @@ bool World_Generator::owned_gpu_identity_current(const Gpu_Owned_Worldgen_Identi
 }
 
 bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_z,
-                                             Gpu_Owned_Worldgen_Input& output,bool fp32Oracle) const {
-    if(autonomous_base_supported(std::span<const int>(&chunk_y,1))){
+                                             Gpu_Owned_Worldgen_Input& output,bool fp32Oracle,bool preferCpuRegion) const {
+    // Use CPU regional preparation only for the V4 ground world: the GPU still
+    // performs the full 32^3 voxel material pass. Special dimensions retain
+    // their autonomous Vulkan pipelines and exact per-dimension rules.
+    const bool hybrid=OwnedGpuRegionMode::cpuPreparedRegion(preferCpuRegion,m_generation_algorithm,
+        m_dimension->id==Dimension_Id::Overworld && m_dimension->terrain==Terrain_Mode::Noise &&
+            m_dimension->ground,m_dimension->sky_islands,std::span<const int>(&chunk_y,1));
+    if(autonomous_base_supported(std::span<const int>(&chunk_y,1)) && !hybrid){
         std::vector<Gpu_Owned_Worldgen_Input> column;
-        if(!prepare_owned_gpu_column(chunk_x,chunk_z,{chunk_y},column,fp32Oracle))return false;
+        if(!prepare_owned_gpu_column(chunk_x,chunk_z,{chunk_y},column,fp32Oracle,false))return false;
         output=std::move(column.front());return true;
     }
     if (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground ||
@@ -1625,6 +1632,7 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
         next.columns_[p].biome=static_cast<uint32_t>(column.biome);
     }
     if(!extract_gpu_base_region(prepared,{0},next.columns_,next.region_))return false;
+    next.cpuPreparedRegion_=true;
     if(prepared->need_caves && int64_t(chunk_y)*32<=130 && int64_t(chunk_y)*32+31>=-150){
         try {auto packet=std::make_shared<Gpu_Cave_Dispatch::Packet>();
             if(export_gpu_cave_packet(chunk_x,chunk_z,*packet))next.cave_=std::move(packet);
@@ -1653,7 +1661,10 @@ bool World_Generator::prepare_owned_gpu_input(int chunk_x,int chunk_y,int chunk_
 }
 
 bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std::vector<int>& ys,
-                                              std::vector<Gpu_Owned_Worldgen_Input>& output,bool fp32Oracle) const {
+                                              std::vector<Gpu_Owned_Worldgen_Input>& output,bool fp32Oracle,bool preferCpuRegion) const {
+    const bool hybrid=OwnedGpuRegionMode::cpuPreparedRegion(preferCpuRegion,m_generation_algorithm,
+        m_dimension->id==Dimension_Id::Overworld && m_dimension->terrain==Terrain_Mode::Noise &&
+            m_dimension->ground,m_dimension->sky_islands,ys);
     if ((!autonomous_base_supported(ys) && (m_dimension->terrain!=Terrain_Mode::Noise || !m_dimension->ground)) ||
         !m_noise_environment || !m_caves.gradients ||
         (m_dimension->caves && !m_cave_network) || (m_dimension->rivers && !m_river_network) ||
@@ -1674,7 +1685,7 @@ bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std
     next.identity_={this,m_cache_epoch,m_seed,static_cast<uint32_t>(get_dimension_id()),
                     static_cast<uint32_t>(get_biome()),get_generation_folder()};
     next.x_=chunk_x;next.z_=chunk_z;
-    if(autonomous_base_supported(ys)){
+    if(autonomous_base_supported(ys) && !hybrid){
         // Metadata only. Regional inputs are produced by VulkanRegionalWorldgen.
         // The conservative height is only a preview bound; never a material input.
         for(auto& c:next.columns_){c.surface_height=Config::world_max_y;c.padding=Gpu_Base_Region::enabled;}
@@ -1716,6 +1727,7 @@ bool World_Generator::prepare_owned_gpu_column(int chunk_x,int chunk_z,const std
         Gpu_Owned_Worldgen_Input level;
         level.identity_=next.identity_;level.x_=chunk_x;level.y_=ys[i];level.z_=chunk_z;
         level.columns_=next.columns_;level.cave_=next.cave_;
+        level.cpuPreparedRegion_=true;
         auto& data=level.region_.data;
         data.reserve(Gpu_Base_Region::words(1));
         data.insert(data.end(),combined.data.begin(),combined.data.begin()+Gpu_Base_Region::cave_offset);

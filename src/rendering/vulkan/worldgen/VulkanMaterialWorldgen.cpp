@@ -16,6 +16,8 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <limits>
+#include <cmath>
 namespace OptiCraft::Vulkan {
 namespace {
 void check(VkResult r,const char* msg){if(r!=VK_SUCCESS)throw std::runtime_error(std::string(msg)+": "+std::to_string(r));}
@@ -125,17 +127,17 @@ void VulkanMaterialWorldgen::initialize_commands(){
 bool VulkanMaterialWorldgen::start(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys, const Gpu_Base_Region& region){
     return start_impl(gen,x,z,columns,ys,region,false);
 }
-bool VulkanMaterialWorldgen::start_base_certificate(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,const Gpu_Cave_Dispatch::Packet* cave){
+bool VulkanMaterialWorldgen::start_base_certificate(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,const Gpu_Cave_Dispatch::Packet* cave,bool cpuPreparedRegion){
     if(region.data.empty()||ys.empty()||ys.size()>9)return false;
     for(size_t i=0;i<ys.size();++i)
         for(size_t j=0;j<i;++j)if(ys[i]==ys[j])return false;
-    return start_impl(gen,x,z,columns,ys,region,true,cave);
+    return start_impl(gen,x,z,columns,ys,region,true,cave,cpuPreparedRegion);
 }
-bool VulkanMaterialWorldgen::start_base_certificate_async(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,const Gpu_Cave_Dispatch::Packet* cave){
+bool VulkanMaterialWorldgen::start_base_certificate_async(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,const Gpu_Cave_Dispatch::Packet* cave,bool cpuPreparedRegion){
     if(baseRecording_.valid() || disabled_ || submitted_)return false;
     auto caveCopy=cave?std::make_shared<Gpu_Cave_Dispatch::Packet>(*cave):nullptr;
-    baseRecording_=std::async(std::launch::async,[this,&gen,x,z,columns,ys,region,caveCopy]{
-        return start_base_certificate(gen,x,z,columns,ys,region,caveCopy.get());
+    baseRecording_=std::async(std::launch::async,[this,&gen,x,z,columns,ys,region,caveCopy,cpuPreparedRegion]{
+        return start_base_certificate(gen,x,z,columns,ys,region,caveCopy.get(),cpuPreparedRegion);
     });
     return true;
 }
@@ -155,6 +157,7 @@ VkResult VulkanMaterialWorldgen::submitWork(VkQueue queue,uint32_t count,const V
 }
 VkResult VulkanMaterialWorldgen::pumpBaseSubmission(){
     if(!basePending_)return vkGetFenceStatus(runtime_.device(),fence_);
+    baseSliceBudget_.setRenderingLoad(frameGpuMs_,baseWorkGrant_);
     auto d=runtime_.device();
     const size_t total=regionalSegments_.size()+1;
     if(baseInFlight_){
@@ -166,34 +169,51 @@ VkResult VulkanMaterialWorldgen::pumpBaseSubmission(){
             if(policy.plan){probePlan_=regional_.readProbePlan();probePlanReady_=true;}
             if(policy.flood>=0){const auto progress=regional_.readFloodProgress();floodFinished_[policy.flood]=progress[0]!=0 || progress[1]!=0;}
         }
-        double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-baseBatchStarted_).count();
+        const double observedPollMs=std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-baseBatchStarted_).count();
+        double measuredGpuMs=std::numeric_limits<double>::quiet_NaN();
         uint64_t ticks[2]{};
-        if(batchTimestamps_ && vkGetQueryPoolResults(d,batchTimestamps_,0,2,sizeof(ticks),ticks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS){
+        if(batchTimestamps_ && vkGetQueryPoolResults(d,batchTimestamps_,0,2,sizeof(ticks),ticks,
+                                      sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS){
             const uint64_t mask=timestampBits_==64?UINT64_MAX:((uint64_t(1)<<timestampBits_)-1);
-            ms=double((ticks[1]-ticks[0])&mask)*timestampNs_/1e6;
+            measuredGpuMs=double((ticks[1]-ticks[0])&mask)*timestampNs_/1e6;
         }
-        // Adjust the number of small, independently fenced segments to the
-        // measured rendering headroom. An expensive indivisible segment still
-        // gets a turn; never disable generation just because graphics is busy.
-        const double target=frameGpuMs_>0 ? std::clamp((16.67-frameGpuMs_)*0.35,1.0,4.0) : 2.0;
-        if(ms>target*1.3)baseBatchLimit_=std::max<size_t>(1,baseBatchLimit_/2);
-        else if(ms<target*0.75)baseBatchLimit_=std::min<size_t>(16,baseBatchLimit_+1);
-        // Charge measured GPU time and reserve room for graphics.
-        const double ratio=frameGpuMs_>0 ? std::clamp(frameGpuMs_/16.67,0.25,2.0) : 1.0;
-        const double pause=std::clamp(ms*ratio*(runtime_.separateWorldgenQueue()?0.5:1.0),0.0,100.0);
-        // Pace from actual submission, not the late host observation of its
-        // fence. Already elapsed render/queue time counts towards the interval.
-        baseNotBefore_=baseBatchStarted_+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double,std::milli>(ms+pause));
+        // A fence may have signalled many frames before the owner polls it.
+        // Never mistake that CPU delay for time spent by the GPU.
+        baseSliceBudget_.completed(baseBatchStarted_,measuredGpuMs,baseInFlightSegments_);
+        ++baseSubmitCount_;
+        if(std::isfinite(measuredGpuMs) && measuredGpuMs>0.0){
+            baseMeasuredGpuMs_+=measuredGpuMs;
+            ++baseMeasuredBatches_;
+        }
         const auto now=std::chrono::steady_clock::now();
         if(now>=nextProgressLog_){
-            LOG_INFO("Vulkan base progress: "+std::to_string(baseNext_)+"/"+std::to_string(total)+" segments (skipped "+std::to_string(skippedSegments_)+"), batch "+std::to_string(ms)+" ms, limit "+std::to_string(baseBatchLimit_));
+            LOG_INFO("Vulkan base progress: "+std::to_string(baseNext_)+"/"+std::to_string(total)+
+                " segments (skipped "+std::to_string(skippedSegments_)+"), gpu batch "+
+                (std::isfinite(measuredGpuMs)?std::to_string(measuredGpuMs):std::string("unavailable"))+
+                " ms, CPU poll "+std::to_string(observedPollMs)+" ms, submits "+
+                std::to_string(baseSubmitCount_)+", last segments "+
+                std::to_string(baseInFlightSegments_)+" next limit "+
+                std::to_string(baseSliceBudget_.batchLimit())+" est/segment "+
+                std::to_string(baseSliceBudget_.estimatedSegmentGpuMs())+" ms");
             nextProgressLog_=now+std::chrono::seconds(2);
         }
-        if(std::getenv("OPTICRAFT_GPU_WORLDGEN_TIMING") && ms>8.0)
-            LOG_INFO("Vulkan worldgen slow batch ms="+std::to_string(ms)+" segment="+std::to_string(baseNext_-1)+" cooldown="+std::to_string(pause));
-        if(baseNext_==total){basePending_=false;LOG_INFO("Vulkan base complete; skipped inert segments: "+std::to_string(skippedSegments_));return VK_SUCCESS;}
+        if(std::getenv("OPTICRAFT_GPU_WORLDGEN_TIMING") && std::isfinite(measuredGpuMs) && measuredGpuMs>8.0)
+            LOG_INFO("Vulkan worldgen slow GPU batch ms="+std::to_string(measuredGpuMs)+
+                " segment="+std::to_string(baseNext_-1));
+        if(baseNext_==total){
+            basePending_=false;
+            if(std::getenv("OPTICRAFT_GPU_WORLDGEN_TIMING") || (baseCompletedLogCounter_++ & 31u)==0u)
+                LOG_INFO("Vulkan base complete (column sample): submitted batches="+std::to_string(baseSubmitCount_)+
+                    " measured_gpu_ms="+std::to_string(baseMeasuredGpuMs_)+
+                    " timed_batches="+std::to_string(baseMeasuredBatches_)+
+                    " skipped inert segments="+std::to_string(skippedSegments_));
+            return VK_SUCCESS;
+        }
     }
-    if(std::chrono::steady_clock::now()<baseNotBefore_)return VK_NOT_READY;
+    const auto sliceNow=std::chrono::steady_clock::now();
+    if(!baseSliceBudget_.maySubmit(sliceNow))return VK_NOT_READY;
+    const bool forcedSlice=baseSliceBudget_.forced(sliceNow);
     // Skip only segments proved inert by the GPU-produced indirect plan or
     // by the shader's own done/error condition. Preserve all probe/resolve work.
     bool needsNeighbor=false;
@@ -206,8 +226,9 @@ VkResult VulkanMaterialWorldgen::pumpBaseSubmission(){
         else break;
     }
     // At most one fenced batch outstanding, and one submit per pump.
-    std::array<VkCommandBuffer,18> buffers{};
-    size_t count=std::min(baseBatchLimit_,total-baseNext_);
+    std::array<VkCommandBuffer,ResumableWorldgenBudget::maxBatchSegments+2> buffers{};
+    size_t count=std::min(baseSliceBudget_.batchLimit(),total-baseNext_);
+    if(forcedSlice)count=1;
     // Do not batch across policy boundaries: each readback must be fenced
     // before the subsequent optional/flood region is considered.
     if(baseNext_<segmentPolicies_.size()){
@@ -235,10 +256,11 @@ VkResult VulkanMaterialWorldgen::pumpBaseSubmission(){
     auto result=vkResetFences(d,1,&fence_);if(result!=VK_SUCCESS)return result;
     result=submitWork(runtime_.worldgenQueue(),submittedCount,buffers.data());
     if(result!=VK_SUCCESS)return result;
-    baseNext_+=count;baseInFlight_=true;baseBatchStarted_=std::chrono::steady_clock::now();
+    baseNext_+=count;baseInFlight_=true;baseInFlightSegments_=count;baseBatchStarted_=std::chrono::steady_clock::now();
+    baseSliceBudget_.dispatched(baseBatchStarted_,forcedSlice);
     return VK_NOT_READY;
 }
-bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,bool certify,const Gpu_Cave_Dispatch::Packet* cave){
+bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,bool certify,const Gpu_Cave_Dispatch::Packet* cave,bool cpuPreparedRegion){
     if(disabled_||submitted_||villagePreviewSubmitted_||ys.empty()||ys.size()>9)return false;
     overlayCount_=0; overlaySky_=false; overlaySeeds_=false; overlayPropagated_=false;
     const bool base = !region.data.empty();
@@ -273,7 +295,7 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
         }
         auto d=runtime_.device();check(vkResetCommandBuffer(cmd_,0),"worldgen reset command");VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;check(vkBeginCommandBuffer(cmd_,&bi),"worldgen begin");
         if(timestamps_){vkCmdResetQueryPool(cmd_,timestamps_,0,2);vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,timestamps_,0);}
-        autonomousBase_=certify && gen.autonomous_base_supported(ys);
+        autonomousBase_=certify && !cpuPreparedRegion && gen.autonomous_base_supported(ys);
         if(autonomousBase_){
             if(!recordAutonomousBase(gen,x,z,ys,push.ids))throw std::runtime_error("Autonomous base recording failed");
             nativeBase_=true;
@@ -306,14 +328,30 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
                 const std::array<uint32_t,9> zero{};
                 buffers_[6].write(ys.size()*(voxels/2)*4,zero.data(),ys.size()*4);
             }
-            vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_);vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout_,0,1,&set_,0,nullptr);vkCmdPushConstants(cmd_,pipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);vkCmdDispatch(cmd_,static_cast<uint32_t>((ys.size()*voxels+63)/64),1,1);
+            // Legacy material kernel: each dispatch starts at its ORIGINAL
+            // global invocation index. A bounded primary command buffer ends
+            // after 128 workgroups (8192 voxels). Fence boundaries preserve
+            // shader coordinates and the final output bit-for-bit.
+            constexpr uint32_t groupsPerSlice=128u;
+            const uint32_t groups=static_cast<uint32_t>((ys.size()*voxels+63)/64);
+            const uint32_t budgetedGroups=certify?groupsPerSlice:groups;
+            for(uint32_t first=0;first<groups;first+=budgetedGroups){
+                vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_);
+                vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout_,0,1,&set_,0,nullptr);
+                vkCmdPushConstants(cmd_,pipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
+                vkCmdDispatchBase(cmd_,first,0,0,std::min(budgetedGroups,groups-first),1,1);
+                if(first+budgetedGroups<groups)cmd_=submitMaterialSlice(cmd_);
+            }
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
         }
         if(timestamps_)vkCmdWriteTimestamp(cmd_,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps_,1);
         check(vkEndCommandBuffer(cmd_),"worldgen end");started_=std::chrono::steady_clock::now();
         if(certify){
-            basePending_=true;baseInFlight_=false;baseNext_=0;baseBatchLimit_=1;baseNotBefore_={};nextProgressLog_={};probePlanReady_=false;floodFinished_.fill(false);skippedSegments_=0;
-            LOG_INFO("Vulkan base recorded: "+std::to_string(regionalSegments_.size()+1)+" bounded segments");
+            basePending_=true;baseInFlight_=false;baseNext_=0;baseBudgetInitialized_=false;nextProgressLog_={};probePlanReady_=false;floodFinished_.fill(false);skippedSegments_=0;
+            baseSubmitCount_=baseMeasuredBatches_=0;baseMeasuredGpuMs_=0.0;
+            if(std::getenv("OPTICRAFT_GPU_WORLDGEN_TIMING") || (baseRecordedLogCounter_++ & 31u)==0u)
+                LOG_INFO("Vulkan base recorded (column sample): "+std::to_string(regionalSegments_.size()+1)+
+                    " bounded segments, mode="+(cpuPreparedRegion?"CPU-regional / GPU-voxel":"autonomous GPU"));
         }else{
             check(vkResetFences(d,1,&fence_),"worldgen reset fence");VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
             check(submitWork(runtime_.graphicsQueue(),si.commandBufferCount,si.pCommandBuffers),"worldgen submit");
@@ -323,9 +361,8 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
         if(nativeBase_)nativeColumn_.submitVillageTile();
         submitted_=true;count_=ys.size();certifying_=certify;fixedVersionCertified_=certify && (gen.get_generation_algorithm()==2 || gen.get_generation_algorithm()==4);return true;
     }catch(const std::exception& e){
-        // Earlier bounded submissions can already be executing when a later
-        // recording fails. Drain them before any fallback can reuse storage.
-        // Recording failure: no regional segments have been submitted.
+        // Recording failed before any of the recorded base segments was submitted.
+        // Do not publish a partial material result; the CPU fallback owns the chunk.
         LOG_WARN(std::string("Vulkan worldgen CPU fallback: ")+e.what());disabled_=true;return false;}
 }
 VkCommandBuffer VulkanMaterialWorldgen::submitRegionalSegment(VkCommandBuffer current){
@@ -340,6 +377,25 @@ VkCommandBuffer VulkanMaterialWorldgen::submitRegionalSegment(VkCommandBuffer cu
     // Retain the closed command buffer for budgeted submission.
     cmd_=next;VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
     check(vkBeginCommandBuffer(next,&begin),"worldgen segment begin");
+    return next;
+}
+VkCommandBuffer VulkanMaterialWorldgen::submitMaterialSlice(VkCommandBuffer current){
+    auto device=runtime_.device();
+    VkCommandBuffer next{};
+    VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocation.commandPool=pool_;
+    allocation.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocation.commandBufferCount=1;
+    check(vkAllocateCommandBuffers(device,&allocation,&next),"worldgen material slice allocation");
+    // The material slices are independent; do not inherit conditional regional
+    // flood/probe policies. Never reissue a finished slice on resume.
+    regionalSegments_.push_back(current);
+    segmentPolicies_.push_back({});
+    check(vkEndCommandBuffer(current),"worldgen material slice end");
+    cmd_=next;
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(vkBeginCommandBuffer(next,&begin),"worldgen material slice begin");
     return next;
 }
 bool VulkanMaterialWorldgen::recordAutonomousBase(const World_Generator& gen,int x,int z,std::span<const int32_t> levels,std::span<const uint32_t,10> ids){
@@ -1064,6 +1120,10 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
     }
     if(!certifying_)return SnapshotPoll::Idle;
     if(disabled_||!submitted_)return SnapshotPoll::Failed;
+    if(!baseBudgetInitialized_){
+        baseSliceBudget_.reset(std::chrono::steady_clock::now());
+        baseBudgetInitialized_=true;
+    }
     const auto status=pumpBaseSubmission();
     if(status==VK_NOT_READY)return SnapshotPoll::Pending;
     if(status!=VK_SUCCESS){disabled_=true;certifiedLevels_={};return SnapshotPoll::Failed;}
@@ -1073,8 +1133,20 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_base_certifica
         if(nativeBase_){
             if(autonomousBase_&&!specializedBase_){
                 if(!regional_.complete())throw std::runtime_error("Autonomous regional certificate failed");
-                const auto cache=regional_.regionCacheStats();
-                LOG_INFO("Vulkan region cache: builds "+std::to_string(cache.builds)+" active "+std::to_string(cache.activeHits)+" restored "+std::to_string(cache.restores)+" saved "+std::to_string(cache.saves)+" atlas samples reused "+std::to_string(cache.atlasReusedSamples));
+                // Logging every finished section serializes the owner thread
+                // against disk/console I/O during fast GPU streaming. Report
+                // the full monotonic counters for the first and each 32nd
+                // completed column instead; no measurements are discarded.
+                if((regionCacheLogCounter_++ & 31u)==0u){
+                    const auto cache=regional_.regionCacheStats();
+                    LOG_INFO("Vulkan region cache: builds "+std::to_string(cache.builds)+
+                        " active "+std::to_string(cache.activeHits)+
+                        " restored "+std::to_string(cache.restores)+
+                        " saved "+std::to_string(cache.saves)+
+                        " evicted "+std::to_string(cache.evictions)+
+                        " allocation-fallbacks "+std::to_string(cache.allocationMisses)+
+                        " atlas samples reused "+std::to_string(cache.atlasReusedSamples));
+                }
             }
             // The exact Vulkan fence above has signalled. Read 4-byte pack
             // status + existing parity stats, never the atlas' height pixels.

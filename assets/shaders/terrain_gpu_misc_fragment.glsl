@@ -113,25 +113,23 @@ vec3 atmosphericFogColor(vec3 base,vec3 delta,vec3 sun,float fogAmount){
     vec4 scattering=cinematicSky(delta,sun);
     return mix(base,scattering.rgb,scattering.a);
 }
+// Minecraft lightmap response (level is normalized from the stored 0..15).
+// Source: Mojang assets/minecraft/shaders/core/lightmap.fsh, get_brightness.
+float voxelLightBrightness(float level){
+    level=clamp(level,0.0,1.0);
+    return level/(4.0-3.0*level);
+}
 vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
-    // Zero sun is the existing non-solar dimension sentinel (Nether/End).
-    if(dot(sun,sun)<.01){
-        float hemi=mix(.70+.30*max(n.y,0.0)+.12*min(n.y,0.0),.88,soft*.65);
-        float b=clamp(block,0.0,1.0);
-        return max(vec3(.09),max(vec3(sky*ambient*hemi*.91),vec3(1,.78,.53)*b*(.88+.34*b)*hemi));
-    }
-    float day=smoothstep(-0.18,0.26,sun.y);
-    float twilight=smoothstep(-0.22,-0.04,sun.y)*(1.0-smoothstep(0.04,0.36,sun.y));
-    vec3 skyTint=mix(vec3(.64,.75,1),vec3(.93,.97,1),day);
-    skyTint=mix(skyTint,vec3(1.0,.81,.73),twilight*.30);
-    vec3 sunTint=mix(vec3(1,.97,.89),vec3(1,.60,.36),twilight);
-    float facing=max(dot(n,sun),0.0);
-    float direct=max(day,twilight*.55)*mix(.34,.12,soft)*mix(facing,.55,soft*.55);
-    float hemi=mix(.70+.30*max(n.y,0.0)+.12*min(n.y,0.0),.88,soft*.65);
-    vec3 daylight=clamp(sky,0.0,1.0)*ambient*(skyTint*hemi*.82+sunTint*direct);
-    float b=clamp(block,0.0,1.0);
-    vec3 torch=vec3(1,.78,.53)*b*(.88+.34*b)*mix(hemi,1.0,.55);
-    return max(vec3(.09),max(daylight,torch)+.18*min(daylight,torch));
+    // Vanilla-style face shading, independent of sun direction and camera range.
+    float face=n.y>0.5?1.0:(n.y<-.5?.5:(abs(n.x)>.5?.6:.8));
+    float skyBrightness=voxelLightBrightness(sky)*ambient;
+    float blockBrightness=voxelLightBrightness(block);
+    // Skylight and emitted light are separate additive lightmap channels.
+    // No directional sunlight term: indirect sky levels already encode cover.
+    vec3 skyColor=vec3(.94,.97,1.0);
+    if(dot(sun,sun)<.01)skyColor=vec3(1.0);
+    vec3 color=vec3(.03)+skyColor*skyBrightness+vec3(1.0,.85,.65)*blockBrightness;
+    return clamp(color,0.0,1.0)*face;
 }
 vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
     // Visual-only floor: preserve normal daylight, torch color and actual world light.

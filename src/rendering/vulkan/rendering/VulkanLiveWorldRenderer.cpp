@@ -71,7 +71,7 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         // Dynamic arenas are independently bounded by dense-page and SSBO limits.
         // Only the legacy fixed-address path must reserve 128 KiB per logical slot.
         const bool dynamic=config.streaming.indirectVoxelPages && config.streaming.growVoxelArenas;
-        const uint32_t maxSlots=dynamic?4096u:std::min(2048u,props.limits.maxStorageBufferRange/65536u);
+        const uint32_t maxSlots=dynamic?65535u:std::min(2048u,props.limits.maxStorageBufferRange/65536u);
         config.streaming.maxResident=std::min(config.streaming.maxResident,maxSlots);
         config.streaming.maxQueued=std::max(config.streaming.maxQueued,config.streaming.maxResident*2u);
         stream_.initialize(runtime.physicalDevice(),device_,config.streaming);
@@ -85,7 +85,24 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         materials_.initialize(runtime.physicalDevice(),device_,catalog);
         atlas_.initialize(runtime.physicalDevice(),device_,atlasPng.string(),16);
         sceneLights_.initialize(runtime.physicalDevice(),device_);
-        auto oc=shader("voxel_count.comp"),oe=shader("voxel_emit.comp");
+        // Default to the vectorized row-mask experiment if subgroup ballots
+        // are available on this physical device. The fallback is bit-exact,
+        // uses no subgroup instructions, and shares the same GPU mesh ABI.
+        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 subgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        subgroupProperties.pNext=&subgroup;
+        vkGetPhysicalDeviceProperties2(runtime.physicalDevice(),&subgroupProperties);
+        const char* ballotSetting=std::getenv("OPTICRAFT_VULKAN_MESH_BALLOT");
+        const bool ballotEnabled=!(ballotSetting && std::string_view(ballotSetting)=="0") &&
+            (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)!=0u &&
+            (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT)!=0u &&
+            (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT)!=0u &&
+            subgroup.subgroupSize>=8u && subgroup.subgroupSize<=32u;
+        std::cout<<"[Vulkan] opaque mesh row masks: "
+                 <<(ballotEnabled?"subgroup ballot":"portable scalar")
+                 <<" (subgroup "<<subgroup.subgroupSize<<")\n";
+        auto oc=shader(ballotEnabled?"voxel_count_ballot.comp":"voxel_count.comp");
+        auto oe=shader(ballotEnabled?"voxel_emit_ballot.comp":"voxel_emit.comp");
         auto of=shader("voxel_finalize.comp"),op=shader("voxel_publish.comp");
         auto mc=shader("voxel_misc_count.comp"),me=shader("voxel_misc_emit.comp");
         VulkanChunkMeshing::Shaders programs{oc,oe,of,op,mc,me};

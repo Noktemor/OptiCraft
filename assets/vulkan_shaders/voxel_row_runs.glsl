@@ -9,6 +9,8 @@ shared uint rowLive[32];
 shared uint rowBreak[32];
 shared uint planeCount;
 shared uint planeBase;
+shared uint microMode;
+shared uint microPrefix[32];
 // Two 16x16 planes of aligned macrocell classifications; no persistent coarse
 // voxel buffer. EXACT keeps the original samples (including the full shell).
 const uint LOD_EXACT=0xffffffffu;
@@ -151,6 +153,24 @@ void buildCoarseRows(ChunkSlot chunk,uint face,uint slice,uint job,uint lane){
 }
 // Material ID, metadata and surface light form an exact equality key.
 // Air (ID 0) never emits; a zero key is therefore a safe empty sentinel.
+// Keep the full material/metadata/light/LOD encoding in BOTH greedy and
+// isolated 1x1 paths. The research binary-occupancy packer is not suitable
+// for the real multi-material world without these original semantics.
+#ifdef MESH_WRITE_RECTS
+void writeExactRect(ChunkSlot chunk,uint slot,uint face,uint slice,uint job,
+                    uint y,uint x,uint width,uint height,bool lod,bool coarse,uint index){
+#ifdef MESH_COUNT_CACHE
+    if(dispatchParams.cacheCapacity==0u)return;
+#endif
+    ivec3 anchor=planePosition(face,slice,y,x);
+    uint code=coarse?(usePlaneCompaction()?cachedMacroCode(chunk,anchor,job):lodOwn[macroIndex(y,x)]):LOD_EXACT;
+    uint key=coarse?1u:planeKeys[y*32u+x];
+    uint material=lod?effectiveMaterial(chunk,anchor,code):key&65535u;
+    uvec2 rect=packFace(anchor,face,material,slot,width,height);
+    if(lod)rect.y|=(1u<<28u)|(representativeOffset(anchor,code)<<29u);
+    planeRects[index]=rect;
+}
+#endif
 void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
     uint lane=gl_LocalInvocationID.x;
     bool lod=(uint(chunk.origin.w)&16u)!=0u;
@@ -173,7 +193,50 @@ void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
                 (lod?1u:(material|(metaAt(chunk,slot,p)<<16u)|(faceLight(slot,chunk,p,face)<<24u))):0u;
         }
         barrier();
-        // One lane per row builds occupancy and immutable material boundaries.
+        // The baseline uses one invocation per row, serially scanning 32 keys.
+        // On subgroup-ballot devices, spread those comparisons across SIMD lanes.
+        // Each subgroup processes disjoint rows; only its elected lane writes
+        // the completed 32-bit masks. This also supports 8/16-lane Intel Xe
+        // subgroups without assuming NVIDIA-style 32-lane warps.
+#ifdef MESH_SUBGROUP_ROW_MASKS
+        // A subgroup may be partially populated even in a 64-invocation
+        // workgroup (e.g. Intel SIMD dispatch). SubgroupSize is the maximum
+        // lane index range, NOT the number of active invocations. Compact the
+        // active votes before advancing to the next set of columns.
+        uvec4 activeMask=subgroupBallot(true);
+        uint activeCount=subgroupBallotBitCount(activeMask);
+        uint activeRank=subgroupBallotExclusiveBitCount(activeMask);
+        for(uint row=gl_SubgroupID;row<32u;row+=gl_NumSubgroups){
+            uint live=0u, breaks=0u;
+            for(uint base=0u;base<32u;base+=activeCount){
+                uint x=base+activeRank;
+                uint key=x<32u?planeKeys[row*32u+x]:0u;
+                uint prev=x>0u && x<32u?planeKeys[row*32u+x-1u]:0u;
+                uvec4 nonzero=subgroupBallot(key!=0u);
+                uvec4 changed=subgroupBallot(x<32u && key!=prev);
+                // Subgroup sizes 8, 16, and 32 fit inside ballot word 0.
+                uint packedLive=nonzero.x,packedBreaks=changed.x;
+                if(activeMask.x!=(0xffffffffu>>(32u-activeCount)) ||
+                   any(notEqual(activeMask.yzw,uvec3(0u)))){
+                packedLive=0u;packedBreaks=0u;
+                for(uint rank=0u;rank<activeCount;++rank){
+                    uint bit=subgroupBallotFindLSB(activeMask);
+                    if(subgroupBallotBitExtract(nonzero,bit))packedLive|=1u<<rank;
+                    if(subgroupBallotBitExtract(changed,bit))packedBreaks|=1u<<rank;
+                    activeMask[bit>>5u]&=~(1u<<(bit&31u));
+                }
+                activeMask=subgroupBallot(true);
+                }
+                live|=packedLive<<base;
+                breaks|=packedBreaks<<base;
+            }
+            if(subgroupElect()){
+                rowLive[row]=live;
+                rowBreak[row]=breaks;
+            }
+        }
+#else
+        // Portable scalar baseline: no subgroup feature dependency.
         if(lane<32u){
             uint live=0u, breaks=0u, prev=0u;
             for(uint x=0u;x<32u;++x){
@@ -184,43 +247,76 @@ void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
             }
             rowLive[lane]=live;rowBreak[lane]=breaks;
         }
+#endif
         barrier();
     }
     if(lane==0u){
-        uint n=0u;
-        for(uint y=0u;y<32u;++y)while(rowLive[y]!=0u){
-            uint x=uint(findLSB(rowLive[y]));
-            uint key=coarse?1u:planeKeys[y*32u+x];
-            uint afterX=(0xffffffffu<<x)&~(1u<<x);
-            uint stops=(~rowLive[y]|(coarse?0u:rowBreak[y]))&afterX;
-            uint width=(stops==0u?32u:uint(findLSB(stops)))-x;
-            uint rectMask=(0xffffffffu>>(32u-width))<<x;
-            uint inside=rectMask&~(1u<<x);
-            uint height=1u;
-            while(y+height<32u){
-                uint next=y+height;
-                if((rowLive[next]&rectMask)!=rectMask)break;
-                if(!coarse && ((rowBreak[next]&inside)!=0u || planeKeys[next*32u+x]!=key))break;
-                ++height;
+        // Exact MICRO_PACK fast path from the research branch. Isolation is
+        // proven on the COMPLETE visible face masks: no two live cells touch
+        // horizontally or vertically, so every greedy rectangle is 1x1.
+        // This proof is independent of material/light equality, and can never
+        // merge two different materials or cross an LOD boundary.
+        bool isolated=true;
+        uint anyLive=0u;
+        for(uint y=0u;y<32u;++y){
+            const uint bits=rowLive[y];
+            anyLive|=bits;
+            if((bits&(bits>>1u))!=0u ||
+               (y+1u<32u && (bits&rowLive[y+1u])!=0u)){
+                isolated=false;break;
             }
-            for(uint j=0u;j<height;++j)rowLive[y+j]&=~rectMask;
+        }
+        microMode=isolated && anyLive!=0u?1u:0u;
+        if(anyLive==0u){
+            // Most terrain planes are empty. Avoid the second full row scan.
+            planeCount=0u;
+        }else if(isolated){
+            uint count=0u;
+            for(uint y=0u;y<32u;++y){
+                microPrefix[y]=count;
+                count+=bitCount(rowLive[y]);
+            }
+            planeCount=count;
+        }else{
+            uint n=0u;
+            for(uint y=0u;y<32u;++y)while(rowLive[y]!=0u){
+                uint x=uint(findLSB(rowLive[y]));
+                uint key=coarse?1u:planeKeys[y*32u+x];
+                uint afterX=(0xffffffffu<<x)&~(1u<<x);
+                uint stops=(~rowLive[y]|(coarse?0u:rowBreak[y]))&afterX;
+                uint width=(stops==0u?32u:uint(findLSB(stops)))-x;
+                uint rectMask=(0xffffffffu>>(32u-width))<<x;
+                uint inside=rectMask&~(1u<<x);
+                uint height=1u;
+                while(y+height<32u){
+                    uint next=y+height;
+                    if((rowLive[next]&rectMask)!=rectMask)break;
+                    if(!coarse && ((rowBreak[next]&inside)!=0u || planeKeys[next*32u+x]!=key))break;
+                    ++height;
+                }
+                for(uint j=0u;j<height;++j)rowLive[y+j]&=~rectMask;
 #ifdef MESH_WRITE_RECTS
-#ifdef MESH_COUNT_CACHE
-            if(dispatchParams.cacheCapacity!=0u){
+                writeExactRect(chunk,slot,face,slice,job,y,x,width,height,lod,coarse,n);
 #endif
-            ivec3 anchor=planePosition(face,slice,y,x);
-            uint code=coarse?(usePlaneCompaction()?cachedMacroCode(chunk,anchor,job):lodOwn[macroIndex(y,x)]):LOD_EXACT;
-            uint material=lod?effectiveMaterial(chunk,anchor,code):key&65535u;
-            uvec2 rect=packFace(anchor,face,material,slot,width,height);
-            if(lod)rect.y|=(1u<<28u)|(representativeOffset(anchor,code)<<29u);
-            planeRects[n]=rect;
-#ifdef MESH_COUNT_CACHE
+                ++n;
             }
-#endif
+            planeCount=n;
+        }
+    }
+    barrier();
+    if(microMode!=0u && lane<32u){
+        // No global atomics or duplicate writes: each lane owns a row and
+        // writes a disjoint prefix range of packed quads in shared memory.
+        uint live=rowLive[lane];
+        uint n=microPrefix[lane];
+        while(live!=0u){
+            uint x=uint(findLSB(live));
+            live&=live-1u;
+#ifdef MESH_WRITE_RECTS
+            writeExactRect(chunk,slot,face,slice,job,lane,x,1u,1u,lod,coarse,n);
 #endif
             ++n;
         }
-        planeCount=n;
     }
     barrier();
 }

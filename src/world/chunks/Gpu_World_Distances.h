@@ -56,7 +56,7 @@ inline uint64_t requestedGpuSlots(const Window& w) noexcept {
     }
     return count;
 }
-// Exact slot demand, without enumerating every Y chunk. Clamp to actual world height.
+// Exact rectangular-prism slot demand, clipped to physical world height.
 inline uint64_t requestedSlots(const Window& w) noexcept {
     if(!validWindow(w))return 0;
     uint64_t count=0;

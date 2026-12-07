@@ -1,4 +1,5 @@
 #include "rendering/vulkan/worldgen/VulkanRegionalWorldgen.h"
+#include "rendering/vulkan/worldgen/RegionalFloodSchedule.h"
 #include <fstream>
 #include <algorithm>
 #include <vector>
@@ -6,7 +7,10 @@
 namespace OptiCraft::Vulkan {
 namespace {
 void check(VkResult r){if(r!=VK_SUCCESS)throw VulkanBufferError(r,"Regional worldgen");}
-constexpr uint32_t N=768*768,Capacity=65535,Budget=1024;
+// Only invocation zero advances the ordered flood. The larger budget keeps
+// the same per-action ordering while amortizing barriers/fence scheduling.
+constexpr uint32_t N=RegionalFloodSchedule::cells,Capacity=65535,
+                   Budget=RegionalFloodSchedule::actionsPerDispatch;
 void hostRead(VkCommandBuffer cmd){
  VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
  vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);
@@ -142,7 +146,7 @@ void VulkanRegionalWorldgen::recordVillages(VkCommandBuffer& cmd,int rx,int rz,i
   for(uint32_t axis=0;axis<2;++axis)planned(2,1,&axis,4);
   struct Flood{int32_t width,sea;uint32_t budget,reset;} flood{768,sea,Budget,1};planned(3,1,&flood,16);flood.reset=7;planned(3,1,&flood,16);flood.reset=0;
   if(policies_){flushSegment(cmd);policy_.flood=int(index/3);}
-  constexpr uint32_t iterations=(5*N+32+Budget-1)/Budget;
+  constexpr uint32_t iterations=RegionalFloodSchedule::maxDispatches;
   if(reusableFlood_ && policies_){policy_.repeats=iterations;planned(3,2,&flood,16);flushSegment(cmd);policy_.repeats=1;}
   else for(uint32_t n=0;n<iterations;++n)planned(3,2,&flood,16);
   if(policies_){if(dispatches_)flushSegment(cmd);policy_.flood=-1;}
@@ -197,8 +201,9 @@ void VulkanRegionalWorldgen::preserveActiveRegion(VkCommandBuffer& cmd,int exclu
  if(!slot.data){
   VkDeviceSize bytes=0;for(auto b:archiveBuffers_)bytes+=buffers_[b].size();
   try{slot.data.create(physical_,device_,bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);}
-  catch(const VulkanBufferError& e){if(e.result==VK_ERROR_OUT_OF_DEVICE_MEMORY||e.result==VK_ERROR_OUT_OF_HOST_MEMORY)return;throw;}
+  catch(const VulkanBufferError& e){if(e.result==VK_ERROR_OUT_OF_DEVICE_MEMORY||e.result==VK_ERROR_OUT_OF_HOST_MEMORY){++cacheStats_.allocationMisses;return;}throw;}
  }
+ if(slot.valid)++cacheStats_.evictions;
  // Invalidate before recording the overwrite. On a failed/canceled recording
  // the previous archive must never be mistaken for valid data.
  slot.valid=false;slot.key=cachedKey_;slot.seed=cachedSeed_;
@@ -263,7 +268,7 @@ bool VulkanRegionalWorldgen::record(VkCommandBuffer& cmd,int rx,int rz,int cx,in
  for(uint32_t axis=0;axis<2;++axis)run(cmd,2,N/64,&axis,4);
  struct Flood {int32_t width,sea;uint32_t budget,reset;} flood{768,sea,Budget,1};run(cmd,3,N/64,&flood,sizeof(flood));flood.reset=7;run(cmd,3,N/64,&flood,sizeof(flood));flood.reset=0;
  if(policies_){flushSegment(cmd);policy_.flood=4;}
- constexpr uint32_t iterations=(5*N+32+Budget-1)/Budget;
+ constexpr uint32_t iterations=RegionalFloodSchedule::maxDispatches;
  if(reusableFlood_ && policies_){policy_.repeats=iterations;run(cmd,3,1,&flood,sizeof(flood));flushSegment(cmd);policy_.repeats=1;}
  else for(uint32_t i=0;i<iterations;++i)run(cmd,3,1,&flood,sizeof(flood));
  if(policies_){if(dispatches_)flushSegment(cmd);policy_.flood=-1;}

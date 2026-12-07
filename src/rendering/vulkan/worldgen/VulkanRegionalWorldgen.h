@@ -49,7 +49,7 @@ public:
     bool complete();
     std::array<uint32_t,15> completionStatus() const {std::array<uint32_t,15> result{};buffers_[Readback].read(0,result.data(),60);return result;}
     void retire() noexcept {if(busy_&&!ready_)cached_=false;pendingSave_=-1;busy_=false;ready_=false;pendingCommand_=VK_NULL_HANDLE;}
-    struct RegionCacheStats {uint64_t activeHits=0,restores=0,builds=0,saves=0,atlasReusedSamples=0;};
+    struct RegionCacheStats {uint64_t activeHits=0,restores=0,builds=0,saves=0,evictions=0,allocationMisses=0,atlasReusedSamples=0;};
     RegionCacheStats regionCacheStats() const noexcept {return cacheStats_;}
     void shutdown() noexcept;
     bool ready() const noexcept {return ready_;}
@@ -82,10 +82,10 @@ private:
     using RegionKey=std::array<int,5>;
     RegionKey cachedKey_{},pendingKey_{};bool cached_=false;
     uint32_t cachedSeed_=0;
-    // Two lazy device-local archives plus the active region. Only certified
+    // Six lazy device-local archives plus the active region. Only certified
     // results enter the cache; slot contents are never exposed to the CPU.
     struct RegionArchive {VulkanDeviceBuffer data;RegionKey key{};uint32_t seed=0;uint64_t touch=0;bool valid=false;};
-    std::array<RegionArchive,2> archives_{};
+    std::array<RegionArchive,6> archives_{};
     static constexpr std::array<Buffer,6> archiveBuffers_{Height,Graph,River,FloodState,Profiles,Atlas};
     uint64_t cacheClock_=0;
     RegionCacheStats cacheStats_{};

@@ -1,6 +1,7 @@
 #include "rendering/vulkan/meshing/GpuMeshTransactions.h"
 #include <algorithm>
 #include <limits>
+#include <iostream>
 #include <stdexcept>
 
 namespace OptiCraft::Vulkan {
@@ -37,7 +38,7 @@ void GpuMeshTransactions::dirty(uint32_t slot, uint32_t generation, uint32_t wor
     auto& s = slots_[slot];
     if (!s.active || s.generation != generation) {
         defer(s.opaque, s.misc);
-        s.opaque = {}; s.misc = {};
+        s.opaque = {}; s.misc = {};s.publishedRevision=0;
         s.active = true;
         if(s.generation!=generation)s.revision=0;
         s.generation = generation;
@@ -250,7 +251,18 @@ GpuMeshTransactions::verifyEmit(std::span<const uint32_t> opaqueCounts,
             miscCounts[i]==j.miscCount) {
             d.valid=true;
         } else {
-            if (j.eligible) ++stats_.stale;
+            if (j.eligible && current(j)) {
+                // A current revision must remain scheduled until a verified
+                // candidate exists. Keep the previous published ranges alive.
+                ++stats_.countEmitErrors;
+                std::cerr << "[Vulkan] Count/Emit rejected slot=" << j.slot
+                          << " generation=" << j.generation << " revision=" << j.revision
+                          << " opaque=" << j.opaqueCount << '/' << opaqueCounts[i]
+                          << " misc=" << j.miscCount << '/' << miscCounts[i] << '\n';
+                slots_[j.slot].forceLegacy=true;
+                enqueue(j.slot);
+                ++stats_.verificationRetries;
+            } else if (j.eligible) ++stats_.stale;
             discard(j);
         }
         result.push_back(d);
@@ -272,7 +284,7 @@ void GpuMeshTransactions::acceptPublish(std::span<const DrawChange> changes) {
                 throw std::logic_error("Invalid GPU publish candidate");
             Resident& s=slots_[j.slot];
             defer(s.opaque,s.misc);
-            s.opaque=j.opaqueCandidate;s.misc=j.miscCandidate;
+            s.opaque=j.opaqueCandidate;s.misc=j.miscCandidate;s.publishedRevision=j.revision;
             s.interactive=false;
             j.opaqueCandidate={};j.miscCandidate={};
             ++stats_.published;

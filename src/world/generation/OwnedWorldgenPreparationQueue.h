@@ -1,11 +1,16 @@
 #pragma once
 #include "world/chunks/Chunk_Manager.h"
 #include "world/generation/Gpu_Owned_Worldgen_Input.h"
+#include "world/generation/OwnedGpuRegionMode.h"
+#include <algorithm>
 #include <array>
+#include <cstdint>
+#include <chrono>
 #include <condition_variable>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -25,12 +30,23 @@ public:
         std::unique_ptr<Gpu_Owned_Worldgen_Input> input;
     };
     enum class Poll {Idle, Pending, Ready, Rejected, OutputBusy};
-    struct Stats {size_t queued=0,running=0,ready=0,failed=0,draining=0;};
+    struct Stats {
+        size_t queued=0,running=0,ready=0,failed=0,draining=0;
+        uint64_t completedColumns=0,preparedLevels=0,preparationMicroseconds=0;
+    };
 
-    OwnedWorldgenPreparationQueue(Chunk_Manager& manager,const World_Generator& generator,bool strictFp32=false)
+    OwnedWorldgenPreparationQueue(Chunk_Manager& manager,const World_Generator& generator,bool strictFp32=false,bool preferCpuRegion=false)
         :manager_(manager),generator_(generator),dimension_(generator.get_dimension_id()),
-         strictFp32_(strictFp32),
-         worker_([this]{run();}) {}
+         strictFp32_(strictFp32),preferCpuRegion_(preferCpuRegion),
+         worker_([this]{run();}) {
+        // Hybrid CPU regional preparation is more expensive than metadata-only
+        // autonomous input. A second bounded worker can prepare the next
+        // column while the first one is waiting on region caches.
+        if(preferCpuRegion_) {
+            try {assistantWorker_=std::thread([this]{run();});}
+            catch(const std::system_error&) {/* one worker remains valid */}
+        }
+    }
     OwnedWorldgenPreparationQueue(const OwnedWorldgenPreparationQueue&)=delete;
     OwnedWorldgenPreparationQueue& operator=(const OwnedWorldgenPreparationQueue&)=delete;
     ~OwnedWorldgenPreparationQueue(){shutdown();}
@@ -134,11 +150,23 @@ public:
                 return Poll::Idle;
             }
             const auto key=first->request;
+            // Do not combine a CPU-regional section with an autonomous sky
+            // section. They use different Base certificate inputs. The other
+            // mode stays Ready until the next bounded poll_column invocation.
+            const Slot* oldestReady=nullptr;
+            for(const auto& s:slots_)
+                if(s.state==State::Ready && s.input &&
+                   s.request.position.x==key.position.x && s.request.position.z==key.position.z &&
+                   s.request.generation==key.generation &&
+                   (!oldestReady || s.order<oldestReady->order))oldestReady=&s;
+            const bool mode=oldestReady && oldestReady->input->cpuPreparedRegion();
             for(;;){
                 Slot* next=nullptr;
                 for(auto& s:slots_)if((s.state==State::Ready || s.state==State::Failed) &&
                     s.request.position.x==key.position.x && s.request.position.z==key.position.z &&
-                    s.request.generation==key.generation && (!next || s.order<next->order))next=&s;
+                    s.request.generation==key.generation &&
+                    (s.state!=State::Ready || !s.input || s.input->cpuPreparedRegion()==mode) &&
+                    (!next || s.order<next->order))next=&s;
                 if(!next)break;
                 taken.push_back({next->request,std::move(next->input)});*next=Slot{};
             }
@@ -156,6 +184,9 @@ public:
     Stats stats() const {
         std::lock_guard lock(mutex_);
         Stats result;
+        result.completedColumns=completedColumns_;
+        result.preparedLevels=preparedLevels_;
+        result.preparationMicroseconds=preparationMicroseconds_;
         for(const auto& s:slots_)switch(s.state) {
             case State::Queued:++result.queued;break;
             case State::Running:++result.running;break;
@@ -168,7 +199,7 @@ public:
     }
 
     // Explicit lifecycle boundary: stop accepting, cancel all untaken claims,
-    // and join the single worker before generator lifetime/configuration changes.
+    // and join both workers before generator lifetime/configuration changes.
     // May wait for the currently executing preparation, never called per frame.
     void shutdown() {
         std::array<Request,capacity> requests{};
@@ -186,6 +217,7 @@ public:
         }
         cv_.notify_one();
         if(worker_.joinable())worker_.join();
+        if(assistantWorker_.joinable())assistantWorker_.join();
         for(size_t i=0;i<count;++i)manager_.cancel_gpu_chunk_claim(requests[i].position,requests[i].claim);
     }
 
@@ -218,6 +250,19 @@ private:
                 if(stopping_)return;
                 auto* first=oldest(State::Queued,State::Queued);
                 batch[count++]=first;first->state=State::Running;
+                // Split mixed-height columns into identical Base producers:
+                // CPU regional for lower levels, autonomous for sky-island
+                // levels. Otherwise one high Y forces the entire column onto
+                // the slow path, eliminating the benefit of hybrid generation.
+                const auto& dim=generator_.get_dimension();
+                const bool ordinary=dim.id==Dimension_Id::Overworld &&
+                    dim.terrain==Terrain_Mode::Noise && dim.ground;
+                auto hybridFor=[&](int y){
+                    return OwnedGpuRegionMode::cpuPreparedRegion(preferCpuRegion_,
+                        generator_.get_generation_algorithm(),ordinary,dim.sky_islands,
+                        std::span<const int>(&y,1));
+                };
+                const bool firstMode=hybridFor(first->request.position.y);
                 // Only already queued levels from the oldest column. No sleep
                 // or artificial batching delay. Each claim remains independent.
                 for(;;){
@@ -226,18 +271,20 @@ private:
                         s.request.position.x==first->request.position.x &&
                         s.request.position.z==first->request.position.z &&
                         s.request.generation==first->request.generation &&
+                        hybridFor(s.request.position.y)==firstMode &&
                         (!next || s.order<next->order))next=&s;
                     if(!next)break;
                     batch[count++]=next;next->state=State::Running;
                 }
             }
+            const auto preparationStart=std::chrono::steady_clock::now();
             std::array<std::unique_ptr<Gpu_Owned_Worldgen_Input>,capacity> results{};
             if(count>1)try {
                 std::vector<int> ys;ys.reserve(count);
                 for(size_t i=0;i<count;++i)ys.push_back(batch[i]->request.position.y);
                 const auto& p=batch[0]->request.position;
                 std::vector<Gpu_Owned_Worldgen_Input> levels;
-                if(generator_.prepare_owned_gpu_column(p.x,p.z,ys,levels,strictFp32_) && levels.size()==count){
+                if(generator_.prepare_owned_gpu_column(p.x,p.z,ys,levels,strictFp32_,preferCpuRegion_) && levels.size()==count){
                     for(size_t i=0;i<count;++i)if(levels[i].x()==p.x && levels[i].z()==p.z && levels[i].y()==ys[i])
                         results[i]=std::make_unique<Gpu_Owned_Worldgen_Input>(std::move(levels[i]));
                 }
@@ -249,12 +296,17 @@ private:
                 }
                 const auto& p=batch[i]->request.position;
                 auto input=std::make_unique<Gpu_Owned_Worldgen_Input>();
-                if(generator_.prepare_owned_gpu_input(p.x,p.y,p.z,*input,strictFp32_))results[i]=std::move(input);
+                if(generator_.prepare_owned_gpu_input(p.x,p.y,p.z,*input,strictFp32_,preferCpuRegion_))results[i]=std::move(input);
             }catch(...) {/* individual fallback */}
             {
+                const auto prepTime=std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now()-preparationStart).count();
                 std::lock_guard lock(mutex_);
+                ++completedColumns_;
+                preparationMicroseconds_+=uint64_t(std::max<int64_t>(0,prepTime));
                 for(size_t i=0;i<count;++i){
                     auto& slot=*batch[i];
+                    if(results[i] && slot.state!=State::Draining && !stopping_)++preparedLevels_;
                     if(slot.state==State::Draining || stopping_)slot=Slot{};
                     else {
                         slot.input=std::move(results[i]);
@@ -269,11 +321,14 @@ private:
     const World_Generator& generator_;
     const decltype(Request::dimension) dimension_;
     const bool strictFp32_;
+    const bool preferCpuRegion_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::array<Slot,capacity> slots_{};
     uint64_t nextOrder_=0;
+    uint64_t completedColumns_=0,preparedLevels_=0,preparationMicroseconds_=0;
     bool stopping_=false;
-    std::thread worker_; // last: all shared state initialized before run()
+    std::thread worker_; // workers last: all shared state initialized before run()
+    std::thread assistantWorker_;
 };
 } // namespace OptiCraft::Vulkan

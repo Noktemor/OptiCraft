@@ -647,22 +647,21 @@ namespace {
         // Порядок виджетов: пары строк в две колонки, «Готово» — последней на всю ширину.
         // Дальность по Y: позиция 0 — «Авто», позиции 1..N — полуширина окна 2..12 чанков.
         static constexpr int k_idx_render = 0;
-        static constexpr int k_idx_visual = 1;
-        static constexpr int k_idx_vertical = 2;
-        static constexpr int k_idx_flora = 3;
-        static constexpr int k_idx_fade = 4;
-        static constexpr int k_idx_sensitivity = 5;
-        static constexpr int k_idx_aa = 6;
-        static constexpr int k_idx_grain = 7;
-        static constexpr int k_idx_vignette = 8;
-        static constexpr int k_idx_gui_scale = 9;
-        static constexpr int k_idx_language = 10;
-        static constexpr int k_idx_volume = 11;
-        static constexpr int k_idx_mode = 12;         // только внутри мира
-        static constexpr int k_idx_renderer = 13;     // OpenGL-only meshlet renderer
-        static constexpr int k_idx_difficulty = 14;
-        static constexpr int k_idx_gpu_backend = 15;
-        int done_index() const { return in_game() ? 16 : 12; }
+        static constexpr int k_idx_vertical = 1;
+        static constexpr int k_idx_flora = 2;
+        static constexpr int k_idx_fade = 3;
+        static constexpr int k_idx_sensitivity = 4;
+        static constexpr int k_idx_aa = 5;
+        static constexpr int k_idx_grain = 6;
+        static constexpr int k_idx_vignette = 7;
+        static constexpr int k_idx_gui_scale = 8;
+        static constexpr int k_idx_language = 9;
+        static constexpr int k_idx_volume = 10;
+        static constexpr int k_idx_mode = 11;         // только внутри мира
+        static constexpr int k_idx_renderer = 12;     // OpenGL-only meshlet renderer
+        static constexpr int k_idx_difficulty = 13;
+        static constexpr int k_idx_gpu_backend = 14;
+        int done_index() const { return in_game() ? 15 : 11; }
 
         static constexpr int k_vertical_positions = Config::vertical_render_max - Config::vertical_render_min + 2;
 
@@ -685,14 +684,6 @@ namespace {
             screen.widgets.push_back(Hud_Widget::slider(tr("options.render_distance"), std::to_string(rd),
                 static_cast<float>(rd - Config::render_distance_min) /
                 static_cast<float>(Config::render_distance_max - Config::render_distance_min)));
-
-            // GPU-only outer ring. The slider starts at the ordinary draw
-            // radius; its minimum moves automatically when ordinary grows.
-            const int visual = game.get_visual_render_distance();
-            { auto w = Hud_Widget::slider(tr("options.visual_render_distance"), std::to_string(visual),
-                static_cast<float>(visual - rd) /
-                static_cast<float>(std::max(1, Config::render_distance_max - rd)));
-              w.enabled = game.is_gpu_visual_render_available(); screen.widgets.push_back(std::move(w)); }
 
             const int vs = game.get_vertical_distance_setting();
             const int vertical_pos = vs <= 0 ? 0 : vs - Config::vertical_render_min + 1;
@@ -777,12 +768,6 @@ namespace {
                     game.set_render_distance(Config::render_distance_min +
                         static_cast<int>(std::lround(t * (Config::render_distance_max - Config::render_distance_min))));
                     break;
-                case k_idx_visual: {
-                    const int ordinary = game.get_render_distance();
-                    game.set_visual_render_distance(ordinary + static_cast<int>(std::lround(
-                        t * static_cast<float>(Config::render_distance_max - ordinary))));
-                    break;
-                }
                 case k_idx_vertical: {
                     const int pos = static_cast<int>(std::lround(t * static_cast<float>(k_vertical_positions - 1)));
                     game.set_vertical_distance_setting(pos <= 0 ? 0 : pos + Config::vertical_render_min - 1);
