@@ -133,10 +133,11 @@ bool Horse::take_drowning_damage(float amount) {
     return false;
 }
 
-bool Horse::take_damage(float amount, const glm::vec3& attacker_position) {
+bool Horse::take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission) {
     if (m_dying || amount <= 0.0f || m_invulnerable_timer > 0.0f) return false;
 
     amount*=m_effects.damage_factor();
+    if (m_health - amount <= 0.f && !admission()) return false;
     m_health -= amount;
     m_invulnerable_timer = Config::horse_invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
@@ -489,8 +490,9 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager) {
 
     // Вода: лошадь плывёт (всплывает), течение сносит её, воздух тратится под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, Config::horse_height);
-    if (const int events = m_breath.tick(dt, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
+    if (const int events = m_breath.tick_resident(dt, wet.head_resident, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
         take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
+        if(m_dying)return;
     }
     if (wet.body_in_liquid) {
         m_vertical_velocity = Liquid_Physics::swim_vertical_velocity(wet, true, false, m_vertical_velocity, dt);
@@ -593,6 +595,7 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
 
     // 3. Физика мира.
     integrate(dt, chunk_manager);
+    if(m_dying){m_pending_attack={};return;}
 
     // 4. Визуал: курс и наклон корпуса (в повороте — внутрь, в дрифте — сильнее).
     m_mob.set_yaw_degrees(glm::degrees(m_yaw));

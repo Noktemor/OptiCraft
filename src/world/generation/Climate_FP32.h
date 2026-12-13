@@ -1,4 +1,5 @@
 #pragma once
+#include "world/generation/RidgeNoise.hpp"
 #include "world/generation/Gpu_Climate_Data.h"
 #include <glm/glm.hpp>
 #if defined(__clang__)
@@ -14,9 +15,11 @@ class Climate {
     using vec2=glm::vec2;
     struct Lattice {glm::vec4 delta;glm::ivec4 offsets;};
     std::array<int32_t,16384> permutation{};
+    bool ridge_noise_=false;
     std::array<glm::vec4,16384> gradients{};
     std::array<Lattice,32> lattice{};
 public:
+    void useRidgeNoise(bool enabled) noexcept {ridge_noise_=enabled;}
     using Raw=Gpu_Climate_Dispatch::Raw;
     using Terrain=Gpu_Climate_Dispatch::Terrain;
     explicit Climate(const Gpu_Climate_Tables& t){

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 
 namespace {
@@ -94,6 +95,22 @@ Dungeon_Layout make_dungeon_layout(std::uint32_t seed) {
             const Block_Types t=clear?Block_Types::Air:
                 (h%7==0?Block_Types::Mossy_Stone:(h%11==0?Block_Types::Deep_Stone:Block_Types::Stone));
             out.blocks.push_back({x,y,z,t});
+        }
+    }
+    // Сигнальные залы узнаются по мозаике. Само гнездо над центральной
+    // плитой пустое; рисунок не занимает проход и не касается соседнего чанка
+    // особым способом: он проходит через тот же overlay, что и весь пол.
+    const std::array<std::size_t,3> stations{0,out.rooms.size()/2,out.rooms.size()-2};
+    for(std::size_t i=0;i<stations.size();++i){
+        const auto& room=out.rooms[stations[i]];
+        out.signal_stations[i]={room.x,1,room.z,Block_Types::Air};
+        for(int dz=-2;dz<=2;++dz)for(int dx=-2;dx<=2;++dx){
+            const int ax=std::abs(dx),az=std::abs(dz);
+            const bool rim=(ax==2&&az<=1)||(az==2&&ax<=1);
+            const bool mark=i==0?(ax+az==1):i==1?(ax==1&&az==1):(ax+az<=1);
+            if(rim||mark||(!ax&&!az))
+                out.blocks.push_back({room.x+dx,0,room.z+dz,
+                    (!ax&&!az)?Block_Types::Obsidian:mark?Block_Types::Mossy_Stone:Block_Types::Deep_Stone});
         }
     }
     // Сундуки и спавнер имеют устойчивые координаты, независимые от порядка генерации чанков.

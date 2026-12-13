@@ -23,12 +23,17 @@ public:
     void beginGameFrame();
     void setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight);
     void setMenuClear(const glm::vec3& color);
+    void setPostSettings(int aa,float grain) noexcept {fxaa_=aa;grain_=grain;}
+    bool supportsPostSettings()const noexcept{return runtime_.supportsSceneCopy();}
     void setVignetteStrength(float strength){vignetteStrength_=strength;}
     void setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye,
                       const glm::vec3& right,const glm::vec3& up,
                       const glm::vec3& sun,const glm::vec3& moon,
                       float sunDarkness,float moonDarkness,float moonIllumination,
                       float animationTime,float skyBrightness,float cloudiness);
+    void setSceneTime(float seconds) noexcept{skyBodies_.sunDirection[3]=seconds;}
+    void setFloraDistance(uint32_t chunks) noexcept{floraDistance_=chunks;}
+    void setChunkFade(float duration) noexcept{chunkFade_=duration;}
     void setSceneLights(std::span<const ScenePointLight> lights){pointLights_.assign(lights.begin(),lights.end());}
     void submitUi(std::span<const UiVertex> vertices,bool blocks){ui_.append(vertices,blocks);}
     template<class Vertex> void submitItems(const std::vector<Vertex>& vertices){
@@ -36,12 +41,13 @@ public:
         for(const auto& v:vertices)items_.push_back({v.x,v.y,v.z,v.u,v.v,v.nx,v.ny,v.nz,v.light});
     }
     void submitEntity(EntityDraw&& draw){entities_.push_back(std::move(draw));}
-    void present();
+    // Immutable window sample from the platform owner; no GLFW queries here.
+    void present(int framebufferWidth, int framebufferHeight, bool closeRequested);
     void attachWorld(Chunk_Manager& manager){scene_.attachWorld(manager);}
-    void detachWorld();
+    bool flushOwnedWrites(){return scene_.flushOwnedWrites();}
+    void detachWorld(bool destroyingStream=false);
     uint32_t cpuMirrorCapacity()const{return scene_.cpuMirrorCapacity();}
     void shutdown() noexcept;
-    bool closeRequested() const noexcept;
     const std::string& gpuName() const {return runtime_.gpuName();}
     VulkanFrameRuntime& worldgenRuntime() {return runtime_;}
     const auto& entityStats() const noexcept {return scene_.entityStats();}
@@ -55,6 +61,10 @@ public:
     const auto& uploadStats() const {return scene_.uploadStats();}
     uint64_t denseVoxelBytes() const {return scene_.denseVoxelBytes();}
     uint64_t voxelAllocatedBytes() const {return scene_.voxelAllocatedBytes();}
+    size_t boundaryPayloadBytes() const {return scene_.boundaryPayloadBytes();}
+    uint64_t meshArenaBytes() const {return scene_.meshArenaBytes();}
+    double streamRecordCpuMs() const {return scene_.streamRecordCpuMs();}
+    uint32_t streamUploadLimit() const {return scene_.streamUploadLimit();}
     uint64_t voxelGrowthCount() const {return scene_.voxelGrowthCount();}
     uint64_t voxelShrinkCount() const {return scene_.voxelShrinkCount();}
     uint64_t voxelAdmissionMisses() const {return scene_.voxelAdmissionMisses();}
@@ -88,6 +98,8 @@ private:
     GLFWwindow* window_ = nullptr;
     VulkanFrameRuntime runtime_;
     VulkanLiveWorldRenderer scene_;
+    uint32_t floraDistance_=0;
+    float chunkFade_=0.f;
     UiBatch ui_;
     std::vector<ItemVertex> items_;
     std::vector<EntityDraw> entities_;
@@ -96,6 +108,7 @@ private:
     WorldViewParams worldView_{};
     std::array<float,4> clear_{0.1f,0.1f,0.1f,1.f};
     bool drawWorld_=false;
+    int fxaa_=0;float grain_=0.0f;
     float vignetteStrength_=0.0f;
     SkyScreenBodies skyBodies_{};
 };

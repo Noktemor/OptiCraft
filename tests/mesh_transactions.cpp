@@ -1,5 +1,6 @@
 #include "rendering/vulkan/meshing/GpuMeshTransactions.h"
 #include "rendering/vulkan/streaming/ExactVoxelSpanCache.h"
+#include "world/chunks/Chunk_MetaWord.h"
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -12,7 +13,28 @@ void publish(GpuMeshTransactions& q, uint32_t n) {
     check(changes[0].valid);
     q.acceptPublish(changes);
 }
+void checkPackedMetadata() {
+    std::vector<uint32_t> pairs, packed;
+    auto add=[&](uint32_t index, uint8_t value) {
+        pairs.push_back(index);
+        pairs.push_back(value);
+        packed.push_back(Chunk_MetaWord::make(index,value));
+    };
+    check(packChunkMetadataWords(packed)==std::vector<uint32_t>{0});
+    add(0,255); add(1,0); add(2,38); add(3,17); add(kChunkVoxels-1,254);
+    auto words=packChunkMetadataWords(packed);
+    check(words==packSparseMetadata(pairs) && words.size()==kChunkVoxels/4);
+    check(words.front()==0x112600ffu && words.back()==0xfe000000u);
+    pairs.clear(); packed.clear();
+    for(uint32_t i=0;i<kChunkVoxels;++i) add(i,157);
+    check(packChunkMetadataWords(packed)==packSparseMetadata(pairs));
+    check(packChunkMetadataWords(packed)==std::vector<uint32_t>{0x9d9d9d9du});
+    pairs.clear(); packed.clear();
+    for(uint32_t i=0;i<kChunkVoxels;++i) add(i,uint8_t((i^(i>>6u))&255u));
+    check(packChunkMetadataWords(packed)==packSparseMetadata(pairs));
+}
 int main() {
+    checkPackedMetadata();
     const uint32_t n=4, bad=3, zero=0;
     GpuMeshTransactions q(8,4096,4096,1);
     q.dirty(0,1); check(q.startCount()); publish(q,n);

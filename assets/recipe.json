@@ -6333,6 +6333,3824 @@
         "item": "Copper Daylight",
         "count": 1
       }
+    },
+    {
+      "name": "workshop_packed_clay",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Mud",
+          "count": 4
+        }
+      ],
+      "output": {
+        "item": "Packed Clay",
+        "count": 1
+      }
+    },
+    {
+      "name": "workshop_white_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "White Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_white_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "White Dye"
+      },
+      "output": {
+        "item": "White Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_white_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "White Dye"
+      },
+      "output": {
+        "item": "White Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_orange_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Orange Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Orange Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_orange_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Orange Dye"
+      },
+      "output": {
+        "item": "Orange Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_orange_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Orange Dye"
+      },
+      "output": {
+        "item": "Orange Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_magenta_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Magenta Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Magenta Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_magenta_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Magenta Dye"
+      },
+      "output": {
+        "item": "Magenta Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_magenta_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Magenta Dye"
+      },
+      "output": {
+        "item": "Magenta Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_light_blue_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Light Blue Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Light Blue Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_light_blue_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Light Blue Dye"
+      },
+      "output": {
+        "item": "Light Blue Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_light_blue_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Light Blue Dye"
+      },
+      "output": {
+        "item": "Light Blue Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_yellow_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Yellow Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_yellow_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Yellow Dye"
+      },
+      "output": {
+        "item": "Yellow Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_yellow_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Yellow Dye"
+      },
+      "output": {
+        "item": "Yellow Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_lime_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Lime Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Lime Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_lime_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Lime Dye"
+      },
+      "output": {
+        "item": "Lime Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_lime_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Lime Dye"
+      },
+      "output": {
+        "item": "Lime Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_pink_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Pink Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Pink Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_pink_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Pink Dye"
+      },
+      "output": {
+        "item": "Pink Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_pink_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Pink Dye"
+      },
+      "output": {
+        "item": "Pink Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_gray_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Gray Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Gray Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_gray_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Gray Dye"
+      },
+      "output": {
+        "item": "Gray Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_gray_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Gray Dye"
+      },
+      "output": {
+        "item": "Gray Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_light_gray_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Light Gray Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Light Gray Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_light_gray_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Light Gray Dye"
+      },
+      "output": {
+        "item": "Light Gray Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_light_gray_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Light Gray Dye"
+      },
+      "output": {
+        "item": "Light Gray Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_cyan_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Cyan Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_cyan_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Cyan Dye"
+      },
+      "output": {
+        "item": "Cyan Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_cyan_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Cyan Dye"
+      },
+      "output": {
+        "item": "Cyan Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_purple_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Purple Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_purple_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Purple Dye"
+      },
+      "output": {
+        "item": "Purple Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_purple_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Purple Dye"
+      },
+      "output": {
+        "item": "Purple Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_blue_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Blue Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_blue_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Blue Dye"
+      },
+      "output": {
+        "item": "Blue Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_blue_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Blue Dye"
+      },
+      "output": {
+        "item": "Blue Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_brown_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Brown Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Brown Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_brown_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Brown Dye"
+      },
+      "output": {
+        "item": "Brown Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_brown_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Brown Dye"
+      },
+      "output": {
+        "item": "Brown Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_green_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Green Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Green Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_green_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Green Dye"
+      },
+      "output": {
+        "item": "Green Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_green_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Green Dye"
+      },
+      "output": {
+        "item": "Green Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_red_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Red Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Red Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_red_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Red Dye"
+      },
+      "output": {
+        "item": "Red Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_red_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Red Dye"
+      },
+      "output": {
+        "item": "Red Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_black_powder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sand",
+          "count": 4
+        },
+        {
+          "item": "Gravel",
+          "count": 4
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Black Concrete Powder",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_black_ceramic",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Fired Clay",
+        "d": "Black Dye"
+      },
+      "output": {
+        "item": "Black Fired Clay",
+        "count": 8
+      }
+    },
+    {
+      "name": "workshop_black_glass",
+      "type": "shaped",
+      "pattern": [
+        "bbb",
+        "bdb",
+        "bbb"
+      ],
+      "key": {
+        "b": "Glass",
+        "d": "Black Dye"
+      },
+      "output": {
+        "item": "Black Tinted Glass",
+        "count": 8
+      }
+    },
+    {
+      "name": "fishing_cord",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "#wool",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Woven Cord",
+        "count": 2
+      }
+    },
+    {
+      "name": "fishing_rod",
+      "type": "shaped",
+      "pattern": [
+        "  s",
+        " sc",
+        "s c"
+      ],
+      "key": {
+        "s": "Stick",
+        "c": "Woven Cord"
+      },
+      "output": {
+        "item": "Fishing Rod",
+        "count": 1
+      }
+    },
+    {
+      "name": "banded_shield",
+      "type": "shaped",
+      "pattern": [
+        "pip",
+        "ppp",
+        " p "
+      ],
+      "key": {
+        "p": "#planks",
+        "i": "Iron Ingot"
+      },
+      "output": {
+        "item": "Banded Shield",
+        "count": 1
+      }
+    },
+    {
+      "name": "rail_cart",
+      "type": "shaped",
+      "pattern": [
+        "i i",
+        "iii"
+      ],
+      "key": {
+        "i": "Iron Ingot"
+      },
+      "output": {
+        "item": "Rail Cart",
+        "count": 1
+      }
+    },
+    {
+      "name": "brew_empty_flask",
+      "type": "shaped",
+      "pattern": [
+        "g g",
+        " g "
+      ],
+      "key": {
+        "g": "Glass"
+      },
+      "output": {
+        "item": "Empty Flask",
+        "count": 3
+      }
+    },
+    {
+      "name": "brew_cinder_salt",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Nether Ember",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Cinder Salt",
+        "count": 4
+      }
+    },
+    {
+      "name": "rift_airfoil",
+      "type": "shaped",
+      "pattern": [
+        "f f",
+        "lcl",
+        "l l"
+      ],
+      "key": {
+        "f": "Feather",
+        "l": "Leather",
+        "c": "Rift Crystal"
+      },
+      "output": {
+        "item": "Rift Airfoil",
+        "count": 1
+      }
+    },
+    {
+      "name": "wind_capsule",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Paper",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        },
+        {
+          "item": "Feather",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Wind Capsule",
+        "count": 3
+      }
+    },
+    {
+      "name": "rift_coffer",
+      "type": "shaped",
+      "pattern": [
+        " c ",
+        "lhl",
+        " c "
+      ],
+      "key": {
+        "c": "Rift Crystal",
+        "l": "Leather",
+        "h": "Chest"
+      },
+      "output": {
+        "item": "Rift Coffer",
+        "count": 1
+      }
+    },
+    {
+      "name": "heraldic_banner_0_0",
+      "output": {
+        "item": "White Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "White Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_0_1",
+      "output": {
+        "item": "White Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_0_2",
+      "output": {
+        "item": "White Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_0_3",
+      "output": {
+        "item": "White Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_0_4",
+      "output": {
+        "item": "White Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_1_0",
+      "output": {
+        "item": "Orange Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Orange Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_1_1",
+      "output": {
+        "item": "Orange Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Orange Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_1_2",
+      "output": {
+        "item": "Orange Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Orange Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_1_3",
+      "output": {
+        "item": "Orange Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Orange Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_1_4",
+      "output": {
+        "item": "Orange Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Orange Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_2_0",
+      "output": {
+        "item": "Magenta Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Magenta Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_2_1",
+      "output": {
+        "item": "Magenta Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Magenta Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_2_2",
+      "output": {
+        "item": "Magenta Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Magenta Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_2_3",
+      "output": {
+        "item": "Magenta Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Magenta Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_2_4",
+      "output": {
+        "item": "Magenta Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Magenta Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_3_0",
+      "output": {
+        "item": "Light Blue Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Light Blue Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_3_1",
+      "output": {
+        "item": "Light Blue Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_3_2",
+      "output": {
+        "item": "Light Blue Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_3_3",
+      "output": {
+        "item": "Light Blue Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_3_4",
+      "output": {
+        "item": "Light Blue Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_4_0",
+      "output": {
+        "item": "Yellow Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Yellow Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_4_1",
+      "output": {
+        "item": "Yellow Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Yellow Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_4_2",
+      "output": {
+        "item": "Yellow Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Yellow Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_4_3",
+      "output": {
+        "item": "Yellow Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Yellow Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_4_4",
+      "output": {
+        "item": "Yellow Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Yellow Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_5_0",
+      "output": {
+        "item": "Lime Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Lime Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_5_1",
+      "output": {
+        "item": "Lime Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lime Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_5_2",
+      "output": {
+        "item": "Lime Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lime Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_5_3",
+      "output": {
+        "item": "Lime Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lime Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_5_4",
+      "output": {
+        "item": "Lime Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lime Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_6_0",
+      "output": {
+        "item": "Pink Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Pink Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_6_1",
+      "output": {
+        "item": "Pink Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Pink Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_6_2",
+      "output": {
+        "item": "Pink Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Pink Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_6_3",
+      "output": {
+        "item": "Pink Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Pink Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_6_4",
+      "output": {
+        "item": "Pink Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Pink Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_7_0",
+      "output": {
+        "item": "Gray Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Gray Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_7_1",
+      "output": {
+        "item": "Gray Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_7_2",
+      "output": {
+        "item": "Gray Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_7_3",
+      "output": {
+        "item": "Gray Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_7_4",
+      "output": {
+        "item": "Gray Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_8_0",
+      "output": {
+        "item": "Light Gray Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Light Gray Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_8_1",
+      "output": {
+        "item": "Light Gray Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_8_2",
+      "output": {
+        "item": "Light Gray Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_8_3",
+      "output": {
+        "item": "Light Gray Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_8_4",
+      "output": {
+        "item": "Light Gray Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Light Gray Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_9_0",
+      "output": {
+        "item": "Cyan Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Cyan Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_9_1",
+      "output": {
+        "item": "Cyan Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cyan Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_9_2",
+      "output": {
+        "item": "Cyan Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cyan Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_9_3",
+      "output": {
+        "item": "Cyan Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cyan Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_9_4",
+      "output": {
+        "item": "Cyan Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cyan Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_10_0",
+      "output": {
+        "item": "Purple Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Purple Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_10_1",
+      "output": {
+        "item": "Purple Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Purple Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_10_2",
+      "output": {
+        "item": "Purple Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Purple Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_10_3",
+      "output": {
+        "item": "Purple Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Purple Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_10_4",
+      "output": {
+        "item": "Purple Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Purple Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_11_0",
+      "output": {
+        "item": "Blue Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Blue Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_11_1",
+      "output": {
+        "item": "Blue Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_11_2",
+      "output": {
+        "item": "Blue Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_11_3",
+      "output": {
+        "item": "Blue Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_11_4",
+      "output": {
+        "item": "Blue Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Blue Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_12_0",
+      "output": {
+        "item": "Brown Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Brown Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_12_1",
+      "output": {
+        "item": "Brown Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Brown Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_12_2",
+      "output": {
+        "item": "Brown Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Brown Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_12_3",
+      "output": {
+        "item": "Brown Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Brown Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_12_4",
+      "output": {
+        "item": "Brown Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Brown Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_13_0",
+      "output": {
+        "item": "Green Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Green Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_13_1",
+      "output": {
+        "item": "Green Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Green Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_13_2",
+      "output": {
+        "item": "Green Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Green Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_13_3",
+      "output": {
+        "item": "Green Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Green Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_13_4",
+      "output": {
+        "item": "Green Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Green Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_14_0",
+      "output": {
+        "item": "Red Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Red Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_14_1",
+      "output": {
+        "item": "Red Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Red Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_14_2",
+      "output": {
+        "item": "Red Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Red Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_14_3",
+      "output": {
+        "item": "Red Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Red Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_14_4",
+      "output": {
+        "item": "Red Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Red Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_15_0",
+      "output": {
+        "item": "Black Banner",
+        "count": 1
+      },
+      "type": "shaped",
+      "pattern": [
+        "www",
+        "www",
+        " s "
+      ],
+      "key": {
+        "w": "Black Wool",
+        "s": "Stick"
+      }
+    },
+    {
+      "name": "heraldic_banner_15_1",
+      "output": {
+        "item": "Black Banner (Wave)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Black Banner",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_15_2",
+      "output": {
+        "item": "Black Banner (Sun)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Black Banner",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        },
+        {
+          "item": "Glow Shard",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_15_3",
+      "output": {
+        "item": "Black Banner (Rift)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Black Banner",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        },
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "heraldic_banner_15_4",
+      "output": {
+        "item": "Black Banner (Chevron)",
+        "count": 1
+      },
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Black Banner",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        },
+        {
+          "item": "White Dye",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "row_boat",
+      "type": "shaped",
+      "pattern": [
+        "p p",
+        "ppp"
+      ],
+      "key": {
+        "p": "#planks"
+      },
+      "output": {
+        "item": "Row Boat",
+        "count": 1
+      }
+    },
+    {
+      "name": "armor_display",
+      "type": "shaped",
+      "pattern": [
+        "sss",
+        " s ",
+        "sbs"
+      ],
+      "key": {
+        "s": "Stick",
+        "b": "Stone Slab"
+      },
+      "output": {
+        "item": "Armor Display",
+        "count": 1
+      }
+    },
+    {
+      "name": "item_frame",
+      "type": "shaped",
+      "pattern": [
+        "sss",
+        "sls",
+        "sss"
+      ],
+      "key": {
+        "s": "Stick",
+        "l": "Leather"
+      },
+      "output": {
+        "item": "Item Frame",
+        "count": 1
+      }
+    },
+    {
+      "name": "record_player",
+      "type": "shaped",
+      "pattern": [
+        "ppp",
+        "pmp",
+        "ppp"
+      ],
+      "key": {
+        "p": "Spruce Planks",
+        "m": "Iron Ingot"
+      },
+      "output": {
+        "item": "Record Player",
+        "count": 1
+      }
+    },
+    {
+      "name": "expedition_beacon",
+      "type": "shaped",
+      "pattern": [
+        "ggg",
+        "grg",
+        "ooo"
+      ],
+      "key": {
+        "g": "Glass",
+        "r": "Rift Crystal",
+        "o": "Obsidian"
+      },
+      "output": {
+        "item": "Expedition Beacon",
+        "count": 1
+      }
+    },
+    {
+      "name": "freight_cart",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Rail Cart",
+          "count": 1
+        },
+        {
+          "item": "Chest",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Freight Cart",
+        "count": 1
+      }
+    },
+    {
+      "name": "furnace_cart",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Rail Cart",
+          "count": 1
+        },
+        {
+          "item": "Furnace",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Furnace Cart",
+        "count": 1
+      }
+    },
+    {
+      "name": "golden_apple",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GAG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Gold Ingot",
+        "A": "Apple"
+      },
+      "output": {
+        "item": "Golden Apple",
+        "count": 1
+      }
+    },
+    {
+      "name": "iron_bucket",
+      "type": "shaped",
+      "pattern": [
+        "I I",
+        " I "
+      ],
+      "key": {
+        "I": "Iron Ingot"
+      },
+      "output": {
+        "item": "Iron Bucket",
+        "count": 1
+      }
+    },
+    {
+      "name": "jam_cake",
+      "type": "shaped",
+      "pattern": [
+        "MMM",
+        "SES",
+        "WWW"
+      ],
+      "key": {
+        "M": "Milk Bucket",
+        "S": "Sugar",
+        "E": "Egg",
+        "W": "Wheat"
+      },
+      "output": {
+        "item": "Cake",
+        "count": 1
+      }
+    },
+    {
+      "name": "pumpkin_seeds",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Pumpkin",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Pumpkin Seeds",
+        "count": 4
+      }
+    },
+    {
+      "name": "melon_seeds",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Melon Slice",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Melon Seeds",
+        "count": 1
+      }
+    },
+    {
+      "name": "melon_block",
+      "type": "shaped",
+      "pattern": [
+        "MMM",
+        "MMM",
+        "MMM"
+      ],
+      "key": {
+        "M": "Melon Slice"
+      },
+      "output": {
+        "item": "Melon",
+        "count": 1
+      }
+    },
+    {
+      "name": "pumpkin_lantern",
+      "type": "shaped",
+      "pattern": [
+        "P",
+        "T"
+      ],
+      "key": {
+        "P": "Carved Pumpkin",
+        "T": "Torch"
+      },
+      "output": {
+        "item": "Pumpkin Lantern",
+        "count": 1
+      }
+    },
+    {
+      "name": "hopper_cart",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Rail Cart",
+          "count": 1
+        },
+        {
+          "item": "Hopper",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Hopper Cart",
+        "count": 1
+      }
+    },
+    {
+      "name": "animal_lead",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Woven Cord",
+          "count": 4
+        },
+        {
+          "item": "Slimeball",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Animal Lead",
+        "count": 2
+      }
+    },
+    {
+      "name": "blank_survey_map",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PIP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Paper",
+        "I": "Iron Ingot"
+      },
+      "output": {
+        "item": "Blank Survey Map",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_cell",
+      "type": "shaped",
+      "pattern": [
+        "WWW",
+        "WWW",
+        "WWW"
+      ],
+      "key": {
+        "W": "Copper Wire"
+      },
+      "output": {
+        "item": "Copper Cell",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_cell_unpack",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Copper Cell",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Copper Wire",
+        "count": 9
+      }
+    },
+    {
+      "name": "detector_rail",
+      "type": "shaped",
+      "pattern": [
+        "I I",
+        "IPI",
+        "IWI"
+      ],
+      "key": {
+        "I": "Iron Ingot",
+        "P": "Stone Pressure Plate",
+        "W": "Copper Wire"
+      },
+      "output": {
+        "item": "Detector Rail",
+        "count": 6
+      }
+    },
+    {
+      "name": "powered_rail",
+      "type": "shaped",
+      "pattern": [
+        "G G",
+        "GSG",
+        "GWG"
+      ],
+      "key": {
+        "G": "Gold Ingot",
+        "S": "Stick",
+        "W": "Copper Wire"
+      },
+      "output": {
+        "item": "Powered Rail",
+        "count": 6
+      }
+    },
+    {
+      "name": "copper_resonator",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PWP",
+        "PPP"
+      ],
+      "key": {
+        "P": "#planks",
+        "W": "Copper Wire"
+      },
+      "output": {
+        "item": "Copper Resonator",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_activator_rail",
+      "type": "shaped",
+      "pattern": [
+        "IWI",
+        "ITI",
+        "IWI"
+      ],
+      "key": {
+        "I": "Iron Ingot",
+        "W": "Stick",
+        "T": "Signal Clamp"
+      },
+      "output": {
+        "item": "Copper Activator Rail",
+        "count": 6
+      }
+    },
+    {
+      "name": "copper_tension_hook",
+      "type": "shaped",
+      "pattern": [
+        "C",
+        "S",
+        "P"
+      ],
+      "key": {
+        "C": "Copper Ingot",
+        "S": "Stick",
+        "P": "#planks"
+      },
+      "output": {
+        "item": "Copper Tension Hook",
+        "count": 2
+      }
+    },
+    {
+      "name": "tension_thread",
+      "type": "shapeless",
+      "ingredients": [
+        "Woven Cord"
+      ],
+      "output": {
+        "item": "Tension Thread",
+        "count": 2
+      }
+    },
+    {
+      "name": "memory_lantern",
+      "type": "shaped",
+      "pattern": [
+        " C ",
+        "CLC",
+        " T "
+      ],
+      "key": {
+        "C": "Copper Ingot",
+        "L": "Copper Lamp",
+        "T": "Signal Clamp"
+      },
+      "output": {
+        "item": "Memory Lantern",
+        "count": 1
+      }
+    },
+    {
+      "name": "amber_resin",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Slimeball",
+          "count": 2
+        },
+        {
+          "item": "Sugar",
+          "count": 2
+        }
+      ],
+      "output": {
+        "item": "Amber Resin",
+        "count": 1
+      }
+    },
+    {
+      "name": "signal_target",
+      "type": "shaped",
+      "pattern": [
+        " W ",
+        "YGY",
+        " W "
+      ],
+      "key": {
+        "W": "Copper Wire",
+        "Y": "Woven Cord",
+        "G": "#planks"
+      },
+      "output": {
+        "item": "Signal Target",
+        "count": 1
+      }
+    },
+    {
+      "name": "echo_sensor",
+      "type": "shaped",
+      "pattern": [
+        " W ",
+        "WRW",
+        "SSS"
+      ],
+      "key": {
+        "W": "Copper Wire",
+        "R": "Rift Crystal",
+        "S": "Stone"
+      },
+      "output": {
+        "item": "Echo Sensor",
+        "count": 1
+      }
+    },
+    {
+      "name": "tuned_echo_sensor",
+      "type": "shaped",
+      "pattern": [
+        " W ",
+        "WRW",
+        "SSS"
+      ],
+      "key": {
+        "W": "Copper Ingot",
+        "R": "Echo Sensor",
+        "S": "Copper Wire"
+      },
+      "output": {
+        "item": "Tuned Echo Sensor",
+        "count": 1
+      }
+    },
+    {
+      "name": "echo_crystal_block",
+      "type": "shaped",
+      "pattern": [
+        "RR",
+        "RR"
+      ],
+      "key": {
+        "R": "Rift Crystal"
+      },
+      "output": {
+        "item": "Echo Crystal Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "copper_assembler",
+      "type": "shaped",
+      "pattern": [
+        "CCC",
+        "CTC",
+        "WDW"
+      ],
+      "key": {
+        "C": "Copper Ingot",
+        "T": "Crafting Table",
+        "W": "Copper Wire",
+        "D": "Copper Dropper"
+      },
+      "output": {
+        "item": "Copper Assembler",
+        "count": 1
+      }
+    },
+    {
+      "name": "signal_chest",
+      "type": "shapeless",
+      "ingredients": [
+        {"item":"Chest","count":1},
+        {"item":"Copper Tension Hook","count":1}
+      ],
+      "output": {
+        "item": "Signal Chest",
+        "count": 1
+      }
+    },
+    {
+      "name": "rift_mist_flask",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Rift Crystal",
+          "count": 1
+        },
+        {
+          "item": "Empty Flask",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Rift Mist Flask",
+        "count": 1
+      }
+    },
+    {
+      "name": "tipped_arrow_0",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Regeneration"
+      },
+      "output": {
+        "item": "Tipped Arrow of Regeneration",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_1",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Regeneration II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Regeneration II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_2",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Speed"
+      },
+      "output": {
+        "item": "Tipped Arrow of Speed",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_3",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Speed II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Speed II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_4",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Jump"
+      },
+      "output": {
+        "item": "Tipped Arrow of Jump",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_5",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Jump II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Jump II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_6",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Binding"
+      },
+      "output": {
+        "item": "Tipped Arrow of Binding",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_7",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Binding II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Binding II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_8",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Venom"
+      },
+      "output": {
+        "item": "Tipped Arrow of Venom",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_9",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Venom II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Venom II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_10",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Ward"
+      },
+      "output": {
+        "item": "Tipped Arrow of Ward",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_11",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Ward II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Ward II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_12",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Breath"
+      },
+      "output": {
+        "item": "Tipped Arrow of Breath",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_13",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Breath II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Breath II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_14",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Emberguard"
+      },
+      "output": {
+        "item": "Tipped Arrow of Emberguard",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_15",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Emberguard II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Emberguard II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_16",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Veil"
+      },
+      "output": {
+        "item": "Tipped Arrow of Veil",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_17",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Veil II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Veil II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_18",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Nightlight"
+      },
+      "output": {
+        "item": "Tipped Arrow of Nightlight",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_19",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Nightlight II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Nightlight II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_20",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Regeneration"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Regeneration",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_21",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Speed"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Speed",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_22",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Jump"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Jump",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_23",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Slowness"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Slowness",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_24",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Poison"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Poison",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_25",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Resistance"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Resistance",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_26",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Breath"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Breath",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_27",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Fireward"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Fireward",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_28",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Veil"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Veil",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_29",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Extended Night"
+      },
+      "output": {
+        "item": "Tipped Arrow of Extended Night",
+        "count": 8
+      }
     }
   ]
 }

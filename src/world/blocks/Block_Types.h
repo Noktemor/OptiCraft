@@ -82,6 +82,7 @@ enum class Block_Types : Block_ID {
     Oak_Log = 56,           // целый ствол дуба (раньше было "Oak Wood" с id 5)
 
     // Земледелие. Стадии роста — отдельные блоки (так проще рисовать флору и хранить в чанках).
+    Tamped_Path = 1054,
     Farmland = 59,          // грядка (сухая)
     Farmland_Wet = 60,      // грядка рядом с водой (только вид; рост считает Crop_Manager)
     Wild_Farmland = 61,     // дикая грядка из генерации мира — исчезает, когда урожай собран
@@ -102,7 +103,7 @@ enum class Block_Types : Block_ID {
     Raw_Horse_Meat = 75,
     Cooked_Horse_Meat = 76,
     Stick = 77,
-    Iron_Ingot = 78,
+    Iron_Ingot = 78, Iron_Block = 257,
     Gold_Ingot = 79,
     Diamond = 80,
     Diamond_Ore = 81,
@@ -165,6 +166,18 @@ enum class Block_Types : Block_ID {
     Potion_Slowness = 636,
     Alchemy_Station = 637, Alchemy_Base = 638, Potion_Poison = 639, Potion_Resistance = 640,
     Potion_Regeneration_II = 641, Potion_Speed_II = 642, Potion_Jump_II = 643,
+    Fishing_Rod = 810, Woven_Cord = 811, Banded_Shield = 812, Rail_Cart = 813, Empty_Flask = 814, Water_Flask = 815, Cinder_Salt = 816,
+    Extended_Drink_First = 820, Extended_Drink_Last = 829,
+    Extended_Splash_First = 830, Extended_Splash_Last = 839,
+    Crested_Whistler_Spawn_Egg = 840,
+    Rift_Airfoil = 841, Wind_Capsule = 842,
+    Rift_Coffer = 843, Row_Boat = 924, Armor_Display = 925, Item_Frame = 926,
+    Copper_Cell = 965, Detector_Rail = 966, Detector_Rail_On = 967,
+    Powered_Rail = 968, Powered_Rail_On = 969, Copper_Resonator = 970, Activator_Rail = 971, Activator_Rail_On = 972, Tension_Hook = 973, Tension_Thread = 974, Memory_Lantern = 975, Memory_Lantern_On = 976, Amber_Resin = 977, Signal_Target = 978, Echo_Sensor = 979, Tuned_Echo = 980, Echo_Crystal = 981, Copper_Assembler = 982, Signal_Chest = 983,
+    Record_Player = 927, Dawn_Disc = 928, Rift_Disc = 929, Cinder_Disc = 930, Mob_Name_Tag = 936, Golden_Apple = 937, Enchanted_Golden_Apple = 938, Iron_Bucket = 939, Milk_Bucket = 940, Water_Bucket = 941, Lava_Bucket = 942, Cake = 943,
+    Pumpkin_Seeds = 944, Melon_Seeds = 945, Pumpkin = 946, Melon = 947, Melon_Slice = 948,
+    Pumpkin_Stem_0 = 949, Pumpkin_Stem_1 = 950, Pumpkin_Stem_2 = 951, Pumpkin_Stem_3 = 952,
+    Melon_Stem_0 = 953, Melon_Stem_1 = 954, Melon_Stem_2 = 955, Melon_Stem_3 = 956, Carved_Pumpkin = 957, Pumpkin_Lantern = 958,
     Bow = 644, Arrow = 645, Snowball = 646, Potion_Slowness_II = 647, Potion_Poison_II = 648, Potion_Resistance_II = 649,
 
     Potion_Breath = 650, Potion_Breath_II = 651, Potion_Fireward = 652, Potion_Fireward_II = 653,
@@ -292,6 +305,10 @@ enum class Block_Types : Block_ID {
     Fletching_Table = 530, Hunter_Bench = 531, Smoker = 532,
     Composter = 533, Smithing_Table = 534, Emerald = 535,
 
+    Sponge = 932, Wet_Sponge = 933,
+    Rift_Mist_Flask = 984,
+    Lingering_First = 985, Lingering_Last = 1014,
+
     Count = 257 // старый размер именованной части enum, НЕ предел реестра
 };
 
@@ -337,7 +354,12 @@ enum class Block_Shape : uint8_t {
     TorchPost = 30,
     PistonHead = 31,
     LeverPost = 32,
-    Count = 33
+    Banner = 33,
+    Cake = 34,
+    CopperTorchPost = 35,
+    TensionHook = 36, TensionThread = 37,
+    TampedPath = 38,
+    Count = 39
 };
 
 enum class Block_Mesh_Style : uint8_t {
@@ -350,6 +372,10 @@ enum class Block_State : uint8_t {
     Liquid = 1,
     Gas = 2
 };
+
+inline constexpr bool shared_chest_block(Block_Types type) {
+    return type==Block_Types::Chest||type==Block_Types::Signal_Chest;
+}
 
 // --- Метаданные блока (1 байт на блок, хранятся разреженно — см. Chunk_Block_Grid) ---------
 //   биты 0..1 — "направление": для Axis-блоков (бревно) 0 = вертикально (Y), 1 = вдоль X,
@@ -418,7 +444,7 @@ struct Block_Properties {
     glm::vec4 uv_side{0.0f};   // Для боковых граней
     glm::vec4 uv_bottom{0.0f}; // Для нижней грани (корень травы)
 
-    // Уровень испускаемого света, 0..14 (см. Config::max_light_level в Chunk_Manager) —
+    // Уровень испускаемого света, 0..15 (см. Config::max_light_level в Chunk_Manager) —
     // 0 значит "не светится". Sun Stone — первый и пока единственный блок с ненулевым
     // значением; распространение см. Chunk_Manager::propagate_lighting.
     int light_emission = 0;
@@ -491,6 +517,7 @@ struct Block_Properties {
     Block_Face_Textures active_textures;  // активное состояние (если has_active_state)
     // Иконка в инвентаре/хотбаре: лицо блока, если оно есть, иначе верхняя грань.
     glm::vec4 uv_icon{0.0f};
+    uint8_t chest_art_kind=0; // 1: standard, 2: signal; static material classification
 
     // UV грани для ЭТИХ метаданных. Возвращает также, нужен ли поворот текстуры на 90°
     // (бревно, лежащее на боку: кора должна идти вдоль ствола).

@@ -25,6 +25,7 @@ inline constexpr uint32_t kMaxPackedFaceSlot = (1u << 16) - 1u;
 void packBlockIds(std::span<const uint16_t> voxels, std::span<uint32_t> words);
 // Sparse metadata pairs; zero records are ignored.
 std::vector<uint32_t> packSparseMetadata(std::span<const uint32_t> entries);
+std::vector<uint32_t> packChunkMetadataWords(std::span<const uint32_t> entries);
 
 struct ChunkKey {
     int32_t dimension = 0;

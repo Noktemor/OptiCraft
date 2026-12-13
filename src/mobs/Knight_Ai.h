@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <string>
 #include <glm/glm.hpp>
+#include "mobs/Death_Admission.h"
 #include "mobs/Mob.h"
 #include "mobs/Knight_Adaptive_Tactics.h"
 #include "mobs/Boss_State_Save.h"
 #include "mobs/Knight_Combat_Planner.h"
+#include "mobs/Knight_Visual_Fit.h"
 #include "entities/effects/Status_Effects.h"
 
 class Chunk_Manager;
@@ -75,6 +77,10 @@ enum class Knight_Player_Pattern : uint8_t {
 class Knight_Ai {
 public:
     static constexpr const char* MODEL_PATH = "assets/mobs/knight.glb";
+    static constexpr float VISUAL_HEIGHT = 7.0f;
+    static constexpr float BODY_HALF_X = 1.75f;
+    static constexpr float BODY_HALF_Z = 0.86f;
+    static constexpr float BODY_HEIGHT = VISUAL_HEIGHT;
     static constexpr float CHUNK_SIZE = 32.0f;
     static constexpr float ARENA_WIDTH = 5.0f * CHUNK_SIZE;
     static constexpr float ARENA_HEIGHT = 3.0f * CHUNK_SIZE;
@@ -87,10 +93,11 @@ public:
     Knight_Tick_Result update(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks, Mob_Nav::System* navigation = nullptr);
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const;
 
-    bool take_damage(float amount, const glm::vec3& attacker_position);
+    bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Вызывается только после реально зарегистрированного попадания игрока.
     void observe_player_hit(const glm::vec3& attacker_position);
     bool kill();
+    Status_Effects& effects(){return m_effects;}
     const Status_Effects& effects() const{return m_effects;}
     void apply_effect(Status_Effect effect, float duration, int amplifier) { m_effects.apply(effect, duration, amplifier); }
 
@@ -134,6 +141,14 @@ private:
     // Представление и базовое состояние существа.
     std::string m_name;
     Mob m_model;
+    std::array<std::shared_ptr<Mob_Model>,3> m_phase_models;
+    std::array<Knight_Visual_Fit::Fit,3> m_phase_visual_fit{};
+    size_t phase_model_index() const noexcept;
+    void sync_visual_position() noexcept;
+    std::array<int,4> m_cloth_joints{-1,-1,-1,-1};
+    float m_cloth_time=0.f, m_cloth_pitch=0.f, m_cloth_velocity=0.f;
+    void select_phase_model() noexcept;
+    void step_cloth(float dt,float speed);
     Mob_Nav::Agent m_navigation_agent;
     Mob_Nav::System* m_navigation_system = nullptr;
     Status_Effects m_effects;
@@ -200,9 +215,6 @@ private:
     void finish_tactical_attack();
 
     // Габарит тела используется и коллизией перемещения, и внешней системой hitbox.
-    static constexpr float BODY_HALF_X = 1.15f;
-    static constexpr float BODY_HALF_Z = 0.62f;
-    static constexpr float BODY_HEIGHT = 3.18f;
     static constexpr float GRAVITY = 38.0f;
 
     // Восприятие и физические проверки мира.

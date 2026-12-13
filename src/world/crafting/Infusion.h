@@ -1,6 +1,7 @@
 #pragma once
 #include "world/blocks/Block_Entity.h"
 #include <cmath>
+#include "world/crafting/Processing_Output.h"
 #include "entities/effects/Status_Effects.h"
 namespace Infusion {
 using B=Block_Types;
@@ -22,16 +23,117 @@ inline B result(B base,B reagent){
     return B::Air;
 }
 inline bool base(B b){return b==B::Alchemy_Base||drink_variant(b)!=B::Air;}
-inline bool reagent(B b){return b==glass||b==B::Rift_Crystal||result(B::Alchemy_Base,b)!=B::Air;}
+inline bool reagent(B b){return b==glass||b==B::Rift_Crystal||b==B::Nether_Ember||
+    b==B::Gunpowder||b==B::Glow_Shard||b==B::Rift_Mist_Flask||result(B::Alchemy_Base,b)!=B::Air;}
 constexpr float seconds=4.f;
-inline bool tick(Block_Entity& e,float dt){
-    if(e.type!=Block_Entity_Type::Infusion_Station||e.slots.size()!=3)return false;
+inline bool legacy_tick(Block_Entity& e,float dt){
+    if(e.type!=Block_Entity_Type::Infusion_Station||e.slots.size()<3||!std::isfinite(dt)||dt<=0.f)return false;
     auto& a=e.slots[0];auto& b=e.slots[1];auto& o=e.slots[2];const auto r=result(a.type,b.type);
     if(e.infusion_input!=a.type||e.infusion_reagent!=b.type){e.cook_progress=0;e.infusion_input=a.type;e.infusion_reagent=b.type;}
-    if(a.is_empty()||b.is_empty()||r==B::Air||(!o.is_empty()&&(o.type!=r||o.count>=max_stack_for(r)))){e.cook_progress=0;return false;}
-    if(!std::isfinite(dt)||dt<=0)return false;
-    e.cook_progress+=dt;if(e.cook_progress+1e-5f<seconds)return false;
-    e.cook_progress=0;if(o.is_empty())o={r,1};else ++o.count;
-    if(--a.count<=0)a={};if(--b.count<=0)b={};return true;
+    if(!std::isfinite(e.cook_progress)||e.cook_progress<0.f||e.cook_progress>=seconds)e.cook_progress=0.f;
+    if(a.is_empty()||b.is_empty()||!Processing_Output::fits(o,r,1)){e.cook_progress=0;return false;}
+    if(dt+1e-5f<seconds-e.cook_progress){e.cook_progress+=dt;return false;}
+    Processing_Output::publish(o,r,1);
+    Processing_Output::consume_one(a);Processing_Output::consume_one(b);
+    e.cook_progress=0;return true;
 }
+
+namespace Slots=Block_Entity_Slots;
+constexpr float batch_seconds=20.f;
+constexpr uint8_t fuel_batches=20;
+inline constexpr auto vessels=Slots::infusion_vessels;
+inline bool fuel(B b){return b==B::Cinder_Salt;}
+inline bool vessel(B b){return b==B::Water_Flask||b==B::Alchemy_Base||is_potion(b);}
+inline bool batch_layout(const Block_Entity& e){return e.slots.size()==Slots::infusion;}
+inline bool accepts(size_t slot,B b){
+    if(slot==Slots::infusion_legacy)return base(b);
+    if(slot==Slots::infusion_reagent)return reagent(b);
+    if(slot==Slots::infusion_fuel)return fuel(b);
+    return std::find(vessels.begin(),vessels.end(),slot)!=vessels.end()&&vessel(b);
 }
+inline B batch_result(B input,B material){
+    if(input==B::Water_Flask)return material==B::Nether_Ember?B::Alchemy_Base:B::Air;
+    if(input==B::Alchemy_Base)return drink_variant(result(input,material));
+    if(!is_potion(input)||is_lingering(input))return B::Air;
+    const bool drink=is_drinkable(input);
+    if(material==B::Gunpowder)return drink?splash_variant(input):B::Air;
+    if(material==B::Rift_Mist_Flask)return lingering_variant(input);
+    if(material==glass)return drink?B::Air:drink_variant(input);
+    if(material==B::Glow_Shard)return extended_variant(input);
+    if(material==B::Rift_Crystal){
+        const auto strengthened=result(splash_variant(input),material);
+        return drink?drink_variant(strengthened):strengthened;
+    }
+    return B::Air;
+}
+struct Batch {
+    std::array<B,3> input{},output{};
+    B material=B::Air;
+    unsigned count=0;
+};
+inline Batch plan(const Block_Entity& e){
+    Batch b;
+    if(!batch_layout(e)||e.slots[Slots::infusion_reagent].is_empty())return b;
+    b.material=e.slots[Slots::infusion_reagent].type;
+    if(b.material==B::Rift_Mist_Flask&&
+       !Item_Stack_Transfer::same(e.slots[Slots::infusion_reagent],Item_Stack{B::Rift_Mist_Flask,1}))return {};
+    if(b.material==B::Rift_Mist_Flask&&e.slots[Slots::infusion_reagent].count!=1)return {};
+    for(std::size_t i=0;i<vessels.size();++i){
+        const auto& stack=e.slots[vessels[i]];
+        // Flask lanes always own one plain vessel; malformed or old stacked input
+        // stays recoverable and is never overwritten by a partial conversion.
+        if(stack.is_empty()||stack.count!=1||!Item_Stack_Transfer::same(stack,Item_Stack{stack.type,1}))continue;
+        b.input[i]=stack.type;
+        b.output[i]=batch_result(stack.type,b.material);
+        if(b.output[i]!=B::Air)++b.count;
+    }
+    return b;
+}
+inline bool can_fuel(const Block_Entity& e){
+    return batch_layout(e)&&(e.brew_charges||
+        (!e.slots[Slots::infusion_fuel].is_empty()&&fuel(e.slots[Slots::infusion_fuel].type)));
+}
+inline void refill_fuel(Block_Entity& e){
+    if(!batch_layout(e)||e.brew_charges)return;
+    auto& slot=e.slots[Slots::infusion_fuel];
+    if(slot.is_empty()||!fuel(slot.type))return;
+    Processing_Output::consume_one(slot);
+    e.brew_charges=fuel_batches;
+}
+inline bool tick(Block_Entity& e,float dt){
+    if(e.type!=Block_Entity_Type::Infusion_Station||!std::isfinite(dt)||dt<=0.f)return false;
+    refill_fuel(e);
+    const auto b=plan(e);
+    const auto clear_batch=[&](){e.brew_progress=0;e.brew_inputs={};e.brew_reagent=B::Air;};
+    if(e.brew_reagent!=B::Air){
+        if(!b.count||b.material!=e.brew_reagent||
+           !std::isfinite(e.brew_progress)||e.brew_progress<0.f||e.brew_progress>=batch_seconds) {
+            // Смена ингредиента или уход последней подходящей колбы
+            // останавливает партию; зарезервированная порция не возвращается.
+            clear_batch();
+            return false;
+        }
+        e.brew_inputs=b.input;
+        // Колбы, которые подходят к тому же ингредиенту, не сбрасывают
+        // отсчёт. Используем только фактически стоящие колбы при завершении.
+        if(dt+.0001f<batch_seconds-e.brew_progress){e.brew_progress+=dt;return false;}
+        auto& reagent_slot=e.slots[Slots::infusion_reagent];
+        if(b.material==B::Rift_Mist_Flask)reagent_slot={B::Empty_Flask,1};
+        else Processing_Output::consume_one(reagent_slot);
+        for(std::size_t i=0;i<vessels.size();++i)
+            if(b.output[i]!=B::Air)e.slots[vessels[i]]=Item_Stack{b.output[i],1};
+        clear_batch();
+        return true;
+    }
+    if(b.count&&e.brew_charges){
+        --e.brew_charges;
+        e.brew_progress=0;
+        e.brew_inputs=b.input;
+        e.brew_reagent=b.material;
+        e.cook_progress=0;
+        return false; // В стартовый игровой тик таймер ещё не убывает.
+    }
+    clear_batch();
+    return legacy_tick(e,dt);
+}
+} // namespace Infusion

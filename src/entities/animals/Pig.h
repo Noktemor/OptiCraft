@@ -12,8 +12,10 @@
 #ifndef OPTICRAFT_PIG_H
 #define OPTICRAFT_PIG_H
 
+#include "mobs/Animal_Lead.h"
 #include "utils/configs/Config_Mobs.h"
 #include <glm/glm.hpp>
+#include "mobs/Death_Admission.h"
 #include "entities/effects/Status_Effects.h"
 #include <random>
 #include "entities/animals/ai/Pig_AI.h"
@@ -27,6 +29,7 @@ class Chunk_Manager;
 class Pig {
 public:
     // spawn_position — точка появления; name — только для логов Pig_AI ("Хрюша №3" и т.п.).
+    std::string custom_name; // пусто, пока не применена бирка
     Pig(std::string name, const glm::vec3& spawn_position);
 
     // Грузит (или берёт из общего кэша Mob) модель по пути — см. Mob::load.
@@ -51,7 +54,7 @@ public:
     // Наносит урон и отбрасывает свинью от attacker_position; после удара она убегает
     // (Config::pig_panic_seconds). Возвращает true, если ЭТИМ ударом свинья умерла.
     // Повторный удар в пределах Config::pig_invulnerable_seconds игнорируется.
-    bool take_damage(float amount, const glm::vec3& attacker_position);
+    bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умер.
     bool take_drowning_damage(float amount);
     void restore_wild(float hp,float yaw,const Breeding_State& b){m_health=std::clamp(hp,.01f,Config::pig_max_health);m_breeding=b;m_mob.set_scale(b.size_factor());m_mob.set_yaw_degrees(yaw);}
@@ -77,6 +80,11 @@ public:
     bool is_baby() const { return m_breeding.is_baby(); }
     // Идти к точке (партнёру) — вызывается каждый кадр, пока ищет пару.
     void seek_towards(const glm::vec3& target);
+    Animal_Lead::State leash;
+    void lead_goal(std::optional<glm::vec3> goal) {
+        m_lead_goal=goal;
+        if(goal&&Animal_Lead::pull(get_position(),*goal))seek_towards(*goal);
+    }
     bool is_panicking() const { return m_panic_timer > 0.0f; }
     // Non-damaging social response; every nearby peaceful species hears the alarm.
     void on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill);
@@ -101,6 +109,7 @@ private:
     float m_death_timer = 0.0f;
     Breeding_State m_breeding;
     float m_seek_timer = 0.0f;
+    std::optional<glm::vec3> m_lead_goal;
     glm::vec3 m_seek_target{0.0f};
     glm::vec3 m_panic_target{0.0f};
     glm::vec3 m_wander_target{0.0f};

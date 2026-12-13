@@ -15,7 +15,7 @@ namespace Config {
     constexpr float dropped_item_spin_speed = 1.6f;
     // Предметы одного типа ближе этого расстояния сливаются в один стак.
     constexpr float dropped_item_merge_radius = 0.7f;
-    // Жёсткий потолок на число предметов в мире: при превышении удаляются самые старые.
-    constexpr int dropped_item_max_count = 300;
+    // Ограничение только летящих снарядов; обычные ресурсы не вытесняются.
+    constexpr int dropped_projectile_max_count = 300;
 
 }

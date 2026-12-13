@@ -24,12 +24,13 @@ VulkanDeviceBuffer& VulkanDeviceBuffer::operator=(VulkanDeviceBuffer&& other) no
     allocationSize_=std::exchange(other.allocationSize_,0);
     atomSize_=std::exchange(other.atomSize_,1);
     memoryFlags_=std::exchange(other.memoryFlags_,0);
+    heapIndex_=std::exchange(other.heapIndex_,UINT32_MAX);
     mapping_=std::exchange(other.mapping_,nullptr);
     return *this;
 }
 void VulkanDeviceBuffer::create(VkPhysicalDevice physical,VkDevice device,VkDeviceSize bytes,
                                 VkBufferUsageFlags usage,VkMemoryPropertyFlags required,
-                                VkMemoryPropertyFlags preferred) {
+                                VkMemoryPropertyFlags preferred, const DeviceMemoryUsage* optionalBudget,bool reclaim) {
     if (!physical || !device || !bytes || !usage || buffer_)
         throw std::invalid_argument("VulkanDeviceBuffer invalid create");
     device_=device;
@@ -55,10 +56,11 @@ void VulkanDeviceBuffer::create(VkPhysicalDevice physical,VkDevice device,VkDevi
         }
         if (chosen==UINT32_MAX) throw std::runtime_error("No suitable Vulkan buffer memory type");
         memoryFlags_=memory.memoryTypes[chosen].propertyFlags;
+        heapIndex_=memory.memoryTypes[chosen].heapIndex;
         VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         alloc.allocationSize=needs.size;
         alloc.memoryTypeIndex=chosen;
-        check(allocateTrackedMemory(physical,device_,alloc,memory_),"vkAllocateMemory(buffer)");
+        check(allocateTrackedMemory(physical,device_,alloc,memory_,optionalBudget,reclaim),"vkAllocateMemory(buffer)");
         check(vkBindBufferMemory(device_,buffer_,memory_,0),"vkBindBufferMemory");
         if (memoryFlags_&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
             check(vkMapMemory(device_,memory_,0,VK_WHOLE_SIZE,0,&mapping_),"vkMapMemory");
@@ -108,6 +110,6 @@ void VulkanDeviceBuffer::destroy() noexcept {
         if (memory_) freeTrackedMemory(device_,memory_);
     }
     device_=VK_NULL_HANDLE;buffer_=VK_NULL_HANDLE;memory_=VK_NULL_HANDLE;
-    mapping_=nullptr;size_=allocationSize_=0;atomSize_=1;memoryFlags_=0;
+    mapping_=nullptr;size_=allocationSize_=0;atomSize_=1;memoryFlags_=0;heapIndex_=UINT32_MAX;
 }
 } // namespace OptiCraft::Vulkan

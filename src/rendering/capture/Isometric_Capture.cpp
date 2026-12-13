@@ -6,6 +6,7 @@
 #include "rendering/capture/Isometric_Capture.h"
 
 #include <glad/gl.h>
+#include "rendering/opengl/GL_State_Guard.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,7 +59,7 @@ Isometric_Capture::~Isometric_Capture() {
 }
 
 bool Isometric_Capture::start(const glm::vec3& center_block, int radius_chunks,
-                              const glm::vec3& sky_color, float ambient) {
+                              const glm::vec3& sky_color, float ambient) try {
     if (m_state != State::Idle) return false;
 
     m_center = center_block;
@@ -70,6 +71,8 @@ bool Isometric_Capture::start(const glm::vec3& center_block, int radius_chunks,
     const int center_cx = static_cast<int>(std::floor(center_block.x / static_cast<float>(Config::chunk_size)));
     const int center_cz = static_cast<int>(std::floor(center_block.z / static_cast<float>(Config::chunk_size)));
 
+    if (m_chunks.get_capture_status().phase != Chunk_Manager::Capture_Phase::Inactive) return false;
+    m_region_open = true; // rollback even if planning allocation throws
     m_chunks.begin_capture_region(center_cx, center_cz, m_radius,
                                   Config::iso_capture_extra_depth_layers,
                                   Config::iso_capture_top_margin_blocks);
@@ -77,13 +80,15 @@ bool Isometric_Capture::start(const glm::vec3& center_block, int radius_chunks,
         fail("cannot open capture region");
         return false;
     }
-    m_region_open = true;
     m_state = State::Loading;
     LOG_INFO("Isometric capture started: radius " + std::to_string(m_radius) + " chunks");
     return true;
+} catch (...) {
+    fail("capture planning failed");
+    return false;
 }
 
-void Isometric_Capture::update() {
+void Isometric_Capture::update() try {
     switch (m_state) {
         case State::Loading: {
             m_chunks.pump_capture_region();
@@ -109,14 +114,15 @@ void Isometric_Capture::update() {
         default:
             break;
     }
+} catch (...) {
+    fail("capture operation failed (resource allocation or rendering)");
 }
 
 void Isometric_Capture::cancel() {
     if (!is_busy()) return;
     destroy_framebuffer();
     close_region();
-    m_pixels.clear();
-    m_pixels.shrink_to_fit();
+    std::vector<uint8_t>().swap(m_pixels);
     m_state = State::Cancelled;
     LOG_INFO("Isometric capture cancelled");
 }
@@ -175,13 +181,11 @@ void Isometric_Capture::close_region() {
 }
 
 void Isometric_Capture::fail(const std::string& message) {
-    m_error = message;
+    m_state = State::Failed;
     destroy_framebuffer();
     close_region();
-    m_pixels.clear();
-    m_pixels.shrink_to_fit();
-    m_state = State::Failed;
-    LOG_ERROR("Isometric capture failed: " + message);
+    std::vector<uint8_t>().swap(m_pixels);
+    try { m_error = message; LOG_ERROR("Isometric capture failed: " + message); } catch (...) {}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -288,10 +292,8 @@ bool Isometric_Capture::prepare_render() {
 //  FBO и рендер тайлов
 // ---------------------------------------------------------------------------------------------
 bool Isometric_Capture::create_framebuffer() {
-    GLint previous_fbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
-
-    while (glGetError() != GL_NO_ERROR) {} // сбросить чужие ошибки
+    if (!OptiCraft::GL::clear_errors_bounded()) return false;
+    OptiCraft::GL::Capture_State_Guard state;
 
     glGenFramebuffers(1, &m_fbo);
     glGenRenderbuffers(1, &m_color_rb);
@@ -308,7 +310,6 @@ bool Isometric_Capture::create_framebuffer() {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depth_rb);
     const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
                           glGetError() == GL_NO_ERROR;
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous_fbo));
     return complete;
 }
 
@@ -335,41 +336,34 @@ bool Isometric_Capture::render_tile(int tile_index) {
 
     // Ортографический фрустум отсекает всё, что не попадает в этот тайл — тайлы дешевле целого.
     const Frustum frustum(projection * m_view);
+    const auto cache_revision = m_renderer.chunk_cache_revision();
     const std::vector<Renderable_Chunk> renderables = m_chunks.get_renderable_chunks(&frustum, nullptr, -1);
 
-    GLint previous_fbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
-    GLint previous_viewport[4] = {0, 0, 0, 0};
-    glGetIntegerv(GL_VIEWPORT, previous_viewport);
+    if (!OptiCraft::GL::clear_errors_bounded()) return false;
+    OptiCraft::GL::Capture_State_Guard state;
 
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
     glViewport(0, 0, tile_w, tile_h);
     m_renderer.clear_screen(m_sky_color.r, m_sky_color.g, m_sky_color.b);
-    const bool occlusion_was_enabled = m_renderer.is_occlusion_enabled();
-    m_renderer.set_occlusion_enabled(false);
-    m_renderer.set_gpu_sync_residency(true);   // снимок обязан быть полным: все чанки на GPU до отрисовки тайла
+    OptiCraft::GL::Capture_Render_Guard render_state(m_renderer); // restore even on exceptions
     // Изометрический снимок не использует игровую дистанционную дымку: она могла бы
     // искусственно затемнить края композиции и исказить цвета запечённой сцены.
-    m_renderer.render_chunks(renderables, m_view, projection, m_ambient, false, {},
+    m_renderer.render_chunks(renderables, cache_revision, m_view, projection, m_ambient, false, {},
                              glm::vec3(0.0f), m_sky_color, glm::vec3(0.35f, 0.85f, 0.25f), false);
-    m_renderer.set_gpu_sync_residency(false);
-    m_renderer.set_occlusion_enabled(occlusion_was_enabled);
+    const bool complete = m_renderer.gpu_sync_residency_complete();
+    if (!complete) return false;
 
     std::vector<uint8_t> tile;
     try {
         tile.resize(static_cast<size_t>(tile_w) * static_cast<size_t>(tile_h) * 3u);
     } catch (const std::bad_alloc&) {
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous_fbo));
-        glViewport(previous_viewport[0], previous_viewport[1], previous_viewport[2], previous_viewport[3]);
         return false;
     }
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    state.tight_cpu_pack();
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glReadPixels(0, 0, tile_w, tile_h, GL_RGB, GL_UNSIGNED_BYTE, tile.data());
     const bool ok = glGetError() == GL_NO_ERROR;
 
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous_fbo));
-    glViewport(previous_viewport[0], previous_viewport[1], previous_viewport[2], previous_viewport[3]);
     if (!ok) return false;
 
     // OpenGL читает снизу вверх, а PNG и наша картинка хранятся сверху вниз.

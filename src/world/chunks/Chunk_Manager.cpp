@@ -1,3 +1,10 @@
+#include "world/storage/Coffer_Payload.h"
+#include "utils/concurrency/Thread_Startup.h"
+#include "world/logic/Hopper_Unload.h"
+#include "world/blocks/Prepared_Chest_Publication.h"
+#include "world/blocks/Chest_Visual.h"
+#include "world/fluids/Sponge.h"
+#include "world/blocks/Block_Entity_Admission.h"
 //
 // Created by noktemor on 28.03.2026.
 //
@@ -23,6 +30,8 @@
 #include "world/structures/Ocean_Loot.h"
 #include "world/structures/Fortress_Loot.h"
 #include "world/structures/Nether_Loot.h"
+#include "world/structures/Rift_Loot.h"
+#include "world/structures/Beacon_Logic.h"
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
 #include "rendering/vulkan/worldgen/VulkanMaterialWorldgen.h"
 #include "rendering/vulkan/core/VulkanFrameRuntime.h"
@@ -37,10 +46,13 @@
 #include <cstddef>
 #include <limits>
 #include <cstdlib>
+#include <cstdio>
 #include <string_view>
 #include <algorithm>
 #include <chrono>
 #include <exception>
+#include <stdexcept>
+#include <stdexcept>
 
 namespace {
     constexpr size_t max_mesh_jobs_enqueued_per_frame = 16;
@@ -214,6 +226,55 @@ namespace {
         Chunk* chunk;      // закэшированный указатель на этот чанк (может быть nullptr)
     };
 
+    // Чанки, у которых сменился свет. Мешу нужен свет его собственных клеток и граничных клеток
+    // шести соседей, поэтому клетка на стыке добавляет и соседа с этой стороны.
+    struct Light_Dirty_Set {
+        std::unordered_set<glm::ivec3, Chunk_Key_Hash> chunks;
+        glm::ivec3 last{std::numeric_limits<int>::min()};
+
+        void note(int cx, int cy, int cz, int lx, int ly, int lz) {
+            const bool border = lx == 0 || lx == Config::chunk_size - 1 ||
+                                ly == 0 || ly == Config::chunk_height - 1 ||
+                                lz == 0 || lz == Config::chunk_size - 1;
+            if (!border && last.x == cx && last.y == cy && last.z == cz) return;
+            last = {cx, cy, cz};
+            chunks.insert(last);
+            if (lx == 0) chunks.insert({cx - 1, cy, cz});
+            if (lx == Config::chunk_size - 1) chunks.insert({cx + 1, cy, cz});
+            if (ly == 0) chunks.insert({cx, cy - 1, cz});
+            if (ly == Config::chunk_height - 1) chunks.insert({cx, cy + 1, cz});
+            if (lz == 0) chunks.insert({cx, cy, cz - 1});
+            if (lz == Config::chunk_size - 1) chunks.insert({cx, cy, cz + 1});
+        }
+    };
+
+    inline Voxel_Cursor cursor_at(Chunk_Manager& mgr, int wx, int wy, int wz) {
+        const int cx = floor_div_chunk(wx, Config::chunk_size);
+        const int cy = floor_div_chunk(wy, Config::chunk_height);
+        const int cz = floor_div_chunk(wz, Config::chunk_size);
+        return {cx, cy, cz, wx - cx * Config::chunk_size, wy - cy * Config::chunk_height,
+                wz - cz * Config::chunk_size, mgr.get_chunk(cx, cy, cz)};
+    }
+
+    // Scratch relight callbacks run synchronously within one world-owner
+    // slice. Cache resident and absent chunks only for that slice, never
+    // across an arrival, eviction or world switch.
+    struct Light_Slice_Chunks {
+        struct Entry { glm::ivec3 key{}; Chunk* chunk=nullptr; bool valid=false; };
+        std::array<Entry,8> entries{};
+
+        Voxel_Cursor at(Chunk_Manager& mgr,int x,int y,int z) {
+            const int cx=floor_div_chunk(x,Config::chunk_size);
+            const int cy=floor_div_chunk(y,Config::chunk_height);
+            const int cz=floor_div_chunk(z,Config::chunk_size);
+            auto& e=entries[(unsigned(cx)&1u)|((unsigned(cy)&1u)<<1u)|((unsigned(cz)&1u)<<2u)];
+            if(!e.valid || e.key.x!=cx || e.key.y!=cy || e.key.z!=cz)
+                e={glm::ivec3{cx,cy,cz},mgr.get_chunk(cx,cy,cz),true};
+            return {cx,cy,cz,x-cx*Config::chunk_size,y-cy*Config::chunk_height,
+                    z-cz*Config::chunk_size,e.chunk};
+        }
+    };
+
     inline Voxel_Cursor step_cursor(const Voxel_Cursor& from, int dx, int dy, int dz, Chunk_Manager& mgr) {
         Voxel_Cursor to = from;
         to.lx += dx;
@@ -258,8 +319,10 @@ namespace {
 
 namespace { std::atomic<uint64_t> next_chunk_lookup_identity{1}; }
 
-Chunk_Manager::Chunk_Manager(int load_radius)
-    : m_chunk_lookup_identity(next_chunk_lookup_identity.fetch_add(1, std::memory_order_relaxed)), m_load_radius(load_radius)
+Chunk_Manager::Chunk_Manager(int load_radius, bool allow_legacy_gpu_worldgen, bool graphics_owned_legacy_worldgen)
+    : m_chunk_lookup_identity(next_chunk_lookup_identity.fetch_add(1, std::memory_order_relaxed)), m_load_radius(load_radius),
+      m_legacy_gpu_worldgen_allowed(allow_legacy_gpu_worldgen || graphics_owned_legacy_worldgen),
+      m_legacy_gpu_service(graphics_owned_legacy_worldgen)
 {
     // Слотов хватает на максимальную прорисовку в полном вертикальном окне плюс запас на задачи в
     // полёте и выгрузки. Пул не растёт: при исчерпании загрузка просто откладывается.
@@ -277,28 +340,55 @@ Chunk_Manager::Chunk_Manager(int load_radius)
         m_gpu_disabled.store(setting == "off" || setting == "0");
         m_gpu_force = setting == "force" || setting == "1";
     }
+    if (!m_legacy_gpu_worldgen_allowed) {
+        // Explicit force must not override graphics ownership. The independent
+        // graphics-owned far producer is deliberately not disabled here.
+        m_gpu_disabled.store(true);
+        m_gpu_force = false;
+    }
+    m_gpu_world_window_view.publish(gpu_world_window_owner());
     start_workers();
 }
 
 Chunk_Manager::~Chunk_Manager() {
+    drain_gpu_generation_stop(true);
     stop_workers();
     clear_gpu_worldgen();
     // Воркеры уже остановлены, поэтому m_chunks трогает только этот поток.
     save_all();
 }
 
-void Chunk_Manager::save_all() {
-    m_chunks.for_each([this](const glm::ivec3&, const Chunk_Ptr& chunk) {
+bool Chunk_Manager::save_all() {
+    constexpr auto unlimited=std::numeric_limits<size_t>::max();
+    if (!resume_pair_edit(unlimited)) {
+        if (!m_chunk_io->drain() || !resume_pair_edit(unlimited)) return false;
+    }
+    const bool registered = resume_chunk_arrival();
+    bool accepted = true;
+    std::vector<Chunk*> captured;
+    m_chunks.for_each_until([this, &accepted, &captured](const glm::ivec3&, const Chunk_Ptr& chunk) {
+        if (!chunk->needs_work_snapshot()) return true;
         if (!save_chunk_to_disk(*chunk)) {
-            LOG_ERROR("Chunk_Manager::save_all: не удалось поставить чанк на сохранение");
+            // Explicit save may wait for IO; ordinary edits/unload never do.
+            if (!m_chunk_io->drain() || !save_chunk_to_disk(*chunk)) {
+                accepted = false;
+                return false;
+            }
         }
+        captured.push_back(chunk.get());
+        return true;
     });
-    // Дожидаемся не просто опустошения очереди, а завершения последней записи и её индекса.
-    // Только после этого сбрасываем Region_File на диск.
-    m_chunk_io->drain();
-    m_world_file.flush_chunks(m_generation_folder);
+    const bool written = m_chunk_io->drain();
+    const bool flushed = m_world_file.flush_chunks(m_generation_folder);
+    if (!accepted || !written || !flushed || !registered) {
+        LOG_ERROR("Chunk_Manager::save_all: uncommitted chunks; world must remain loaded");
+        return false;
+    }
+    // The working copy is durable even if a later checkpoint publication
+    // fails. A retry copies the same bytes; future edits mark them dirty again.
+    for(Chunk* chunk:captured)chunk->confirm_work_snapshot();
     snapshot_hopper_cooldowns();
-    Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
+    return Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
 }
 
 void Chunk_Manager::snapshot_hopper_cooldowns() {
@@ -343,21 +433,31 @@ void Chunk_Manager::set_hopper_chunk_active(int cx, int cy, int cz, bool active)
     // The order across chunks follows their arrival to the resident world.
     // On a chunk reload, use deterministic positional hash order rather than
     // global coordinate order. Exact Java map collision order is still pending.
+    if (!active) {
+        const auto first = m_hoppers.lower_bound({x_begin, std::numeric_limits<int>::min(),
+                                                 std::numeric_limits<int>::min()});
+        const auto last = m_hoppers.lower_bound({x_end, std::numeric_limits<int>::min(),
+                                                std::numeric_limits<int>::min()});
+        Hopper_Unload::apply(first,last,m_hopper_paused_at,m_hopper_ready,m_hoppers_resident,
+            m_hopper_step,[&](const auto& key) {
+                return key[1]>=y_begin && key[1]<y_end && key[2]>=z_begin && key[2]<z_end;
+            });
+        return;
+    }
+    const Chunk* arrival = m_chunks.find(cx,cy,cz);
+    assert(arrival); // internal registration, never use the public visibility gate here
     std::vector<Hopper_Schedule::Key> reloaded;
     auto it = m_hoppers.lower_bound({x_begin, std::numeric_limits<int>::min(),
                                     std::numeric_limits<int>::min()});
     while (it != m_hoppers.end() && (*it)[0] < x_end) {
         const auto key = *it++;
         if (key[1] < y_begin || key[1] >= y_end || key[2] < z_begin || key[2] >= z_end) continue;
-        if (active && get_block_world(key[0], key[1], key[2]) == Block_Types::Hopper)
+        if (arrival && arrival->get_block(key[0]-x_begin,key[1]-y_begin,key[2]-z_begin) == Block_Types::Hopper)
             reloaded.push_back(key);
         else m_hoppers_resident.erase(key);
         auto deadline = m_hopper_ready.find(key);
         if (deadline == m_hopper_ready.end()) continue;
-        if (!active) {
-            // Do not overwrite an earlier pause on repeated unloads.
-            m_hopper_paused_at.try_emplace(key, m_hopper_step);
-        } else if (auto paused = m_hopper_paused_at.find(key); paused != m_hopper_paused_at.end()) {
+        if (auto paused = m_hopper_paused_at.find(key); paused != m_hopper_paused_at.end()) {
             deadline->second = Hopper_Cooldown::resume_after_unload(
                 deadline->second, paused->second, m_hopper_step);
             m_hopper_paused_at.erase(paused);
@@ -387,8 +487,14 @@ void Chunk_Manager::set_world_storage(const World_File& world_file, const std::s
 
     m_world_file = world_file;
     m_generation_folder = generation_folder;
+    // Загрузка индекса только при открытии/смене мира, не в игровом кадре.
+    m_gpu_persistence_region=m_world_file.open_region(m_generation_folder);
+    if (m_gpu_persistence_region)
+        (void)m_gpu_persistence_region->prepare_index();
 
+    m_processing_entities.clear();
     Block_Entity_Store::load(get_block_entities_path(), m_block_entities);
+    for (auto& [pos, entity] : m_block_entities) index_processing_entity(pos, entity);
     restore_hopper_cooldowns();
 }
 
@@ -399,6 +505,7 @@ std::filesystem::path Chunk_Manager::get_block_entities_path() const {
 }
 
 Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) {
+    if (m_chunk_arrival.pending() && m_chunk_arrival.contains(get_chunk_coords_for_world(wx,wy,wz))) return nullptr;
     const auto key=glm::ivec3{wx,wy,wz};
     if (const auto it=m_block_entities.find(key);it!=m_block_entities.end())return &it->second;
     // Генерация пишет блоки непосредственно в Chunk_Block_Grid. Не создаём
@@ -409,27 +516,37 @@ Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) {
     if(!is_chunk_loaded(c.x,c.y,c.z) || get_block_world(wx,wy,wz)!=Block_Types::Chest)return nullptr;
     // Placement order is dungeon -> mine -> temple. The most recently
     // generated structure takes precedence if rare site footprints overlap.
-    const bool nether=m_world_generator->nether_chest_at(wx,wy,wz);
-    const bool fortress=!nether && m_world_generator->fortress_chest_at(wx,wy,wz);
-    const bool ocean=!fortress && m_world_generator->ocean_chest_at(wx,wy,wz);
-    const bool temple=!fortress && !ocean && m_world_generator->temple_chest_at(wx,wy,wz);
-    const bool mine=!fortress && !ocean && !temple && m_world_generator->mine_chest_at(wx,wy,wz);
-    const bool dungeon=!fortress && !ocean && !temple && !mine && m_world_generator->dungeon_chest_at(wx,wy,wz);
-    if(!dungeon && !mine && !temple && !ocean && !fortress && !nether)return nullptr;
-    sync_block_entity(wx,wy,wz,Block_Types::Air,Block_Types::Chest);
-    if(auto* chest=get_block_entity(wx,wy,wz)) {
-        if(nether)Nether_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
-        else if(fortress)Fortress_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
-        else if(ocean)Ocean_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
-        else if(temple)Temple_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
-        else if(mine)Mine_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
-        else Dungeon_Loot::fill(*chest,m_world_generator->get_seed(),wx,wy,wz);
-        return chest;
+    const uint32_t rift=m_world_generator->rift_chest_kind(wx,wy,wz);
+    const bool nether=!rift && m_world_generator->nether_chest_at(wx,wy,wz);
+    const bool fortress=!rift && !nether && m_world_generator->fortress_chest_at(wx,wy,wz);
+    const bool ocean=!rift && !nether && !fortress && m_world_generator->ocean_chest_at(wx,wy,wz);
+    const bool temple=!rift && !nether && !fortress && !ocean && m_world_generator->temple_chest_at(wx,wy,wz);
+    const bool mine=!rift && !nether && !fortress && !ocean && !temple && m_world_generator->mine_chest_at(wx,wy,wz);
+    const bool dungeon=!rift && !nether && !fortress && !ocean && !temple && !mine && m_world_generator->dungeon_chest_at(wx,wy,wz);
+    if(!dungeon && !mine && !temple && !ocean && !fortress && !nether && !rift)return nullptr;
+    // Fill a detached node before publishing it or changing a neighboring chest.
+    // If allocation fails, propagate as before: treating an uninitialized chest as
+    // absent could let destruction discard loot. A later access can retry.
+    {
+        Block_Entity_Map staged;
+        auto chest=Block_Entity::make(Block_Entity_Type::Chest);
+        if(rift)Rift_Loot::fill(chest,m_world_generator->get_seed(),wx,wz,rift);
+        else if(nether)Nether_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(fortress)Fortress_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(ocean)Ocean_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(temple)Temple_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(mine)Mine_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else Dungeon_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        staged.emplace(key,std::move(chest));
+        if(!Prepared_Chest_Publication::prepare(m_block_entities,staged)) return nullptr;
+        auto& entity = Prepared_Chest_Publication::publish(m_block_entities,staged,key);
+        refresh_chest_visual_neighbors(key);
+        return &entity;
     }
-    return nullptr;
 }
 
 const Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) const {
+    if (m_chunk_arrival.pending() && m_chunk_arrival.contains(get_chunk_coords_for_world(wx,wy,wz))) return nullptr;
     const auto it = m_block_entities.find(glm::ivec3{wx, wy, wz});
     return it == m_block_entities.end() ? nullptr : &it->second;
 }
@@ -440,6 +557,55 @@ Block_Entity* Chunk_Manager::get_paired_block_entity(int wx, int wy, int wz) {
     return get_block_entity(wx + entity->paired_dx, wy, wz + entity->paired_dz);
 }
 
+void Chunk_Manager::refresh_chest_visual(glm::ivec3 pos) {
+    const glm::ivec3 step{Config::chunk_size,Config::chunk_height,Config::chunk_size};
+    const auto addr = [&](glm::ivec3 p) { return get_chunk_coords_for_world(p.x,p.y,p.z); };
+    const auto c = addr(pos), l = pos - c * step;
+    // Arrival can repair legacy/stale appearance before the first mesh is published.
+    auto* chunk = m_chunks.find(c.x,c.y,c.z);
+    if (!chunk) return;
+    const auto chest_type=chunk->get_block(l.x,l.y,l.z);
+    if(!shared_chest_block(chest_type))return;
+    const uint8_t old = chunk->get_meta(l.x,l.y,l.z);
+    uint8_t want = Chest_Visual::single(old);
+    const auto it = m_block_entities.find(pos);
+    if (it != m_block_entities.end() && shared_chest_entity(it->second.type)) {
+        const int dx=it->second.paired_dx, dz=it->second.paired_dz;
+        if (std::abs(dx)+std::abs(dz) == 1) {
+            const auto q=pos+glm::ivec3(dx,0,dz), qc=addr(q), ql=q-qc*step;
+            const auto other=m_block_entities.find(q);
+            const auto* partner=m_chunks.find(qc.x,qc.y,qc.z);
+            if (other!=m_block_entities.end() && other->second.type==it->second.type &&
+                other->second.paired_dx==-dx && other->second.paired_dz==-dz &&
+                (!partner || partner->get_block(ql.x,ql.y,ql.z)==chest_type)) {
+                const bool second=dx<0 || dz<0;
+                unsigned facing=Chest_Visual::single(old);
+                if (second) facing=partner ? Chest_Visual::single(partner->get_meta(ql.x,ql.y,ql.z))
+                                          : Chest_Visual::facing(old);
+                want=Chest_Visual::pair(old,facing,dx!=0,second);
+            }
+        }
+    }
+    if (old == want) return;
+    chunk->prepare_meta_write(l.x,l.y,l.z,want);
+    // Enqueue before the non-allocating write: on a retry no invalidation is lost.
+    if (m_chunk_arrival.visible(c)) request_urgent_mesh_rebuild(c.x,c.y,c.z);
+    chunk->set_meta(l.x,l.y,l.z,want);
+}
+
+void Chunk_Manager::refresh_chest_visual_neighbors(glm::ivec3 pos) {
+    refresh_chest_visual(pos);
+    constexpr glm::ivec3 sides[]{{-1,0,0},{1,0,0},{0,0,-1},{0,0,1}};
+    for (const auto& d:sides) refresh_chest_visual(pos+d);
+}
+
+void Chunk_Manager::index_processing_entity(const glm::ivec3& pos, Block_Entity& entity) {
+    if (!indexed_block_entity(entity.type)) return;
+    const auto chunk = get_chunk_coords_for_world(pos.x, pos.y, pos.z);
+    m_processing_entities.insert({chunk.x, chunk.y, chunk.z}, {pos.x, pos.y, pos.z}, entity,
+                                 is_chunk_loaded(chunk.x, chunk.y, chunk.z));
+}
+
 void Chunk_Manager::sync_block_entity(int wx, int wy, int wz, Block_Types old_type, Block_Types new_type) {
     const glm::ivec3 world_pos{wx, wy, wz};
     const Block_Entity_Type old_entity_type = block_entity_type_for(old_type);
@@ -448,6 +614,8 @@ void Chunk_Manager::sync_block_entity(int wx, int wy, int wz, Block_Types old_ty
     if (old_entity_type == new_entity_type) {
         return; // сняли и тут же поставили тот же тип контейнера (или вообще не менялось) — не трогаем содержимое
     }
+    if (old_entity_type!=Block_Entity_Type::None && new_entity_type!=Block_Entity_Type::None)
+        throw std::logic_error("replace a stateful block by removing it first");
 
     if (old_entity_type != Block_Entity_Type::None) {
         // Блок-контейнер сломан/заменён на что-то другое — если он был половиной двойного
@@ -465,43 +633,27 @@ void Chunk_Manager::sync_block_entity(int wx, int wy, int wz, Block_Types old_ty
         // Содержимое здесь только стирается вместе с блоком: выбросить его на землю должен
         // тот, кто ломает блок (Block_Interaction забирает слоты ДО set_block_world и передаёт
         // их в Dropped_Item_Manager::spawn_block_drops).
+        if (it != m_block_entities.end() && indexed_block_entity(it->second.type)) {
+            const auto c = get_chunk_coords_for_world(wx, wy, wz);
+            m_processing_entities.erase({c.x, c.y, c.z}, {wx, wy, wz});
+        }
         m_block_entities.erase(world_pos);
         if(old_entity_type==Block_Entity_Type::Hopper){m_hoppers.erase({wx,wy,wz});m_hoppers_resident.erase({wx,wy,wz});m_hopper_ready.erase({wx,wy,wz});m_hopper_paused_at.erase({wx,wy,wz});}
     }
 
     if (new_entity_type != Block_Entity_Type::None) {
-        Block_Entity entity = Block_Entity::make(new_entity_type);
-
-        // Сундук впритык к другому одиночному сундуку на той же высоте объединяется в
-        // двойной — как в Minecraft. Проверяем только 4 горизонтальных соседа, только
-        // если это сундук, и только если сосед ещё НЕ связан с кем-то третьим (иначе
-        // получилась бы тройная цепочка, которой Minecraft не поддерживает, и мы тоже нет).
-        if (new_entity_type == Block_Entity_Type::Chest) {
-            static constexpr int k_dx4[4] = {1, -1, 0, 0};
-            static constexpr int k_dz4[4] = {0, 0, 1, -1};
-            for (int i = 0; i < 4; ++i) {
-                const int nx = wx + k_dx4[i];
-                const int nz = wz + k_dz4[i];
-                const auto neighbor_it = m_block_entities.find(glm::ivec3{nx, wy, nz});
-                if (neighbor_it == m_block_entities.end()) continue;
-                if (neighbor_it->second.type != Block_Entity_Type::Chest) continue;
-                if (neighbor_it->second.has_pair()) continue;
-
-                entity.paired_dx = static_cast<int8_t>(k_dx4[i]);
-                entity.paired_dz = static_cast<int8_t>(k_dz4[i]);
-                neighbor_it->second.paired_dx = static_cast<int8_t>(-k_dx4[i]);
-                neighbor_it->second.paired_dz = static_cast<int8_t>(-k_dz4[i]);
-                break;
-            }
-        }
-
-        m_block_entities[world_pos] = std::move(entity);
-        if(new_entity_type==Block_Entity_Type::Hopper){m_hoppers.insert({wx,wy,wz});m_hoppers_resident.insert({wx,wy,wz});}
+        const auto c=get_chunk_coords_for_world(wx,wy,wz);
+        if (!Block_Entity_Admission::insert(m_block_entities,m_processing_entities,m_hoppers,
+                m_hoppers_resident,world_pos,c,new_entity_type,is_chunk_loaded(c.x,c.y,c.z)))
+            throw std::logic_error("conflicting block entity admission");
     }
 }
 
 void Chunk_Manager::update_fluids(float delta_time) {
     OC_ZONE("ChunkMgr::update_fluids");
+    // Registration has already queued liquid cells. Do not consume them as
+    // unloaded cells before publication, or lose the seed ticks permanently.
+    if (m_chunk_arrival.pending()) return;
     m_processing_fluid_ticks = true;
     m_fluids.update(*this, delta_time);
     m_processing_fluid_ticks = false;
@@ -514,7 +666,9 @@ void Chunk_Manager::update_fluids(float delta_time) {
         m_fluid_save_pending.erase(key.x, key.y, key.z);
         if (const Chunk* chunk = get_chunk(key.x, key.y, key.z)) {
             if (!save_chunk_to_disk(*chunk)) {
-                LOG_ERROR("Chunk_Manager: fluid batch write failed");
+                m_fluid_save_pending.insert(key.x, key.y, key.z);
+                m_fluid_save_queue.push_back(key);
+                break; // retry next tick; do not spin on a full write pool
             }
         }
     }
@@ -530,21 +684,26 @@ void Chunk_Manager::update_fluids(float delta_time) {
         const int r = it->second;
         m_fluid_light_regions.erase(it);
         const glm::ivec3 lo = key * tile;
-        relight_block_light_box(lo.x - r, std::max(Config::world_min_y, lo.y - r), lo.z - r,
-                                lo.x + tile - 1 + r, std::min(Config::world_max_y, lo.y + tile - 1 + r),
-                                lo.z + tile - 1 + r);
+        // Coalesce edits inside the 4^3 fluid tile into the same local-light task.
+        // Do not execute a destructive local BFS in the fluid tick.
+        const glm::ivec3 anchor{lo.x + tile/2, lo.y + tile/2, lo.z + tile/2};
+        queue_local_block_light_edit(anchor.x, anchor.y, anchor.z, r + tile/2);
     }
     OC_PLOT("Fluid light regions pending", m_fluid_light_regions.size());
     OC_PLOT("Fluid save chunks pending", m_fluid_save_queue.size());
     OC_PLOT("Resident chunks", m_chunks.size());
     OC_PLOT("Chunk generation in-flight", m_requested_chunks.size());
+    OC_PLOT("CPU mesh work outstanding", m_mesh_work_budget.outstanding());
     OC_PLOT("Emissive source chunks", m_light_sources.size());
     OC_PLOT("Fluid pending cells", m_fluids.pending_count());
 }
 
 #include "world/crafting/Infusion.h"
+#include "world/crafting/Furnace.h"
 #include "world/logic/Hopper.h"
+#include "world/blocks/Record_Player.h"
 #include "world/logic/Hopper_Schedule.h"
+#include "world/logic/Rift_Sensor_Sky.h"
 
 void Chunk_Manager::ensure_hopper(glm::ivec3 p) {
     const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);
@@ -552,7 +711,11 @@ void Chunk_Manager::ensure_hopper(glm::ivec3 p) {
     if(!get_block_entity(p.x,p.y,p.z))sync_block_entity(p.x,p.y,p.z,Block_Types::Air,Block_Types::Hopper);
 }
 
-void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powered,const std::function<bool(glm::ivec3,Block_Entity&)>& collect) {
+void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powered,
+                                  const std::function<bool(glm::ivec3,Block_Entity&)>& collect,
+                                  const Hopper_Composter& composter,
+                                  const std::function<void(glm::ivec3)>& container_changed,
+                                  const std::function<bool(glm::ivec3,Block_Entity&)>& push_mobile) {
     OC_ZONE("ChunkMgr::hoppers");
     ++m_hopper_step;
     if(m_hoppers_resident.empty())return;
@@ -566,9 +729,26 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
         return e&&block_entity_type_for(get_block_world(p.x,p.y,p.z))==e->type?e:nullptr;
     };
     const auto paired=[&](glm::ivec3 p,Block_Entity& e)->Block_Entity*{
-        if(e.type!=Block_Entity_Type::Chest||!e.has_pair())return nullptr;
+        if(!shared_chest_entity(e.type)||!e.has_pair())return nullptr;
         auto* other=entity_at(p+glm::ivec3(e.paired_dx,0,e.paired_dz));
         return other&&other->type==e.type&&other->paired_dx==-e.paired_dx&&other->paired_dz==-e.paired_dz?other:nullptr;
+    };
+    const auto chest_pair_order=[&](glm::ivec3 p,Block_Entity& e){
+        auto* partner=paired(p,e);
+        auto* first=&e;
+        if(partner){
+            const auto q=p+glm::ivec3(e.paired_dx,0,e.paired_dz);
+            if(Hopper::paired_partner_first(get_block_meta_world(p.x,p.y,p.z),
+                                           get_block_meta_world(q.x,q.y,q.z),e.paired_dx,e.paired_dz))
+                std::swap(first,partner);
+        }
+        return std::pair{first,partner};
+    };
+    const auto notify_container=[&](glm::ivec3 p,Block_Entity& e){
+        if(!container_changed)return;
+        if(!shared_chest_entity(e.type)&&e.type!=Block_Entity_Type::Furnace&&e.type!=Block_Entity_Type::Infusion_Station)return;
+        container_changed(p);
+        if(paired(p,e))container_changed(p+glm::ivec3(e.paired_dx,0,e.paired_dz));
     };
     const auto& recipes=Smelting_Registry::get_instance();
     // Every resident hopper receives one update on its actual game tick.
@@ -582,89 +762,130 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
         const glm::ivec3 p{k[0],k[1],k[2]};
         auto* h=entity_at(p);
         if(!h||h->type!=Block_Entity_Type::Hopper||powered(p))return;
-        bool moved=false;
-        const auto d=Hopper::offset(get_block_meta_world(p.x,p.y,p.z));
-        const auto target=p+d,above=p+glm::ivec3(0,1,0);
-        if(auto* dst=entity_at(target)){
-            const bool empty=std::all_of(dst->slots.begin(),dst->slots.end(),[](const auto& s){return s.is_empty();});
-            moved=Hopper::push(*h,*dst,d.y==-1,recipes);
-            if(moved&&empty&&dst->type==Block_Entity_Type::Hopper){
-                const Hopper_Schedule::Key receiver{target.x,target.y,target.z};
-                auto& ready=m_hopper_ready[receiver];
-                // The receiver may be anywhere in the visit order, including
-                // another chunk. Only its actual visit in THIS tick matters.
-                Hopper_Schedule::reset_empty_receiver_deadline(
-                    m_hoppers_resident,receiver,m_hopper_step,ready);
+        try {
+            Hopper_Schedule::Deadline_Admission sender(m_hopper_ready,k);
+            const auto d=Hopper::offset(get_block_meta_world(p.x,p.y,p.z));
+            const auto target=p+d,above=p+glm::ivec3(0,1,0);
+            const auto commit_sender=[&]() noexcept {
+                sender.commit(m_hopper_step+Hopper_Cooldown::transfer_ticks);
+            };
+            if(auto* dst=entity_at(target)){
+                bool moved=false;
+                const bool empty=std::all_of(dst->slots.begin(),dst->slots.end(),[](const auto& s){return s.is_empty();});
+                if(empty&&dst->type==Block_Entity_Type::Hopper){
+                    const Hopper_Schedule::Key receiver{target.x,target.y,target.z};
+                    Hopper_Schedule::Deadline_Admission receive(m_hopper_ready,receiver);
+                    moved=Hopper::push(*h,*dst,d.y==-1,recipes);
+                    if(moved){
+                        commit_sender();
+                        receive.commit(m_hopper_step+Hopper_Schedule::empty_receiver_delay(
+                            m_hoppers_resident,receiver,m_hopper_step));
+                    }
+                }else{
+                    const auto [first,other]=chest_pair_order(target,*dst);
+                    moved=other?Hopper::push_paired_chest(*h,*first,*other)
+                               :Hopper::push(*h,*first,d.y==-1,recipes);
+                    if(moved)commit_sender();
+                }
+                if(moved)notify_container(target,*dst);
+            }else if(d.y==-1&&composter.feed&&
+                     std::ranges::any_of(h->slots,[](const auto& slot){return !slot.is_empty();})&&
+                     loaded(target)&&get_block_world(target.x,target.y,target.z)==Block_Types::Composter){
+                if(composter.feed(target,*h))commit_sender();
+            }else if(push_mobile&&loaded(target)&&
+                     std::ranges::any_of(h->slots,[](const auto& slot){return !slot.is_empty();})){
+                if(push_mobile(target,*h))commit_sender();
             }
-            if(!moved)if(auto* other=paired(target,*dst))moved=Hopper::push(*h,*other,d.y==-1,recipes);
+            if(auto* src=entity_at(above)){
+                const auto [first,other]=chest_pair_order(above,*src);
+                bool pulled=Hopper::pull(*first,*h);
+                if(!pulled&&other)pulled=Hopper::pull(*other,*h);
+                if(pulled){commit_sender();notify_container(above,*src);}
+            }else if((composter.collect||collect)&&loaded(above)){
+                const auto above_type=get_block_world(above.x,above.y,above.z);
+                if(composter.collect&&above_type==Block_Types::Composter){
+                    if(composter.collect(above,*h))commit_sender();
+                }else if(collect&&!get_block_props(above_type).is_solid){
+                    if(collect(p,*h))commit_sender();
+                }
+            }
+        } catch(const std::bad_alloc&) {
+            // No transfer without its deadline; a successful push remains
+            // cooling even if a subsequent pull/collection could not allocate.
         }
-        if(auto* src=entity_at(above)){
-            bool pulled=Hopper::pull(*src,*h);if(!pulled)if(auto* other=paired(above,*src))pulled=Hopper::pull(*other,*h);
-            moved|=pulled;
-        }else if(collect&&loaded(above)&&!get_block_props(get_block_world(above.x,above.y,above.z)).is_solid)moved|=collect(p,*h);
-        if(moved)m_hopper_ready[k]=m_hopper_step+Hopper_Cooldown::transfer_ticks;
     });
 }
 
+
+int Chunk_Manager::expedition_beacon_level(glm::ivec3 p) {
+    if(!m_world_generator || !m_world_generator->get_dimension().has_sky_light||
+       p.y<Config::world_min_y+1||p.y>Config::world_max_y)return 0;
+    const auto resident=[&](glm::ivec3 at){
+        const auto ch=get_chunk_coords_for_world(at.x,at.y,at.z);
+        return is_chunk_loaded(ch.x,ch.y,ch.z);
+    };
+    if(!resident(p)||get_block_world(p.x,p.y,p.z)!=Beacon_Logic::block||sunlight_height_at(p.x,p.z)>p.y)return 0;
+    return Beacon_Logic::layers([&](int x,int y,int z){
+        const glm::ivec3 at=p+glm::ivec3(x,y,z);
+        if(at.y<Config::world_min_y||!resident(at))return Block_Types::Air;
+        return get_block_world(at.x,at.y,at.z);
+    });
+}
+
+void Chunk_Manager::nearby_expedition_beacons(glm::vec3 player,std::vector<Beacon_Pulse>& pulses) {
+    pulses.clear();
+    if(!m_processing_entities.active_count()||!m_world_generator||
+       !m_world_generator->get_dimension().has_sky_light)return;
+    constexpr int r=Beacon_Logic::max_range;
+    const glm::ivec3 cell(glm::floor(player));
+    const auto lo=get_chunk_coords_for_world(cell.x-r,std::max(Config::world_min_y,cell.y-r),cell.z-r);
+    const auto hi=get_chunk_coords_for_world(cell.x+r,std::min(Config::world_max_y,cell.y+r),cell.z+r);
+    for(int z=lo.z;z<=hi.z;++z)for(int y=lo.y;y<=hi.y;++y)for(int x=lo.x;x<=hi.x;++x)
+        m_processing_entities.visit_chunk({x,y,z},[&](const auto& key,const Block_Entity& e){
+            if(e.type!=Block_Entity_Type::Expedition_Beacon)return;
+            const glm::ivec3 pos{key[0],key[1],key[2]};
+            if(!Beacon_Logic::in_range(player,pos,Beacon_Logic::layer_count))return;
+            const int tier=expedition_beacon_level(pos);
+            if(tier>0) pulses.push_back({pos,uint8_t(tier),uint8_t(Beacon_Logic::focus(
+                get_block_meta_world(pos.x,pos.y,pos.z),tier))});
+        });
+}
 
 void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* audio) {
     auto emit=[&](glm::ivec3 pos,bool completed){if(!audio||audio->count>=audio->events.size())return;auto d=glm::vec3(pos)+glm::vec3(.5f)-audio->listener;if(glm::dot(d,d)<=48.f*48.f)audio->events[audio->count++]={pos,completed};};
     OC_ZONE("ChunkMgr::update_block_entities");
     const Smelting_Registry& smelting = Smelting_Registry::get_instance();
-    constexpr int k_max_stack = 64;
-
-    for (auto& [pos, entity] : m_block_entities) {
-        if (entity.type != Block_Entity_Type::Furnace && entity.type != Block_Entity_Type::Infusion_Station) continue;
-
-        const glm::ivec3 chunk = get_chunk_coords_for_world(pos.x, pos.y, pos.z);
-        if (!is_chunk_loaded(chunk.x, chunk.y, chunk.z)) continue;
-
-        if(entity.type==Block_Entity_Type::Infusion_Station){if(Infusion::tick(entity,delta_time))emit(pos,true);continue;}
-        Item_Stack& input = entity.slots[Block_Entity_Slots::furnace_input];
-        Item_Stack& fuel = entity.slots[Block_Entity_Slots::furnace_fuel];
-        Item_Stack& output = entity.slots[Block_Entity_Slots::furnace_output];
-
-        const Smelting_Recipe* recipe = input.is_empty() ? nullptr : smelting.find(input.type);
-        const bool can_smelt = recipe &&
-            (output.is_empty() ||
-             (output.type == recipe->output && output.count + recipe->output_count <= k_max_stack));
-
-        // Топливо сгорает только когда есть что жарить — как в Minecraft, пустая печь не тратит уголь.
-        if (!entity.is_burning() && can_smelt && !fuel.is_empty()) {
-            const float fuel_time = smelting.get_fuel_time(fuel.type);
-            if (fuel_time > 0.0f) {
-                emit(pos,false);
-                entity.burn_time_left = fuel_time;
-                entity.burn_time_total = fuel_time;
-                fuel.count -= 1;
-                if (fuel.count <= 0) fuel = Item_Stack{};
+    OC_PLOT("Resident processing block entities", m_processing_entities.active_count());
+    m_processing_entities.visit([&](const auto& key, Block_Entity& entity) {
+        const glm::ivec3 pos{key[0], key[1], key[2]};
+        if (m_chunk_arrival.pending() && m_chunk_arrival.contains(get_chunk_coords_for_world(pos.x,pos.y,pos.z))) return;
+        if(entity.type==Block_Entity_Type::Record_Player){
+            const bool playing=Record_Player::tick(entity);
+            const auto old=get_block_meta_world(pos.x,pos.y,pos.z);
+            const bool filled=Record_Player::comparator_output(entity)>0;
+            const auto next=uint8_t((old&~(Record_Player::playing_bit|Record_Player::filled_bit))|
+                (filled?Record_Player::filled_bit:0u)|(playing?Record_Player::playing_bit:0u));
+            if(old!=next&&set_block_meta_world(pos.x,pos.y,pos.z,next)&&
+               playing&&!(old&Record_Player::playing_bit)&&audio&&audio->count<audio->events.size()){
+                const auto d=glm::vec3(pos)+glm::vec3(.5f)-audio->listener;
+                if(glm::dot(d,d)<=32.f*32.f)
+                    audio->events[audio->count++]={pos,false,Record_Player::track(entity.slots[0].type)};
             }
+            return;
         }
-
-        if (entity.is_burning()) {
-            entity.burn_time_left = std::max(0.0f, entity.burn_time_left - delta_time);
-            if (can_smelt) {
-                entity.cook_progress += delta_time;
-                if (entity.cook_progress >= recipe->time_seconds) {
-                    emit(pos,true);
-                    entity.cook_progress = 0.0f;
-                    if (output.is_empty()) {
-                        output = Item_Stack{recipe->output, recipe->output_count};
-                    } else {
-                        output.count += recipe->output_count;
-                    }
-                    input.count -= 1;
-                    if (input.count <= 0) input = Item_Stack{};
-                }
-            } else {
-                entity.cook_progress = 0.0f;
+        if(entity.type==Block_Entity_Type::Infusion_Station){
+            const bool brewing=entity.brew_reagent!=Block_Types::Air;
+            if(Infusion::tick(entity,delta_time)){
+                emit(pos,true);
+                if(brewing&&std::getenv("OPTICRAFT_CMDFILE"))
+                    LOG_INFO("[Brewing] Batch complete, charges="+std::to_string(entity.brew_charges));
             }
-        } else if (entity.cook_progress > 0.0f) {
-            // Печь погасла или вход убрали — прожарка остывает вдвое быстрее, чем росла.
-            entity.cook_progress = std::max(0.0f, entity.cook_progress - delta_time * 2.0f);
+            return;
         }
-
-        if (!entity.is_burning()) entity.burn_time_total = 0.0f;
+        if (entity.type != Block_Entity_Type::Furnace || entity.slots.size() != Block_Entity_Slots::furnace) return;
+        const auto events = Furnace::tick(entity, delta_time, smelting);
+        if (events.ignited) emit(pos, false);
+        if (events.completed) emit(pos, true);
 
         // Активная текстура печи: бит "активен" в метаданных блока следует за горением.
         // Пишем только при смене — set_block_meta_world перестраивает меш чанка.
@@ -676,32 +897,30 @@ void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* 
                 : static_cast<uint8_t>(meta & ~Block_Meta::active_bit);
             set_block_meta_world(pos.x, pos.y, pos.z, new_meta);
         }
-    }
+    });
 }
 
 void Chunk_Manager::start_workers() {
-    const unsigned int hardware_threads = std::thread::hardware_concurrency();
-    // Часть логических ядер оставляем главному потоку, GL-драйверу и новому пулу
-    // подготовки кадров в Renderer. Это ограничивает суммарную конкуренцию двух пулов.
-    const unsigned int available_workers = hardware_threads > 4 ? hardware_threads - 4 : 1u;
-    // Мешинг — короткая задача; больше потоков = меньше пинг-вон на загрузку
-    // нового мира. Генерация остаётся на 4-6 (ограничено снизу).
-    const unsigned int worker_count = std::max(2u, std::min(16u, available_workers));
+    // Shared CPU capacity estimate for the two frame/tick pools and streaming.
+    // Preserve at least one general and one mesh worker even on small systems.
+    const unsigned int worker_count = chunk_pool_workers(available_cpu_threads());
 
     m_workers.reserve(worker_count);
-    m_disk_reader = std::thread(&Chunk_Manager::disk_reader_loop, this);
+    start_threads_transactionally([&] {
+        m_disk_reader = std::thread(&Chunk_Manager::disk_reader_loop, this);
 
-    // Reserve mesh capacity instead of letting long column/region jobs occupy every
-    // worker. General workers still prefer queued meshes, while dedicated workers
-    // never leave the mesh queue for generation or regional prewarm work.
-    const unsigned int dedicated_mesh_workers = worker_count >= 8 ? 4u : (worker_count >= 4 ? 2u : 1u);
-    const unsigned int general_workers = worker_count - dedicated_mesh_workers;
-    for (unsigned int i = 0; i < general_workers; ++i) {
-        m_workers.emplace_back(&Chunk_Manager::worker_loop, this, false);
-    }
-    for (unsigned int i = 0; i < dedicated_mesh_workers; ++i) {
-        m_workers.emplace_back(&Chunk_Manager::worker_loop, this, true);
-    }
+        // Reserve mesh capacity instead of letting long column/region jobs occupy every
+        // worker. General workers still prefer queued meshes, while dedicated workers
+        // never leave the mesh queue for generation or regional prewarm work.
+        const unsigned int dedicated_mesh_workers = worker_count >= 8 ? 4u : (worker_count >= 4 ? 2u : 1u);
+        const unsigned int general_workers = worker_count - dedicated_mesh_workers;
+        for (unsigned int i = 0; i < general_workers; ++i) {
+            m_workers.emplace_back(&Chunk_Manager::worker_loop, this, false);
+        }
+        for (unsigned int i = 0; i < dedicated_mesh_workers; ++i) {
+            m_workers.emplace_back(&Chunk_Manager::worker_loop, this, true);
+        }
+    }, [this] { stop_workers(); });
 }
 
 void Chunk_Manager::stop_workers() {
@@ -733,43 +952,136 @@ void Chunk_Manager::stop_workers() {
     }
 }
 
-void Chunk_Manager::requeue_generation(const Chunk_Job& job) {
+bool Chunk_Manager::requeue_generation(const Chunk_Job& job) {
     Chunk_Column_Job column;
     column.chunk_x = job.position.x;
     column.chunk_z = job.position.z;
     column.generation_id = job.generation_id;
     column.priority = job.priority;
     column.chunks.push_back(job);
-    enqueue_generation_column(std::move(column));
+    return enqueue_generation_column(std::move(column));
 }
 
-void Chunk_Manager::enqueue_generation_column(Chunk_Column_Job column) {
-    if (column.chunks.empty()) return;
-    const World_Generator* generator = m_world_generator;
+void Chunk_Manager::publish_chunk_result(Chunk_Result result) {
+    for (;;) {
+        try {
+            // Admission and the world epoch share the lifecycle lock, even
+            // when the completion queue has spare capacity.
+            std::lock_guard lock(m_job_mutex);
+            if (m_stop_workers || result.generation_id != m_generation_id) return;
+            m_completed_jobs.push_retained(result);
+            return;
+        } catch (const std::bad_alloc&) {
+            { std::lock_guard lock(m_job_mutex);
+              if (m_stop_workers || result.generation_id != m_generation_id) return; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+}
+
+// A worker may wait for queue storage, but never while holding the world mutex.
+// The epoch check and publication share the same lock as clear/stop.
+bool Chunk_Manager::publish_generation_job(Generation_Job& job, int priority, uint64_t generation) {
+    for (;;) {
+        try {
+            {
+                std::lock_guard lock(m_job_mutex);
+                if (m_stop_workers || generation != m_generation_id) return false;
+                m_pending_job_count.fetch_add(1);
+                try { m_pending_jobs.push_retained(job, priority); }
+                catch (...) { m_pending_job_count.fetch_sub(1); throw; }
+            }
+            wake_workers();
+            return true;
+        } catch (const std::bad_alloc&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+}
+
+void Chunk_Manager::publish_mesh_result(Mesh_Result result) {
+    const bool urgent = result.urgent || result.failed;
+    std::unique_ptr<Mesh_Result> prioritized;
+    for (;;) {
+        try {
+            // Allocate before taking the lifecycle lock; keep ownership on
+            // overflow failure. Both completion lanes obey the same epoch.
+            if (!urgent && !prioritized) prioritized = std::make_unique<Mesh_Result>(std::move(result));
+            const auto generation = prioritized ? prioritized->generation_id : result.generation_id;
+            {
+                std::lock_guard lock(m_job_mutex);
+                if (m_stop_workers || generation != m_generation_id) return;
+                // Failure notices must not be confused with legitimate empty geometry.
+                if (urgent) m_completed_urgent_mesh_jobs.push_retained(result);
+                else {
+                    const int priority = prioritized->priority;
+                    m_completed_mesh_jobs.push_retained(prioritized, priority);
+                }
+            }
+            return;
+        } catch (const std::bad_alloc&) {
+            {
+                std::lock_guard lock(m_job_mutex);
+                const auto generation = prioritized ? prioritized->generation_id : result.generation_id;
+                if (m_stop_workers || generation != m_generation_id) return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+}
+
+void Chunk_Manager::fail_region_preparation(const Region_Prep_Job& job) {
+    std::vector<Chunk_Column_Job> waiting;
+    {
+        std::lock_guard lock(m_job_mutex);
+        if (m_stop_workers || job.generation_id != m_generation_id) return;
+        const auto active = m_regions_preparing.find(job.region_key);
+        if (active == m_regions_preparing.end() || active->second.generation != job.generation_id || active->second.ticket != job.attempt) return;
+        const auto columns = m_region_waiting_columns.find(job.region_key);
+        if (columns != m_region_waiting_columns.end()) {
+            waiting = std::move(columns->second);
+            m_region_waiting_columns.erase(columns);
+        }
+        m_regions_preparing.erase(active);
+        m_region_prep_queued_mask.erase(job.region_key);
+        // Remove not-yet-started sibling work, without allocating.
+        std::erase_if(m_pending_region_prep_jobs, [&](const Region_Prep_Job& pending) {
+            return pending.region_key == job.region_key && pending.generation_id == job.generation_id && pending.attempt == job.attempt;
+        });
+    }
+    for (const auto& column : waiting)
+        for (const auto& chunk : column.chunks)
+            publish_chunk_result({chunk.position, chunk.generation_id, nullptr});
+}
+
+bool Chunk_Manager::enqueue_generation_column(Chunk_Column_Job column) {
+    if (column.chunks.empty()) return true;
+    const World_Generator* generator = world_generator();
     const uint8_t missing_parts = generator
         ? generator->generation_region_missing_parts_for_chunk(column.chunk_x, column.chunk_z) : 0;
     const int64_t key = generation_region_key_for_chunk(column.chunk_x, column.chunk_z);
     bool wake = false;
     {
         std::lock_guard<std::mutex> lock(m_job_mutex);
-        if (m_stop_workers || column.generation_id != m_generation_id) return;
+        if (m_stop_workers || column.generation_id != m_generation_id) return false;
         const int priority = column.priority == std::numeric_limits<int>::max()
             ? 0 : column.priority;
         if (missing_parts == 0) {
-            m_pending_jobs.push(Generation_Job{std::move(column)}, priority);
+            Generation_Job item{std::move(column)};
             m_pending_job_count.fetch_add(1);
+            try { m_pending_jobs.push_retained(item, priority); }
+            catch (...) { m_pending_job_count.fetch_sub(1); throw; }
             wake = true;
         } else {
             const uint64_t generation = column.generation_id;
-            m_region_waiting_columns[key].push_back(std::move(column));
-            schedule_region_preparation_locked(
-                m_region_waiting_columns[key].front().chunk_x,
-                m_region_waiting_columns[key].front().chunk_z,
+            schedule_region_preparation_locked(column.chunk_x, column.chunk_z,
                 generation, priority, key, missing_parts);
+            m_region_waiting_columns[key].push_back(std::move(column));
             wake = true;
         }
     }
     if (wake) wake_workers();
+    return true;
 }
 
 // Caller holds m_job_mutex. Each regional subsystem is prepared by a separate task so
@@ -778,15 +1090,15 @@ void Chunk_Manager::schedule_region_preparation_locked(int chunk_x, int chunk_z,
         uint64_t generation_id, int priority, int64_t region_key, uint8_t missing_parts) {
     if (missing_parts == 0 || m_stop_workers || generation_id != m_generation_id) return;
     const auto active = m_regions_preparing.find(region_key);
-    if (active == m_regions_preparing.end() || active->second != generation_id) {
-        m_regions_preparing[region_key] = generation_id;
+    if (active == m_regions_preparing.end() || active->second.generation != generation_id) {
+        m_regions_preparing[region_key] = {generation_id, ++m_region_prep_ticket};
         m_region_prep_queued_mask[region_key] = 0;
     }
     uint8_t& queued_mask = m_region_prep_queued_mask[region_key];
     for (const uint8_t part : {World_Generator::kRegionPartCaves,
                                World_Generator::kRegionPartRivers}) {
         if ((missing_parts & part) == 0 || (queued_mask & part) != 0) continue;
-        Region_Prep_Job prep{chunk_x, chunk_z, generation_id, priority, region_key, part};
+        Region_Prep_Job prep{chunk_x, chunk_z, generation_id, priority, region_key, part, m_regions_preparing.at(region_key).ticket};
         const auto position = std::upper_bound(m_pending_region_prep_jobs.begin(),
             m_pending_region_prep_jobs.end(), prep.priority,
             [](int wanted_priority, const Region_Prep_Job& queued) {
@@ -799,6 +1111,7 @@ void Chunk_Manager::schedule_region_preparation_locked(int chunk_x, int chunk_z,
 
 void Chunk_Manager::prewarm_generation_regions_near_player() {
     OC_ZONE("ChunkMgr::prewarm_generation_regions_near_player");
+    if (m_mesh_work_budget.pressure()) return; // speculative work only
     if (!m_world_generator || m_player_chunk.x == std::numeric_limits<int>::min()) return;
 
     // The region lattice is 256 blocks = 8 chunks. Prepare the player's current region
@@ -857,7 +1170,7 @@ void Chunk_Manager::prewarm_generation_regions_near_player() {
 }
 
 void Chunk_Manager::request_generation_region(int chunk_x, int chunk_z) {
-    if (!m_world_generator) return;
+    if (m_mesh_work_budget.pressure() || !m_world_generator) return;
     const uint8_t missing = m_world_generator->generation_region_missing_parts_for_chunk(chunk_x, chunk_z);
     if (!missing) return;
     {
@@ -879,6 +1192,8 @@ void Chunk_Manager::wake_workers() {
 }
 
 bool Chunk_Manager::try_submit_gpu_column(Gpu_Batch&& batch, const World_Generator& generator) {
+    if(generator.uses_ridge_noise())return false;
+    if (!m_legacy_gpu_worldgen_allowed || !m_legacy_gpu_service.accepting()) return false;
     if ((m_vulkan_primary_worker.load(std::memory_order_relaxed) && !m_vk_worldgen_ready.load(std::memory_order_relaxed)) ||
         m_gpu_disabled.load(std::memory_order_relaxed) ||
         !batch.prepared || batch.builds.empty()) return false;
@@ -908,19 +1223,31 @@ bool Chunk_Manager::try_submit_gpu_column(Gpu_Batch&& batch, const World_Generat
     std::scoped_lock lock(m_job_mutex, m_gpu_queue_mutex);
     if (m_stop_workers || batch.generation_id != m_generation_id ||
         (m_vulkan_primary_worker.load() && !m_vk_worldgen_ready.load()) ||
-        m_gpu_disabled.load() || m_gpu_inflight.load() >= 2) return false;
+        m_gpu_disabled.load() || !m_legacy_gpu_service.accepting() || m_gpu_inflight.load() >= 2) return false;
     batch.input = std::move(input);
-    m_gpu_pending.emplace_back(std::move(batch));
+    m_gpu_pending.emplace_back();
+    m_gpu_pending.back() = std::move(batch);
     m_gpu_inflight.fetch_add(1);
     return true;
 }
 
-void Chunk_Manager::publish_gpu_batch(Gpu_Batch&& batch) {
-    {
+bool Chunk_Manager::finish_gpu_cpu_fallback() {
+    if (!m_gpu_active) return true;
+    m_gpu_active->cpu_fallback = true;
+    bool published = false;
+    try {
         std::lock_guard<std::mutex> lock(m_job_mutex);
-        publish_gpu_batch_locked(std::move(batch));
+        publish_gpu_batch_locked(std::move(*m_gpu_active));
+        published = true;
+    } catch (const std::bad_alloc&) {
+        // Already accepted jobs are moved out; keep the remaining batch and credit.
     }
     wake_workers();
+    if (published) {
+        m_gpu_active.reset();
+        m_gpu_inflight.fetch_sub(1);
+    }
+    return published;
 }
 
 void Chunk_Manager::publish_gpu_batch_locked(Gpu_Batch&& batch) {
@@ -928,8 +1255,14 @@ void Chunk_Manager::publish_gpu_batch_locked(Gpu_Batch&& batch) {
     for (Chunk_Build_Job& build : batch.builds) {
         if (!build.chunk || !build.prepared) continue;
         const int priority = build.job.priority;
-        m_pending_jobs.push(Generation_Job{std::move(build)}, priority);
+        Generation_Job item{std::move(build)};
         m_pending_job_count.fetch_add(1);
+        try { m_pending_jobs.push_retained(item, priority); }
+        catch (...) {
+            m_pending_job_count.fetch_sub(1);
+            build = std::move(std::get<Chunk_Build_Job>(item));
+            throw;
+        }
     }
 }
 
@@ -938,8 +1271,10 @@ bool Chunk_Manager::queue_gpu_validation(Gpu_Batch&& batch, std::vector<uint32_t
     {
         std::lock_guard<std::mutex> lock(m_job_mutex);
         if (m_stop_workers || batch.generation_id != m_generation_id) return false;
-        m_gpu_validation_pending.push_back({std::move(batch), std::move(materials),
-                                            encoding, m_gpu_validation_epoch});
+        try { m_gpu_validation_pending.emplace_back(); }
+        catch (const std::bad_alloc&) { return false; }
+        m_gpu_validation_pending.back() = Gpu_Validation_Job{std::move(batch), std::move(materials),
+                                                            encoding, m_gpu_validation_epoch};
     }
     wake_workers();
     return true;
@@ -1046,19 +1381,25 @@ void Chunk_Manager::validate_gpu_batch(Gpu_Validation_Job&& job, const World_Gen
             if (job.batch.overlay && !m_gpu_disabled.load()) {
                 // Prefer a validated continuation while its original GPU base
                 // can still be present. Never wait for it or hold the queue idle.
-                if(job.batch.overlay->reuse.ticket)m_gpu_pending.emplace_front(std::move(job.batch));
-                else m_gpu_pending.emplace_back(std::move(job.batch));
+                if(job.batch.overlay->reuse.ticket) {
+                    m_gpu_pending.emplace_front();
+                    m_gpu_pending.front() = std::move(job.batch);
+                } else {
+                    m_gpu_pending.emplace_back();
+                    m_gpu_pending.back() = std::move(job.batch);
+                }
                 return; // the original credit now covers overlay submission and verification
             }
             publish_gpu_batch_locked(std::move(job.batch));
         }
         m_gpu_inflight.fetch_sub(1);
     }
-    if (rejected) LOG_WARN(overlay_phase ? "GPU worldgen: overlay parity failed, CPU replay" : "GPU worldgen: material parity check failed, CPU fallback");
+    if (rejected) { try { LOG_WARN(overlay_phase ? "GPU worldgen: overlay parity failed, CPU replay" : "GPU worldgen: material parity check failed, CPU fallback"); } catch (...) {} }
     wake_workers();
 }
 
 void Chunk_Manager::clear_gpu_worldgen() {
+    m_legacy_gpu_service.reset();
     // Only called by the main thread with an active GL context (before world teardown).
     {
         std::scoped_lock lock(m_job_mutex, m_gpu_queue_mutex);
@@ -1077,9 +1418,45 @@ void Chunk_Manager::clear_gpu_worldgen() {
     m_gpu_total_ms = 0.0;
 }
 
+void Chunk_Manager::return_stalled_gpu_pending_to_cpu() {
+    if (!m_legacy_gpu_service.split() || m_legacy_gpu_service.accepting()) return;
+    bool wake = false;
+    {
+        std::scoped_lock lock(m_job_mutex, m_gpu_queue_mutex);
+        if (m_legacy_gpu_service.accepting() || m_stop_workers) return;
+        wake = return_legacy_gpu_pending(m_gpu_pending,
+            [this](Gpu_Batch&& batch) { publish_gpu_batch_locked(std::move(batch)); },
+            [this] { m_gpu_inflight.fetch_sub(1); });
+    }
+    if (wake) wake_workers();
+}
+
 void Chunk_Manager::pump_gpu_worldgen() {
+    if (!m_legacy_gpu_worldgen_allowed || !m_legacy_gpu_service.service()) return;
+    pump_gpu_worldgen_impl();
+}
+
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+std::optional<Legacy_Gpu_Service::Loan> Chunk_Manager::lend_vulkan_worldgen(std::thread::id driver) const noexcept {
+    if (!m_legacy_gpu_service.is_owner() || !m_legacy_gpu_worldgen_allowed ||
+        !m_vulkan_primary || !m_vk_worldgen_runtime) return {};
+    return m_legacy_gpu_service.lend_to(driver);
+}
+
+void Chunk_Manager::pump_vulkan_worldgen(const Legacy_Gpu_Service::Loan& loan) {
+    // Only the Vulkan path runs on this lane. Legacy OpenGL compute must stay
+    // on the thread with the GL context, including any residual active batch.
+    if (!m_legacy_gpu_service.recognizes(loan) || !m_vulkan_primary ||
+        !m_vk_worldgen_runtime || (m_gpu_active && !m_gpu_active->dispatched_vulkan)) return;
+    if (!m_legacy_gpu_service.service(loan)) return;
+    pump_gpu_worldgen_impl();
+}
+#endif
+
+void Chunk_Manager::pump_gpu_worldgen_impl() try {
     if (!m_world_generator) return;
     if (m_gpu_active) {
+        if (m_gpu_active->cpu_fallback) { finish_gpu_cpu_fallback(); return; }
         std::vector<uint32_t> materials;
         double gpu_ms = 0.0;
         bool complete=false, failed=false;
@@ -1139,30 +1516,27 @@ void Chunk_Manager::pump_gpu_worldgen() {
             // credit until validation publishes all build jobs or the epoch is cleared.
             const bool handed_off = complete && !materials.empty() &&
                 queue_gpu_validation(std::move(*m_gpu_active), std::move(materials), encoding);
-            if (!handed_off) {
-                publish_gpu_batch(std::move(*m_gpu_active));
-                m_gpu_inflight.fetch_sub(1);
-            }
-            m_gpu_active.reset();
+            if (!handed_off) finish_gpu_cpu_fallback();
+            else m_gpu_active.reset();
         }
         // Do not dispatch a new compute batch during a completion/readback frame.
         return;
     }
 
-    Gpu_Batch batch;
     {
         std::lock_guard<std::mutex> lock(m_gpu_queue_mutex);
         if (m_gpu_pending.empty()) return;
-        batch = std::move(m_gpu_pending.front());
+        m_gpu_active.emplace(std::move(m_gpu_pending.front()));
         m_gpu_pending.pop_front();
     }
-    if (batch.generation_id != m_generation_id || m_gpu_disabled.load() || (m_vulkan_primary && !m_vk_worldgen_ready.load())) {
-        publish_gpu_batch(std::move(batch));
-        m_gpu_inflight.fetch_sub(1);
+    auto& batch = *m_gpu_active;
+    if (batch.cpu_fallback || batch.generation_id != m_generation_id || m_gpu_disabled.load() || (m_vulkan_primary && !m_vk_worldgen_ready.load())) {
+        finish_gpu_cpu_fallback();
         return;
     }
     // The worker owns extraction/packing; the render thread only submits the prepared data.
     const bool valid = batch.overlay ? m_vulkan_primary : (batch.input && batch.input->vulkan == m_vulkan_primary);
+    batch.dispatched_vulkan = valid && (bool(batch.overlay) || batch.input->vulkan);
     bool started = false;
     if (valid && batch.overlay) {
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
@@ -1183,88 +1557,123 @@ void Chunk_Manager::pump_gpu_worldgen() {
                 input.columns, input.ys);
         }
     }
-    batch.dispatched_vulkan = valid && (bool(batch.overlay) || batch.input->vulkan);
     batch.input.reset(); // start() synchronously copies input into its own buffers
     if (!started) {
         if (valid && !batch.overlay) {
             LOG_WARN("GPU worldgen: unavailable, returning column to CPU workers");
             m_gpu_disabled.store(true);
         }
-        publish_gpu_batch(std::move(batch));
-        m_gpu_inflight.fetch_sub(1);
+        finish_gpu_cpu_fallback();
         return;
     }
     batch.started = std::chrono::steady_clock::now();
-    m_gpu_active.emplace(std::move(batch));
+} catch (const std::exception&) {
+    // Dispatch/readback failed. Disable acceleration for this world;
+    // do not poll or dispatch this batch again, retain it for CPU publication.
+    m_gpu_disabled.store(true);
+    if (m_gpu_active) {
+        m_gpu_active->cpu_fallback = true;
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+        if (m_gpu_active->dispatched_vulkan) {
+            if (m_vk_worldgen) m_vk_worldgen->abandon();
+        } else
+#endif
+        if (m_gpu_worldgen) m_gpu_worldgen->abandon();
+    }
 }
 
 void Chunk_Manager::disk_reader_loop() {
     // Пачка за раз: все чанки одного региона читаются за один проход, в порядке расположения на диске.
-    constexpr size_t kReadBatch = 64;
+    constexpr size_t kReadBatch = Chunk_IO::kReadReserve;
     while (true) {
         std::vector<Chunk_Job> batch;
+        std::shared_ptr<const World_Generator> generatorLease;
         const World_Generator* generator = nullptr;
         const Texture_Atlas* atlas = nullptr;
-        World_File world_file;
+        std::optional<World_File> world_file;
         std::string folder;
         uint64_t generation = 0;
-        {
+        try {
+            batch.reserve(kReadBatch);
             std::unique_lock<std::mutex> lock(m_job_mutex);
             m_job_available.wait(lock, [this] { return m_stop_workers || !m_pending_disk_reads.empty(); });
             if (m_stop_workers) return;
-            while (!m_pending_disk_reads.empty() && batch.size() < kReadBatch) {
-                batch.push_back(m_pending_disk_reads.front());
-                m_pending_disk_reads.pop_front();
-            }
             // Снимок мира берём под тем же мьютексом, что и задачу (см. worker_loop).
-            generator = m_world_generator;
+            generatorLease = world_generator_snapshot();
+            generator = generatorLease.get();
             atlas = m_texture_atlas;
             world_file = m_world_file;
             folder = m_generation_folder;
             generation = m_generation_id;
-        }
-
-        const auto region = Region_File::get(world_file.get_region_path(folder));
-        std::vector<Region_File::Key> keys;
-        std::vector<size_t> owners;   // индекс задачи в batch для каждого ключа
-        for (size_t i = 0; i < batch.size(); ++i) {
-            if (batch[i].generation_id != generation || !region || !generator) continue;
-            keys.push_back({batch[i].position.x, batch[i].position.y, batch[i].position.z});
-            owners.push_back(i);
+            while (!m_pending_disk_reads.empty() && batch.size() < kReadBatch) {
+                batch.push_back(m_pending_disk_reads.front());
+                m_pending_disk_reads.pop_front();
+            }
+        } catch (const std::bad_alloc&) {
+            { std::lock_guard lock(m_job_mutex); if (m_stop_workers) return; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
         }
 
         std::vector<uint32_t> stages;
-        if (!keys.empty()) m_chunk_io->read_batch(region, keys, stages);
-
-        // Задачи, которые не удалось прочитать или построить, уходят генератору; устаревшие — отбрасываются.
-        std::vector<bool> handled(batch.size(), false);
-        for (size_t k = 0; k < keys.size(); ++k) {
-            const Chunk_Job& job = batch[owners[k]];
-            handled[owners[k]] = true;
-            if (stages[k] == Chunk_IO::kNone) {
-                requeue_generation(job);
-                continue;
+        std::array<bool, kReadBatch> handled{};
+        try {
+            const auto region = world_file->open_region(folder);
+            std::vector<Region_File::Key> keys;
+            std::vector<size_t> owners;   // индекс задачи в batch для каждого ключа
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (batch[i].generation_id != generation || !region || !generator) continue;
+                keys.push_back({batch[i].position.x, batch[i].position.y, batch[i].position.z});
+                owners.push_back(i);
             }
 
-            Chunk_Ptr chunk(m_chunk_pool->acquire(job.position.x, job.position.y, job.position.z, *generator),
-                            Chunk_Slot_Release{m_chunk_pool.get()});
-            if (!chunk) {
+            if (!keys.empty()) m_chunk_io->read_batch(region, keys, stages);
+
+            // Задачи, которые не удалось прочитать или построить, уходят генератору; устаревшие — отбрасываются.
+            for (size_t k = 0; k < keys.size(); ++k) {
+                const Chunk_Job& job = batch[owners[k]];
+                if (stages[k] == Chunk_IO::kNone) {
+                    if (!m_chunk_io->confirm_unsaved(region, keys[k]) || !requeue_generation(job))
+                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                    handled[owners[k]] = true;
+                    continue;
+                }
+
+                Chunk_Ptr chunk(m_chunk_pool->acquire(job.position.x, job.position.y, job.position.z, *generator),
+                                Chunk_Slot_Release{m_chunk_pool.get()});
+                if (!chunk) {
+                    m_chunk_io->release_stage(stages[k]);
+                    stages[k] = Chunk_IO::kNone;
+                    publish_chunk_result({job.position, job.generation_id, nullptr});
+                    handled[owners[k]] = true;
+                    continue;
+                }
+                chunk->get_blocks_mutable() = m_chunk_io->stage(stages[k]);
                 m_chunk_io->release_stage(stages[k]);
-                requeue_generation(job);
-                continue;
-            }
-            chunk->get_blocks_mutable() = m_chunk_io->stage(stages[k]);
-            m_chunk_io->release_stage(stages[k]);
-            chunk->recalculate_metadata();
-            chunk->clear_modified();
-            chunk->set_texture_atlas(atlas);
-            init_chunk_sky_light(*chunk, *generator, false);
+                stages[k] = Chunk_IO::kNone;
+                chunk->recalculate_metadata();
+                chunk->clear_modified();
+                chunk->set_texture_atlas(atlas);
+                init_chunk_sky_light(*chunk, *generator, false);
 
-            m_completed_jobs.push({job.position, job.generation_id, std::move(chunk)});
-        }
-        // Задачи без ключа (старый мир или нет региона): пусть решает генератор, он же проверит легаси-файлы.
-        for (size_t i = 0; i < batch.size(); ++i) {
-            if (!handled[i] && batch[i].generation_id == generation) requeue_generation(batch[i]);
+                publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
+                handled[owners[k]] = true;
+            }
+            // Задачи без ключа (старый мир или нет региона): пусть решает генератор, он же проверит легаси-файлы.
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (!handled[i] && batch[i].generation_id == generation) {
+                    if (!requeue_generation(batch[i])) publish_chunk_result({batch[i].position,batch[i].generation_id,nullptr});
+                    handled[i] = true;
+                }
+            }
+        } catch (...) {
+            for (auto& index : stages) {
+                if (index != Chunk_IO::kNone) m_chunk_io->release_stage(index);
+                index = Chunk_IO::kNone;
+            }
+            for (size_t i = 0; i < batch.size(); ++i)
+                if (!handled[i] && batch[i].generation_id == generation)
+                    publish_chunk_result({batch[i].position,batch[i].generation_id,nullptr});
         }
     }
 }
@@ -1276,13 +1685,14 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
         Chunk_Build_Job build_job;
         Region_Prep_Job region_prep_job;
         std::optional<Gpu_Validation_Job> gpu_validation;
-        Mesh_Job mesh_job;
+        std::unique_ptr<Mesh_Job> pending_mesh;
         bool has_generation_job = false;
         bool has_build_job = false;
         bool has_region_prep_job = false;
         bool has_mesh_job = false;
+        std::shared_ptr<const World_Generator> generatorLease;
         const World_Generator* generator = nullptr;
-        World_File world_file;
+        std::optional<World_File> world_file;
         std::string generation_folder;
         bool mesh_dedicated=false;
         {
@@ -1302,41 +1712,77 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
             if (!mesh_dedicated && !m_gpu_validation_pending.empty()) {
                 gpu_validation.emplace(std::move(m_gpu_validation_pending.front()));
                 m_gpu_validation_pending.pop_front();
-                generator = m_world_generator;
+                generatorLease = world_generator_snapshot();
+                generator = generatorLease.get();
             } else if (!mesh_dedicated && !m_pending_region_prep_jobs.empty()) {
                 region_prep_job = m_pending_region_prep_jobs.front();
                 m_pending_region_prep_jobs.pop_front();
                 has_region_prep_job = true;
             }
+            // Pop and retire the pending credit under the same lock as queue
+            // reset/stop. Previously a worker could pop, then subtract AFTER
+            // clear() reset the count to zero (size_t underflow). Only the
+            // short scheduling operation is serialized, not chunk generation.
+            if (!gpu_validation && !has_region_prep_job) {
+                if (m_pending_mesh_count.load() > 0 &&
+                    m_pending_mesh_jobs.try_pop(pending_mesh)) {
+                    m_pending_mesh_count.fetch_sub(1);
+                    has_mesh_job = bool(pending_mesh);
+                }
+                if (!has_mesh_job) {
+                    if (mesh_dedicated || !m_pending_jobs.try_pop(generation_item)) continue;
+                    m_pending_job_count.fetch_sub(1);
+                    if (auto* column = std::get_if<Chunk_Column_Job>(&generation_item)) {
+                        column_job = std::move(*column);
+                    } else if (auto* build = std::get_if<Chunk_Build_Job>(&generation_item)) {
+                        build_job = std::move(*build);
+                        has_build_job = true;
+                    }
+                }
+            }
         }
 
         if (gpu_validation) {
-            validate_gpu_batch(std::move(*gpu_validation), generator);
+            try { validate_gpu_batch(std::move(*gpu_validation), generator); }
+            catch (...) {
+                // Validation may have partially published CPU build jobs. Only
+                // jobs still owned by this batch need a failure notification.
+                bool current = false;
+                {
+                    std::lock_guard lock(m_job_mutex);
+                    if (gpu_validation->epoch == m_gpu_validation_epoch) {
+                        m_gpu_inflight.fetch_sub(1);
+                        current = !m_stop_workers && gpu_validation->batch.generation_id == m_generation_id;
+                        if (current) m_gpu_disabled.store(true);
+                    }
+                }
+                if (current) for (auto& build : gpu_validation->batch.builds) {
+                    if (!build.chunk) continue; // already accepted by a CPU worker
+                    const Chunk_Job job = build.job;
+                    if (!build.prepared) {
+                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        continue;
+                    }
+                    // Discard only the uncommitted overlay. Validated prepared data
+                    // is immutable here; the CPU build can finish without GPU readback.
+                    build.overlay_result.clear();
+                    build.overlay_sky.clear();
+                    build.overlay_edits = 0;
+                    build.overlay_reference = {};
+                    Generation_Job item{std::move(build)};
+                    publish_generation_job(item, job.priority, job.generation_id);
+                }
+                wake_workers();
+            }
             continue;
         }
 
-        // Cold-region preparation is popped first (above) so it cannot be starved by meshes.
-        // Otherwise meshes retain priority over ordinary column/build tasks.
-        if (!has_region_prep_job && m_pending_mesh_count.load() > 0) {
-            std::unique_ptr<Mesh_Job> pending;
-            if (m_pending_mesh_jobs.try_pop(pending)) {
-                mesh_job = std::move(*pending);
-                m_pending_mesh_count.fetch_sub(1);
-                has_mesh_job = true;
-            }
-        }
-
-        if (!has_region_prep_job && !has_mesh_job) {
-            if (mesh_dedicated || !m_pending_jobs.try_pop(generation_item)) continue;
-            m_pending_job_count.fetch_sub(1);
-            if (auto* column = std::get_if<Chunk_Column_Job>(&generation_item)) {
-                column_job = std::move(*column);
-            } else if (auto* build = std::get_if<Chunk_Build_Job>(&generation_item)) {
-                build_job = std::move(*build);
-                has_build_job = true;
-            }
-        }
-
+        // Mark each column level only after a result or another owner has accepted it.
+        const auto completed = [&](const Chunk_Job& job) {
+            for (auto& item : column_job.chunks)
+                if (item.position == job.position) { item.generation_id = 0; break; }
+        };
+        try {
         // Take a consistent world snapshot before touching a chunk or writing a save record.
         {
             std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -1346,69 +1792,55 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                     : (has_region_prep_job ? region_prep_job.generation_id : column_job.generation_id);
                 has_generation_job = task_generation == m_generation_id;
             }
-            generator = m_world_generator;
-            world_file = m_world_file;
-            generation_folder = m_generation_folder;
+            generatorLease = world_generator_snapshot();
+            generator = generatorLease.get();
+            if (has_generation_job && !has_region_prep_job) {
+                world_file.emplace(m_world_file);
+                generation_folder = m_generation_folder;
+            }
         }
 
         if (has_generation_job && has_region_prep_job) {
-            if (!generator) continue;
-            bool prep_failed = false;
-            try {
-                generator->prewarm_generation_region_parts_for_chunk(
-                    region_prep_job.chunk_x, region_prep_job.chunk_z, region_prep_job.parts_mask);
-            } catch (const std::exception& e) {
-                prep_failed = true;
-                LOG_WARN(std::string("Regional generation prewarm failed: ") + e.what());
-            } catch (...) {
-                prep_failed = true;
-                LOG_WARN("Regional generation prewarm failed with an unknown exception");
-            }
-            const uint8_t missing_parts = prep_failed ? 0 :
-                generator->generation_region_missing_parts_for_chunk(
-                    region_prep_job.chunk_x, region_prep_job.chunk_z);
-            const bool region_ready = missing_parts == 0;
-
+            if (!generator) { fail_region_preparation(region_prep_job); continue; }
+            generator->prewarm_generation_region_parts_for_chunk(
+                region_prep_job.chunk_x, region_prep_job.chunk_z, region_prep_job.parts_mask);
+            const uint8_t missing_parts = generator->generation_region_missing_parts_for_chunk(
+                region_prep_job.chunk_x, region_prep_job.chunk_z);
+            std::vector<Chunk_Column_Job> ready;
             {
                 std::lock_guard<std::mutex> lock(m_job_mutex);
                 const auto active = m_regions_preparing.find(region_prep_job.region_key);
                 if (!m_stop_workers && region_prep_job.generation_id == m_generation_id &&
-                    active != m_regions_preparing.end() &&
-                    active->second == region_prep_job.generation_id) {
+                    active != m_regions_preparing.end() && active->second.generation == region_prep_job.generation_id &&
+                    active->second.ticket == region_prep_job.attempt) {
                     auto queued = m_region_prep_queued_mask.find(region_prep_job.region_key);
                     if (queued != m_region_prep_queued_mask.end())
                         queued->second = static_cast<uint8_t>(queued->second & ~region_prep_job.parts_mask);
-
-                    if (region_ready) {
-                        const auto waiting = m_region_waiting_columns.find(region_prep_job.region_key);
+                    const auto waiting = m_region_waiting_columns.find(region_prep_job.region_key);
+                    if (missing_parts == 0) {
                         if (waiting != m_region_waiting_columns.end()) {
-                            for (Chunk_Column_Job& ready_column : waiting->second) {
-                                if (ready_column.generation_id != m_generation_id || ready_column.chunks.empty())
-                                    continue;
-                                if (prep_failed) {
-                                    // A failed regional build must not create an infinite retry loop.
-                                    for (const Chunk_Job& job : ready_column.chunks)
-                                        m_completed_jobs.push({job.position, job.generation_id, nullptr});
-                                    continue;
-                                }
-                                const int priority = ready_column.priority == std::numeric_limits<int>::max()
-                                    ? 0 : ready_column.priority;
-                                m_pending_jobs.push(Generation_Job{std::move(ready_column)}, priority);
-                                m_pending_job_count.fetch_add(1);
-                            }
+                            ready = std::move(waiting->second);
                             m_region_waiting_columns.erase(waiting);
                         }
                         m_regions_preparing.erase(active);
                         m_region_prep_queued_mask.erase(region_prep_job.region_key);
                     } else {
-                        const auto waiting = m_region_waiting_columns.find(region_prep_job.region_key);
-                        const int retry_priority = waiting != m_region_waiting_columns.end() &&
+                        const int priority = waiting != m_region_waiting_columns.end() &&
                             !waiting->second.empty() ? waiting->second.front().priority : region_prep_job.priority;
                         schedule_region_preparation_locked(region_prep_job.chunk_x,
                             region_prep_job.chunk_z, region_prep_job.generation_id,
-                            retry_priority, region_prep_job.region_key, missing_parts);
+                            priority, region_prep_job.region_key, missing_parts);
                     }
                 }
+            }
+            // Move the entire waiting list without allocations; retry queue admission
+            // outside the world lock, retaining the exact prepared column descriptors.
+            for (auto& column : ready) {
+                if (column.chunks.empty()) continue;
+                const int priority = column.priority == std::numeric_limits<int>::max() ? 0 : column.priority;
+                const auto generation = column.generation_id;
+                Generation_Job item{std::move(column)};
+                publish_generation_job(item, priority, generation);
             }
             wake_workers();
             continue;
@@ -1419,34 +1851,31 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
         // back through the prewarm queue instead of blocking six generation workers on one future.
         if (has_generation_job && !has_build_job && !has_region_prep_job && generator &&
             !generator->generation_region_ready_for_chunk(column_job.chunk_x, column_job.chunk_z)) {
-            enqueue_generation_column(std::move(column_job));
+            enqueue_generation_column(column_job);
             continue;
         }
 
         if (has_generation_job) {
             OC_ZONE("ChunkWorker::generate chunk");
-            if (!generator) continue;
+            if (!generator) throw std::runtime_error("Missing world generator");
             const auto save_and_publish = [&](const Chunk_Job& job, Chunk_Ptr chunk,
                                               const std::shared_ptr<Region_File>& region) {
                 if (!chunk) {
-                    m_completed_jobs.push({job.position, job.generation_id, nullptr});
+                    publish_chunk_result({job.position, job.generation_id, nullptr});
                     return;
                 }
                 const Region_File::Key key{job.position.x, job.position.y, job.position.z};
-                if (!region || !m_chunk_io->enqueue_write(region, key, chunk->get_blocks())) {
-                    if (!world_file.save_chunk(job.position.x, job.position.y, job.position.z,
-                                               generation_folder, chunk->get_blocks())) {
-                        LOG_WARN("Cannot save generated chunk " +
-                            std::to_string(job.position.x) + " " +
-                            std::to_string(job.position.y) + " " +
-                            std::to_string(job.position.z));
-                    }
-                }
-                m_completed_jobs.push({job.position, job.generation_id, std::move(chunk)});
+                // Procedural cache is optional under IO backpressure. These chunks were
+                // just generated and have no player edits; never bypass pending revisions.
+                if (region) { try { m_chunk_io->enqueue_procedural_write(region, key, chunk->get_blocks()); } catch (const std::bad_alloc&) {} }
+                publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
             };
 
             if (has_build_job) {
-                if (!build_job.chunk || !build_job.prepared) continue;
+                if (!build_job.chunk || !build_job.prepared) {
+                    publish_chunk_result({build_job.job.position, build_job.job.generation_id, nullptr});
+                    continue;
+                }
                 if (!build_job.overlay_result.empty()) {
                     build_job.chunk->adopt_generation_overlay(build_job.overlay_result,build_job.overlay_edits);
                     build_job.chunk->set_overlay_reference(std::move(build_job.overlay_reference));
@@ -1471,8 +1900,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                         seeds,lightPayload.subspan(seedEnd),blocks,Block_Registry::get_instance().sky_transparent_table()))
                         LOG_WARN("GPU worldgen: local light parity failed, CPU propagation");
                 }
-                const auto region = Region_File::get(
-                    world_file.get_region_path(generation_folder));
+                const auto region = world_file->open_region(generation_folder);
                 save_and_publish(build_job.job, std::move(build_job.chunk), region);
             } else {
                 if (column_job.chunks.empty()) continue;
@@ -1482,8 +1910,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                 };
                 std::vector<Fresh_Chunk> fresh;
                 fresh.reserve(column_job.chunks.size());
-                const auto region = Region_File::get(
-                    world_file.get_region_path(generation_folder));
+                const auto region = world_file->open_region(generation_folder);
 
                 // Disk data wins over procedural generation. Definitively empty chunks are
                 // completed immediately; all remaining Y levels share one immutable context.
@@ -1496,17 +1923,25 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                                                            job.position.z, *generator),
                                     Chunk_Slot_Release{m_chunk_pool.get()});
                     if (!chunk) {
-                        m_completed_jobs.push({job.position, job.generation_id, nullptr});
+                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        completed(job);
                         continue;
                     }
                     chunk->set_texture_atlas(m_texture_atlas);
-                    if (world_file.load_chunk(job.position.x, job.position.y, job.position.z,
+                    if (world_file->load_chunk(job.position.x, job.position.y, job.position.z,
                                               generation_folder, chunk->get_blocks_mutable())) {
                         chunk->recalculate_metadata();
                         chunk->clear_modified();
                         init_chunk_sky_light(*chunk, *generator, false);
-                        m_completed_jobs.push({job.position, job.generation_id, std::move(chunk)});
+                        publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
+                        completed(job);
                         continue;
+                    }
+
+                    if (!region || !m_chunk_io->confirm_unsaved(region, {job.position.x, job.position.y, job.position.z})) {
+                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        completed(job);
+                        continue; // unreadable storage is not proof of absence
                     }
 
                     const int base_y = job.position.y * Config::chunk_height;
@@ -1522,6 +1957,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                         chunk->finish_generation(true);
                         init_chunk_sky_light(*chunk, *generator, true);
                         save_and_publish(job, std::move(chunk), region);
+                        completed(job);
                     } else {
                         fresh.push_back({job, std::move(chunk)});
                     }
@@ -1550,21 +1986,24 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                         gpu_batch.builds.emplace_back(std::move(build));
                     }
                     // try_submit only moves from gpu_batch if accepted.
-                    if (!try_submit_gpu_column(std::move(gpu_batch), *generator)) {
+                    bool submitted = false;
+                    try { submitted = try_submit_gpu_column(std::move(gpu_batch), *generator); }
+                    catch (const std::bad_alloc&) { /* GPU acceleration is optional. */ }
+                    if (submitted) {
+                        for (const auto& item : fresh) completed(item.job);
+                    } else {
                         for (Chunk_Build_Job& build : gpu_batch.builds) {
-                            const int priority = build.job.priority;
-                            m_pending_jobs.push(Generation_Job{std::move(build)}, priority);
-                            m_pending_job_count.fetch_add(1);
+                            const Chunk_Job job = build.job;
+                            Generation_Job item{std::move(build)};
+                            if (publish_generation_job(item, job.priority, job.generation_id)) completed(job);
                         }
-                        wake_workers();
                     }
                 }
             }
         } else if (has_mesh_job) {
             OC_ZONE("ChunkWorker::build mesh");
-            if (!m_texture_atlas) {
-                continue;
-            }
+            const Mesh_Job& mesh_job = *pending_mesh;
+            if (!m_texture_atlas) throw std::runtime_error("Missing texture atlas");
 
             // The initial mesh must reflect *resident* neighbours, not a procedural prediction.
             // A missing chunk may later load as air, saved player edits, or a decorated structure.
@@ -1708,71 +2147,96 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
             Mesh_Result done{mesh_job.position, mesh_job.generation_id, std::move(meshes),
                              mesh_job.priority, mesh_job.dirty_epoch, mesh_job.instance_id,
                              mesh_job.seq, mesh_job.urgent};
-            if (mesh_job.urgent) {
-                done.meshes.urgent_update = true;
-                m_completed_urgent_mesh_jobs.push(std::move(done));
+            done.meshes.urgent_update = mesh_job.urgent;
+            publish_mesh_result(std::move(done));
+        }
+        } catch (...) {
+            // Never expose partially initialized chunks/meshes. Owner-thread
+            // failure handling clears only matching generation/instance/sequence.
+            if (has_mesh_job) {
+                const Mesh_Job& mesh_job = *pending_mesh;
+                Mesh_Result failed{mesh_job.position, mesh_job.generation_id, {},
+                    mesh_job.priority, mesh_job.dirty_epoch, mesh_job.instance_id,
+                    mesh_job.seq, mesh_job.urgent, true};
+                publish_mesh_result(std::move(failed));
+            } else if (has_region_prep_job) {
+                fail_region_preparation(region_prep_job);
+            } else if (has_build_job) {
+                publish_chunk_result({build_job.job.position, build_job.job.generation_id, nullptr});
+            } else {
+                for (const auto& job : column_job.chunks)
+                    if (job.generation_id != 0)
+                        publish_chunk_result({job.position, job.generation_id, nullptr});
             }
-            else m_completed_mesh_jobs.push(std::make_unique<Mesh_Result>(std::move(done)),
-                                            mesh_job.priority);
+            try { LOG_WARN("Chunk worker task failed; owner will retry"); } catch (...) {}
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
 }
 
 bool Chunk_Manager::is_chunk_loaded(int cx, int cy, int cz) const {
-    return m_chunks.contains(cx, cy, cz);
+    return chunk_visible(cx,cy,cz) && m_chunks.contains(cx, cy, cz);
 }
 
 bool Chunk_Manager::save_chunk_to_disk(const Chunk& chunk) const {
-    // Единственный критерий сохранения блока/метаданных — флаг modified. Его выставляют
-    // Chunk::set_block / Chunk::set_meta, вызываемые через set_block_world и пакетный путь.
-    // Нетронутый чанк детерминированно восстанавливается генератором по сиду,
-    // поэтому записывать его незачем. Раньше выгрузка сохраняла подряд все
-    // чанки, и обычная ходьба по миру превращалась в поток записей на диск.
-    if (!chunk.is_modified()) return true;
+    // Dirty means the working region may not contain this edit yet. Keep
+    // authored provenance separate: it also controls GPU ownership transfer.
+    if (!chunk.needs_work_snapshot()) return true;
 
     // Главный поток не ждёт диск: блоки копируются в буфер, а пачку пишет писатель Chunk_IO.
     const Region_File::Key key{chunk.get_chunk_x(), chunk.get_chunk_y(), chunk.get_chunk_z()};
-    const auto region = Region_File::get(m_world_file.get_region_path(m_generation_folder));
+    const auto region = m_world_file.open_region(m_generation_folder);
     if (region && m_chunk_io->enqueue_write(region, key, chunk.get_blocks())) return true;
 
-    // Буферов нет: дожидаемся очереди, чтобы более старая запись не перезаписала эту,
-    // после чего сохраняем текущий снимок напрямую. Ошибка возвращается вызывающему коду.
-    m_chunk_io->drain();
-    const bool saved = m_world_file.save_chunk(chunk.get_chunk_x(), chunk.get_chunk_y(), chunk.get_chunk_z(),
-                                               m_generation_folder, chunk.get_blocks());
-    if (!saved) {
-        LOG_ERROR("Chunk_Manager: синхронное сохранение чанка завершилось ошибкой " +
-                  std::to_string(chunk.get_chunk_x()) + " " +
-                  std::to_string(chunk.get_chunk_y()) + " " +
-                  std::to_string(chunk.get_chunk_z()));
-    }
-    return saved;
+    // Backpressure: keep the live chunk dirty. Never drain or synchronously write in a tick.
+    return false;
 }
 
 void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
+    if (m_chunk_arrival.contains({cx,cy,cz}) || pair_edit_pins({cx,cy,cz})) { m_unload_backlog=true; return; }
     if (Chunk* existing = m_chunks.find(cx, cy, cz)) {
-        if (!save_chunk_to_disk(*existing)) {
-            LOG_ERROR("Chunk_Manager::unload_chunk: не удалось сохранить выгружаемый чанк " +
-                      std::to_string(cx) + " " + std::to_string(cy) + " " + std::to_string(cz));
-        }
-        m_unloaded_since_last_query.push_back({cx, cy, cz});
-        set_hopper_chunk_active(cx, cy, cz, false);
-        m_chunks.erase(cx, cy, cz);
-        m_light_sources.erase({cx, cy, cz});   // при следующей загрузке чанка источники найдутся заново
         bool column_still_loaded = false;
         for (int stack_y = Config::world_min_chunk_y; stack_y <= Config::world_max_chunk_y; ++stack_y) {
-            if (get_chunk(cx, stack_y, cz)) { column_still_loaded = true; break; }
+            if (stack_y != cy && m_chunks.contains(cx, stack_y, cz)) { column_still_loaded = true; break; }
         }
+        // Prepare all potentially allocating work while the live chunk and its
+        // indices remain authoritative. The lighting retries are conservative
+        // invalidations and are safe even if eviction must be deferred.
+        try {
+            if (!save_chunk_to_disk(*existing)) { m_unload_backlog = true; return; }
+            if (m_unloaded_since_last_query.size() == m_unloaded_since_last_query.capacity()) {
+                const auto size = m_unloaded_since_last_query.size();
+                m_unloaded_since_last_query.reserve(size + std::max<size_t>(size, 16));
+            }
+            m_local_sky_light.residency_changed({
+                cx*Config::chunk_size,cy*Config::chunk_height,cz*Config::chunk_size,
+                cx*Config::chunk_size+Config::chunk_size-1,
+                cy*Config::chunk_height+Config::chunk_height-1,
+                cz*Config::chunk_size+Config::chunk_size-1});
+            m_local_block_light.residency_changed({
+                cx*Config::chunk_size,cy*Config::chunk_height,cz*Config::chunk_size,
+                cx*Config::chunk_size+Config::chunk_size-1,
+                cy*Config::chunk_height+Config::chunk_height-1,
+                cz*Config::chunk_size+Config::chunk_size-1});
+            if (column_still_loaded) queue_sunlight_rebuild(cx, cz);
+            set_hopper_chunk_active(cx, cy, cz, false); // transactional, last allocating step
+        } catch (const std::bad_alloc&) {
+            m_unload_backlog = true;
+            return;
+        }
+        // Commit: no allocations between removing residency and advancing the epoch.
+        m_processing_entities.set_resident({cx, cy, cz}, false);
+        m_chunks.erase(cx, cy, cz);
+        ++m_chunk_set_epoch;
+        m_light_sources.erase({cx, cy, cz});
+        m_torch_sources.erase({cx, cy, cz});
         if (!column_still_loaded) {
+            m_pending_sky_edits.set_column_resident(cx, cz, false);
             const uint64_t column_key = (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
                                         static_cast<uint32_t>(cz);
             m_sunlight_heightmap.erase(column_key);
-        } else {
-            // Выгрузка верхнего/островного чанка тоже меняет высоту затенения оставшихся
-            // слоёв колонки. Сохраняем прошлую heightmap как базу до следующего пересчёта.
-            queue_sunlight_rebuild(cx, cz);
         }
-        ++m_chunk_set_epoch;
+        m_unloaded_since_last_query.push_back({cx, cy, cz});
     }
     m_requested_chunks.erase(cx, cy, cz);
     // Результат задачи, снятой для этого объекта, collect_finished_mesh_jobs отбросит по instance_id.
@@ -1783,7 +2247,7 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
 }
 
 void Chunk_Manager::enqueue_chunk_load(int cx, int cy, int cz) {
-    if (is_chunk_loaded(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
+    if (m_chunks.contains(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
         cpu_generation_excluded({cx,cy,cz})) return;
     if (!m_world_generator) {
         LOG_ERROR("Chunk_Manager::enqueue_chunk_load: World_Generator is not set");
@@ -1791,73 +2255,72 @@ void Chunk_Manager::enqueue_chunk_load(int cx, int cy, int cz) {
     }
     const int priority = chunk_job_priority(cx, cy, cz);
     const Chunk_Job chunk{{cx, cy, cz}, m_generation_id, priority};
-    enqueue_chunk_column_load(cx, cz, std::vector<Chunk_Job>{chunk});
+    if (!enqueue_chunk_column_load(cx, cz, std::vector<Chunk_Job>{chunk})) {
+        m_column_backlog_generation=0;
+        m_load_backlog=true;
+    }
 }
 
-void Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, const std::vector<Chunk_Job>& requested) {
-    if (!m_world_generator || requested.empty()) return;
-
-    Chunk_Column_Job generation_column;
-    generation_column.chunk_x = cx;
-    generation_column.chunk_z = cz;
-    generation_column.generation_id = m_generation_id;
-    generation_column.priority = std::numeric_limits<int>::max();
-    generation_column.chunks.reserve(requested.size());
-    std::vector<Chunk_Job> disk_jobs;
-    disk_jobs.reserve(requested.size());
-
-    const auto region = Region_File::get(m_world_file.get_region_path(m_generation_folder));
-    for (const Chunk_Job& input : requested) {
-        const int cy = input.position.y;
-        if (input.position.x != cx || input.position.z != cz ||
-            is_chunk_loaded(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
-            cpu_generation_excluded({cx,cy,cz}))
-            continue;
-
-        m_requested_chunks.insert(cx, cy, cz);
-        const Chunk_Job job{{cx, cy, cz}, m_generation_id,
-                            input.priority >= 0 ? input.priority : chunk_job_priority(cx, cy, cz)};
-        const Region_File::Key key{cx, cy, cz};
-        const bool on_disk = region && m_chunk_io->has_saved(region, key);
-        if (on_disk) {
-            disk_jobs.push_back(job);
-        } else {
-            generation_column.priority = std::min(generation_column.priority, job.priority);
-            generation_column.chunks.push_back(job);
-        }
-    }
-
-    if (!disk_jobs.empty()) {
-        {
-            std::lock_guard<std::mutex> lock(m_job_mutex);
-            for (const Chunk_Job& job : disk_jobs) m_pending_disk_reads.push_back(job);
-        }
-        m_job_available.notify_all();
-
-        // Even disk-loaded chunks can ask World_Generator for procedural neighbour samples
-        // while their mesh is built. Start warming this region before those mesh jobs need it.
-        if (generation_column.chunks.empty()) {
-            const uint8_t missing_parts = m_world_generator->generation_region_missing_parts_for_chunk(cx, cz);
-            if (missing_parts != 0) {
-                const int64_t key = generation_region_key_for_chunk(cx, cz);
-                bool wake = false;
-                {
+bool Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, const std::vector<Chunk_Job>& requested) {
+    if (!m_world_generator || requested.empty()) return true;
+    try {
+        Chunk_Column_Job generation_column;
+        generation_column.chunk_x = cx;
+        generation_column.chunk_z = cz;
+        generation_column.generation_id = m_generation_id;
+        generation_column.priority = std::numeric_limits<int>::max();
+        generation_column.chunks.reserve(requested.size());
+        std::vector<glm::ivec3> marked;
+        marked.reserve(requested.size());
+        const auto region = m_world_file.open_region(m_generation_folder);
+        bool admitted_disk_read = false;
+        for (const Chunk_Job& input : requested) {
+            const int cy = input.position.y;
+            if (input.position.x != cx || input.position.z != cz ||
+                m_chunks.contains(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
+                cpu_generation_excluded({cx,cy,cz})) continue;
+            const Chunk_Job job{{cx, cy, cz}, m_generation_id,
+                input.priority >= 0 ? input.priority : chunk_job_priority(cx, cy, cz)};
+            const Region_File::Key key{cx, cy, cz};
+            if (region && m_chunk_io->has_saved(region, key)) {
+                m_requested_chunks.insert(cx,cy,cz);
+                try {
                     std::lock_guard<std::mutex> lock(m_job_mutex);
-                    if (!m_stop_workers && generation_column.generation_id == m_generation_id) {
-                        schedule_region_preparation_locked(cx, cz, generation_column.generation_id,
-                            chunk_job_priority(cx, m_player_chunk_y, cz), key, missing_parts);
-                        wake = true;
-                    }
-                }
-                if (wake) wake_workers();
+                    if (m_stop_workers) { m_requested_chunks.erase(cx,cy,cz); return false; }
+                    m_pending_disk_reads.push_back(job);
+                } catch (...) { m_requested_chunks.erase(cx,cy,cz); throw; }
+                admitted_disk_read = true;
+                m_job_available.notify_all();
+            } else {
+                if (std::any_of(generation_column.chunks.begin(),generation_column.chunks.end(),
+                    [&](const auto& j){return j.position.y==cy;})) continue;
+                generation_column.priority = std::min(generation_column.priority, job.priority);
+                generation_column.chunks.push_back(job);
             }
         }
-    }
-
-    if (!generation_column.chunks.empty()) {
-        if (generation_column.priority == std::numeric_limits<int>::max())
-            generation_column.priority = 0;
-        enqueue_generation_column(std::move(generation_column));
+        if (!generation_column.chunks.empty()) {
+            try {
+                for (const auto& job : generation_column.chunks) {
+                    const auto p=job.position;
+                    m_requested_chunks.insert(p.x,p.y,p.z);
+                    marked.push_back(p); // reserved before inserting any markers
+                }
+                if (enqueue_generation_column(std::move(generation_column))) return true;
+            } catch (...) {
+                for (const auto& p:marked) m_requested_chunks.erase(p.x,p.y,p.z);
+                throw;
+            }
+            for (const auto& p:marked) m_requested_chunks.erase(p.x,p.y,p.z);
+            return false;
+        }
+        // Disk-only prewarm is speculative; a failure cannot revoke admitted reads.
+        if (admitted_disk_read) {
+            try { request_generation_region(cx,cz); } catch (const std::bad_alloc&) {}
+        }
+        return true;
+    } catch (const std::bad_alloc&) {
+        m_job_available.notify_all(); // a partial region prewarm may have been accepted
+        return false;
     }
 }
 
@@ -1884,13 +2347,13 @@ int Chunk_Manager::chunk_job_priority(int cx, int cy, int cz) const {
 }
 
 size_t Chunk_Manager::max_inflight_chunks() const {
-    const unsigned int hw = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned int hw = available_cpu_threads();
     const size_t base = hw <= 4 ? 24u : (hw <= 8 ? 48u : 96u);
     // A small look-ahead bonus helps fast flight, but unlike the old +1 per block/s
     // rule it cannot flood a modest CPU with hundreds of speculative chunk jobs.
     const size_t speed_bonus = static_cast<size_t>(std::clamp(
         glm::length(m_player_velocity) / 25.0f, 0.0f, 16.0f));
-    return base + speed_bonus;
+    return m_mesh_work_budget.generation_capacity(base + speed_bonus);
 }
 
 bool Chunk_Manager::update_vertical_window() {
@@ -1912,6 +2375,7 @@ void Chunk_Manager::set_vertical_radius(int half) {
     // Как и при смене горизонтальной дальности: заставляем update_player_position пересчитать
     // загрузку и выгрузку под новое окно по высоте.
     m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
+    m_gpu_world_window_view.publish_settings(gpu_world_window_owner());
 }
 
 uint8_t Chunk_Manager::view_ring_of(const glm::ivec3& position) const {
@@ -1958,6 +2422,7 @@ void Chunk_Manager::refresh_view_rings() {
     ++m_view_generation;
     std::vector<glm::ivec3> entered_near;   // чанки, которые только что вошли в кольца 0–1 без меша
     m_chunks.for_each([&](const glm::ivec3& key, Chunk_Ptr& chunk) {
+        if (!m_chunk_arrival.visible(key)) return;
         const uint8_t before = chunk->get_view_ring();
         const uint8_t ring = view_ring_of(key);
         chunk->set_view_ring(ring, m_view_generation);
@@ -1975,46 +2440,33 @@ void Chunk_Manager::reprioritize_pending_jobs() {
     OC_ZONE("ChunkMgr::reprioritize_pending_jobs");
     // Re-score both not-yet-prepared columns and individual chunk-build tasks. When the player
     // moves, stale individual tasks are released (including their shared prepared context).
-    std::vector<Generation_Job> jobs;
-    Generation_Job taken;
-    while (m_pending_jobs.try_pop(taken)) {
-        m_pending_job_count.fetch_sub(1);
-        jobs.push_back(std::move(taken));
-        taken = Generation_Job{};
-    }
-
-    for (Generation_Job& item : jobs) {
+    m_pending_jobs.reprioritize([&](Generation_Job& item) -> std::optional<int> {
         if (auto* column = std::get_if<Chunk_Column_Job>(&item)) {
-            std::vector<Chunk_Job> kept;
-            kept.reserve(column->chunks.size());
-            int column_priority = std::numeric_limits<int>::max();
-            for (Chunk_Job& job : column->chunks) {
-                const glm::ivec3& p = job.position;
-                if (!is_chunk_wanted(p)) {
-                    m_requested_chunks.erase(p.x, p.y, p.z);
-                    continue;
-                }
-                job.priority = chunk_job_priority(p.x, p.y, p.z);
-                column_priority = std::min(column_priority, job.priority);
-                kept.push_back(job);
-            }
-            if (kept.empty()) continue;
-            column->chunks = std::move(kept);
-            column->priority = column_priority;
-            m_pending_jobs.push(Generation_Job{std::move(*column)}, column_priority);
-            m_pending_job_count.fetch_add(1);
-        } else if (auto* build = std::get_if<Chunk_Build_Job>(&item)) {
-            const glm::ivec3& p = build->job.position;
-            if (!is_chunk_wanted(p)) {
+            // In-place filtering cannot allocate. Cancellation is idempotent on retry.
+            std::erase_if(column->chunks, [&](const Chunk_Job& job) {
+                const auto& p = job.position;
+                if (is_chunk_wanted(p)) return false;
                 m_requested_chunks.erase(p.x, p.y, p.z);
-                continue;
+                return true;
+            });
+            if (column->chunks.empty()) return std::nullopt;
+            column->priority = std::numeric_limits<int>::max();
+            for (auto& job : column->chunks) {
+                const auto& p = job.position;
+                job.priority = chunk_job_priority(p.x, p.y, p.z);
+                column->priority = std::min(column->priority, job.priority);
             }
-            build->job.priority = chunk_job_priority(p.x, p.y, p.z);
-            const int priority = build->job.priority;
-            m_pending_jobs.push(Generation_Job{std::move(*build)}, priority);
-            m_pending_job_count.fetch_add(1);
+            return column->priority;
         }
-    }
+        auto& build = std::get<Chunk_Build_Job>(item);
+        const auto& p = build.job.position;
+        if (!is_chunk_wanted(p)) {
+            m_requested_chunks.erase(p.x, p.y, p.z);
+            return std::nullopt;
+        }
+        return build.job.priority = chunk_job_priority(p.x, p.y, p.z);
+    }, &m_pending_job_count);
+    wake_workers();
 }
 
 int Chunk_Manager::mesh_job_priority(const glm::ivec3& position, bool first_mesh,
@@ -2064,25 +2516,14 @@ void Chunk_Manager::reprioritize_pending_meshes() {
     OC_ZONE("ChunkMgr::reprioritize_pending_meshes");
     // Главный поток. Снимаем ожидающие задачи, пересчитываем направление/дистанцию и
     // возвращаем их в корзины. Задача, уже взятая worker'ом, сюда не попадёт.
-    std::vector<std::unique_ptr<Mesh_Job>> jobs;
-    std::unique_ptr<Mesh_Job> taken;
-    while (m_pending_mesh_jobs.try_pop(taken)) {
-        m_pending_mesh_count.fetch_sub(1);
-        jobs.push_back(std::move(taken));
-    }
-    if (jobs.empty()) return;
-
-    for (std::unique_ptr<Mesh_Job>& job : jobs) {
-        if (!job) continue;
+    m_pending_mesh_jobs.reprioritize([&](std::unique_ptr<Mesh_Job>& job) -> std::optional<int> {
+        if (!job) return std::nullopt;
         const Chunk* target = get_chunk(job->position.x, job->position.y, job->position.z);
         const bool first_mesh = target && target->get_mesh_version() == 0;
         const bool lod_transition = target && !first_mesh &&
             job->lod_stride != target->get_meshes().lod_stride;
-        job->priority = mesh_job_priority(job->position, first_mesh, lod_transition, job->urgent);
-        const int priority = job->priority;
-        m_pending_mesh_jobs.push(std::move(job), priority);
-        m_pending_mesh_count.fetch_add(1);
-    }
+        return job->priority = mesh_job_priority(job->position, first_mesh, lod_transition, job->urgent);
+    }, &m_pending_mesh_count);
     wake_workers();
 }
 
@@ -2090,23 +2531,15 @@ void Chunk_Manager::reprioritize_completed_meshes() {
     OC_ZONE("ChunkMgr::reprioritize_completed_meshes");
     // Результат мог завершиться до резкого перемещения игрока. Не позволяем его старому
     // приоритету удерживать GPU hand-off впереди свежих чанков новой области.
-    std::vector<std::unique_ptr<Mesh_Result>> results;
-    std::unique_ptr<Mesh_Result> taken;
-    while (m_completed_mesh_jobs.try_pop(taken)) {
-        if (taken) results.push_back(std::move(taken));
-    }
-
-    for (std::unique_ptr<Mesh_Result>& result : results) {
-        if (!result) continue;
+    m_completed_mesh_jobs.reprioritize([&](std::unique_ptr<Mesh_Result>& result) -> std::optional<int> {
+        if (!result) return std::nullopt;
         const Chunk* target = get_chunk(result->position.x, result->position.y, result->position.z);
         const bool same_instance = target && target->get_instance_id() == result->instance_id;
         const bool first_mesh = same_instance && target->get_mesh_version() == 0;
         const bool lod_transition = same_instance && !first_mesh &&
             result->meshes.lod_stride != target->get_meshes().lod_stride;
-        result->priority = mesh_job_priority(result->position, first_mesh, lod_transition, result->urgent);
-        const int priority = result->priority;
-        m_completed_mesh_jobs.push(std::move(result), priority);
-    }
+        return result->priority = mesh_job_priority(result->position, first_mesh, lod_transition, result->urgent);
+    });
 }
 
 void Chunk_Manager::request_urgent_mesh_rebuild(int cx, int cy, int cz) {
@@ -2121,17 +2554,24 @@ void Chunk_Manager::request_urgent_mesh_rebuild(int cx, int cy, int cz) {
         return;
     }
     if (m_urgent_mesh_set.contains(cx, cy, cz)) return;
-    m_urgent_mesh_set.insert(cx, cy, cz);
+    // Do not leave a deduplication marker without a corresponding queue entry.
     m_urgent_mesh_list.push_back({cx, cy, cz});
+    try { m_urgent_mesh_set.insert(cx, cy, cz); }
+    catch (...) { m_urgent_mesh_list.pop_back(); throw; }
 }
 
 void Chunk_Manager::flush_urgent_mesh_rebuilds() {
     OC_ZONE("ChunkMgr::flush_urgent_mesh_rebuilds");
-    if (m_urgent_mesh_list.empty()) return;
-    std::vector<glm::ivec3> list;
-    list.swap(m_urgent_mesh_list);
-    m_urgent_mesh_set.clear();
-    for (const glm::ivec3& p : list) enqueue_mesh_rebuild(p.x, p.y, p.z, true);
+    // Do not drain and reconstruct the whole coordinate queue every frame
+    // when the urgent budget is full. The untouched suffix remains deduplicated.
+    for (size_t i = 0; i < Mesh_Work_Budget::urgent_request_limit &&
+         !m_urgent_mesh_list.empty() && m_mesh_work_budget.can_admit(true); ++i) {
+        const glm::ivec3 p = m_urgent_mesh_list.front();
+        enqueue_mesh_rebuild(p.x, p.y, p.z, true);
+        // If enqueue throws, the front and all later requests remain available.
+        m_urgent_mesh_set.erase(p.x, p.y, p.z);
+        m_urgent_mesh_list.pop_front();
+    }
 }
 
 int Chunk_Manager::first_incomplete_ring() {
@@ -2165,11 +2605,13 @@ int Chunk_Manager::first_incomplete_ring() {
     return m_ring_cache_value;
 }
 
-void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, int lod_stride) {
+void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, int lod_stride, Chunk* arrival_target) {
     OC_ZONE("ChunkMgr::enqueue_mesh_rebuild");
     if (m_vulkan_primary && !capture_active()) return; // Vulkan consumes raw voxel revisions
     const glm::ivec3 position{cx, cy, cz};
-    Chunk* target = get_chunk(cx, cy, cz);
+    // Only the last arrival stage may explicitly supply the private target.
+    assert(!arrival_target || (m_chunk_arrival.contains(position) && m_chunks.find(cx,cy,cz)==arrival_target));
+    Chunk* target = arrival_target ? arrival_target : get_chunk(cx, cy, cz);
     if (!target) {
         return;
     }
@@ -2193,7 +2635,18 @@ void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, in
     }
     // Срочная правка при уже летящей задаче: ставим вторую задачу со свежим снимком; результат старой
     // отбросится по номеру (seq), так что устаревший меш не затрёт новый.
-    m_pending_mesh_rebuilds.insert(cx, cy, cz);
+    const bool already_pending = m_pending_mesh_rebuilds.contains(cx,cy,cz);
+
+    // Backpressure BEFORE copying voxel/light snapshots. A per-frame enqueue
+    // limit alone cannot bound memory while workers or the owner fall behind.
+    if (!m_mesh_work_budget.can_admit(urgent)) {
+        if (!target->is_mesh_dirty()) target->mark_mesh_dirty();
+        m_dirty_scan_clean = false;
+        // Retain the interactive request for the next owner update. The existing
+        // coordinate set coalesces repeated edits, so no snapshot is allocated.
+        if (urgent) request_urgent_mesh_rebuild(cx, cy, cz);
+        return;
+    }
 
     Mesh_Job job;
     job.position = position;
@@ -2214,7 +2667,7 @@ void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, in
     job.instance_id = target->get_instance_id();
     job.clip = current_capture_clip();
     job.urgent = urgent;
-    job.seq = target->next_mesh_seq();
+    job.seq = target->get_mesh_seq_issued()+1;
     // Световой проход: ближний чанк без смены LOD и без жидкости/флоры/форм, у которого грязен только свет.
     // Геометрия (квады на видеокарте) остаётся, пересобирается объём света (см. Chunk::mark_light_dirty).
     const bool geometry_dirty = target->is_geometry_dirty();
@@ -2293,11 +2746,11 @@ void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, in
             // Один линейный проход по ненулевым метаданным соседнего чанка вместо 1024
             // линейных поисков по одному и тому же массиву. Это устраняет основную часть
             // времени зоны Tracy "enqueue: 6 neighbour faces" на чанках с жидкостями.
-            const auto& meta_entries = nb_blocks.meta_entries();
-            if (!meta_entries.empty()) {
-                for (size_t m = 0; m + 1 < meta_entries.size(); m += 2) {
-                    const uint32_t linear = meta_entries[m] & 0x0FFFFFu;
-                    const uint8_t value = static_cast<uint8_t>(meta_entries[m + 1]);
+            const auto& meta_entries=nb_blocks.packed_meta_entries();
+            if(!meta_entries.empty()){
+                for(const auto word:meta_entries){
+                    const uint32_t linear=Chunk_MetaWord::index(word);
+                    const uint8_t value=Chunk_MetaWord::value(word);
                     if (value == 0) continue;
                     const int mx = static_cast<int>(linear % Config::chunk_size);
                     const int mz = static_cast<int>((linear / Config::chunk_size) % Config::chunk_size);
@@ -2356,10 +2809,55 @@ void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, in
 
     const int priority = job.priority;
     { OC_ZONE("enqueue: push job + wake workers");
-    m_pending_mesh_jobs.push(std::make_unique<Mesh_Job>(std::move(job)), priority);
-    m_pending_mesh_count.fetch_add(1);
+    m_pending_mesh_rebuilds.insert(cx,cy,cz);
+    // Allocate the immutable job first; reserve its credit before publication.
+    // A worker can pop immediately, even before wake_workers().
+    try {
+        auto item = std::make_unique<Mesh_Job>(std::move(job));
+        m_pending_mesh_count.fetch_add(1);
+        try { m_pending_mesh_jobs.push_retained(item, priority); }
+        catch (...) { m_pending_mesh_count.fetch_sub(1); throw; }
+    } catch (...) {
+        if (!already_pending) m_pending_mesh_rebuilds.erase(cx,cy,cz);
+        throw;
+    }
+    // Only successful publication consumes a credit. A worker can finish before
+    // this line, but the sole world owner cannot collect its result concurrently.
+    m_mesh_work_budget.accepted(urgent);
+    target->next_mesh_seq();
     wake_workers();
     }
+}
+
+bool Chunk_Manager::precipitation_open_column(glm::ivec3 from){
+    if(!m_world_generator||!m_gpu_persistence_region||!m_chunk_io)return false;
+    const auto first=get_chunk_coords_for_world(from.x,from.y,from.z);
+    const int lx=from.x-first.x*Config::chunk_size,lz=from.z-first.z*Config::chunk_size;
+    const auto& generator=*m_world_generator;
+    const auto& dimension=generator.get_dimension();
+    const auto obstruction=[](Block_Types t){
+        if(t==Block_Types::Air)return false;
+        const auto& p=get_block_props(t);
+        return p.is_solid||p.state==Block_State::Liquid;
+    };
+    // Inspect complete resident data, including transparent solid blocks. Do not
+    // synthesize air for pending player edits or unavailable saved chunks.
+    for(int cy=first.y;cy<=Config::world_max_chunk_y;++cy){
+        const int lo=std::max(from.y,cy*Config::chunk_height);
+        const int hi=std::min(Config::world_max_y,(cy+1)*Config::chunk_height-1);
+        if(lo>hi)continue;
+        if(const auto* chunk=get_chunk(first.x,cy,first.z)){
+            for(int y=lo;y<=hi;++y)if(obstruction(chunk->get_block(lx,y-cy*Config::chunk_height,lz)))return false;
+        }else{
+            const glm::ivec3 key(first.x,cy,first.z);
+            if(cpu_generation_excluded(key)||m_chunk_io->has_saved(m_gpu_persistence_region,{key.x,key.y,key.z}))return false;
+            // The unsaved chunks have no player-built roof. The procedural
+            // query checks natural ground, liquids and the island body.
+            if(dimension.terrain==Terrain_Mode::Noise&&lo>650&&lo>generator.get_height(from.x,from.z))continue;
+            for(int y=lo;y<=hi;++y)if(obstruction(generator.get_block(from.x,y,from.z)))return false;
+        }
+    }
+    return true;
 }
 
 bool Chunk_Manager::is_chunk_wanted(const glm::ivec3& position) const {
@@ -2376,7 +2874,7 @@ bool Chunk_Manager::is_chunk_wanted(const glm::ivec3& position) const {
     // Otherwise keep the vast empty vertical space out of the streaming queue.
     if (!dimension_chunk_y_may_contain_terrain(m_world_generator, position.y) &&
         std::abs(position.y - m_player_chunk_y) > 1) {
-        const auto region = Region_File::get(m_world_file.get_region_path(m_generation_folder));
+        const auto region = m_world_file.open_region(m_generation_folder);
         if (!region || !m_chunk_io->has_saved(region, Region_File::Key{position.x, position.y, position.z}))
             return false;
     }
@@ -2399,6 +2897,7 @@ void Chunk_Manager::set_load_radius(int radius) {
     // следующем кадре гарантированно пересчитал и загрузку, и выгрузку под новый
     // радиус, а не решил, что "игрок не сменил чанк, делать нечего".
     m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
+    m_gpu_world_window_view.publish_settings(gpu_world_window_owner());
 }
 
 void Chunk_Manager::set_gpu_generation_cpu_radius(int radius) {
@@ -2412,11 +2911,15 @@ void Chunk_Manager::set_gpu_generation_cpu_radius(int radius) {
     // request window on the next update without invalidating resident chunks.
     m_column_backlog_generation = 0;
     m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
+    m_gpu_world_window_view.publish_settings(gpu_world_window_owner());
 }
 
 void Chunk_Manager::load_around(int player_cx, int player_cz) {
     OC_ZONE("ChunkMgr::load_around");
     const size_t cap = max_inflight_chunks();
+    // Do not build a new large coordinate backlog during emergency RAM pressure.
+    // Retain a retry marker; result collection/unloading still happens outside.
+    if (cap == 0) { m_load_backlog = true; return; }
     const size_t inflight = m_requested_chunks.size();
     int min_cy = std::max(Config::world_min_chunk_y, m_player_chunk_y - m_vertical_half);
     int max_cy = std::min(Config::world_max_chunk_y, m_player_chunk_y + m_vertical_half);
@@ -2449,7 +2952,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             (m_world_generator->get_dimension().terrain == Terrain_Mode::Nether ||
              m_world_generator->get_dimension().terrain == Terrain_Mode::End);
         const auto region = finite_dimension
-            ? Region_File::get(m_world_file.get_region_path(m_generation_folder))
+            ? m_world_file.open_region(m_generation_folder)
             : std::shared_ptr<Region_File>{};
         for (int cx = player_cx - m_load_radius; cx <= player_cx + m_load_radius; ++cx) {
             for (int cz = player_cz - m_load_radius; cz <= player_cz + m_load_radius; ++cz) {
@@ -2467,7 +2970,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
                         (!region || !m_chunk_io->has_saved(region, Region_File::Key{cx, cy, cz}))) {
                         continue;
                     }
-                    if (is_chunk_loaded(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
+                    if (m_chunks.contains(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
                         cpu_generation_excluded({cx,cy,cz})) continue;
                     const int priority = chunk_job_priority(cx, cy, cz);
                     column.chunks.push_back({{cx, cy, cz}, m_generation_id, priority});
@@ -2512,7 +3015,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             m_gpu_visual_cursor=0;
             m_next_gpu_visual_retry={};
             m_gpu_visual_backlog.clear();
-            const auto window=gpu_world_window();
+            const auto window=gpu_world_window_owner();
             // Include CURRENTLY resident CPU chunks as well as missing ones.
             // After reducing the ordinary radius, unload_distant() retires CPU
             // mirrors gradually. A list built only from missing CPU chunks
@@ -2599,9 +3102,8 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
     }
 
     ChunkLoadScanBudget cpuBudget(cap - inflight);
-    const auto gpu_window = gpu_world_window();
     const auto gpu_region=m_vulkan_primary
-        ? Region_File::get(m_world_file.get_region_path(m_generation_folder))
+        ? m_world_file.open_region(m_generation_folder)
         : std::shared_ptr<Region_File>{};
     while (m_column_load_backlog_cursor < m_column_load_backlog.size() &&
            cpuBudget.available()) {
@@ -2611,10 +3113,9 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             continue;
         }
 
-        // CPU handles only the ordinary near radius (plus the one-chunk guard).
-        // Requests in the extended visual ring must be admitted by the GPU
-        // owner; a full GPU queue must NEVER redirect all those chunks to the
-        // CPU and defeat the purpose of the visual-distance slider.
+        // CPU handles the near radius, saved chunks, and levels unsupported by
+        // hybrid generation. A temporarily full hybrid queue does not redirect
+        // eligible far sections to the CPU.
         const size_t take = cpuBudget.take(column.chunks.size());
         std::vector<Chunk_Job> cpu_batch;
         cpu_batch.reserve(take);
@@ -2622,24 +3123,24 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
         for (; consumed < take; ++consumed) {
             const auto& job = column.chunks[consumed];
             const auto& p = job.position;
-            const bool gpu_ring = m_vulkan_primary &&
-                Gpu_World_Streaming::candidate(gpu_window,p.x,p.y,p.z);
+            const bool gpu_ring = gpu_generation_candidate(p);
             if (!gpu_ring) {
                 cpu_batch.push_back(job);
                 continue;
             }
             if (cpu_generation_excluded(p)) continue; // already claimed or promoting
-            // Never hand saved player edits to procedural GPU generation.
-            // The ordinary loader must restore them even in a far visual ring.
-            if (gpu_region && m_chunk_io->has_saved(gpu_region,Region_File::Key{p.x,p.y,p.z})) {
-                cpu_batch.push_back(job);
-                continue;
-            }
+            // Legacy saves always stay on the ordinary CPU path, even if a
+            // modern procedural record exists at the same coordinate.
             std::error_code ec;
             const bool legacy = std::filesystem::exists(m_world_file.get_legacy_chunk_path(
                 p.x,p.y,p.z,m_generation_folder),ec);
-            if (!ec && legacy) {
+            if (ec || legacy) {
                 cpu_batch.push_back(job);
+                continue;
+            }
+            // Only a proven procedural recovery record may bypass CPU residency.
+            if (gpu_region && m_chunk_io->has_saved(gpu_region,Region_File::Key{p.x,p.y,p.z})) {
+                if(!m_chunk_io->confirm_recovery_snapshot(gpu_region,{p.x,p.y,p.z})) cpu_batch.push_back(job);
                 continue;
             }
             // Unmodified far sections are handled by pump_gpu_visual_streaming()
@@ -2648,7 +3149,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             continue;
         }
         if (consumed == 0) break;
-        if (!cpu_batch.empty()) enqueue_chunk_column_load(column.chunk_x,column.chunk_z,cpu_batch);
+        if (!cpu_batch.empty() && !enqueue_chunk_column_load(column.chunk_x,column.chunk_z,cpu_batch)) break;
         column.chunks.erase(column.chunks.begin(),
                             column.chunks.begin() + static_cast<std::ptrdiff_t>(consumed));
         // This charges only actual CPU jobs, never skipped GPU candidates.
@@ -2665,63 +3166,44 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
 
 void Chunk_Manager::unload_distant(int center_cx, int center_cz, int max_distance) {
     OC_ZONE("ChunkMgr::unload_distant");
-    // Two separate limits: visual distance determines what remains visible,
-    // ordinary distance determines what remains in CPU memory. Previously
-    // lowering ordinary distance left *all* old CPU chunks inside visual range,
-    // so it looked as though GPU generation worked only after CPU preloading.
-    struct Far { glm::ivec3 key; int ring; bool gpuHandoff=false; };
-    auto farther = [](const Far& a, const Far& b) { return a.ring > b.ring; };
-    const auto gpuWindow=gpu_world_window();
+    // Limit selection work as well as actual evictions. Only the world owner
+    // touches residency. Arrivals append; successful unload swaps the last
+    // key into the cursor, which the scanner then checks before advancing.
+    const int keep_y=std::max(m_vertical_half,m_vertical_normal)+1;
+    const auto gpuWindow=gpu_world_window_owner();
     const bool gpuProducerAvailable=bool(m_gpu_generation_producer) && m_vulkan_primary &&
         m_promotion_tracking_safe && m_promotion_storage_bound;
-    const auto region=gpuProducerAvailable
-        ? Region_File::get(m_world_file.get_region_path(m_generation_folder))
-        : std::shared_ptr<Region_File>{};
-    const size_t max_per_frame=m_chunks.size()>20000?192u:32u;
-    std::vector<Far> farthest;
-    farthest.reserve(max_per_frame);
-    size_t distant_count=0;
-    m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
-        const int64_t dx=Gpu_World_Streaming::axisDistance(key.x,center_cx);
-        const int64_t dz=Gpu_World_Streaming::axisDistance(key.z,center_cz);
-        const int64_t dy=Gpu_World_Streaming::axisDistance(key.y,m_player_chunk_y);
-        const int64_t ring_xz=std::max(dx,dz);
-        const int allowed_y=std::max(m_vertical_half,m_vertical_normal);
-        // Preserve the same Y extent across the X/Z square while unloading.
-        // The extra layer is guard/hysteresis, not a distance-dependent taper.
-        const int keep_y=allowed_y+1;
-        const bool withinVisual=dx<=max_distance && dz<=max_distance && dy<=keep_y;
-        bool gpuHandoff=false;
-        if(withinVisual){
-            if(!gpuProducerAvailable || !gpu_generation_candidate(key))return;
-            // Saved data might contain player edits and must be restored by
-            // the CPU until a save-aware GPU import path is implemented.
-            const bool saved=region && m_chunk_io->has_saved(region,
-                Region_File::Key{key.x,key.y,key.z});
-            if(!Gpu_Visual_Cpu_Retirement::eligible(gpuWindow,key.x,key.y,key.z,
-                                                   gpuProducerAvailable,chunk->is_modified(),saved))return;
-            gpuHandoff=true;
-        }
-        ++distant_count;
-        const Far candidate{key,int(std::min<int64_t>(std::max({dx,dz,dy*4}),
-                    std::numeric_limits<int>::max())),gpuHandoff};
-        if(farthest.size()<max_per_frame){
-            farthest.push_back(candidate);
-            std::push_heap(farthest.begin(),farthest.end(),farther);
-        }else if(candidate.ring>farthest.front().ring){
-            std::pop_heap(farthest.begin(),farthest.end(),farther);
-            farthest.back()=candidate;
-            std::push_heap(farthest.begin(),farthest.end(),farther);
-        }
-    });
-
-    m_unload_backlog=distant_count>farthest.size();
-    for(const Far& far:farthest){
-        // unload_chunk saves modified data and queues Vulkan stream eviction.
-        // This path is restricted to never-modified, never-saved CPU chunks.
-        unload_chunk(far.key.x,far.key.y,far.key.z);
-        m_gpu_cpu_handoff_dirty|=far.gpuHandoff;
-    }
+    const Chunk_Retirement_Scan::Window window{
+        {center_cx,m_player_chunk_y,center_cz,max_distance,keep_y,m_vertical_half,m_gpu_generation_cpu_radius},
+        gpuProducerAvailable?m_gpu_generation_producer.get():nullptr
+    };
+    std::optional<std::shared_ptr<Region_File>> region;
+    const bool large=m_chunks.size()>20000;
+    using Visit=Chunk_Retirement_Scan::Visit;
+    const auto result=m_retirement_scan.run(window,large?2048u:768u,large?192u:32u,
+        [this]{return m_chunks.size();},[&](std::size_t index){
+            const auto [key,chunk]=m_chunks.resident_at(index);
+            const auto dx=Gpu_World_Streaming::axisDistance(key.x,center_cx);
+            const auto dz=Gpu_World_Streaming::axisDistance(key.z,center_cz);
+            const auto dy=Gpu_World_Streaming::axisDistance(key.y,m_player_chunk_y);
+            const bool within=dx<=max_distance && dz<=max_distance && dy<=keep_y;
+            if(within){
+                if(!gpuProducerAvailable || chunk->is_modified() || !gpu_generation_candidate(key))return Visit::Keep;
+                // Unknown storage is not proof of the absence of saved edits.
+                if(!region)region=m_world_file.open_region(m_generation_folder);
+                if(!*region)return Visit::Keep;
+                const bool saved=m_chunk_io->has_saved(*region,{key.x,key.y,key.z});
+                if(!Gpu_Visual_Cpu_Retirement::eligible(gpuWindow,key.x,key.y,key.z,true,false,saved))
+                    return Visit::Keep;
+            }
+            const auto before=m_chunks.size();
+            unload_chunk(key.x,key.y,key.z);
+            if(m_chunks.size()==before)return Visit::Deferred; // pins / busy IO / failed preparation
+            m_gpu_cpu_handoff_dirty|=within;
+            return Visit::Removed;
+        });
+    m_unload_backlog=result.more;
+    OC_PLOT("Retirement probe count",static_cast<int64_t>(result.visited));
     // Once the stale CPU outer ring is drained, rebuild *once* to let GPU
     // claim missing positions. Rebuilding a 48-chunk square on each of hundreds
     // of per-frame retire batches would be extremely expensive.
@@ -2732,10 +3214,69 @@ void Chunk_Manager::unload_distant(int center_cx, int center_cz, int max_distanc
     }
 }
 
+void Chunk_Manager::refresh_host_work_budget() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_next_memory_sample) return;
+    m_next_memory_sample = now + std::chrono::seconds(1);
+#if defined(__linux__)
+    // Read host reclaimable RAM, then constrain it by the visible cgroup2
+    // hierarchy. Procfs is sampled at most once per second.
+    linux_resource_limits::Memory_Sample sample;
+    if (auto* f = std::fopen("/proc/meminfo", "r")) {
+        char line[256]; unsigned long long total = 0, available = 0, value = 0;
+        bool have_total = false, have_available = false;
+        while (std::fgets(line, sizeof(line), f)) {
+            if (std::sscanf(line, "MemTotal: %llu kB", &value) == 1) { total = value; have_total = true; }
+            if (std::sscanf(line, "MemAvailable: %llu kB", &value) == 1) { available = value; have_available = true; }
+            if (have_total && have_available) break;
+        }
+        std::fclose(f);
+        if (have_total && have_available && total <= UINT64_MAX / 1024 && available <= total)
+            sample = {total * 1024, available * 1024};
+    }
+    try {
+        sample = linux_resource_limits::constrain_memory(sample, linux_resource_limits::cgroup2_ancestors());
+    } catch (...) { /* host estimate remains usable if the group cannot be read */ }
+    if (sample.valid()) m_mesh_work_budget.observe_memory(sample.total, sample.available);
+    if (m_mesh_work_budget.emergency_memory() && !capture_active()) {
+        // Only discard unsubmitted coordinate worklists. Accepted jobs, claims,
+        // credits, and resident chunks retain their ownership and completion path.
+        std::vector<Chunk_Column_Job>{}.swap(m_column_load_backlog);
+        std::vector<glm::ivec3>{}.swap(m_gpu_visual_backlog);
+        m_column_load_backlog_cursor = 0;
+        m_gpu_visual_cursor = m_gpu_visual_fair_cursor = 0;
+        m_column_backlog_generation = m_gpu_visual_generation = 0;
+        m_load_backlog = true; // rebuild both windows once memory recovers
+        // Do not evict the inputs of accepted CPU generation jobs that may
+        // still be waiting for their region preparation to complete.
+        if (m_world_generator && m_requested_chunks.empty()) {
+            const auto released = m_world_generator->release_unused_generation_regions();
+            OC_PLOT("Emergency released generation regions", released);
+        }
+    }
+#endif
+    OC_PLOT("CPU streaming pressure", m_mesh_work_budget.pressure());
+}
+
 void Chunk_Manager::update_player_position(float player_x, float player_y, float player_z) {
     OC_ZONE("ChunkMgr::update_player_position");
+    refresh_host_work_budget();
+    // Measure completed owner work, not elapsed time between calls or FPS.
+    // Capture intentionally has separate timing goals, but still obeys RAM limits.
+    struct OwnerSample {
+        Mesh_Work_Budget& budget;
+        bool enabled;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~OwnerSample() { if (enabled) budget.observe_owner_ms(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count()); }
+    } sample{m_mesh_work_budget, !capture_active()};
+    (void)resume_pair_edit();
+    drain_gpu_generation_stop();
+    drain_deferred_gpu_claim_cancels();
+    drain_gpu_chunk_promotion_cancels();
+    drain_retired_gpu_chunk_releases();
     // Пока идёт захват области, загрузкой управляет pump_capture_region().
-    if (capture_active()) return;
+    if (capture_active()) {drain_gpu_claim_publications();drain_gpu_promotion_requests();drain_gpu_promotion_commits();drain_gpu_persistence_regions();return;}
 
     // Скорость игрока: разность позиций за кадр, сглаженная. Длинная пауза (окно неактивно,
     // телепорт) сбрасывает скорость, чтобы не выстрелить огромным вектором.
@@ -2768,6 +3309,13 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
     const bool vertical_changed = player_cy != m_player_chunk_y;
     const bool window_changed = update_vertical_window();
     if (!horizontal_changed && !vertical_changed && !window_changed) {
+        if (m_pending_jobs.reprioritize_pending()) reprioritize_pending_jobs();
+        if (m_pending_mesh_jobs.reprioritize_pending()) reprioritize_pending_meshes();
+        if (m_completed_mesh_jobs.reprioritize_pending()) reprioritize_completed_meshes();
+        drain_gpu_claim_publications();
+        drain_gpu_promotion_requests();
+        drain_gpu_promotion_commits();
+        drain_gpu_persistence_regions();
         // Пока игрок остаётся в той же чанковой области, пересчёт приоритетов не нужен:
         // очередь уже отсортирована по последней позиции игрока. Раньше каждые 120 мс
         // главный поток целиком вынимал и заново вставлял все задания мешинга — это
@@ -2784,9 +3332,15 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
 
     m_player_chunk = {player_cx, player_cz};
     m_player_chunk_y = player_cy;
+    m_gpu_world_window_view.publish(gpu_world_window_owner());
     prune_gpu_generation_claims();
+    // Validate against the NEW window, not the previous camera position.
+    drain_gpu_claim_publications();
     for(auto& p:m_promotions) if(p.ticket && !is_chunk_wanted(p.position))
         cancel_gpu_chunk_promotion(p.ticket);
+    drain_gpu_promotion_requests();
+    drain_gpu_promotion_commits();
+    drain_gpu_persistence_regions();
     refresh_view_rings();
     prewarm_generation_regions_near_player();
 
@@ -2803,31 +3357,130 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
 }
 
 // Both worker arrivals and GPU promotion use the same registration path.
-void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
+bool Chunk_Manager::register_arrived_chunk(Chunk_Result& result) {
+    // No secondary state is changed before table publication. Do not replace an
+    // existing authority or overwrite the fixed recovery slot.
+    if (m_chunk_arrival.pending() || !result.chunk ||
+        m_chunks.contains(result.position.x,result.position.y,result.position.z)) return false;
     result.chunk->set_chunk_manager(this);
     result.chunk->set_texture_atlas(m_texture_atlas);
-    // insert_or_assign возвращает указатель на только что вставленный чанк напрямую —
-    // не нужен повторный get_chunk() (отдельный поиск в таблице) сразу после вставки,
-    // как было раньше.
-    Chunk* new_chunk = nullptr;
+    Chunk* const arrived = result.chunk.get();
     {
         OC_ZONE("apply: insert chunk into table");
-        new_chunk = m_chunks.insert_or_assign(result.position.x, result.position.y,
-                                              result.position.z, std::move(result.chunk));
+        m_chunks.insert_or_assign(result.position.x, result.position.y,
+                                  result.position.z, std::move(result.chunk));
     }
-    new_chunk->set_view_ring(view_ring_of(result.position), m_view_generation);
-    set_hopper_chunk_active(result.position.x, result.position.y, result.position.z, true);
+    // Authority is reserved, but the new chunk is not publicly resident yet.
+    // No visible epoch change until the last secondary stage succeeds.
+    m_chunk_arrival.begin(result.position);
+    // Once the CPU acquires the chunk, gameplay can change it. Do not reuse
+    // the procedural-source proof even if a later CPU save is byte-identical.
+    // Even an unedited CPU acquisition must persist revocation at the next
+    // unload/checkpoint. The tick itself must never wait for fsync. A staged
+    // marker or a failed read may already have revoked cached admission.
+    if(m_gpu_persistence_region && m_gpu_persistence_region->invalidate_recovery_snapshot(
+        {result.position.x,result.position.y,result.position.z}))
+        arrived->mark_modified();
+    resume_chunk_arrival();
+    return true;
+}
 
-    // The first mesh is latency-critical: schedule it immediately. Only resident
-    // neighbour snapshots are used; missing neighbours are air. On arrival, a
-    // neighbour with geometry touching either side of the contact schedules a remesh.
-    if (new_chunk->get_mesh_version() == 0) {
-        new_chunk->mark_mesh_dirty();
-        enqueue_mesh_rebuild(result.position.x, result.position.y, result.position.z);
+bool Chunk_Manager::resume_chunk_arrival() noexcept {
+    if (!m_chunk_arrival.pending()) return true;
+    const auto position = m_chunk_arrival.position();
+    if (!m_chunk_arrival.resume([this](const auto& p,size_t stage){
+        apply_chunk_arrival_stage(p,stage);
+    })) {
+        m_chunk_arrival_deferred = true;
+        return false;
     }
+    // Single owner, allocation-free visibility commit. The lookup and both
+    // render caches advance together. A neighbour may have been meshed while
+    // this arrival was hidden, so invalidate its border again after a retry.
     ++m_chunk_set_epoch;
-    queue_sunlight_rebuild(result.position.x, result.position.z);
+    if (m_chunk_arrival_deferred && (!m_vulkan_primary || capture_active())) {
+        for (int dz=-1;dz<=1;++dz) for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx) {
+            if ((dx|dy|dz)==0) continue;
+            if (auto* neighbor=get_chunk(position.x+dx,position.y+dy,position.z+dz))
+                neighbor->mark_mesh_dirty();
+        }
+    }
+    m_chunk_arrival_deferred = false;
+    if (m_gpu_arrival_ticket) {
+        const bool published=m_gpu_promotion_commit_inbox.publish_accepted(m_gpu_arrival_ticket);
+        assert(published);
+        (void)published;
+        m_gpu_arrival_ticket=0;
+    }
+    return true;
+}
 
+void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t stage) {
+    Chunk* new_chunk = m_chunks.find(position.x,position.y,position.z);
+    assert(new_chunk); // unloading the journal position is forbidden
+    switch(stage) {
+    case 0:
+        new_chunk->set_view_ring(view_ring_of(position),m_view_generation);
+        set_hopper_chunk_active(position.x,position.y,position.z,true);
+        {
+            const auto contains=[&](const Chunk& chunk,Block_Types block){
+                const auto& palette=chunk.get_blocks().palette();
+                return std::find(palette.begin(),palette.end(),static_cast<Block_ID>(block))!=palette.end();
+            };
+            bool chest=false,sponge=false,water=false;
+            for(const auto id:new_chunk->get_blocks().palette()){
+                chest|=shared_chest_block(static_cast<Block_Types>(id));
+                sponge|=id==static_cast<Block_ID>(Block_Types::Sponge);
+                water|=id==static_cast<Block_ID>(Block_Types::Water);
+            }
+            constexpr int n=Config::chunk_size,h=Config::chunk_height;
+            const glm::ivec3 step(n,h,n),origin=position*step;
+            if(chest || sponge){
+                static thread_local std::array<Block_ID,Chunk_Block_Grid::voxel_count> flat;
+                new_chunk->get_blocks().unpack(flat.data());
+                for(std::size_t i=0;i<flat.size();++i){
+                    const auto id=flat[i];
+                    if(!shared_chest_block(static_cast<Block_Types>(id)) && id!=static_cast<Block_ID>(Block_Types::Sponge))continue;
+                    const auto p=origin+glm::ivec3(i%n,i/(n*n),(i/n)%n);
+                    if(shared_chest_block(static_cast<Block_Types>(id)))refresh_chest_visual_neighbors(p);
+                    else m_fluids.schedule(p,1);
+                }
+            }
+            // A dry sponge on an already loaded boundary may have missed
+            // water on the absent side. Inspect neighbour planes only if
+            // this arrival contains water and that neighbour has a sponge.
+            if(water){
+                for(const auto& d:Sponge::neighbors){
+                    const auto q=position+d;
+                    const auto* near=m_chunks.find(q.x,q.y,q.z);
+                    if(!near || !contains(*near,Block_Types::Sponge))continue;
+                    const int axis=d.x?0:(d.y?1:2),u=(axis+1)%3,v=(axis+2)%3;
+                    glm::ivec3 p{};
+                    p[axis]=d[axis]>0?0:step[axis]-1;
+                    for(p[u]=0;p[u]<step[u];++p[u])for(p[v]=0;p[v]<step[v];++p[v])
+                        if(near->get_block(p.x,p.y,p.z)==Block_Types::Sponge)m_fluids.schedule(q*step+p,1);
+                }
+            }
+        }
+        break;
+    case 1:
+        m_processing_entities.set_resident({position.x,position.y,position.z},true);
+        break;
+    case 2:
+        m_local_block_light.residency_changed({
+            position.x*Config::chunk_size,position.y*Config::chunk_height,position.z*Config::chunk_size,
+            position.x*Config::chunk_size+Config::chunk_size-1,position.y*Config::chunk_height+Config::chunk_height-1,position.z*Config::chunk_size+Config::chunk_size-1});
+        break;
+    case 3:
+        m_local_sky_light.residency_changed({
+            position.x*Config::chunk_size,position.y*Config::chunk_height,position.z*Config::chunk_size,
+            position.x*Config::chunk_size+Config::chunk_size-1,position.y*Config::chunk_height+Config::chunk_height-1,position.z*Config::chunk_size+Config::chunk_size-1});
+        break;
+    case 4:
+        m_pending_sky_edits.set_column_resident(position.x,position.z,true);
+        queue_sunlight_rebuild(position.x,position.z);
+        break;
+    case 5: {
     // Discover light emitters and active liquid boundaries without allocating a
     // 65K-entry temporary vector for every incoming chunk. The registry exposes compact
     // ID-indexed tables, so the hot voxel loop performs only byte lookups.
@@ -2842,19 +3495,19 @@ void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
 
         bool has_interesting_blocks = false;
         for (const Block_ID id : new_chunk->get_blocks().palette()) {
-            if (static_cast<size_t>(id) < id_capacity && (emission[id] > 0 || liquid[id] != 0u)) {
+            if (static_cast<size_t>(id) < id_capacity && (emission[id] > 0 || liquid[id] != 0u || Torch_Flame::active(static_cast<Block_Types>(id)))) {
                 has_interesting_blocks = true;
                 break;
             }
         }
 
-        std::vector<uint16_t> found_sources;
+        std::vector<uint16_t> found_sources,found_torches;
         if (has_interesting_blocks) {
             static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
             new_chunk->get_blocks().unpack(flat.data());
-            const int base_x = result.position.x * Config::chunk_size;
-            const int base_y = result.position.y * Config::chunk_height;
-            const int base_z = result.position.z * Config::chunk_size;
+            const int base_x = position.x * Config::chunk_size;
+            const int base_y = position.y * Config::chunk_height;
+            const int base_z = position.z * Config::chunk_size;
             static constexpr glm::ivec3 k_open_side[5] = {
                 {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}
             };
@@ -2873,8 +3526,8 @@ void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
                 const int ox = x < 0 ? -1 : (x >= Config::chunk_size ? 1 : 0);
                 const int oy = y < 0 ? -1 : (y >= Config::chunk_height ? 1 : 0);
                 const int oz = z < 0 ? -1 : (z >= Config::chunk_size ? 1 : 0);
-                const Chunk* neighbor = get_chunk(result.position.x + ox, result.position.y + oy,
-                                                  result.position.z + oz);
+                const Chunk* neighbor = get_chunk(position.x + ox, position.y + oy,
+                                                  position.z + oz);
                 if (!neighbor) return static_cast<Block_ID>(Block_Types::Air);
                 return static_cast<Block_ID>(neighbor->get_block(
                     x - ox * Config::chunk_size, y - oy * Config::chunk_height, z - oz * Config::chunk_size));
@@ -2889,6 +3542,8 @@ void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
                         if (emission[id] > 0u) {
                             found_sources.push_back(light_source_index(lx, ly, lz));
                         }
+                        if (Torch_Flame::active(static_cast<Block_Types>(id)))
+                            found_torches.push_back(light_source_index(lx,ly,lz));
                         if (liquid[id] == 0u) continue;
 
                         for (const glm::ivec3& d : k_open_side) {
@@ -2905,23 +3560,27 @@ void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
                 }
             }
         }
-        if (found_sources.empty()) m_light_sources.erase(result.position);
-        else m_light_sources[result.position] = std::move(found_sources);
-        m_chunks_pending_block_light.push_back(result.position);
+        if (found_sources.empty()) m_light_sources.erase(position);
+        else m_light_sources[position] = std::move(found_sources);
+        if(found_torches.empty())m_torch_sources.erase(position);
+        else m_torch_sources[position]=std::move(found_torches);
+        m_chunks_pending_block_light.push_back(position);
     }
 }
 
+        break;
+    }
+    case 6: {
     // Чанк с текущей водой (метаданные жидкости хранятся только у течений): тики
     // не сохраняются, поэтому назначаем их заново — иначе течение, оставшееся без источника
     // до выгрузки, так и висело бы в воздухе.
     if (new_chunk->get_blocks().has_meta()) {
-        const int base_x = result.position.x * Config::chunk_size;
-        const int base_y = result.position.y * Config::chunk_height;
-        const int base_z = result.position.z * Config::chunk_size;
-        const auto& entries = new_chunk->get_blocks().meta_entries();   // плотный: [индекс, значение, ...]
-        for (size_t k = 0; k + 1 < entries.size(); k += 2) {
-            const int index = static_cast<int>(entries[k] & 0x0FFFFFu);
-            (void)entries[k + 1];
+        const int base_x = position.x * Config::chunk_size;
+        const int base_y = position.y * Config::chunk_height;
+        const int base_z = position.z * Config::chunk_size;
+        const auto& entries=new_chunk->get_blocks().packed_meta_entries();
+        for(const auto word:entries){
+            const int index=static_cast<int>(Chunk_MetaWord::index(word));
             const int x = index % Config::chunk_size;
             const int z = (index / Config::chunk_size) % Config::chunk_size;
             const int y = index / (Config::chunk_size * Config::chunk_size);
@@ -2933,6 +3592,9 @@ void Chunk_Manager::register_arrived_chunk(Chunk_Result result) {
         }
     }
 
+        break;
+    }
+    case 7: {
     // A newly loaded chunk changes the true border seen by *both* chunks. The old
     // optimization checked only the new chunk. When it arrived as uniform air (or its
     // contacting face was air) an already resident neighbour wasn't remeshed, even if
@@ -2947,8 +3609,8 @@ if (!m_vulkan_primary || capture_active()) { OC_ZONE("apply: mark affected neigh
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
                 if ((dx | dy | dz) == 0) continue;
-                Chunk* neighbor = get_chunk(result.position.x + dx, result.position.y + dy,
-                                            result.position.z + dz);
+                Chunk* neighbor = get_chunk(position.x + dx, position.y + dy,
+                                            position.z + dz);
                 if (!neighbor) continue;
                 const Chunk_Block_Grid& old_blocks = neighbor->get_blocks();
                 if (new_is_air && old_blocks.is_uniform() &&
@@ -2991,13 +3653,23 @@ if (!m_vulkan_primary || capture_active()) { OC_ZONE("apply: mark affected neigh
         };
         const Chunk_Light_Grid& new_light = new_chunk->get_light_grid();
         for (int face = 0; face < 6; ++face) {
-            Chunk* neighbor = get_chunk(result.position.x + kFaceOffset[face].x,
-                                        result.position.y + kFaceOffset[face].y,
-                                        result.position.z + kFaceOffset[face].z);
+            Chunk* neighbor = get_chunk(position.x + kFaceOffset[face].x,
+                                        position.y + kFaceOffset[face].y,
+                                        position.z + kFaceOffset[face].z);
             if (neighbor && light_face_nonzero(new_light, face)) neighbor->mark_light_dirty();
         }
     }
 }
+        break;
+    }
+    case 8:
+        new_chunk->set_view_ring(view_ring_of(position),m_view_generation);
+        if (new_chunk->get_mesh_version()==0) {
+            new_chunk->mark_mesh_dirty();
+            enqueue_mesh_rebuild(position.x,position.y,position.z,false,0,new_chunk);
+        }
+        break;
+    }
 }
 
 bool Chunk_Manager::promotion_reserved(const glm::ivec3& position) const {
@@ -3019,7 +3691,7 @@ bool Chunk_Manager::cpu_generation_excluded(const glm::ivec3& position) const {
         promotion_reserved(position);
 }
 
-bool Chunk_Manager::promotion_eligible(const glm::ivec3& p) {
+bool Chunk_Manager::promotion_eligible(const glm::ivec3& p, uint64_t bound_claim, bool restore) {
     // The normal loader and view-ring arithmetic require a known player origin.
     if (!m_promotion_tracking_safe || !m_promotion_storage_bound ||
         !m_vulkan_primary || m_stop_workers || !m_world_generator || capture_active() ||
@@ -3028,38 +3700,79 @@ bool Chunk_Manager::promotion_eligible(const glm::ivec3& p) {
     const auto safe=[](int v){const int64_t base=int64_t(v)*Config::chunk_size;
         return base>std::numeric_limits<int>::min() &&
             base+Config::chunk_size<=std::numeric_limits<int>::max();};
-    if (!safe(p.x)||!safe(p.z)||is_chunk_loaded(p.x,p.y,p.z)||
+    if (!safe(p.x)||!safe(p.z)||m_chunks.contains(p.x,p.y,p.z)||
         m_requested_chunks.contains(p.x,p.y,p.z)||!is_chunk_wanted(p)) return false;
     // A procedural GPU source must never overwrite a previously saved chunk.
     // has_saved includes the pending writer queue. Legacy saves are also protected.
-    const auto region=Region_File::get(m_world_file.get_region_path(m_generation_folder));
-    if (!region || !m_chunk_io->confirm_unsaved(region,{p.x,p.y,p.z})) return false;
+    // Retry a failed initial region binding before admitting new GPU authority.
+    if(!m_gpu_persistence_region) m_gpu_persistence_region=m_world_file.open_region(m_generation_folder);
+    const auto& region=m_gpu_persistence_region;
+    if (!region) return false;
+    // Bound claims may own their recovery copy. New procedural claims require
+    // absence; restore claims require an explicit recovery disk proof.
+    if (bound_claim) {
+        const auto it=m_gpu_chunk_claims.find(p);
+        if(it==m_gpu_chunk_claims.end() || it->second.serial!=bound_claim || !it->second.bound)return false;
+    } else if(restore) {
+        if(!m_chunk_io->confirm_recovery_snapshot(region,{p.x,p.y,p.z})) return false;
+    } else if(!m_chunk_io->confirm_unsaved(region,{p.x,p.y,p.z})) return false;
     std::error_code ec;
     const bool legacy=std::filesystem::exists(m_world_file.get_legacy_chunk_path(
         p.x,p.y,p.z,m_generation_folder),ec);
     return !legacy && !ec;
 }
 
-void Chunk_Manager::set_gpu_generation_producer(int cpu_radius,Gpu_Generation_Producer producer) {
+void Chunk_Manager::drain_gpu_generation_stop(bool closing) {
+    const auto update=m_gpu_producer_inbox.poll(closing);
+    if(update.stopped) m_gpu_disabled.store(true); // also stop legacy material dispatches
+    if(update.session==m_gpu_generation_producer) return;
+    // Both installation and removal execute on the world owner. Bound claims
+    // survive policy changes until their normal acknowledged retirement.
     prune_gpu_generation_claims(true);
-    m_gpu_generation_cpu_radius=Visual_Render_Distance::clamp(cpu_radius);
-    m_gpu_generation_producer=std::move(producer);
+    m_gpu_generation_producer=update.session;
+    m_column_backlog_generation=0;
+    m_load_backlog=true;
+    if(m_gpu_generation_producer){
+        m_gpu_visual_generation=0;
+        m_unload_backlog=true;
+    }
+    m_next_gpu_visual_retry={};
+}
+
+size_t Chunk_Manager::recover_detached_gpu_claims() {
+    // No GPU commands, writers or producer callbacks may survive this barrier.
+    // Accepted CPU arrivals remain in the table/journal. The ordinary loader
+    // checks the region (including successful GPU writes) before worldgen.
+    drain_gpu_generation_stop(true);
+    cancel_all_gpu_promotions();
+    const auto count=m_gpu_chunk_claims.size();
+    // Clear the foreign authority mirror BEFORE opening CPU admission. The
+    // world epoch stays unchanged: CPU jobs already in flight remain valid.
+    m_gpu_claim_read_view->begin_generation(m_generation_id);
+    m_gpu_chunk_claims.clear();
+    drain_gpu_claim_publications(true);
+    drain_deferred_gpu_claim_cancels(true);
+    m_column_backlog_generation=0;
+    m_load_backlog=true;
+    return count;
 }
 
 bool Chunk_Manager::gpu_generation_candidate(const glm::ivec3& position) const {
-    if (!m_gpu_generation_producer || !m_world_generator || !m_vulkan_primary ||
+    if (!m_gpu_generation_producer || m_gpu_generation_producer->stopped() || !m_world_generator || !m_vulkan_primary ||
         !m_promotion_tracking_safe || !m_promotion_storage_bound || m_stop_workers || capture_active() ||
         m_player_chunk.x==std::numeric_limits<int>::min() ||
         m_player_chunk.y==std::numeric_limits<int>::min()) return false;
     const Gpu_World_Streaming::Window window{m_player_chunk.x,m_player_chunk_y,m_player_chunk.y,
         m_load_radius,m_vertical_half,m_gpu_generation_cpu_radius};
-    return Gpu_World_Streaming::candidate(window,position.x,position.y,position.z);
+    return m_world_generator->hybrid_gpu_level_supported(position.y) &&
+        Gpu_World_Streaming::candidate(window,position.x,position.y,position.z);
 }
 
 void Chunk_Manager::prune_gpu_generation_claims(bool all_pending) {
     bool changed=false;
     for (auto it=m_gpu_chunk_claims.begin();it!=m_gpu_chunk_claims.end();) {
         if (it->second.policy && !it->second.bound && (all_pending || !gpu_generation_candidate(it->first))) {
+            m_gpu_claim_read_view->revoke(it->first.x,it->first.y,it->first.z,it->second.serial);
             it=m_gpu_chunk_claims.erase(it);changed=true;
         } else ++it;
     }
@@ -3067,14 +3780,17 @@ void Chunk_Manager::prune_gpu_generation_claims(bool all_pending) {
 }
 
 // Independent, bounded GPU-only admission. This intentionally runs every
-// player update even when all CPU worker slots are full. Only the CPU loader
-// restores saved chunks, and only the regular producer may claim unsaved ones.
+// player update even when all CPU worker slots are full. Saved player data
+// stays on CPU; proven procedural snapshots can be restored on GPU.
 void Chunk_Manager::pump_gpu_visual_streaming() {
+    // GPU-only generation still needs CPU preparation and shared RAM.
+    // Completion/retirement queues are drained separately from admission.
+    if(m_mesh_work_budget.generation_capacity(1) == 0) return;
     if(!m_vulkan_primary || !m_gpu_generation_producer || capture_active() ||
        m_gpu_visual_backlog.empty() || m_stop_workers) return;
     const auto now=std::chrono::steady_clock::now();
     if(now < m_next_gpu_visual_retry) return;
-    const auto region=Region_File::get(m_world_file.get_region_path(m_generation_folder));
+    const auto region=m_world_file.open_region(m_generation_folder);
     if(!region) {
         m_next_gpu_visual_retry=now+std::chrono::milliseconds(100);
         return;
@@ -3091,13 +3807,14 @@ void Chunk_Manager::pump_gpu_visual_streaming() {
         if(fair && cursor>=m_gpu_visual_backlog.size()) cursor=0;
         const glm::ivec3 p=m_gpu_visual_backlog[cursor];
         ++scanned;
-        if(!gpu_generation_candidate(p) || is_chunk_loaded(p.x,p.y,p.z) ||
+        if(!gpu_generation_candidate(p) || m_chunks.contains(p.x,p.y,p.z) ||
            m_requested_chunks.contains(p.x,p.y,p.z) || cpu_generation_excluded(p)) {
             ++cursor;
             continue;
         }
         // Saved modifications must stay authoritative even in the far ring.
-        if(m_chunk_io->has_saved(region,Region_File::Key{p.x,p.y,p.z})) {
+        if(m_chunk_io->has_saved(region,Region_File::Key{p.x,p.y,p.z}) &&
+           !m_chunk_io->confirm_recovery_snapshot(region,{p.x,p.y,p.z})) {
             ++cursor;
             continue;
         }
@@ -3134,12 +3851,14 @@ void Chunk_Manager::offer_gpu_generation(const glm::ivec3& position,Gpu_World_St
         !gpu_generation_candidate(position)) return;
     ++budget.checks;
     const auto dimension=m_world_generator->get_dimension_id();
-    const auto claim=claim_gpu_chunk(position,dimension);
+    const auto region=m_gpu_persistence_region;
+    const bool restore=m_chunk_io->confirm_recovery_snapshot(region,{position.x,position.y,position.z});
+    const auto claim=claim_gpu_chunk(position,dimension,restore);
     if (!claim) return;
     m_gpu_chunk_claims.at(position).policy=true;
     bool accepted=false;
     try {
-        accepted=m_gpu_generation_producer({position,dimension,claim,m_generation_id});
+        accepted=m_gpu_generation_producer->offer(Gpu_Generation_Request{position,dimension,claim,m_generation_id,restore?region:nullptr});
     } catch (...) {
         // The callback only queues work; even a partially queued request
         // cannot publish after its unbound claim is revoked below.
@@ -3148,17 +3867,24 @@ void Chunk_Manager::offer_gpu_generation(const glm::ivec3& position,Gpu_World_St
     // Unlike an asynchronous cancellation, this job is STILL in the CPU
     // batch. No backlog reset is necessary. Never erase a bound claim.
     const auto it=m_gpu_chunk_claims.find(position);
-    if (it!=m_gpu_chunk_claims.end() && it->second.serial==claim && !it->second.bound)
+    if (it!=m_gpu_chunk_claims.end() && it->second.serial==claim && !it->second.bound) {
+        m_gpu_claim_read_view->revoke(position.x,position.y,position.z,claim);
         m_gpu_chunk_claims.erase(it);
+    }
 }
 
-uint64_t Chunk_Manager::claim_gpu_chunk(const glm::ivec3& position, Dimension_Id dimension) {
+uint64_t Chunk_Manager::claim_gpu_chunk(const glm::ivec3& position, Dimension_Id dimension, bool restore) {
     if (!m_world_generator || m_world_generator->get_dimension_id()!=dimension ||
         m_gpu_chunk_claims.size()>=k_max_gpu_chunk_claims || cpu_generation_excluded(position) ||
-        !promotion_eligible(position)) return 0;
+        !promotion_eligible(position,0,restore)) return 0;
     const uint64_t claim=allocate_promotion_ticket();
     if (!claim) return 0;
-    m_gpu_chunk_claims.emplace(position,Gpu_Chunk_Claim{claim,false});
+    m_gpu_chunk_claims.emplace(position,Gpu_Chunk_Claim{claim,false,false,restore});
+    if(!m_gpu_claim_read_view->grant(position.x,position.y,position.z,claim,m_generation_id)) {
+        // A failed mirror insertion must not produce a GPU-usable claim.
+        m_gpu_chunk_claims.erase(position);
+        return 0;
+    }
     return claim;
 }
 
@@ -3167,47 +3893,131 @@ bool Chunk_Manager::gpu_chunk_claim_current(const glm::ivec3& position,uint64_t 
     return claim && it!=m_gpu_chunk_claims.end() && it->second.serial==claim;
 }
 
-std::shared_ptr<Region_File> Chunk_Manager::gpu_chunk_persistence_region(
-    const glm::ivec3& position,Dimension_Id dimension,uint64_t claim) const {
-    if (!m_promotion_tracking_safe || !m_promotion_storage_bound || !m_world_generator ||
-        m_world_generator->get_dimension_id()!=dimension ||
-        !gpu_chunk_claim_current(position,claim) || !m_gpu_chunk_claims.at(position).bound ||
-        promotion_reserved(position)) return {};
-    return Region_File::get(m_world_file.get_region_path(m_generation_folder));
+size_t Chunk_Manager::drain_gpu_persistence_regions(bool closing) {
+    return m_gpu_persistence_region_inbox.drain([this](const auto& r)->std::shared_ptr<Region_File> {
+        const glm::ivec3 position{r.x,r.y,r.z};
+        if (!m_promotion_tracking_safe || !m_promotion_storage_bound || !m_world_generator ||
+            m_world_generator->get_dimension_id()!=static_cast<Dimension_Id>(r.dimension) ||
+            !gpu_chunk_claim_current(position,r.claim) || !m_gpu_chunk_claims.at(position).bound ||
+            promotion_reserved(position)) return {};
+        return m_gpu_persistence_region;
+    },closing);
 }
 
 bool Chunk_Manager::bind_gpu_chunk_claim(const glm::ivec3& position,Dimension_Id dimension,uint64_t claim) {
     if (!gpu_chunk_claim_current(position,claim) || !m_world_generator ||
         m_world_generator->get_dimension_id()!=dimension || m_gpu_chunk_claims.at(position).bound ||
         (m_gpu_chunk_claims.at(position).policy && !gpu_generation_candidate(position)) ||
-        !promotion_eligible(position)) return false;
+        !promotion_eligible(position,0,m_gpu_chunk_claims.at(position).restore)) return false;
     m_gpu_chunk_claims.at(position).bound=true;
     return true;
 }
 
+size_t Chunk_Manager::drain_gpu_claim_publications(bool closing) {
+    drain_gpu_generation_stop(closing); // also serviced while paused and at detach
+    return m_gpu_claim_publication_inbox.drain(m_generation_id,
+        [this](const auto& r) {
+            return bind_gpu_chunk_claim({r.x,r.y,r.z},static_cast<Dimension_Id>(r.dimension),r.claim);
+        },[this](const auto& r,bool bound) {
+            const glm::ivec3 position{r.x,r.y,r.z};
+            if(!gpu_chunk_claim_current(position,r.claim))return true;
+            // For an unsuccessful duplicate bind, never release a previously
+            // bound source. Its normal GPU retirement owns that responsibility.
+            if(!bound && m_gpu_chunk_claims.at(position).bound)return true;
+            return bound ? release_gpu_chunk_claim(position,r.claim)
+                         : cancel_gpu_chunk_claim(position,r.claim);
+        },closing);
+}
+
+bool Chunk_Manager::defer_gpu_chunk_claim_cancel(const glm::ivec3& position,uint64_t claim,uint64_t generation) {
+    // It is safe to call this method from a Vulkan worker. In particular, do
+    // not inspect m_generation_id or m_gpu_chunk_claims on the sending thread.
+    return m_gpu_claim_cancel_inbox.submit(position.x,position.y,position.z,claim,generation);
+}
+
+size_t Chunk_Manager::drain_deferred_gpu_claim_cancels(bool world_transition) {
+    // On allocation failure a destructor-side cancellation cannot enqueue.
+    // Safely revoke EVERY unbound GPU claim on the world-owner thread; never
+    // touch a bound source awaiting confirmed GPU retirement/persistence.
+    if(m_gpu_claim_cancel_inbox.take_emergency_prune()) {
+        for(auto it=m_gpu_chunk_claims.begin();it!=m_gpu_chunk_claims.end();) {
+            if(!it->second.bound) {
+                m_gpu_claim_read_view->revoke(it->first.x,it->first.y,it->first.z,it->second.serial);
+                it=m_gpu_chunk_claims.erase(it);
+            }
+            else ++it;
+        }
+        m_column_backlog_generation=0;
+        m_load_backlog=true;
+    }
+    size_t canceled=0;
+    const auto apply=[&](const OptiCraft::Gpu_Claim_Cancel_Inbox::Request& r) {
+        // The world can have been reloaded while the Vulkan owner was draining.
+        // A stale ticket MUST NOT revoke a new world or an already-bound claim.
+        if(r.generation==m_generation_id &&
+           cancel_gpu_chunk_claim({r.x,r.y,r.z},r.claim)) ++canceled;
+    };
+    if(world_transition) {
+        // Explicit world transition is a barrier, not a gameplay tick.
+        const auto all=m_gpu_claim_cancel_inbox.take_all();
+        for(const auto& [ticket,r]:all)apply(r);
+    } else {
+        const auto slice=m_gpu_claim_cancel_inbox.take_for_tick();
+        for(size_t i=0;i<slice.count;++i)apply(slice.items[i]);
+    }
+    return canceled;
+}
+
 bool Chunk_Manager::cancel_gpu_chunk_claim(const glm::ivec3& position,uint64_t claim) {
     if (!gpu_chunk_claim_current(position,claim) || m_gpu_chunk_claims.at(position).bound) return false;
+    const bool restore=m_gpu_chunk_claims.at(position).restore;
+    m_gpu_claim_read_view->revoke(position.x,position.y,position.z,claim);
     m_gpu_chunk_claims.erase(position);
+    if(restore && !m_chunk_io->confirm_recovery_snapshot(m_gpu_persistence_region,{position.x,position.y,position.z})) {
+        m_column_backlog_generation=0;m_load_backlog=true;
+    }
     // GPU-only cancellations are normal backpressure/eviction events, not a
     // CPU loading policy change. Rebuilding the entire rectangular CPU/GPU
     // worklist here can re-sort >100K sections for every failed GPU request.
-    // Only hand work back to the CPU when it is currently in the CPU/guard zone.
-    const auto zone=Gpu_World_Streaming::zone(gpu_world_window(),position.x,position.y,position.z);
-    if(zone==Gpu_World_Streaming::Zone::Cpu || zone==Gpu_World_Streaming::Zone::Guard){
+    // Hand work back in the CPU/guard zone or when far GPU generation stopped.
+    const auto zone=Gpu_World_Streaming::zone(gpu_world_window_owner(),position.x,position.y,position.z);
+    if(zone==Gpu_World_Streaming::Zone::Cpu || zone==Gpu_World_Streaming::Zone::Guard ||
+       (zone==Gpu_World_Streaming::Zone::Gpu && !gpu_generation_candidate(position))){
         m_column_backlog_generation=0;
         m_load_backlog=true;
     }
     return true;
 }
 
+size_t Chunk_Manager::drain_retired_gpu_chunk_releases(bool closing) {
+    // Only one world-owner drain. A blocked release remains queued, including
+    // during teardown: never spin indefinitely on an outstanding promotion.
+    size_t remaining=m_gpu_claim_read_view->pending_retirements();
+    if(!closing)remaining=std::min(remaining,OptiCraft::Gpu_Claim_Read_View::retirement_budget);
+    size_t released=0;
+    while(remaining){
+        const auto batch=m_gpu_claim_read_view->retirement_batch(remaining);
+        if(!batch.count)break;
+        remaining-=batch.count;
+        for(size_t i=0;i<batch.count;++i){
+            const auto& r=batch.items[i];
+            if(r.generation==m_generation_id &&
+               release_gpu_chunk_claim({r.position.x,r.position.y,r.position.z},r.claim))++released;
+        }
+    }
+    return released;
+}
+
 bool Chunk_Manager::release_gpu_chunk_claim(const glm::ivec3& position,uint64_t claim) {
     if (!gpu_chunk_claim_current(position,claim) || !m_gpu_chunk_claims.at(position).bound ||
         promotion_reserved(position)) return false;
+    m_gpu_claim_read_view->revoke(position.x,position.y,position.z,claim);
     m_gpu_chunk_claims.erase(position);
     // A far-only resident release is handled by the bounded GPU worklist.
-    // Only a newly CPU-owned coordinate needs a fresh CPU load plan.
-    const auto zone=Gpu_World_Streaming::zone(gpu_world_window(),position.x,position.y,position.z);
-    if(zone==Gpu_World_Streaming::Zone::Cpu || zone==Gpu_World_Streaming::Zone::Guard){
+    // When the accelerator is disabled, visible far positions also need CPU jobs.
+    const auto zone=Gpu_World_Streaming::zone(gpu_world_window_owner(),position.x,position.y,position.z);
+    if(zone==Gpu_World_Streaming::Zone::Cpu || zone==Gpu_World_Streaming::Zone::Guard ||
+       zone==Gpu_World_Streaming::Zone::Gpu){
         m_column_backlog_generation=0;
         m_load_backlog=true;
     }
@@ -3221,9 +4031,9 @@ uint64_t Chunk_Manager::reserve_gpu_chunk_promotion(const glm::ivec3& position, 
         (claim ? (!gpu_chunk_claim_current(position,claim) || !m_gpu_chunk_claims.at(position).bound)
                : m_gpu_chunk_claims.contains(position))) return 0;
     auto free=std::find_if(m_promotions.begin(),m_promotions.end(),[](const auto& p){return !p.ticket;});
-    if (free==m_promotions.end() || !promotion_eligible(position)) return 0;
+    if (free==m_promotions.end() || !promotion_eligible(position,claim)) return 0;
     const uint64_t ticket=allocate_promotion_ticket();
-    if (!ticket) return 0;
+    if (!ticket || !m_gpu_promotion_cancel_inbox.track(ticket)) return 0;
     *free={ticket,position,claim};
     return ticket;
 }
@@ -3231,6 +4041,9 @@ uint64_t Chunk_Manager::reserve_gpu_chunk_promotion(const glm::ivec3& position, 
 bool Chunk_Manager::cancel_gpu_chunk_promotion(uint64_t ticket) {
     if (!ticket) return false;
     for(auto& p:m_promotions) if (p.ticket==ticket) {
+        m_gpu_promotion_request_inbox.invalidate(ticket);
+        m_gpu_promotion_commit_inbox.invalidate(ticket);
+        m_gpu_promotion_cancel_inbox.forget(ticket);
         p={};
         // The backlog may already have skipped this coordinate. Replan even
         // if the camera does not move, so CPU fallback can request it again.
@@ -3241,21 +4054,66 @@ bool Chunk_Manager::cancel_gpu_chunk_promotion(uint64_t ticket) {
     return false;
 }
 
+size_t Chunk_Manager::drain_gpu_chunk_promotion_cancels() {
+    size_t canceled=0;
+    for(const auto ticket:m_gpu_promotion_cancel_inbox.pending())
+        if(ticket && cancel_gpu_chunk_promotion(ticket))++canceled;
+    return canceled;
+}
+
+size_t Chunk_Manager::drain_gpu_promotion_requests(bool closing) {
+    return m_gpu_promotion_request_inbox.drain([this](const auto& r){
+        return reserve_gpu_chunk_promotion({r.x,r.y,r.z},static_cast<Dimension_Id>(r.dimension),r.claim);
+    },[this](uint64_t ticket){cancel_gpu_chunk_promotion(ticket);},closing);
+}
+
 void Chunk_Manager::cancel_all_gpu_promotions() {
+    m_gpu_promotion_request_inbox.reset();
+    m_gpu_promotion_commit_inbox.reset();
+    m_gpu_persistence_region_inbox.reset();
     for(auto& p:m_promotions) if (p.ticket) cancel_gpu_chunk_promotion(p.ticket);
 }
 
-void Chunk_Manager::prepare_gpu_promotion_lighting(Chunk& chunk) {
-    if(m_world_generator)init_chunk_sky_light(chunk,*m_world_generator,false);
+size_t Chunk_Manager::drain_gpu_promotion_commits(bool closing) {
+    using Outcome=OptiCraft::Gpu_Promotion_Commit_Inbox::Apply_Result;
+    if (!closing && !resume_chunk_arrival()) return 0;
+    return m_gpu_promotion_commit_inbox.drain([this](const auto& r){
+        const glm::ivec3 p{r.x,r.y,r.z};
+        const auto reservation=std::find_if(m_promotions.begin(),m_promotions.end(),[&](const auto& v){
+            return v.ticket==r.ticket && v.claim==r.claim && v.position==p;
+        });
+        if(reservation==m_promotions.end() || !m_world_generator ||
+           !m_gpu_promotion_cancel_inbox.active(r.ticket) ||
+           !gpu_chunk_claim_current(p,r.claim) || !m_gpu_chunk_claims.at(p).bound ||
+           m_world_generator->get_dimension_id()!=static_cast<Dimension_Id>(r.dimension))return Outcome::Rejected;
+        const auto zone=Gpu_World_Streaming::zone(gpu_world_window_owner(),p.x,p.y,p.z);
+        if(zone!=Gpu_World_Streaming::Zone::Cpu && zone!=Gpu_World_Streaming::Zone::Guard)return Outcome::Rejected;
+        try {
+            if(!promotion_eligible(p,r.claim))return Outcome::Rejected;
+            // GPU lighting can evolve while the asynchronous handoff waits.
+            // Transfer only immutable voxel data and rebuild CPU lighting here.
+            constexpr uint32_t dark=0;
+            auto prepared=Chunk::from_resident_words(p.x,p.y,p.z,static_cast<Dimension_Id>(r.dimension),
+                *m_world_generator,r.blocks,r.meta,std::span<const uint32_t>(&dark,1));
+            if(!prepared)return Outcome::Rejected;
+            init_chunk_sky_light(*prepared,*m_world_generator,false);
+            if(!commit_gpu_chunk_promotion(r.ticket,std::move(prepared),[]{return true;}))return Outcome::Rejected;
+            return m_gpu_arrival_ticket==r.ticket?Outcome::Accepted:Outcome::Committed;
+        }catch(...){
+            // Only pre-publication preparation/insertion may fail here. The
+            // registration journal absorbs and retries secondary failures.
+            return Outcome::Rejected;
+        }
+    },closing);
 }
 bool Chunk_Manager::commit_gpu_chunk_promotion(uint64_t ticket,std::unique_ptr<Chunk> prepared,
                                                const std::function<bool()>& source_current) {
-    if (!ticket || !prepared || !source_current) return false;
+    if (!ticket || !prepared || !source_current || m_gpu_promotion_cancel_inbox.canceled(ticket)) return false;
     auto reservation=std::find_if(m_promotions.begin(),m_promotions.end(),[&](const auto& p){return p.ticket==ticket;});
     if (reservation==m_promotions.end()) return false;
     const auto p=reservation->position;
     if ((reservation->claim && !gpu_chunk_claim_current(p,reservation->claim)) ||
-        !promotion_eligible(p) || prepared->m_world_generator!=m_world_generator ||
+        !promotion_eligible(p,reservation->claim) || prepared->m_world_generator!=m_world_generator ||
         prepared->get_dimension_id()!=m_world_generator->get_dimension_id() ||
         prepared->get_chunk_x()!=p.x || prepared->get_chunk_y()!=p.y || prepared->get_chunk_z()!=p.z ||
         !prepared->is_modified() || prepared->get_mesh_version()!=0) return false;
@@ -3267,13 +4125,24 @@ bool Chunk_Manager::commit_gpu_chunk_promotion(uint64_t ticket,std::unique_ptr<C
     pooled->m_blocks=std::move(prepared->m_blocks);
     pooled->m_block_light=std::move(prepared->m_block_light);
     pooled->m_layer_block_count=prepared->m_layer_block_count;
-    pooled->m_column_top_opaque=prepared->m_column_top_opaque;
+    pooled->m_column_top_opaque=std::move(prepared->m_column_top_opaque);
     pooled->mark_modified();
     pooled->mark_mesh_dirty();
     // Caller holds GPU-only authority and excludes concurrent producers. This
     // last gate is not itself a cross-thread ownership lock.
     if (!source_current()) return false;
-    register_arrived_chunk({p,m_generation_id,std::move(pooled)});
+    // Air-only chunks may be omitted by the CPU render feed.
+    const auto cpuInstance=pooled->has_blocks()?pooled->get_instance_id():0;
+    Chunk_Result result{p,m_generation_id,std::move(pooled)};
+    if (!register_arrived_chunk(result)) return false;
+    if(cpuInstance)m_gpu_promotion_commit_inbox.set_applying_instance(ticket,cpuInstance);
+    // Authority is irreversible after insertion, but the GPU source must
+    // remain frozen until all secondary stages and public residency succeed.
+    if (m_chunk_arrival.pending()) {
+        assert(!m_gpu_arrival_ticket && m_chunk_arrival.contains(p));
+        m_gpu_arrival_ticket=ticket;
+    }
+    m_gpu_promotion_cancel_inbox.forget(ticket);
     *reservation={};
     return true;
 }
@@ -3281,7 +4150,8 @@ bool Chunk_Manager::commit_gpu_chunk_promotion(uint64_t ticket,std::unique_ptr<C
 void Chunk_Manager::collect_finished_chunks() {
     OC_ZONE("ChunkMgr::collect_finished_chunks");
     // One small GPU submission OR one nonblocking completion per frame.
-    pump_gpu_worldgen();
+    if (m_legacy_gpu_service.is_owner()) pump_gpu_worldgen();
+    else return_stalled_gpu_pending_to_cpu();
 
     // Insert completed chunks in short bursts. The old four-chunk cap throttled the
     // hand-off to meshing even when workers had already finished many chunks.
@@ -3303,34 +4173,49 @@ void Chunk_Manager::collect_finished_chunks() {
     constexpr double chunk_apply_budget_ms = 1.25;
     const auto chunk_apply_start = std::chrono::steady_clock::now();
     size_t processed_chunks = 0;
-    while (processed_chunks < chunk_hard_cap) {
+    resume_chunk_arrival();
+    while (!m_chunk_arrival.pending() && processed_chunks < chunk_hard_cap) {
         if (!capture_active() && processed_chunks >= chunk_soft_cap &&
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - chunk_apply_start).count() >= chunk_apply_budget_ms) break;
         Chunk_Result result;
-        if (!m_completed_jobs.try_pop(result)) break;
+        if (m_chunk_arrival_waiting.chunk) result=std::move(m_chunk_arrival_waiting);
+        else if (!m_completed_jobs.try_pop(result)) break;
         ++processed_chunks;
 
         // A late worker result must not publish into an exclusive GPU promotion.
-        if (cpu_generation_excluded(result.position)) continue;
-        m_requested_chunks.erase(result.position.x, result.position.y, result.position.z);
-
-        if (!result.chunk || result.generation_id != m_generation_id ||
-            is_chunk_loaded(result.position.x, result.position.y, result.position.z) ||
+        if (result.generation_id != m_generation_id || cpu_generation_excluded(result.position)) continue;
+        if (!result.chunk) {
+            m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);
+            if (is_chunk_wanted(result.position)) { m_column_backlog_generation=0; m_load_backlog=true; }
+            continue;
+        }
+        if (is_chunk_loaded(result.position.x, result.position.y, result.position.z) ||
             !is_chunk_wanted(result.position)) {
+            m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);
             continue;
         }
         // CPU work already running when the ordinary slider shrank must not
         // resurrect unsaved procedural chunks in the GPU-only visual ring.
         if(m_vulkan_primary && m_gpu_generation_producer &&
            gpu_generation_candidate(result.position) && !result.chunk->is_modified()){
-            const auto region=Region_File::get(m_world_file.get_region_path(m_generation_folder));
+            const auto region=m_world_file.open_region(m_generation_folder);
             const bool saved=region && m_chunk_io->has_saved(region,Region_File::Key{
                 result.position.x,result.position.y,result.position.z});
-            if(!saved){m_column_backlog_generation=0;m_load_backlog=true;continue;}
+            if(!saved){m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);m_column_backlog_generation=0;m_load_backlog=true;continue;}
         }
-        register_arrived_chunk(std::move(result));
+        try {
+            if (!register_arrived_chunk(result)) {m_column_backlog_generation=0;m_load_backlog=true;}
+            m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);
+        } catch (const std::bad_alloc&) {
+            // Table growth failed before publication. Retain the exact result and
+            // requested marker; even capture mode can retry without regeneration.
+            m_chunk_arrival_waiting=std::move(result);
+            break;
+        }
     }
+
+    if (m_chunk_arrival.pending()) return; // do not advance invalidated light scratch before retry
 
     // Новые чанки родились с пустой (нулевой) сеткой света — если рядом уже есть источники,
     // их свет должен "дотянуться" и в свежезагруженные соседние чанки. Пересчёт
@@ -3340,13 +4225,18 @@ void Chunk_Manager::collect_finished_chunks() {
     // part of the affected X/Z column is recalculated; later chunk arrivals enqueue it again.
     // Захват области делает свет отдельной фазой (pump_capture_region): после загрузки ВСЕХ
     // чанков, один раз, а не на каждой волне.
+    // Local relighting never performs a complete destructive BFS here.
+    // Each frame processes a bounded portion of a scratch calculation.
+    process_local_block_light();
     if (capture_active()) return;
 
     // Nether and End have no sky lighting. Block light still needs its own
     // incremental propagation and must not be disabled here.
     if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) {
         m_columns_pending_sky_recompute.clear();
+        m_sky_column_slices.clear();
         m_pending_sky_edits.clear();
+        m_local_sky_light.clear();
         relight_block_light_new_chunks(8);
         return;
     }
@@ -3355,80 +4245,60 @@ void Chunk_Manager::collect_finished_chunks() {
     // direct-sun pass used when a chunk streams in, so a block edit never forces every
     // vertical chunk in its 32x32 column to rebuild its mesh.
     if (!m_pending_sky_edits.empty()) process_pending_sky_edits(1);
+    process_local_sky_light();
 
     // Keep block-light propagation progressing even on frames where no new sky column was added.
-    if (m_columns_pending_sky_recompute.empty()) {
+    if (m_columns_pending_sky_recompute.empty() && !m_sky_column_slices.active()) {
         relight_block_light_new_chunks(8);
         return;
     }
 
-    // Sky light is recalculated for the loaded part of each changed column before its final
-    // remesh. The key is requeued whenever another chunk in the same X/Z column arrives.
-    const bool have_player = m_player_chunk.x != std::numeric_limits<int>::min();
-    struct Column { uint64_t key = 0; int64_t score = std::numeric_limits<int64_t>::max(); };
-    constexpr size_t max_sky_columns_per_frame = 2;
-    std::array<Column, max_sky_columns_per_frame> nearest_columns{};
-    size_t nearest_count = 0;
-    // Не создаём и не сортируем временный вектор на каждый кадр. Достаточно одним проходом
-    // выбрать два ближайших ключа — больше двух колонок всё равно не обрабатывается за кадр.
-    for (const uint64_t key : m_columns_pending_sky_recompute) {
-        const int cx = static_cast<int>(static_cast<int32_t>(key >> 32));
-        const int cz = static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu));
-        int64_t score = 0;
-        if (have_player) {
-            const int64_t dx = static_cast<int64_t>(cx) - m_player_chunk.x;
-            const int64_t dz = static_cast<int64_t>(cz) - m_player_chunk.y;
-            score = dx * dx + dz * dz;
-        }
-        size_t insert_at = nearest_count;
-        for (size_t i = 0; i < nearest_count; ++i) {
-            if (score < nearest_columns[i].score ||
-                (score == nearest_columns[i].score && key < nearest_columns[i].key)) {
-                insert_at = i;
-                break;
-            }
-        }
-        if (insert_at >= max_sky_columns_per_frame) continue;
-        const size_t new_count = std::min(max_sky_columns_per_frame, nearest_count + 1);
-        for (size_t i = new_count - 1; i > insert_at; --i) nearest_columns[i] = nearest_columns[i - 1];
-        nearest_columns[insert_at] = {key, score};
-        nearest_count = new_count;
-    }
-    if (nearest_count == 0) return;
-
-    // Recompute a small number of already-loaded columns even while neighboring vertical
-    // chunks are still in flight. Missing chunks are treated as unknown/empty for now; when
-    // any later chunk in the same column arrives, that column is queued again and the complete
-    // loaded vertical slice is corrected. This prevents fresh ocean/surface chunks from
-    // remaining at zero skylight forever during continuous streaming.
+    // A previously selected column continues from its next vertical chunk.
+    // One complete vertical chunk is the atomic unit: no saved Chunk* or half-
+    // updated chunk survives between calls, and re-arrivals reschedule the column.
     const auto sky_start = std::chrono::steady_clock::now();
-    constexpr double sky_budget_ms = 2.0;
-    // Одна колонка пересчитывается целиком и стоит порядка 10 мс (в профиле загрузки мира: 9-18 мс), поэтому
-    // бюджет выше проверялся только ПОСЛЕ неё и ничего не ограничивал. Теперь колонка не начинается, если
-    // приём чанков в этом кадре уже занял sky_defer_after_ms: тогда кадр получается "лёгким", а свет догоняет
-    // в следующем. Не больше sky_max_defer_frames кадров подряд, чтобы свет не отставал бесконечно.
+    constexpr auto sky_budget = std::chrono::milliseconds(2);
     constexpr double sky_defer_after_ms = 2.0;
     constexpr int sky_max_defer_frames = 2;
-    size_t processed_columns = 0;
-    for (size_t i = 0; i < nearest_count; ++i) {
-        if (processed_columns == 0 && m_sky_defer_frames < sky_max_defer_frames &&
+    if (!m_sky_column_slices.active()) {
+        const bool have_player = m_player_chunk.x != std::numeric_limits<int>::min();
+        uint64_t closest_key = 0;
+        int64_t closest_score = std::numeric_limits<int64_t>::max();
+        bool found = false;
+        for (const uint64_t key : m_columns_pending_sky_recompute) {
+            const int cx = static_cast<int>(static_cast<int32_t>(key >> 32));
+            const int cz = static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu));
+            const int64_t dx = static_cast<int64_t>(cx) - m_player_chunk.x;
+            const int64_t dz = static_cast<int64_t>(cz) - m_player_chunk.y;
+            const int64_t score = have_player ? dx * dx + dz * dz : 0;
+            if (!found || score < closest_score || (score == closest_score && key < closest_key)) {
+                found = true;
+                closest_score = score;
+                closest_key = key;
+            }
+        }
+        if (!found) { relight_block_light_new_chunks(8); return; }
+        if (m_sky_defer_frames < sky_max_defer_frames &&
             std::chrono::duration<double, std::milli>(sky_start - chunk_apply_start).count() >= sky_defer_after_ms) {
             ++m_sky_defer_frames;
+            relight_block_light_new_chunks(8);
             return;
         }
-        const uint64_t key = nearest_columns[i].key;
-        if (m_columns_pending_sky_recompute.erase(key) == 0) continue;
-        const std::unordered_set<uint64_t> one_column{key};
-        recompute_sky_lighting(one_column);
-        ++processed_columns;
-        if (std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - sky_start).count() >= sky_budget_ms) break;
+        m_columns_pending_sky_recompute.erase(closest_key);
+        m_sky_column_slices.start(closest_key);
     }
+    const auto completed = m_sky_column_slices.advance(2, sky_start + sky_budget,
+        [&](uint64_t key, int cy) {
+            const int cx = static_cast<int>(static_cast<int32_t>(key >> 32));
+            const int cz = static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu));
+            return get_chunk(cx,cy,cz) != nullptr;
+        },
+        [&](uint64_t key, int cy, bool first) {
+            recompute_sky_lighting(std::unordered_set<uint64_t>{key}, cy, first);
+        });
     m_frames_since_sky_recompute = 0;
-    if (processed_columns > 0) {
-        m_sky_defer_frames = 0;
-        relight_block_light_new_chunks(8);
-    }
+    if (completed) m_sky_defer_frames = 0;
+    relight_block_light_new_chunks(8);
 
 }
 
@@ -3437,6 +4307,7 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
 
     const size_t mesh_cap = capture_active() ? capture_max_finished_meshes_per_frame : 32;
     size_t processed_meshes = 0;
+    size_t processed_urgent = 0;
     // Applying a completed mesh only moves its packed GPU payload and section metadata.
     // Drain bursts instead of leaving finished work queued behind a four-result limit.
     constexpr double apply_budget_ms = 1.5;
@@ -3444,9 +4315,12 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
     const size_t mesh_hard_cap = capture_active() ? mesh_cap : 192;
     while (true) {
         Mesh_Result result;
-        // Срочные результаты (правка блока) применяются сразу, без лимита кадра.
-        const bool is_urgent = m_completed_urgent_mesh_jobs.try_pop(result);
-        if (!is_urgent) {
+        // Bound the urgent lane too: continuous edits and failure notices must
+        // not starve the ordinary completion lane or monopolize the owner.
+        const bool is_urgent = processed_urgent < Mesh_Work_Budget::urgent_drain_limit &&
+            m_completed_urgent_mesh_jobs.try_pop(result);
+        if (is_urgent) ++processed_urgent;
+        else {
             if (processed_meshes >= mesh_hard_cap) break;
             if (processed_meshes >= mesh_cap &&
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - apply_start).count()
@@ -3464,6 +4338,9 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
         if (result.generation_id != m_generation_id) {
             continue;
         }
+        // Even stale instance/sequence and failure results retire exactly one
+        // accepted job. Old world results must not debit the new generation.
+        m_mesh_work_budget.completed(result.urgent);
 
         // Чанк успели выгрузить (игрок ушёл далеко), пока задача летала в воркере — применять
         // результат некуда. Хуже того: на той же позиции мог уже появиться ДРУГОЙ объект (выгрузили
@@ -3484,6 +4361,11 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
         const bool should_requeue =
             m_mesh_rebuild_requeue.erase(result.position.x, result.position.y, result.position.z);
 
+        if (result.failed) {
+            chunk->mark_mesh_dirty();
+            continue;
+        }
+
         // Пометка грязности пришла после снимка этой задачи (например, свет соседа пересчитали уже
         // после постановки): снимок её не учитывает. apply_mesh снимает флаг, поэтому без сравнения
         // счётчика такая правка терялась бы, и меш оставался устаревшим.
@@ -3492,7 +4374,7 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
         // световой, если после снимка менялся только свет.
         const bool geometry_dirty_before_apply = chunk->is_geometry_dirty();
         result.meshes.urgent_update = result.urgent;
-        chunk->apply_mesh(std::move(result.meshes));
+        if (!chunk->apply_mesh(std::move(result.meshes))) continue;
 
         // Если данные изменились во время обычного мешинга, не запускаем ещё один
         // проход немедленно: оставляем чанк dirty, чтобы rebuild_dirty_chunks дождался
@@ -3513,6 +4395,7 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
 void Chunk_Manager::rebuild_dirty_chunks() {
     OC_ZONE("ChunkMgr::rebuild_dirty_chunks");
     if (m_vulkan_primary && !capture_active()) return;
+    if (!m_mesh_work_budget.can_admit(false)) return;
     const float speed = glm::length(m_player_velocity);
     const size_t enqueue_cap = capture_active()
         ? capture_max_mesh_jobs_enqueued_per_frame
@@ -3564,6 +4447,7 @@ void Chunk_Manager::rebuild_dirty_chunks() {
     std::vector<Candidate> candidates;
     candidates.reserve(enqueue_cap);
     m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
+        if (!m_chunk_arrival.visible(key)) return;
         if (!chunk->is_mesh_dirty()) return;
         if (m_pending_mesh_rebuilds.contains(key.x, key.y, key.z)) return;
         ++dirty_seen;
@@ -3611,34 +4495,45 @@ void Chunk_Manager::rebuild_dirty_chunks() {
 }
 
 void Chunk_Manager::prepare_for_reload() {
+    drain_gpu_claim_publications(true);
+    drain_deferred_gpu_claim_cancels(true);
     cancel_all_gpu_promotions();
+    drain_retired_gpu_chunk_releases(true);
     // Prevent old workers from publishing results while clear() is releasing
     // their chunk slots. Do not restart this manager; Game replaces it.
     stop_workers();
 }
 
 void Chunk_Manager::clear() {
+    drain_gpu_claim_publications(true);
+    drain_deferred_gpu_claim_cancels(true);
     cancel_all_gpu_promotions();
+    drain_retired_gpu_chunk_releases(true);
     m_promotion_tracking_safe=false;
     {
         std::lock_guard<std::mutex> lock(m_job_mutex);
+        // Invalidate foreign GPU readers BEFORE changing the owner generation.
+        m_gpu_claim_read_view->begin_generation(m_generation_id+1);
         ++m_generation_id;
     }
     clear_gpu_worldgen();
-    m_chunks.for_each([this](const glm::ivec3& position, const Chunk_Ptr& chunk) {
-        if (!save_chunk_to_disk(*chunk)) {
-            LOG_ERROR("Chunk_Manager::clear: не удалось сохранить чанк " +
-                      std::to_string(position.x) + " " + std::to_string(position.y) + " " +
-                      std::to_string(position.z));
-        }
+    // Game calls clear only after a successful save_world and worker quiescence.
+    m_chunks.for_each([this](const glm::ivec3& position, const Chunk_Ptr&) {
         m_unloaded_since_last_query.push_back(position);
     });
-    // Сначала обязательно дожидаемся асинхронного писателя: write_batch обновляет индекс
-    // региона только после записи payload. Если сбросить индекс раньше, сохранённые выше
-    // чанки могут остаться без актуальной записи в заголовке region-файла.
-    m_chunk_io->drain();
-    m_world_file.flush_chunks(m_generation_folder);
+    m_processing_entities.deactivate_all();
+    m_chunk_arrival.clear();
+    m_pair_edit.reset();
+    if (m_gpu_arrival_ticket) {
+        m_gpu_promotion_commit_inbox.discard_accepted(m_gpu_arrival_ticket);
+        m_gpu_arrival_ticket=0;
+    }
+    m_chunk_arrival_deferred = false;
+    m_chunk_arrival_waiting.chunk.reset();
     m_chunks.clear();
+    m_retirement_scan.reset();
+    m_unload_backlog=false;
+    m_gpu_cpu_handoff_dirty=false;
     ++m_chunk_set_epoch;
     m_requested_chunks.clear();
     m_column_load_backlog.clear();
@@ -3662,7 +4557,12 @@ void Chunk_Manager::clear() {
     m_pending_mesh_rebuilds.clear();
     m_mesh_rebuild_requeue.clear();
     m_light_sources.clear();
+    m_torch_sources.clear();
     m_chunks_pending_block_light.clear();
+    m_block_light_seed_progress.reset();
+    m_block_light_frontier.clear();
+    m_local_block_light.clear();
+    m_local_sky_light.clear();
     m_fluids.clear();
     m_processing_fluid_ticks = false;
     m_fluid_save_pending.clear();
@@ -3670,11 +4570,13 @@ void Chunk_Manager::clear() {
     m_fluid_light_regions.clear();
     m_fluid_light_queue.clear();
     m_columns_pending_sky_recompute.clear();
+    m_sky_column_slices.clear();
     m_pending_sky_edits.clear();
     m_sunlight_heightmap.clear();
     m_frames_since_sky_recompute = 0;
     m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
     m_player_chunk_y = 0;
+    m_gpu_world_window_view.publish(gpu_world_window_owner());
 
     {
         std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -3683,23 +4585,44 @@ void Chunk_Manager::clear() {
         m_pending_job_count.store(0);
         m_pending_mesh_jobs.clear();
         m_pending_mesh_count.store(0);
+        m_pending_disk_reads.clear();
         m_region_waiting_columns.clear();
         m_regions_preparing.clear();
         m_region_prep_queued_mask.clear();
+        // Completion producers use the same lock for admission. The priority
+        // queue's clear() requires producers to be excluded (including flag publication).
+        m_completed_jobs.clear();
+        m_completed_mesh_jobs.clear();
+        m_completed_urgent_mesh_jobs.clear();
+        m_mesh_work_budget.reset();
     }
-    m_completed_jobs.clear();
-    m_completed_mesh_jobs.clear();
-    m_completed_urgent_mesh_jobs.clear();
     m_urgent_mesh_set.clear();
     m_urgent_mesh_list.clear();
 }
 
 Chunk* Chunk_Manager::get_chunk(int cx, int cy, int cz) {
-    return m_chunks.find(cx, cy, cz);
+    return chunk_visible(cx,cy,cz) ? m_chunks.find(cx, cy, cz) : nullptr;
 }
 
 const Chunk* Chunk_Manager::get_chunk(int cx, int cy, int cz) const {
-    return m_chunks.find(cx, cy, cz);
+    return chunk_visible(cx,cy,cz) ? m_chunks.find(cx, cy, cz) : nullptr;
+}
+
+const Chunk* Chunk_Manager::cached_voxel_read_chunk(int cx,int cy,int cz) const {
+    // Запросы коллизий идут сериями по соседним клеткам одного чанка: помним последний найденный чанк
+    // (на поток). Ключ — менеджер + эпоха набора чанков (растёт при любой вставке/выгрузке/очистке), так что
+    // устаревший указатель не используется. Промах (чанка нет) не кэшируется.
+    struct Last_Lookup { uint64_t owner = 0; uint64_t epoch = 0; int cx = 0, cy = 0, cz = 0; const Chunk* chunk = nullptr; };
+    thread_local Last_Lookup last;
+    const Chunk* chunk;
+    if (last.chunk && last.owner == m_chunk_lookup_identity && last.epoch == m_chunk_set_epoch &&
+        last.cx == cx && last.cy == cy && last.cz == cz) {
+        chunk = last.chunk;
+    } else {
+        chunk = get_chunk(cx, cy, cz);
+        if (chunk) last = {m_chunk_lookup_identity, m_chunk_set_epoch, cx, cy, cz, chunk};
+    }
+    return chunk;
 }
 
 Block_Types Chunk_Manager::get_block_world(int wx, int wy, int wz) const {
@@ -3714,19 +4637,7 @@ Block_Types Chunk_Manager::get_block_world(int wx, int wy, int wz) const {
     const int ly = wy - cy * Config::chunk_height;
     const int lz = wz - cz * Config::chunk_size;
 
-    // Запросы коллизий идут сериями по соседним клеткам одного чанка: помним последний найденный чанк
-    // (на поток). Ключ — менеджер + эпоха набора чанков (растёт при любой вставке/выгрузке/очистке), так что
-    // устаревший указатель не используется. Промах (чанка нет) не кэшируется.
-    struct Last_Lookup { uint64_t owner = 0; uint64_t epoch = 0; int cx = 0, cy = 0, cz = 0; const Chunk* chunk = nullptr; };
-    thread_local Last_Lookup last;
-    const Chunk* chunk;
-    if (last.chunk && last.owner == m_chunk_lookup_identity && last.epoch == m_chunk_set_epoch &&
-        last.cx == cx && last.cy == cy && last.cz == cz) {
-        chunk = last.chunk;
-    } else {
-        chunk = get_chunk(cx, cy, cz);
-        if (chunk) last = {m_chunk_lookup_identity, m_chunk_set_epoch, cx, cy, cz, chunk};
-    }
+    const auto* chunk=cached_voxel_read_chunk(cx,cy,cz);
     if (chunk) {
         return chunk->get_block(lx, ly, lz);
     }
@@ -3736,6 +4647,16 @@ Block_Types Chunk_Manager::get_block_world(int wx, int wy, int wz) const {
     }
 
     return Block_Types::Air;
+}
+
+Block_Types Chunk_Manager::get_loaded_block_world(int wx,int wy,int wz) const {
+    if(wy<Config::world_min_y||wy>Config::world_max_y)return Block_Types::Air;
+    const int cx=Math_Helpers::floor_div(wx,Config::chunk_size);
+    const int cy=Math_Helpers::floor_div(wy,Config::chunk_height);
+    const int cz=Math_Helpers::floor_div(wz,Config::chunk_size);
+    const auto* chunk=cached_voxel_read_chunk(cx,cy,cz);
+    if(!chunk)return Block_Types::Air;
+    return chunk->get_block(wx-cx*Config::chunk_size,wy-cy*Config::chunk_height,wz-cz*Config::chunk_size);
 }
 
 uint8_t Chunk_Manager::get_block_meta_world(int wx, int wy, int wz) const {
@@ -3752,6 +4673,7 @@ uint8_t Chunk_Manager::get_block_meta_world(int wx, int wy, int wz) const {
 // Меняет только метаданные блока (например, состояние горящей печи). Chunk::set_meta
 // также помечает чанк изменённым, поэтому эти изменения проходят тем же путём сохранения.
 bool Chunk_Manager::set_block_meta_world(int wx, int wy, int wz, uint8_t meta) {
+    if (pair_edit_contains({wx,wy,wz})) return false;
     if (wy < Config::world_min_y || wy > Config::world_max_y) return false;
     const int cx = Math_Helpers::floor_div(wx, Config::chunk_size);
     const int cy = Math_Helpers::floor_div(wy, Config::chunk_height);
@@ -3761,22 +4683,28 @@ bool Chunk_Manager::set_block_meta_world(int wx, int wy, int wz, uint8_t meta) {
     const int lx = wx - cx * Config::chunk_size;
     const int ly = wy - cy * Config::chunk_height;
     const int lz = wz - cz * Config::chunk_size;
-    if (chunk->get_meta(lx, ly, lz) == meta) return false;
+    const auto old_meta=chunk->get_meta(lx,ly,lz);
+    if(old_meta==meta)return false;
+    const auto old_type=chunk->get_block(lx,ly,lz);
     chunk->set_meta(lx, ly, lz, meta);
     // Метаданные блока (направление, состояние печи и т.п.) сохраняются тем же путём,
     // что и id блока. Запись асинхронная, поэтому кадр не ждёт завершения дискового IO.
     if (!save_chunk_to_disk(*chunk)) {
-        LOG_ERROR("Chunk_Manager: не удалось поставить метаданные чанка на сохранение");
+        if (!m_fluid_save_pending.contains(cx, cy, cz)) {
+            m_fluid_save_pending.insert(cx, cy, cz);
+            m_fluid_save_queue.push_back({cx, cy, cz});
+        }
     }
     // Метаданные влияют только на грани самого блока (соседние чанки не пересобираем).
     request_urgent_mesh_rebuild(cx, cy, cz);
-    if(m_block_change_listener)m_block_change_listener({wx,wy,wz});
+    if(m_block_change_listener)m_block_change_listener({wx,wy,wz},Old_Block{old_type,old_meta});
     return true;
 }
 
 // Центральная точка изменения блока в мировых координатах. Помимо самих данных здесь
 // синхронизируются block entities, свет, меши соседей и флаг сохранения чанка.
 bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, uint8_t meta) {
+    if (pair_edit_contains({wx,wy,wz})) return false;
     if (wy < Config::world_min_y || wy > Config::world_max_y) {
         return false;
     }
@@ -3794,6 +4722,8 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     }
 
     const Block_Types old_type = chunk->get_block(lx, ly, lz);
+    if (block_entity_type_for(old_type)!=block_entity_type_for(type))
+        return set_entity_block_world({wx,wy,wz},*chunk,{lx,ly,lz},old_type,type,meta);
     const Block_Registry& registry = Block_Registry::get_instance();
     const bool* sky_transparent = registry.sky_transparent_table();
     const bool sky_opacity_changed = sky_transparent[static_cast<Block_ID>(old_type)] !=
@@ -3802,6 +4732,10 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     // придётся перелить после правки. Кэш остаётся прежним до обработки отложенной задачи.
     if (sky_opacity_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
         (void)sunlight_height_at(wx, wz);
+    // Reserve metadata before changing the ID, so a failed allocation cannot
+    // leave a newly placed block with its orientation/half bit missing.
+    const auto old_meta=chunk->get_meta(lx,ly,lz);
+    chunk->prepare_meta_write(lx,ly,lz,meta);
     const bool geometry_changed = chunk->set_block(lx, ly, lz, type);
     // Метаданные применяются ВСЕГДА, в том числе нулевые. Chunk::set_block у того же самого блока выходит
     // сразу и метаданные не трогает, а при смене блока они уже сброшены. Раньше нулевые пропускались
@@ -3812,7 +4746,8 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     // жидкие клетки и срочно пересобирала меш чанка (на границе — и соседей).
     const bool meta_changed = chunk->get_meta(lx, ly, lz) != meta;
     if (meta_changed) chunk->set_meta(lx, ly, lz, meta);
-    sync_block_entity(wx, wy, wz, old_type, type);
+    if (shared_chest_block(type) && meta_changed) refresh_chest_visual_neighbors({wx,wy,wz});
+    // Entity-type transitions were handled by set_entity_block_world above.
     if (geometry_changed || meta_changed || meta != 0) request_urgent_mesh_rebuild(cx, cy, cz);
 
     // Правленая клетка видна мешам тех соседей, в чьей 3x3x3 окрестности она лежит: для граней —
@@ -3834,13 +4769,11 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     // Источники света (блоки с light_emission > 0: Sun Stone, факел, лава) хранятся по чанкам
     // (см. m_light_sources). Правка пересчитывает свет только в кубе вокруг себя: свет блока не
     // уходит дальше Config::max_light_level клеток (см. relight_block_light_near).
-    const bool old_emits_light = get_block_props(old_type).light_emission > 0;
-    const bool new_emits_light = get_block_props(type).light_emission > 0;
     const glm::ivec3 world_pos{wx, wy, wz};
 
     if (old_type != type) {
-        if (old_emits_light) remove_light_source(world_pos);
-        if (new_emits_light) add_light_source(world_pos);
+        remove_light_source(world_pos,old_type);
+        add_light_source(world_pos,type);
     }
 
     // Changing ONLY lava flow metadata must not delete/reinsert an emitter or
@@ -3866,7 +4799,7 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
             if (inserted) m_fluid_light_queue.push_back(region);
             else it->second = std::max<uint8_t>(it->second, static_cast<uint8_t>(radius));
         } else {
-            relight_block_light_near(world_pos);
+            queue_local_block_light_edit(wx,wy,wz);
         }
     }
 
@@ -3886,14 +4819,441 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
             m_fluid_save_queue.push_back({cx, cy, cz});
         }
     } else if (!save_chunk_to_disk(*chunk)) {
-        LOG_ERROR("Chunk_Manager: не удалось поставить изменённый чанк на сохранение");
+        if (!m_fluid_save_pending.contains(cx, cy, cz)) {
+            m_fluid_save_pending.insert(cx, cy, cz);
+            m_fluid_save_queue.push_back({cx, cy, cz});
+        }
     }
 
     // Соседние жидкости должны отреагировать на правку (вода хлынет в пробитую стену).
     m_fluids.notify_changed(*this, world_pos);
-    if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(world_pos);
+    if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(world_pos,Old_Block{old_type,old_meta});
 
     return true;
+}
+
+// Stateful single-cell edits use the existing recovery journal. Ordinary
+// blocks and fluid ticks retain the original fast path.
+bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::ivec3 local,
+                                           Block_Types old_type, Block_Types type, uint8_t meta,
+                                           std::vector<Item_Stack>* coffer_slots) {
+    if (!resume_pair_edit()) return false;
+    // A listener can run while a previous journal is drained. Revalidate
+    // the target before preparing resources for the new edit.
+    const auto c=get_chunk_coords_for_world(pos.x,pos.y,pos.z);
+    if (get_chunk(c.x,c.y,c.z)!=&chunk || chunk.get_block(local.x,local.y,local.z)!=old_type) return false;
+    const auto old_entity=block_entity_type_for(old_type), new_entity=block_entity_type_for(type);
+    if(coffer_slots&&(new_entity!=Block_Entity_Type::Rift_Coffer||coffer_slots->size()!=Block_Entity_Slots::chest))return false;
+    if (old_entity==new_entity || (old_entity!=Block_Entity_Type::None && new_entity!=Block_Entity_Type::None))
+        return false;
+    Pair_Edit_Journal journal{};
+    journal.count=1;
+    auto& e=journal.cells[0];
+    e.pos=pos; e.chunk=c; e.local=local; e.old_type=old_type; e.new_type=type; e.changed=true;
+    try {
+        const auto& registry=Block_Registry::get_instance();
+        const auto* sky=registry.sky_transparent_table();
+        const auto* transparency=registry.transparent_table();
+        e.sky_changed=sky[static_cast<Block_ID>(old_type)]!=sky[static_cast<Block_ID>(type)];
+        e.light_changed=transparency[static_cast<Block_ID>(old_type)]!=transparency[static_cast<Block_ID>(type)] ||
+            get_block_props(old_type).light_emission!=get_block_props(type).light_emission;
+        if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
+            (void)sunlight_height_at(pos.x,pos.z);
+        chunk.prepare_pair_write(type,size_t(meta!=0));
+        if (new_entity!=Block_Entity_Type::None) {
+            // All entity/index allocations precede the grid commit. No observer
+            // or callback runs between this admission and the prepared write.
+            if (!Block_Entity_Admission::insert(m_block_entities,m_processing_entities,m_hoppers,
+                    m_hoppers_resident,pos,c,new_entity,true)) return false;
+            if(coffer_slots) m_block_entities.find(pos)->second.slots.swap(*coffer_slots);
+        }
+    } catch (const std::bad_alloc&) { return false; }
+    m_pair_edit=std::move(journal);
+    chunk.set_block(local.x,local.y,local.z,type);
+    chunk.set_meta(local.x,local.y,local.z,meta);
+    if (old_entity!=Block_Entity_Type::None) // allocation-free removal
+        sync_block_entity(pos.x,pos.y,pos.z,old_type,type);
+    (void)resume_pair_edit();
+    return true;
+}
+
+// Single-cell farming changes need the same commit/recovery contract as
+// structures, without allocating a dynamic plan or copying a whole chunk.
+bool Chunk_Manager::set_plant_block_world(glm::ivec3 pos, Block_Types type, uint8_t meta) {
+    if (pos.y<Config::world_min_y || pos.y>Config::world_max_y || !resume_pair_edit()) return false;
+    Pair_Edit_Journal journal{};
+    journal.count=1;
+    auto& e=journal.cells[0];
+    e.pos=pos;
+    e.chunk=get_chunk_coords_for_world(pos.x,pos.y,pos.z);
+    e.local=pos-e.chunk*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+    auto* chunk=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
+    if (!chunk) return false;
+    const auto& l=e.local;
+    e.old_type=chunk->get_block(l.x,l.y,l.z);
+    e.new_type=type;
+    if (block_entity_type_for(e.old_type)!=Block_Entity_Type::None ||
+        block_entity_type_for(type)!=Block_Entity_Type::None || m_block_entities.contains(pos)) return false;
+    e.changed=e.old_type!=type || chunk->get_meta(l.x,l.y,l.z)!=meta;
+    if (!e.changed) return true;
+    try {
+        const auto& registry=Block_Registry::get_instance();
+        const auto* sky=registry.sky_transparent_table();
+        const auto* transparent=registry.transparent_table();
+        e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(type)];
+        e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(type)] ||
+            get_block_props(e.old_type).light_emission!=get_block_props(type).light_emission;
+        if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
+            (void)sunlight_height_at(pos.x,pos.z);
+        if (e.old_type!=type) chunk->prepare_pair_write(type,size_t(meta!=0));
+        else chunk->prepare_meta_write(l.x,l.y,l.z,meta);
+    } catch (const std::bad_alloc&) { return false; }
+    m_pair_edit=std::move(journal);
+    chunk->set_block(l.x,l.y,l.z,type);
+    chunk->set_meta(l.x,l.y,l.z,meta);
+    (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::place_player_block_world(glm::ivec3 pos, Block_Types type, uint8_t meta) {
+    if (type==Block_Types::Air || pos.y<Config::world_min_y || pos.y>Config::world_max_y ||
+        !resume_pair_edit()) return false;
+    const auto c=get_chunk_coords_for_world(pos.x,pos.y,pos.z);
+    auto* chunk=get_chunk(c.x,c.y,c.z);
+    if (!chunk) return false;
+    const auto l=pos-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+    const auto old=chunk->get_block(l.x,l.y,l.z);
+    if (old==type || block_entity_type_for(old)!=Block_Entity_Type::None ||
+        m_block_entities.contains(pos)) return false;
+    if (block_entity_type_for(type)!=Block_Entity_Type::None)
+        return set_entity_block_world(pos,*chunk,l,old,type,meta);
+    return set_plant_block_world(pos,type,meta);
+}
+
+bool Chunk_Manager::place_coffer_world(glm::ivec3 pos,const Item_Stack& item) {
+    if(pos.y<Config::world_min_y||pos.y>Config::world_max_y||!resume_pair_edit())return false;
+    const auto c=get_chunk_coords_for_world(pos.x,pos.y,pos.z);auto* chunk=get_chunk(c.x,c.y,c.z);
+    if(!chunk||m_block_entities.contains(pos))return false;
+    const auto local=pos-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+    const auto old=chunk->get_block(local.x,local.y,local.z);
+    if(block_entity_type_for(old)!=Block_Entity_Type::None)return false;
+    try {
+        std::vector<Item_Stack> slots(Coffer_Payload::slots);
+        if(!Coffer_Payload::unpack(item,slots))return false;
+        return set_entity_block_world(pos,*chunk,local,old,Block_Types::Rift_Coffer,0,&slots);
+    }catch(const std::bad_alloc&){return false;}
+}
+
+bool Chunk_Manager::pair_edit_contains(glm::ivec3 pos) const noexcept {
+    if (!m_pair_edit) return false;
+    for (size_t i=0;i<m_pair_edit->count;++i) if (m_pair_edit->cell(i).pos==pos) return true;
+    return false;
+}
+
+bool Chunk_Manager::pair_edit_pins(glm::ivec3 chunk) const noexcept {
+    if (!m_pair_edit) return false;
+    for (size_t i=0;i<m_pair_edit->count;++i) if (m_pair_edit->cell(i).chunk==chunk) return true;
+    return false;
+}
+
+bool Chunk_Manager::set_block_pair_world(glm::ivec3 a, glm::ivec3 b, Block_Types type,
+                                         uint8_t meta_a, uint8_t meta_b) {
+    if (a == b || !resume_pair_edit()) return false;
+    if (block_entity_type_for(type) != Block_Entity_Type::None) return false;
+    Pair_Edit_Journal journal{};
+    const std::array<glm::ivec3,2> positions{a,b};
+    const std::array<uint8_t,2> metas{meta_a,meta_b};
+    std::array<Chunk*,2> chunks{};
+    const auto& registry=Block_Registry::get_instance();
+    const auto* sky=registry.sky_transparent_table();
+    const auto* transparent=registry.transparent_table();
+    try {
+        for (size_t i=0;i<2;++i) {
+            auto& e=journal.cells[i];
+            e.pos=positions[i];
+            if (e.pos.y<Config::world_min_y || e.pos.y>Config::world_max_y) return false;
+            e.chunk=get_chunk_coords_for_world(e.pos.x,e.pos.y,e.pos.z);
+            e.local=e.pos-e.chunk*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            chunks[i]=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
+            if (!chunks[i]) return false;
+            e.old_type=chunks[i]->get_block(e.local.x,e.local.y,e.local.z);
+            e.new_type=type;
+            if (block_entity_type_for(e.old_type)!=Block_Entity_Type::None) return false;
+            e.changed=e.old_type!=type || chunks[i]->get_meta(e.local.x,e.local.y,e.local.z)!=metas[i];
+            e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(type)];
+            e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(type)] ||
+                get_block_props(e.old_type).light_emission!=get_block_props(type).light_emission;
+            if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
+                (void)sunlight_height_at(e.pos.x,e.pos.z);
+        }
+        if (chunks[0]==chunks[1]) chunks[0]->prepare_pair_write(type,size_t(meta_a!=0)+size_t(meta_b!=0));
+        else for (size_t i=0;i<2;++i) chunks[i]->prepare_pair_write(type,size_t(metas[i]!=0));
+    } catch (const std::bad_alloc&) { return false; }
+    // No allocations, callbacks or worker publication between primary writes.
+    // All target IDs and metadata capacity were prepared for this exact pair.
+    m_pair_edit=journal;
+    for (size_t i=0;i<2;++i) {
+        const auto& l=journal.cells[i].local;
+        if (!journal.cells[i].changed) continue;
+        chunks[i]->set_block(l.x,l.y,l.z,type);
+        chunks[i]->set_meta(l.x,l.y,l.z,metas[i]);
+    }
+    (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::set_piston_blocks_world(
+    const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
+    const std::vector<uint8_t>& metadata) {
+    Pair_Edit_Journal journal{};
+    if (writes.empty() || writes.size()!=metadata.size() || writes.size()>journal.cells.size() ||
+        !resume_pair_edit()) return false;
+    journal.count=writes.size();
+    // Copper Logic publishes ordered NC itself, including unchanged moving cells.
+    // Do not duplicate those notifications during deferred world effects.
+    journal.notify_listener=false;
+    std::array<Chunk*,64> chunks{};
+    const auto& registry=Block_Registry::get_instance();
+    const auto* sky=registry.sky_transparent_table();
+    const auto* transparent=registry.transparent_table();
+    try {
+        for (size_t i=0;i<journal.count;++i) {
+            auto& e=journal.cells[i];
+            e.pos=writes[i].first; e.new_type=writes[i].second;
+            if (e.pos.y<Config::world_min_y || e.pos.y>Config::world_max_y) return false;
+            for (size_t k=0;k<i;++k) if (journal.cells[k].pos==e.pos) return false;
+            e.chunk=get_chunk_coords_for_world(e.pos.x,e.pos.y,e.pos.z);
+            e.local=e.pos-e.chunk*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            chunks[i]=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
+            if (!chunks[i]) return false;
+            e.old_type=chunks[i]->get_block(e.local.x,e.local.y,e.local.z);
+            if (block_entity_type_for(e.old_type)!=Block_Entity_Type::None ||
+                block_entity_type_for(e.new_type)!=Block_Entity_Type::None) return false;
+            e.changed=e.old_type!=e.new_type || chunks[i]->get_meta(e.local.x,e.local.y,e.local.z)!=metadata[i];
+            e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(e.new_type)];
+            e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
+                get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
+            if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
+                (void)sunlight_height_at(e.pos.x,e.pos.z);
+        }
+        for (size_t i=0;i<journal.count;++i) {
+            if (!journal.cells[i].changed) continue;
+            size_t meta_pairs=0;
+            for (size_t k=0;k<journal.count;++k)
+                if (chunks[k]==chunks[i] && journal.cells[k].changed && metadata[k]) ++meta_pairs;
+            // Distinct prepared IDs must survive until commit: never reuse an
+            // empty palette entry during this multi-ID preparation pass.
+            chunks[i]->prepare_pair_write(journal.cells[i].new_type,meta_pairs,false);
+        }
+    } catch (const std::bad_alloc&) { return false; }
+    m_pair_edit=journal;
+    for (size_t i=0;i<journal.count;++i) {
+        const auto& e=journal.cells[i];
+        if (!e.changed) continue;
+        chunks[i]->set_block(e.local.x,e.local.y,e.local.z,e.new_type);
+        chunks[i]->set_meta(e.local.x,e.local.y,e.local.z,metadata[i]);
+    }
+    (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::set_blast_blocks_world(
+    const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
+    const std::vector<uint8_t>& metadata) {
+    if (writes.size()!=metadata.size() || !resume_pair_edit()) return false;
+    if (writes.empty()) return true;
+    Pair_Edit_Journal j{};
+    j.count=writes.size();
+    std::vector<Chunk*> chunks;
+    try {
+        j.blast_cells.resize(j.count);
+        chunks.resize(j.count);
+        std::set<std::array<int,3>> seen;
+        std::map<Chunk*,size_t> meta_capacity;
+        const auto& registry=Block_Registry::get_instance();
+        const auto* sky=registry.sky_transparent_table();
+        const auto* transparent=registry.transparent_table();
+        for (size_t i=0;i<j.count;++i) {
+            auto& e=j.blast_cells[i]; e.pos=writes[i].first; e.new_type=writes[i].second;
+            if (e.pos.y<Config::world_min_y || e.pos.y>Config::world_max_y ||
+                !seen.insert({e.pos.x,e.pos.y,e.pos.z}).second) return false;
+            e.chunk=get_chunk_coords_for_world(e.pos.x,e.pos.y,e.pos.z);
+            e.local=e.pos-e.chunk*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            auto* chunk=chunks[i]=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
+            if (!chunk) return false;
+            e.old_type=chunk->get_block(e.local.x,e.local.y,e.local.z);
+            // Blast may remove containers, but cannot create or replace them.
+            if (e.new_type!=Block_Types::Air && e.new_type!=e.old_type &&
+                !(e.old_type==Block_Types::Air && e.new_type==Block_Types::Dynamite)) return false;
+            e.changed=e.old_type!=e.new_type || chunk->get_meta(e.local.x,e.local.y,e.local.z)!=metadata[i];
+            if (!e.changed) continue;
+            auto [it,first]=meta_capacity.try_emplace(chunk,0);
+            e.save_first=first;
+            it->second+=size_t(metadata[i]!=0);
+            e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(e.new_type)];
+            e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
+                get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
+            if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
+                (void)sunlight_height_at(e.pos.x,e.pos.z);
+        }
+        // Prepare Air and the optional primed TNT destination. Retractions keep their ID.
+        for (auto [chunk,metas]:meta_capacity) chunk->prepare_pair_write(Block_Types::Air,metas,false);
+        for(size_t i=0;i<j.count;++i) if(j.blast_cells[i].changed && j.blast_cells[i].new_type==Block_Types::Dynamite)
+            chunks[i]->prepare_pair_write(Block_Types::Dynamite,0,false);
+    } catch (const std::bad_alloc&) { return false; }
+    m_pair_edit=std::move(j);
+    for (size_t i=0;i<writes.size();++i) {
+        const auto& e=m_pair_edit->cell(i);
+        if (!e.changed) continue;
+        chunks[i]->set_block(e.local.x,e.local.y,e.local.z,e.new_type);
+        chunks[i]->set_meta(e.local.x,e.local.y,e.local.z,metadata[i]);
+    }
+    // Removal only: erase container/index entries and unlink double chests;
+    // no creation or allocation. Loot has already been staged by the caller.
+    for (const auto& e:m_pair_edit->blast_cells)
+        if (e.changed && e.old_type!=e.new_type)
+            sync_block_entity(e.pos.x,e.pos.y,e.pos.z,e.old_type,e.new_type);
+    (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::set_structure_blocks_world(
+    const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
+    std::vector<glm::ivec3>& out_changed, Block_Entity_Map* prepared_chests) {
+    if (!resume_pair_edit()) return false;
+    if (writes.empty()) return !prepared_chests || prepared_chests->empty();
+    // Keep first occurrence order, but last value wins. Tree plans can clear
+    // a sapling and then place a trunk in the same cell, or overlap leaves.
+    Pair_Edit_Journal j{};
+    std::vector<Chunk*> chunks;
+    try {
+        if (writes.size() > std::numeric_limits<unsigned>::max()/7u) return false;
+        std::map<std::array<int,3>,size_t> indices;
+        j.blast_cells.reserve(writes.size());
+        for (const auto& [pos,type]:writes) {
+            if (pos.y<Config::world_min_y || pos.y>Config::world_max_y) return false;
+            const auto [it,inserted]=indices.try_emplace({pos.x,pos.y,pos.z},j.blast_cells.size());
+            if (inserted) { Pair_Edit_Cell e{}; e.pos=pos; e.new_type=type; j.blast_cells.push_back(e); }
+            else j.blast_cells[it->second].new_type=type;
+        }
+        j.count=j.blast_cells.size();
+        chunks.resize(j.count);
+        std::map<Chunk*,std::set<Block_Types>> targets;
+        const auto& registry=Block_Registry::get_instance();
+        const auto* sky=registry.sky_transparent_table();
+        const auto* transparent=registry.transparent_table();
+        size_t changed=0, chest_count=0;
+        for(size_t i=0;i<j.count;++i) {
+            auto& e=j.blast_cells[i];
+            e.chunk=get_chunk_coords_for_world(e.pos.x,e.pos.y,e.pos.z);
+            e.local=e.pos-e.chunk*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            auto* chunk=chunks[i]=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
+            if (!chunk) return false;
+            e.old_type=chunk->get_block(e.local.x,e.local.y,e.local.z);
+            // Do not silently destroy or create containers / active block entities.
+            if (block_entity_type_for(e.old_type)!=Block_Entity_Type::None ||
+                m_block_entities.contains(e.pos)) return false;
+            const auto entity_type=block_entity_type_for(e.new_type);
+            if (entity_type!=Block_Entity_Type::None) {
+                if (entity_type!=Block_Entity_Type::Chest || !prepared_chests ||
+                    !prepared_chests->contains(e.pos)) return false;
+                const auto& chest=prepared_chests->at(e.pos);
+                if (chest.type!=Block_Entity_Type::Chest || chest.slots.size()!=Block_Entity_Slots::chest) return false;
+                ++chest_count;
+            }
+            e.changed=e.old_type!=e.new_type || chunk->get_meta(e.local.x,e.local.y,e.local.z)!=0;
+            if (!e.changed) continue;
+            ++changed;
+            auto [it,first]=targets.try_emplace(chunk);
+            e.save_first=first;
+            it->second.insert(e.new_type);
+            e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(e.new_type)];
+            e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
+                get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
+            if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
+                (void)sunlight_height_at(e.pos.x,e.pos.z);
+        }
+        if (prepared_chests && (prepared_chests->size()!=chest_count ||
+            !Prepared_Chest_Publication::prepare(m_block_entities,*prepared_chests))) return false;
+        if (!changed) return true;
+        if (changed>out_changed.max_size()-out_changed.size()) return false;
+        out_changed.reserve(out_changed.size()+changed);
+        // Distinct IDs are prepared once per chunk. Never reuse an empty slot
+        // reserved for a different ID earlier in this same transaction.
+        for (const auto& [chunk,ids]:targets)
+            for (const auto id:ids) chunk->prepare_pair_write(id,0,false);
+    } catch (const std::bad_alloc&) { return false; }
+    m_pair_edit=std::move(j);
+    for(size_t i=0;i<m_pair_edit->count;++i) {
+        const auto& e=m_pair_edit->cell(i);
+        if(!e.changed) continue;
+        chunks[i]->set_block(e.local.x,e.local.y,e.local.z,e.new_type);
+        chunks[i]->set_meta(e.local.x,e.local.y,e.local.z,0);
+        out_changed.push_back(e.pos);
+    }
+    // All grid writes and detached map nodes are prepared. Publish chests in
+    // structure order before any lighting, mesh or listener observes the edit.
+    if (prepared_chests) for (const auto& e:m_pair_edit->blast_cells)
+        if (prepared_chests->contains(e.pos))
+            Prepared_Chest_Publication::publish(m_block_entities,*prepared_chests,e.pos);
+    (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::resume_pair_edit(size_t max_blast_visits) noexcept {
+    if (!m_pair_edit) return true;
+    // Fixed storage, one phase at a time. Retries are conservative invalidations;
+    // notifications which throw internally may be delivered again.
+    constexpr unsigned phases=7;
+    try {
+        auto& j=*m_pair_edit;
+        size_t visits=0;
+        while (j.cursor<j.count*phases) {
+            if (j.blast() && visits++>=max_blast_visits) return false;
+            const size_t cell=j.cursor%j.count;
+            const auto& e=j.cell(cell);
+            const unsigned phase=static_cast<unsigned>(j.cursor/j.count);
+            const auto& p=e.pos; const auto& c=e.chunk; const auto& l=e.local;
+            if (e.changed) switch (phase) {
+                case 0:
+                    if (shared_chest_block(e.old_type)||shared_chest_block(e.new_type))
+                        refresh_chest_visual_neighbors(p);
+                    for (int dz=-1;dz<=1;++dz) for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx) {
+                        if ((dx<0 && l.x!=0)||(dx>0 && l.x!=Config::chunk_size-1)||
+                            (dy<0 && l.y!=0)||(dy>0 && l.y!=Config::chunk_height-1)||
+                            (dz<0 && l.z!=0)||(dz>0 && l.z!=Config::chunk_size-1)) continue;
+                        request_urgent_mesh_rebuild(c.x+dx,c.y+dy,c.z+dz);
+                    }
+                    break;
+                case 1:
+                    if (e.old_type!=e.new_type) {
+                        remove_light_source(p,e.old_type);
+                        add_light_source(p,e.new_type);
+                    }
+                    break;
+                case 2: if (e.light_changed) queue_local_block_light_edit(p.x,p.y,p.z); break;
+                case 3: if (e.sky_changed) queue_sunlight_edit(p.x,p.y,p.z); break;
+                case 4: m_fluids.notify_changed(*this,p); break;
+                case 5: if (j.notify_listener && m_block_change_listener) m_block_change_listener(p,std::nullopt); break;
+                case 6: {
+                    // The first changed cell's snapshot contains all edits to this chunk.
+                    if (j.blast()) { if (!e.save_first) break; }
+                    else {
+                        bool saved=false;
+                        for (size_t i=0;i<cell;++i)
+                            if (j.cells[i].changed && j.cells[i].chunk==c) { saved=true; break; }
+                        if (saved) break;
+                    }
+                    const Chunk* chunk=get_chunk(c.x,c.y,c.z);
+                    if (!chunk || !save_chunk_to_disk(*chunk)) return false;
+                    break;
+                }
+            }
+            ++j.cursor;
+        }
+        m_pair_edit.reset();
+        return true;
+    } catch (...) { return false; }
 }
 
 void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
@@ -3903,9 +5263,7 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
     const bool* transparency = registry.transparent_table();
     const bool* sky_transparent = registry.sky_transparent_table();
     std::unordered_map<uint64_t, Pending_Sky_Edit> sky_edits_to_rebuild;
-    glm::ivec3 light_lo(std::numeric_limits<int>::max());
-    glm::ivec3 light_hi(std::numeric_limits<int>::min());
-    bool any_light_change = false;
+    std::vector<glm::ivec3> light_changed_positions;
     // Несколько клеток одной массовой операции часто лежат в одном чанке.
     // Сохраним каждый затронутый чанк один раз после завершения пакетного изменения.
     std::unordered_set<Chunk*> chunks_to_save;
@@ -3913,6 +5271,7 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
 
     for (size_t i=0;i<writes.size();++i) {
         const auto& [pos,type]=writes[i];
+        if (pair_edit_contains(pos)) continue;
         if (pos.y < Config::world_min_y || pos.y > Config::world_max_y) continue;
         const int cx = Math_Helpers::floor_div(pos.x, Config::chunk_size);
         const int cy = Math_Helpers::floor_div(pos.y, Config::chunk_height);
@@ -3925,6 +5284,13 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
         if (!chunk) continue;
 
         const Block_Types old_type = chunk->get_block(lx, ly, lz);
+        if (block_entity_type_for(old_type)!=block_entity_type_for(type)) {
+            // Do not reintroduce a partially registered entity via the legacy
+            // best-effort batch API. Reserve the result slot before committing.
+            out_changed.reserve(out_changed.size()+1);
+            if (set_block_world(pos.x,pos.y,pos.z,type,metadata?(*metadata)[i]:0)) out_changed.push_back(pos);
+            continue;
+        }
         const bool sky_opacity_changed = sky_transparent[static_cast<Block_ID>(old_type)] !=
                                          sky_transparent[static_cast<Block_ID>(type)];
         if (sky_opacity_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light)) {
@@ -3938,10 +5304,13 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
                 it->second.max_y = std::max(it->second.max_y, pos.y);
             }
         }
+        const auto old_meta=chunk->get_meta(lx,ly,lz);
+        if (metadata) chunk->prepare_meta_write(lx,ly,lz,(*metadata)[i]);
         const bool geometry_changed = chunk->set_block(lx, ly, lz, type);
         const bool meta_changed=metadata && chunk->get_meta(lx,ly,lz)!=(*metadata)[i];
         if(meta_changed)chunk->set_meta(lx,ly,lz,(*metadata)[i]);
-        sync_block_entity(pos.x, pos.y, pos.z, old_type, type);
+        if (shared_chest_block(type) && meta_changed) refresh_chest_visual_neighbors(pos);
+        // Entity-type transitions were handled by the transactional setter.
         chunk->mark_modified();
         chunks_to_save.insert(chunk);
 
@@ -3962,34 +5331,31 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
         }
 
         // Источники света: учитываются по клетке, как в set_block_world.
-        const bool old_emits = get_block_props(old_type).light_emission > 0;
-        const bool new_emits = get_block_props(type).light_emission > 0;
         if (old_type != type) {
-            if (old_emits) remove_light_source(pos);
-            if (new_emits) add_light_source(pos);
+            remove_light_source(pos,old_type);
+            add_light_source(pos,type);
         }
 
         const bool light_unaffected =
             transparency[static_cast<Block_ID>(old_type)] == transparency[static_cast<Block_ID>(type)] &&
             get_block_props(old_type).light_emission == get_block_props(type).light_emission;
         if (!light_unaffected) {
-            any_light_change = true;
-            light_lo = glm::min(light_lo, pos);
-            light_hi = glm::max(light_hi, pos);
+            light_changed_positions.push_back(pos);
         }
 
         m_fluids.notify_changed(*this, pos);
         out_changed.push_back(pos);
-        if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(pos);
+        if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(pos,Old_Block{old_type,old_meta});
     }
 
     for(const auto& p:dirty_meshes) request_urgent_mesh_rebuild(p.x,p.y,p.z);
 
-    // Один пересчёт света на коробку всех изменений с запасом max_light_level (как для одной правки).
-    if (any_light_change) {
-        constexpr int r = Config::max_light_level;
-        relight_block_light_box(light_lo.x - r, std::max(Config::world_min_y, light_lo.y - r), light_lo.z - r,
-                                light_hi.x + r, std::min(Config::world_max_y, light_hi.y + r), light_hi.z + r);
+    // Avoid a huge bounding box for distant edits in one batch. A local job
+    // is grouped by the edited chunk and is at most (32+2*radius)^3.
+    if (!light_changed_positions.empty()) {
+        for (const glm::ivec3& pos : light_changed_positions) {
+            queue_local_block_light_edit(pos.x,pos.y,pos.z);
+        }
     }
     for (const auto& [key, edit] : sky_edits_to_rebuild) {
         (void)key;
@@ -4002,7 +5368,11 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
     // После пакетной операции в очередь попадает только последний снимок каждого чанка.
     for (Chunk* chunk : chunks_to_save) {
         if (chunk && !save_chunk_to_disk(*chunk)) {
-            LOG_ERROR("Chunk_Manager: не удалось поставить чанк из пакетного изменения на сохранение");
+            const glm::ivec3 key{chunk->get_chunk_x(), chunk->get_chunk_y(), chunk->get_chunk_z()};
+            if (!m_fluid_save_pending.contains(key.x, key.y, key.z)) {
+                m_fluid_save_pending.insert(key.x, key.y, key.z);
+                m_fluid_save_queue.push_back(key);
+            }
         }
     }
 }
@@ -4039,6 +5409,48 @@ uint8_t Chunk_Manager::get_packed_light_world(int wx, int wy, int wz) const {
     const int ly = wy - c.y * Config::chunk_height;
     const int lz = wz - c.z * Config::chunk_size;
     return chunk->get_packed_light(lx, ly, lz);
+}
+
+int Chunk_Manager::get_rift_sensor_sky(glm::ivec3 origin) const {
+    using Rift_Sensor_Sky::Cell;
+    const bool* transparent=Block_Registry::get_instance().sky_transparent_table();
+    const auto column_top=[&](int cx,int cz,int lx,int lz,int first_cy){
+        // Читаются только резидентные копии. Не запрашиваем генерацию,
+        // дисковый I/O и глобальный пересчёт визуального света.
+        for(int cy=Config::world_max_chunk_y;cy>=first_cy;--cy){
+            if(const auto* c=get_chunk(cx,cy,cz)){
+                const int top=c->get_column_top_opaque(lx,lz);
+                if(top>=0)return cy*Config::chunk_height+top;
+            }
+        }
+        return Config::world_min_y-1;
+    };
+    const auto start=get_chunk_coords_for_world(origin.x,origin.y,origin.z);
+    if(!get_chunk(start.x,start.y,start.z))return 0;
+    const int local_x=origin.x-start.x*Config::chunk_size;
+    const int local_z=origin.z-start.z*Config::chunk_size;
+    if(column_top(start.x,start.z,local_x,local_z,start.y)<origin.y)return 15;
+    // Для теневой ветви высоту каждой посещённой колонки получаем один раз.
+    // Прямой путь выше никогда не выделяет память и не обходит окрестность.
+    constexpr int radius=14,side=2*radius+1;
+    constexpr int16_t unset=std::numeric_limits<int16_t>::min();
+    std::array<int16_t,side*side> tops;
+    tops.fill(unset);
+    const int bottom_cy=std::max(Config::world_min_chunk_y,
+        floor_div_chunk(origin.y-radius,Config::chunk_height));
+    return Rift_Sensor_Sky::sample(origin,[&](glm::ivec3 p){
+        if(p.y>Config::world_max_y)return Cell::Sky;
+        if(p.y<Config::world_min_y)return Cell::Closed;
+        const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);
+        const auto* chunk=get_chunk(c.x,c.y,c.z);
+        if(!chunk)return Cell::Closed;
+        const int lx=p.x-c.x*Config::chunk_size,ly=p.y-c.y*Config::chunk_height,
+                  lz=p.z-c.z*Config::chunk_size;
+        if(!transparent[static_cast<Block_ID>(chunk->get_block(lx,ly,lz))])return Cell::Closed;
+        auto& top=tops[(p.z-origin.z+radius)*side+p.x-origin.x+radius];
+        if(top==unset)top=static_cast<int16_t>(column_top(c.x,c.z,lx,lz,bottom_cy));
+        return p.y>top?Cell::Sky:Cell::Shaded;
+    });
 }
 
 bool Chunk_Manager::set_light_world(int wx, int wy, int wz, uint8_t level) {
@@ -4142,13 +5554,7 @@ void Chunk_Manager::queue_sunlight_rebuild(int chunk_x, int chunk_z) {
 
 void Chunk_Manager::queue_sunlight_edit(int world_x, int world_y, int world_z) {
     if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) return;
-    const uint64_t key = sunlight_world_column_key(world_x, world_z);
-    auto [it, inserted] = m_pending_sky_edits.try_emplace(
-        key, Pending_Sky_Edit{world_x, world_z, world_y, world_y});
-    if (!inserted) {
-        it->second.min_y = std::min(it->second.min_y, world_y);
-        it->second.max_y = std::max(it->second.max_y, world_y);
-    }
+    m_pending_sky_edits.enqueue(world_x, world_y, world_z);
 }
 
 void Chunk_Manager::process_pending_sky_edits(size_t max_jobs) {
@@ -4159,38 +5565,11 @@ void Chunk_Manager::process_pending_sky_edits(size_t max_jobs) {
     size_t processed = 0;
     constexpr double budget_ms = 2.0;
 
-    // Обычно за кадр обрабатывается одна правка. Вместо создания вектора и полной сортировки
-    // всех ожидающих колонок выбираем ближайшую загруженную одним проходом по хеш-таблице.
-    // Это не выделяет память и не сортирует отложенные правки в давно выгруженных областях.
+    // Выбираем среди резидентных X/Z-колонок; спящие правки не сканируются.
     while (processed < max_jobs) {
-        auto best = m_pending_sky_edits.end();
-        int64_t best_score = std::numeric_limits<int64_t>::max();
-        for (auto it = m_pending_sky_edits.begin(); it != m_pending_sky_edits.end(); ++it) {
-            const Pending_Sky_Edit& candidate = it->second;
-            const int cx = floor_div_chunk(candidate.world_x, Config::chunk_size);
-            const int cz = floor_div_chunk(candidate.world_z, Config::chunk_size);
-            bool column_loaded = false;
-            for (int cy = Config::world_min_chunk_y; cy <= Config::world_max_chunk_y; ++cy) {
-                if (get_chunk(cx, cy, cz)) { column_loaded = true; break; }
-            }
-            // Изменение в выгруженной колонке остаётся отложенным до её следующей загрузки.
-            if (!column_loaded) continue;
-
-            int64_t score = 0;
-            if (have_player) {
-                const int64_t dx = static_cast<int64_t>(cx) - m_player_chunk.x;
-                const int64_t dz = static_cast<int64_t>(cz) - m_player_chunk.y;
-                score = dx * dx + dz * dz;
-            }
-            if (score < best_score) {
-                best_score = score;
-                best = it;
-            }
-        }
-        if (best == m_pending_sky_edits.end()) break;
-
-        const Pending_Sky_Edit edit = best->second;
-        m_pending_sky_edits.erase(best);
+        const auto next = m_pending_sky_edits.pop_nearest(m_player_chunk.x, m_player_chunk.y, have_player);
+        if (!next) break;
+        const Pending_Sky_Edit edit = *next;
         const int cx = floor_div_chunk(edit.world_x, Config::chunk_size);
         const int cz = floor_div_chunk(edit.world_z, Config::chunk_size);
         const int lx = edit.world_x - cx * Config::chunk_size;
@@ -4218,8 +5597,15 @@ void Chunk_Manager::process_pending_sky_edits(size_t max_jobs) {
         y0 = std::max(Config::world_min_y, y0);
         y1 = std::min(Config::world_max_y, y1);
         if (y0 <= y1) {
-            relight_sky_light_box(edit.world_x - radius, y0, edit.world_z - radius,
-                                  edit.world_x + radius, y1, edit.world_z + radius);
+            // The expensive relight now runs against a scratch field, with a bounded
+            // amount of work per frame.  Only fully propagated results publish.
+            auto safe_add=[](int a,int b){return static_cast<int>(std::clamp(int64_t(a)+b,
+                int64_t(std::numeric_limits<int>::min())+16,
+                int64_t(std::numeric_limits<int>::max())-16));};
+            const Cooperative_Local_Sky_Light::Key key{cx, 0, cz};
+            m_local_sky_light.enqueue(key,{
+                safe_add(edit.world_x,-radius),y0,safe_add(edit.world_z,-radius),
+                safe_add(edit.world_x,radius),y1,safe_add(edit.world_z,radius)});
         }
 
         ++processed;
@@ -4229,8 +5615,38 @@ void Chunk_Manager::process_pending_sky_edits(size_t max_jobs) {
     }
 }
 
+void Chunk_Manager::process_local_sky_light() {
+    OC_ZONE("ChunkMgr::local_sky_light");
+    if(m_local_sky_light.empty())return;
+    const bool* transparent=Block_Registry::get_instance().sky_transparent_table();
+    Light_Dirty_Set dirty;
+    Light_Slice_Chunks slice_chunks;
+    m_local_sky_light.advance(8192,std::chrono::steady_clock::now()+std::chrono::milliseconds(2),
+        [&](int x,int y,int z) -> Cooperative_Local_Sky_Light::Sample {
+            if(y<Config::world_min_y||y>Config::world_max_y)return {};
+            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
+            if(!c.chunk)return {};
+            const Block_ID id=static_cast<Block_ID>(c.chunk->get_block(c.lx,c.ly,c.lz));
+            return {true,transparent[id],c.chunk->get_sky_light(c.lx,c.ly,c.lz)};
+        },
+        [&](int x,int z){return sunlight_height_at(x,z);},
+        [&](int x,int y,int z,uint8_t level) {
+            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
+            if(!c.chunk||c.chunk->get_sky_light(c.lx,c.ly,c.lz)==level)return;
+            c.chunk->set_sky_light(c.lx,c.ly,c.lz,level);
+            dirty.note(c.cx,c.cy,c.cz,c.lx,c.ly,c.lz);
+        });
+    for(const glm::ivec3& key:dirty.chunks) {
+        if(Chunk* c=get_chunk(key.x,key.y,key.z)) {
+            c->mark_light_dirty();
+            c->compact_light();
+        }
+    }
+    OC_PLOT("Local sky-light jobs pending",m_local_sky_light.pending());
+}
+
 void Chunk_Manager::recompute_sky_lighting(
-    const std::unordered_set<uint64_t>& changed_chunk_columns
+    const std::unordered_set<uint64_t>& changed_chunk_columns, int only_chunk_y, bool refresh_heightmap
 ) {
     OC_ZONE("ChunkMgr::recompute_sky_lighting");
     if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) return;
@@ -4276,7 +5692,12 @@ void Chunk_Manager::recompute_sky_lighting(
     for (const uint64_t packed_cc : changed_chunk_columns) {
         const int cx = static_cast<int>(static_cast<int32_t>(packed_cc >> 32));
         const int cz = static_cast<int>(static_cast<int32_t>(packed_cc & 0xFFFFFFFFu));
-        refresh_sunlight_height_column(cx, cz);
+        m_local_sky_light.residency_changed({
+            cx*Config::chunk_size, Config::world_min_y, cz*Config::chunk_size,
+            cx*Config::chunk_size+Config::chunk_size-1, Config::world_max_y,
+            cz*Config::chunk_size+Config::chunk_size-1});
+        if (refresh_heightmap || !m_sunlight_heightmap.contains(packed_cc))
+            refresh_sunlight_height_column(cx, cz);
         const Sunlight_Height_Column& height_column = m_sunlight_heightmap.at(packed_cc);
 
         std::array<Chunk*, Config::world_height_chunks> vertical_chunks{};
@@ -4289,6 +5710,7 @@ void Chunk_Manager::recompute_sky_lighting(
         const bool has_sky = !m_world_generator || m_world_generator->get_dimension().has_sky_light;
 
         for (int cy = Config::world_min_chunk_y; cy <= Config::world_max_chunk_y; ++cy) {
+            if (only_chunk_y != std::numeric_limits<int>::max() && cy != only_chunk_y) continue;
             Chunk* chunk = vertical_chunks[static_cast<size_t>(cy - Config::world_min_chunk_y)];
             if (!chunk) continue;
             const int chunk_bottom = std::max(Config::world_min_y, cy * Config::chunk_height);
@@ -4349,28 +5771,6 @@ void Chunk_Manager::recompute_sky_lighting(
 //  * грязными помечаются только чанки, где значение света реально изменилось.
 // ---------------------------------------------------------------------------------------------
 namespace {
-    // Чанки, у которых сменился свет. Мешу нужен свет его собственных клеток и граничных клеток
-    // шести соседей, поэтому клетка на стыке добавляет и соседа с этой стороны.
-    struct Light_Dirty_Set {
-        std::unordered_set<glm::ivec3, Chunk_Key_Hash> chunks;
-        glm::ivec3 last{std::numeric_limits<int>::min()};
-
-        void note(int cx, int cy, int cz, int lx, int ly, int lz) {
-            const bool border = lx == 0 || lx == Config::chunk_size - 1 ||
-                                ly == 0 || ly == Config::chunk_height - 1 ||
-                                lz == 0 || lz == Config::chunk_size - 1;
-            if (!border && last.x == cx && last.y == cy && last.z == cz) return;
-            last = {cx, cy, cz};
-            chunks.insert(last);
-            if (lx == 0) chunks.insert({cx - 1, cy, cz});
-            if (lx == Config::chunk_size - 1) chunks.insert({cx + 1, cy, cz});
-            if (ly == 0) chunks.insert({cx, cy - 1, cz});
-            if (ly == Config::chunk_height - 1) chunks.insert({cx, cy + 1, cz});
-            if (lz == 0) chunks.insert({cx, cy, cz - 1});
-            if (lz == Config::chunk_size - 1) chunks.insert({cx, cy, cz + 1});
-        }
-    };
-
     // Обходит чанки, пересекающие куб [x0..x1]x[y0..y1]x[z0..z1] (мировые координаты, включительно),
     // и отдаёт каждому локальные диапазоны. Чанк может быть nullptr (не загружен).
     template <class F>
@@ -4392,14 +5792,6 @@ namespace {
                 }
             }
         }
-    }
-
-    inline Voxel_Cursor cursor_at(Chunk_Manager& mgr, int wx, int wy, int wz) {
-        const int cx = floor_div_chunk(wx, Config::chunk_size);
-        const int cy = floor_div_chunk(wy, Config::chunk_height);
-        const int cz = floor_div_chunk(wz, Config::chunk_size);
-        return {cx, cy, cz, wx - cx * Config::chunk_size, wy - cy * Config::chunk_height,
-                wz - cz * Config::chunk_size, mgr.get_chunk(cx, cy, cz)};
     }
 
     struct Light_BFS_Node { Voxel_Cursor at; uint8_t level; };
@@ -4632,31 +6024,93 @@ void Chunk_Manager::relight_sky_light_box(int x0, int y0, int z0, int x1, int y1
     }
 }
 
-void Chunk_Manager::add_light_source(const glm::ivec3& world_pos) {
+void Chunk_Manager::add_light_source(const glm::ivec3& world_pos,Block_Types type) {
+    const bool light=get_block_props(type).light_emission!=0,flame=Torch_Flame::active(type);
+    if(!light&&!flame)return;
     const glm::ivec3 key = get_chunk_coords_for_world(world_pos.x, world_pos.y, world_pos.z);
     const uint16_t local_index = light_source_index(
         world_pos.x - key.x * Config::chunk_size,
         world_pos.y - key.y * Config::chunk_height,
         world_pos.z - key.z * Config::chunk_size);
-    std::vector<uint16_t>& bucket = m_light_sources[key];
-    // Buckets are naturally sorted during the streaming scan; keep that order
-    // on edits to avoid an O(lava_cells) linear search for every flowing source.
-    const auto it = std::lower_bound(bucket.begin(), bucket.end(), local_index);
-    if (it == bucket.end() || *it != local_index) bucket.insert(it, local_index);
+    auto add=[&](auto& table){
+        auto& bucket=table[key];
+        const auto it=std::lower_bound(bucket.begin(),bucket.end(),local_index);
+        if(it==bucket.end()||*it!=local_index)bucket.insert(it,local_index);
+    };
+    if(light)add(m_light_sources);
+    if(flame)add(m_torch_sources);
 }
 
-void Chunk_Manager::remove_light_source(const glm::ivec3& world_pos) {
+void Chunk_Manager::remove_light_source(const glm::ivec3& world_pos,Block_Types type) {
+    const bool light=get_block_props(type).light_emission!=0,flame=Torch_Flame::active(type);
+    if(!light&&!flame)return;
     const glm::ivec3 key = get_chunk_coords_for_world(world_pos.x, world_pos.y, world_pos.z);
-    const auto it = m_light_sources.find(key);
-    if (it == m_light_sources.end()) return;
     const uint16_t local_index = light_source_index(
         world_pos.x - key.x * Config::chunk_size,
         world_pos.y - key.y * Config::chunk_height,
         world_pos.z - key.z * Config::chunk_size);
-    std::vector<uint16_t>& bucket = it->second;
-    const auto entry = std::lower_bound(bucket.begin(), bucket.end(), local_index);
-    if (entry != bucket.end() && *entry == local_index) bucket.erase(entry);
-    if (bucket.empty()) m_light_sources.erase(it);
+    auto remove=[&](auto& table){
+        const auto it=table.find(key);
+        if(it==table.end())return;
+        auto& bucket=it->second;
+        const auto entry=std::lower_bound(bucket.begin(),bucket.end(),local_index);
+        if(entry!=bucket.end()&&*entry==local_index)bucket.erase(entry);
+        if(bucket.empty())table.erase(it);
+    };
+    if(light)remove(m_light_sources);
+    if(flame)remove(m_torch_sources);
+}
+
+void Chunk_Manager::queue_local_block_light_edit(int wx,int wy,int wz,int radius) {
+    // Integer-safe coordinates for edits near the world coordinate limits.
+    auto clamp_add=[](int a,int b) {
+        return static_cast<int>(std::clamp(int64_t(a)+b,
+            int64_t(std::numeric_limits<int>::min())+16,
+            int64_t(std::numeric_limits<int>::max())-16));
+    };
+    const int y0=std::max(Config::world_min_y,clamp_add(wy,-radius));
+    const int y1=std::min(Config::world_max_y,clamp_add(wy,radius));
+    if(y0>y1)return;
+    const Cooperative_Local_Block_Light::Key key{
+        floor_div_chunk(wx,Config::chunk_size),
+        floor_div_chunk(wy,Config::chunk_height),
+        floor_div_chunk(wz,Config::chunk_size)};
+    m_local_block_light.enqueue(key,{
+        clamp_add(wx,-radius),y0,clamp_add(wz,-radius),
+        clamp_add(wx,radius),y1,clamp_add(wz,radius)});
+}
+
+void Chunk_Manager::process_local_block_light() {
+    OC_ZONE("ChunkMgr::local_block_light");
+    if(m_local_block_light.empty())return;
+    // An in-progress sample must not publish a result computed against a
+    // different resident set. The task re-resolves voxels on restart.
+    const bool* transparent=Block_Registry::get_instance().sky_transparent_table();
+    const uint8_t* emission=Block_Registry::get_instance().light_emission_table();
+    Light_Dirty_Set dirty;
+    Light_Slice_Chunks slice_chunks;
+    m_local_block_light.advance(8192,std::chrono::steady_clock::now()+std::chrono::milliseconds(2),
+        [&](int x,int y,int z) -> Cooperative_Local_Block_Light::Sample {
+            if(y<Config::world_min_y||y>Config::world_max_y)return {};
+            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
+            if(!c.chunk)return {};
+            const Block_ID id=static_cast<Block_ID>(c.chunk->get_block(c.lx,c.ly,c.lz));
+            return {true,transparent[id],emission[id],c.chunk->get_light(c.lx,c.ly,c.lz)};
+        },
+        [&](int x,int y,int z,uint8_t level) {
+            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
+            if(!c.chunk)return;
+            if(c.chunk->get_light(c.lx,c.ly,c.lz)==level)return;
+            c.chunk->set_light(c.lx,c.ly,c.lz,level);
+            dirty.note(c.cx,c.cy,c.cz,c.lx,c.ly,c.lz);
+        });
+    for(const glm::ivec3& key:dirty.chunks) {
+        if(Chunk* c=get_chunk(key.x,key.y,key.z)) {
+            c->mark_light_dirty();
+            c->compact_light();
+        }
+    }
+    OC_PLOT("Local block-light jobs pending",m_local_block_light.pending());
 }
 
 void Chunk_Manager::relight_block_light_near(const glm::ivec3& p) {
@@ -4760,89 +6214,155 @@ void Chunk_Manager::relight_block_light_box(int x0, int y0, int z0, int x1, int 
 
 void Chunk_Manager::relight_block_light_new_chunks(size_t max_chunks) {
     OC_ZONE("ChunkMgr::relight_block_light_new_chunks");
-    if (m_chunks_pending_block_light.empty() || max_chunks == 0) return;
-    // Keep block-light propagation frame-bounded while chunks stream in. Any remainder stays
-    // queued for the next update instead of creating a single large BFS burst.
-    const size_t count = std::min(max_chunks, m_chunks_pending_block_light.size());
-    std::vector<glm::ivec3> pending;
-    pending.reserve(count);
-    for (size_t i = 0; i < count; ++i) pending.push_back(m_chunks_pending_block_light[i]);
-    m_chunks_pending_block_light.erase(m_chunks_pending_block_light.begin(),
-        m_chunks_pending_block_light.begin() + static_cast<std::ptrdiff_t>(count));
+    if (max_chunks == 0 || (m_chunks_pending_block_light.empty() &&
+        !m_block_light_seed_progress && m_block_light_frontier.empty())) return;
 
-    Flat_Queue<Light_BFS_Node> queue;
+    // All work stays on the world owner thread. Seeds and BFS are both resumable:
+    // a large lava sea or a long propagation frontier cannot consume an entire frame.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+    constexpr size_t max_seed_operations = 4096;
+    constexpr size_t max_bfs_nodes = 8192;
+    size_t seed_operations = 0;
+    size_t completed_chunks = 0;
     Light_Dirty_Set dirty;
-    static constexpr glm::ivec3 k_faces[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+    const uint8_t* emission = Block_Registry::get_instance().light_emission_table();
+    const bool* transparent = Block_Registry::get_instance().sky_transparent_table();
+    static constexpr glm::ivec3 faces[6] = {
+        {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}
+    };
 
-    for (const glm::ivec3& pos : pending) {
+    auto push = [&](const Voxel_Cursor& cursor, uint8_t level) {
+        m_block_light_frontier.push({cursor.cx, cursor.cy, cursor.cz,
+            light_source_index(cursor.lx, cursor.ly, cursor.lz), level});
+    };
+    const auto time_up = [&]() {
+        return seed_operations >= max_seed_operations ||
+            ((seed_operations & 63u) == 0 && std::chrono::steady_clock::now() >= deadline);
+    };
+
+    while (completed_chunks < max_chunks) {
+        if (!m_block_light_seed_progress) {
+            if (m_chunks_pending_block_light.empty()) break;
+            m_block_light_seed_progress.emplace();
+            m_block_light_seed_progress->chunk = m_chunks_pending_block_light.front();
+            m_chunks_pending_block_light.erase(m_chunks_pending_block_light.begin());
+        }
+        auto& progress = *m_block_light_seed_progress;
+        const glm::ivec3 pos = progress.chunk;
         Chunk* chunk = get_chunk(pos.x, pos.y, pos.z);
-        if (!chunk) continue;
+        if (!chunk) {
+            m_block_light_seed_progress.reset();
+            ++completed_chunks;
+            continue;
+        }
 
-        // A Nether sea can contain thousands of lava emitters per chunk. First set
-        // every emitter's OWN light, then enqueue only the boundary emitters that
-        // can actually illuminate a dimmer transparent neighbour. Enqueuing all
-        // buried emitters into BFS caused massive CPU stalls during streaming.
-        if (const auto it = m_light_sources.find(pos); it != m_light_sources.end()) {
-            const uint8_t* emission = Block_Registry::get_instance().light_emission_table();
-            const bool* transparent = Block_Registry::get_instance().sky_transparent_table();
-            bool changed_self = false;
-            for (const uint16_t source : it->second) {
+        if (!progress.sources_done) {
+            const auto it = m_light_sources.find(pos);
+            const size_t count = it == m_light_sources.end() ? 0 : it->second.size();
+            while (progress.source_cursor < count) {
+                const uint16_t source = it->second[progress.source_cursor++];
                 const glm::ivec3 local = light_source_local(source);
                 const uint8_t level = emission[static_cast<Block_ID>(
                     chunk->get_block(local.x, local.y, local.z))];
-                if (level != 0u && chunk->get_light(local.x, local.y, local.z) < level) {
-                    chunk->set_light(local.x, local.y, local.z, level);
-                    changed_self = true;
-                }
-            }
-            if (changed_self) dirty.note(pos.x, pos.y, pos.z, 0, 0, 0);
-            for (const uint16_t source : it->second) {
-                const glm::ivec3 local = light_source_local(source);
-                const uint8_t level = emission[static_cast<Block_ID>(
-                    chunk->get_block(local.x, local.y, local.z))];
-                if (level <= 1u) continue;
-                const Voxel_Cursor c{pos.x, pos.y, pos.z, local.x, local.y, local.z, chunk};
-                bool can_spread = false;
-                for (int side = 0; side < 6; ++side) {
-                    const Voxel_Cursor nb = step_cursor(c, k_dx6[side], k_dy6[side], k_dz6[side], *this);
-                    if (!nb.chunk) continue;
-                    const Block_ID id = static_cast<Block_ID>(
-                        nb.chunk->get_block(nb.lx, nb.ly, nb.lz));
-                    if (transparent[id] && nb.chunk->get_light(nb.lx, nb.ly, nb.lz) < level - 1u) {
-                        can_spread = true;
-                        break;
+                if (level) {
+                    if (chunk->get_light(local.x, local.y, local.z) < level) {
+                        chunk->set_light(local.x, local.y, local.z, level);
+                        dirty.note(pos.x, pos.y, pos.z, local.x, local.y, local.z);
+                    }
+                    if (level > 1u) {
+                        const Voxel_Cursor c{pos.x, pos.y, pos.z, local.x, local.y, local.z, chunk};
+                        for (int side = 0; side < 6; ++side) {
+                            const Voxel_Cursor nb = step_cursor(c, k_dx6[side], k_dy6[side], k_dz6[side], *this);
+                            if (!nb.chunk) continue;
+                            const Block_ID id = static_cast<Block_ID>(
+                                nb.chunk->get_block(nb.lx, nb.ly, nb.lz));
+                            if (transparent[id] && nb.chunk->get_light(nb.lx, nb.ly, nb.lz) < level - 1u) {
+                                push(c, level);
+                                break;
+                            }
+                        }
                     }
                 }
-                if (can_spread) queue.push({c, level});
+                ++seed_operations;
+                if (time_up()) break;
             }
+            if (progress.source_cursor < count) break;
+            progress.sources_done = true;
         }
 
-        // A locally propagated chunk may already have lit face cells that the
-        // emitter BFS cannot reach (equal levels are not re-enqueued). Seed both
-        // directions of every loaded seam, even for chunks without emitters.
-        // Only enqueue a source if the facing receiver can actually increase.
-        const bool* transparent = Block_Registry::get_instance().sky_transparent_table();
-        for (unsigned face=0;face<6;++face) {
-            const glm::ivec3 d=k_faces[face];
-            Chunk* nb=get_chunk(pos.x+d.x,pos.y+d.y,pos.z+d.z);
-            if(!nb) continue;
-            Generation_Light_Propagation::for_each_face_pair(face,[&](size_t a,size_t b){
-                const int ax=int(a&31u),ay=int(a>>10u),az=int((a>>5u)&31u);
-                const int bx=int(b&31u),by=int(b>>10u),bz=int((b>>5u)&31u);
-                const uint8_t la=chunk->get_light(ax,ay,az),lb=nb->get_light(bx,by,bz);
-                if(Generation_Light_Propagation::can_cross(la,lb) &&
-                    transparent[static_cast<Block_ID>(nb->get_block(bx,by,bz))])
-                    queue.push({Voxel_Cursor{pos.x,pos.y,pos.z,ax,ay,az,chunk},la});
-                if(Generation_Light_Propagation::can_cross(lb,la) &&
-                    transparent[static_cast<Block_ID>(chunk->get_block(ax,ay,az))])
-                    queue.push({Voxel_Cursor{pos.x+d.x,pos.y+d.y,pos.z+d.z,bx,by,bz,nb},lb});
-            });
+        while (progress.face < 6) {
+            const glm::ivec3 delta = faces[progress.face];
+            Chunk* neighbor = get_chunk(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z);
+            if (!neighbor) {
+                ++progress.face;
+                progress.face_cursor = 0;
+                continue;
+            }
+            const unsigned axis = progress.face / 2u;
+            const unsigned side = (progress.face & 1u) ? 31u : 0u;
+            const size_t stride = axis == 0 ? 1u : axis == 1 ? 1024u : 32u;
+            while (progress.face_cursor < 1024) {
+                const size_t a = progress.face_cursor / 32u;
+                const size_t b = progress.face_cursor % 32u;
+                const size_t x = axis == 0 ? side : a;
+                const size_t y = axis == 1 ? side : (axis == 0 ? a : b);
+                const size_t z = axis == 2 ? side : b;
+                const size_t i = y * 1024u + z * 32u + x;
+                const size_t j = (progress.face & 1u) ? i - 31u * stride : i + 31u * stride;
+                const int ax = static_cast<int>(i & 31u);
+                const int ay = static_cast<int>(i >> 10u);
+                const int az = static_cast<int>((i >> 5u) & 31u);
+                const int bx = static_cast<int>(j & 31u);
+                const int by = static_cast<int>(j >> 10u);
+                const int bz = static_cast<int>((j >> 5u) & 31u);
+                const uint8_t la = chunk->get_light(ax, ay, az);
+                const uint8_t lb = neighbor->get_light(bx, by, bz);
+                if (Generation_Light_Propagation::can_cross(la, lb) &&
+                    transparent[static_cast<Block_ID>(neighbor->get_block(bx, by, bz))]) {
+                    push(Voxel_Cursor{pos.x, pos.y, pos.z, ax, ay, az, chunk}, la);
+                }
+                if (Generation_Light_Propagation::can_cross(lb, la) &&
+                    transparent[static_cast<Block_ID>(chunk->get_block(ax, ay, az))]) {
+                    push(Voxel_Cursor{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z,
+                                      bx, by, bz, neighbor}, lb);
+                }
+                ++progress.face_cursor;
+                ++seed_operations;
+                if (time_up()) break;
+            }
+            if (progress.face_cursor < 1024) break;
+            progress.face_cursor = 0;
+            ++progress.face;
         }
+        if (progress.face < 6) break;
+        m_block_light_seed_progress.reset();
+        ++completed_chunks;
+        if (time_up()) break;
     }
 
-    run_block_light_bfs(*this, queue, [&](const Voxel_Cursor& c) {
-        dirty.note(c.cx, c.cy, c.cz, c.lx, c.ly, c.lz);
-    });
+    // No pointer to a Chunk survives a call. Any evicted chunk is re-resolved
+    // and skipped. Reloading a chunk schedules a fresh seed pass on arrival.
+    m_block_light_frontier.drain(max_bfs_nodes, deadline,
+        [&](const Resumable_Light_BFS::Node& node, auto&& enqueue) {
+            Chunk* chunk = get_chunk(node.cx, node.cy, node.cz);
+            if (!chunk) return;
+            const glm::ivec3 local = light_source_local(node.voxel);
+            const uint8_t actual = chunk->get_light(local.x, local.y, local.z);
+            if (actual < node.level || actual <= 1u) return;
+            const Voxel_Cursor here{node.cx, node.cy, node.cz, local.x, local.y, local.z, chunk};
+            for (int d = 0; d < 6; ++d) {
+                const Voxel_Cursor nb = step_cursor(here, k_dx6[d], k_dy6[d], k_dz6[d], *this);
+                if (!nb.chunk) continue;
+                const Block_ID id = static_cast<Block_ID>(nb.chunk->get_block(nb.lx, nb.ly, nb.lz));
+                if (!transparent[id]) continue;
+                const uint8_t candidate = static_cast<uint8_t>(actual - 1);
+                if (candidate <= nb.chunk->get_light(nb.lx, nb.ly, nb.lz)) continue;
+                nb.chunk->set_light(nb.lx, nb.ly, nb.lz, candidate);
+                dirty.note(nb.cx, nb.cy, nb.cz, nb.lx, nb.ly, nb.lz);
+                enqueue(Resumable_Light_BFS::Node{nb.cx, nb.cy, nb.cz,
+                    light_source_index(nb.lx, nb.ly, nb.lz), candidate});
+            }
+        });
 
     for (const glm::ivec3& key : dirty.chunks) {
         if (Chunk* chunk = get_chunk(key.x, key.y, key.z)) {
@@ -4851,7 +6371,6 @@ void Chunk_Manager::relight_block_light_new_chunks(size_t max_chunks) {
         }
     }
 }
-
 
 namespace {
 // Отсечение укрытий по связности граничных позиций секций (см. Section_Connectivity). Узел обхода — компонента
@@ -5141,11 +6660,13 @@ bool is_reached(const Reach_Scratch& s, const glm::ivec3& key, int section) {
 
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
 void Chunk_Manager::set_vulkan_worldgen(OptiCraft::Vulkan::VulkanFrameRuntime* runtime){
+    if (!m_legacy_gpu_worldgen_allowed || !m_legacy_gpu_service.is_owner()) return; // graphics owner only
     if(runtime==m_vk_worldgen_runtime)return;
     m_vk_worldgen_ready.store(false);
+    if(!runtime) m_gpu_disabled.store(true);
     if(m_vk_worldgen){
         m_vk_worldgen.reset(); // finish only this submission before borrowed device is destroyed
-        if(m_gpu_active && m_gpu_active->dispatched_vulkan){publish_gpu_batch(std::move(*m_gpu_active));m_gpu_active.reset();m_gpu_inflight.fetch_sub(1);}
+        if(m_gpu_active && m_gpu_active->dispatched_vulkan) finish_gpu_cpu_fallback();
     }
     m_vk_worldgen_runtime=runtime;
     // Legacy CPU chunk path still uses FP64 sample parity; the independently
@@ -5157,7 +6678,14 @@ void Chunk_Manager::set_vulkan_primary(bool enabled) {
     if (m_vulkan_primary == enabled) return;
     cancel_all_gpu_promotions();
     m_vulkan_primary = enabled;
-    if (!enabled) prune_gpu_generation_claims(true);
+    if (!enabled) {
+        drain_gpu_generation_stop(true);
+        prune_gpu_generation_claims(true);
+        // Far jobs skipped by the former GPU policy must be rediscovered even
+        // if the player stays in the same chunk after switching renderers.
+        m_column_backlog_generation=0;
+        m_load_backlog=true;
+    }
     {std::lock_guard lock(m_job_mutex);m_vulkan_primary_worker.store(enabled, std::memory_order_relaxed);}
     m_job_available.notify_all();
     if (!enabled) {
@@ -5173,9 +6701,9 @@ const std::vector<Renderable_Chunk>& Chunk_Manager::get_vulkan_resident_chunks()
     // Include air chunks: they carry neighbour lighting and boundary state.
     if(m_vulkan_resident_epoch!=m_chunk_set_epoch){
         m_vulkan_resident_cache.clear();
-        m_vulkan_resident_cache.reserve(m_chunks.size());
+        m_vulkan_resident_cache.reserve(get_loaded_count());
         m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk){
-            m_vulkan_resident_cache.push_back({key,nullptr,chunk->get_mesh_version()});
+            if (m_chunk_arrival.visible(key)) m_vulkan_resident_cache.push_back({key,nullptr,chunk->get_mesh_version()});
         });
         m_vulkan_resident_epoch=m_chunk_set_epoch;
     }
@@ -5186,7 +6714,8 @@ std::vector<Renderable_Chunk> Chunk_Manager::get_renderable_chunks(
     const Frustum* frustum,
     const glm::vec3* camera_position,
     int flora_render_distance_chunks,
-    bool spectator
+    bool spectator,
+    bool retain_offscreen
 ) {
     OC_ZONE("ChunkMgr::get_renderable_chunks");
     (void)spectator;
@@ -5195,16 +6724,16 @@ std::vector<Renderable_Chunk> Chunk_Manager::get_renderable_chunks(
     // a newer not-yet-uploaded mesh can otherwise hide the previous complete generation.
 
     std::vector<Renderable_Chunk> result;
-    result.reserve(m_loaded_cache.size() / 2 + 16);
+    result.reserve(retain_offscreen ? get_loaded_count() : m_loaded_cache.size() / 2 + 16);
     m_visible_chunks.clear();
 
     // Все загруженные чанки, в том числе пустые: через пустой воздух обзор идёт дальше, и без них
     // обход секций оборвался бы.
-    if (m_loaded_cache_epoch != m_chunk_set_epoch || m_loaded_cache.size() != m_chunks.size()) {
+    if (m_loaded_cache_epoch != m_chunk_set_epoch || m_loaded_cache.size() != get_loaded_count()) {
         m_loaded_cache.clear();
-        m_loaded_cache.reserve(m_chunks.size());
+        m_loaded_cache.reserve(get_loaded_count());
         m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
-            m_loaded_cache.emplace_back(key, chunk.get());
+            if (m_chunk_arrival.visible(key)) m_loaded_cache.emplace_back(key, chunk.get());
         });
         m_loaded_cache_epoch = m_chunk_set_epoch;
     }
@@ -5236,7 +6765,7 @@ std::vector<Renderable_Chunk> Chunk_Manager::get_renderable_chunks(
         // вне плана, — глубокое подземелье/небо — в кадр не попадают).
         if (capture_active() && !capture_plan_contains(key)) continue;
 
-        Renderable_Chunk renderable{key, &meshes, chunk->get_mesh_version()};
+        Renderable_Chunk renderable{key, chunk->get_mesh_handle(), chunk->get_mesh_version()};
         bool has_any_geometry = false;
         for (size_t section_index = 0; section_index < meshes.sections.size(); ++section_index) {
             const Chunk_Section_Range& section = meshes.sections[section_index];
@@ -5248,18 +6777,11 @@ std::vector<Renderable_Chunk> Chunk_Manager::get_renderable_chunks(
         // Renderer can continue drawing its old active generation until the GPU fence commits.
         if (!has_any_geometry && !meshes.gpu_upload_pending) continue;
 
-        const glm::vec3 chunk_min(
-            static_cast<float>(key.x * Config::chunk_size) - 0.12f,
-            static_cast<float>(key.y * Config::chunk_height) - 0.12f,
-            static_cast<float>(key.z * Config::chunk_size) - 0.12f);
-        const glm::vec3 chunk_max(
-            chunk_min.x + static_cast<float>(Config::chunk_size) + 0.24f,
-            static_cast<float>(key.y * Config::chunk_height + Config::chunk_height) + 0.12f,
-            chunk_min.z + static_cast<float>(Config::chunk_size) + 0.24f);
-        if (frustum && !frustum->intersects_aabb(chunk_min, chunk_max)) continue;
+        const bool visible = !frustum || frustum->intersects_chunk(key, Config::chunk_size, Config::chunk_height);
+        if (!visible && !retain_offscreen) continue;
 
-        const int wanted_lod = desired_lod_stride(key.x, key.y, key.z, meshes.lod_stride);
-        if (wanted_lod != meshes.lod_stride &&
+        const int wanted_lod = visible ? desired_lod_stride(key.x, key.y, key.z, meshes.lod_stride) : meshes.lod_stride;
+        if (visible && wanted_lod != meshes.lod_stride &&
             !m_pending_mesh_rebuilds.contains(key.x, key.y, key.z)) {
             const Lod_Rebuild_Candidate candidate{
                 key, wanted_lod, mesh_job_priority(key, false, true)};
@@ -5284,8 +6806,8 @@ std::vector<Renderable_Chunk> Chunk_Manager::get_renderable_chunks(
                 chunk_dx > flora_render_distance_chunks || chunk_dz > flora_render_distance_chunks;
         }
 
-        result.push_back(renderable);
-        m_visible_chunks.insert(key.x, key.y, key.z);
+        result.push_back(std::move(renderable));
+        if (visible) m_visible_chunks.insert(key.x, key.y, key.z);
     }
 
     // Ограниченный поток LOD не создаёт массовый ремешинг за один кадр. Старый меш
@@ -5408,7 +6930,9 @@ void Chunk_Manager::capture_finish_planning() {
         }
     }
 
-    // Ставим в очередь все чанки плана. Уже загруженные enqueue_chunk_load пропускает сам.
+    // Mark existing border meshes. Missing chunks are admitted incrementally
+    // by the Generating phase, which already enforces the in-flight limit.
+    // Enqueuing the whole capture here bypassed that limit entirely.
     const int origin_cx = m_capture.center_cx - m_capture.radius;
     const int origin_cz = m_capture.center_cz - m_capture.radius;
     for (int z = 0; z < side; ++z) {
@@ -5423,8 +6947,6 @@ void Chunk_Manager::capture_finish_planning() {
                     if (on_edge) {
                         if (Chunk* existing = get_chunk(cx, cy, cz)) existing->mark_mesh_dirty();
                     }
-                } else {
-                    enqueue_chunk_load(cx, cy, cz);
                 }
             }
         }
@@ -5436,6 +6958,7 @@ void Chunk_Manager::capture_finish_planning() {
 
 void Chunk_Manager::pump_capture_region() {
     if (!capture_active()) return;
+    refresh_host_work_budget();
     const Capture_Phase phase = static_cast<Capture_Phase>(m_capture.phase);
 
     if (phase == Capture_Phase::Planning) {
@@ -5478,7 +7001,9 @@ void Chunk_Manager::pump_capture_region() {
 
     if (phase == Capture_Phase::Generating) {
         collect_finished_chunks();
+        if (m_chunk_arrival.pending() || m_chunk_arrival_waiting.chunk) return;
         size_t loaded = 0;
+        size_t retries = 0;
         const int side = m_capture.side;
         const int origin_cx = m_capture.center_cx - m_capture.radius;
         const int origin_cz = m_capture.center_cz - m_capture.radius;
@@ -5486,7 +7011,13 @@ void Chunk_Manager::pump_capture_region() {
             for (int x = 0; x < side; ++x) {
                 const size_t index = static_cast<size_t>(z) * side + static_cast<size_t>(x);
                 for (int cy = m_capture.bottom_cy[index]; cy <= m_capture.top_cy[index]; ++cy) {
-                    if (is_chunk_loaded(origin_cx + x, cy, origin_cz + z)) ++loaded;
+                    const int cx=origin_cx+x, cz=origin_cz+z;
+                    if (is_chunk_loaded(cx,cy,cz)) ++loaded;
+                    else if (retries<32 && m_requested_chunks.size()<max_inflight_chunks() &&
+                             !m_requested_chunks.contains(cx,cy,cz)) {
+                        ++retries;
+                        enqueue_chunk_load(cx,cy,cz);
+                    }
                 }
             }
         }
@@ -5513,7 +7044,7 @@ void Chunk_Manager::pump_capture_region() {
             // Меши строятся один раз, после того как весь свет посчитан.
             size_t dirty = 0;
             m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
-                if (chunk->is_mesh_dirty() && capture_plan_contains(key)) ++dirty;
+                if (m_chunk_arrival.visible(key) && chunk->is_mesh_dirty() && capture_plan_contains(key)) ++dirty;
             });
             m_capture.dirty_at_meshing_start = std::max<size_t>(dirty, 1);
             m_capture.phase = static_cast<int>(Capture_Phase::Meshing);
@@ -5523,13 +7054,15 @@ void Chunk_Manager::pump_capture_region() {
 
     if (phase == Capture_Phase::Meshing) {
         collect_finished_mesh_jobs();
+        flush_urgent_mesh_rebuilds();
         rebuild_dirty_chunks();
 
         size_t dirty = 0;
         m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
-            if (chunk->is_mesh_dirty() && capture_plan_contains(key)) ++dirty;
+            if (m_chunk_arrival.visible(key) && chunk->is_mesh_dirty() && capture_plan_contains(key)) ++dirty;
         });
-        if (dirty == 0 && m_pending_mesh_rebuilds.empty() && m_mesh_rebuild_requeue.empty()) {
+        if (dirty == 0 && m_pending_mesh_rebuilds.empty() && m_mesh_rebuild_requeue.empty() &&
+            m_urgent_mesh_list.empty()) {
             if (!m_capture.remesh_pass_done) {
                 // Второй проход: все меши плана пересобираются уже с окончательным светом
                 // (ранние пересборки соседей могли застать неподсчитанный свет).
@@ -5589,7 +7122,7 @@ Chunk_Manager::Capture_Status Chunk_Manager::get_capture_status() const {
         case Capture_Phase::Meshing: {
             size_t dirty = 0;
             m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
-                if (chunk->is_mesh_dirty() && capture_plan_contains(key)) ++dirty;
+                if (m_chunk_arrival.visible(key) && chunk->is_mesh_dirty() && capture_plan_contains(key)) ++dirty;
             });
             status.chunks_loaded = m_capture.chunks_total;
             const float fraction = 1.0f - static_cast<float>(dirty) /
@@ -5708,4 +7241,47 @@ std::vector<Chunk_Manager::Visual_Block_Light> Chunk_Manager::collect_visual_blo
     output.reserve(nearest.size());
     for(const auto& candidate:nearest)output.push_back(candidate.light);
     return output;
+}
+
+std::vector<Torch_Flame::Emitter> Chunk_Manager::collect_torch_flames(glm::vec3 eye) const {
+    if(m_torch_sources.empty())return {};
+    constexpr float radius=18.f;
+    constexpr size_t budget=32;
+    struct Candidate { float distance; Torch_Flame::Emitter value; };
+    std::array<Candidate,budget> near{};
+    size_t count=0;
+    const auto lo=get_chunk_coords_for_world(int(std::floor(eye.x-radius)),
+        int(std::floor(eye.y-radius)),int(std::floor(eye.z-radius)));
+    const auto hi=get_chunk_coords_for_world(int(std::floor(eye.x+radius)),
+        int(std::floor(eye.y+radius)),int(std::floor(eye.z+radius)));
+    for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
+        const auto it=m_torch_sources.find({x,y,z});
+        if(it==m_torch_sources.end())continue;
+        const Chunk* chunk=get_chunk(x,y,z);
+        if(!chunk)continue;
+        const glm::ivec3 origin{x*Config::chunk_size,y*Config::chunk_height,z*Config::chunk_size};
+        const auto& indices=it->second;
+        // More than 256 flames in the same chunk is a stress case; decimate
+        // deterministically instead of scanning the whole bucket each tick.
+        const size_t stride=std::max<size_t>(1,(indices.size()+255)/256);
+        for(size_t i=0;i<indices.size();i+=stride){
+            const auto local=light_source_local(indices[i]);
+            const glm::ivec3 p=origin+local;
+            const glm::vec3 delta=glm::vec3(p)+glm::vec3(.5f)-eye;
+            const float d=glm::dot(delta,delta);
+            if(d>radius*radius||(count==budget&&d>=near.back().distance))continue;
+            const auto type=chunk->get_block(local.x,local.y,local.z);
+            if(!Torch_Flame::active(type))continue; // deferred journal or switched off
+            const auto end=near.begin()+count;
+            auto pos=std::lower_bound(near.begin(),end,d,
+                [](const Candidate& a,float next){return a.distance<next;});
+            std::move_backward(pos,count==budget?end-1:end,count==budget?end:end+1);
+            *pos={d,{p,chunk->get_meta(local.x,local.y,local.z),type==Block_Types::Signal_Clamp}};
+            count=std::min(budget,count+1);
+        }
+    }
+    std::vector<Torch_Flame::Emitter> result;
+    result.reserve(count);
+    for(size_t i=0;i<count;++i)result.push_back(near[i].value);
+    return result;
 }

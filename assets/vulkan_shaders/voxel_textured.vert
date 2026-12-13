@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "voxel_address.glsl"
+#include "chunk_appearance.glsl"
 // GPU-packedValue opaque faces, with real per-block UVs and orientation metadata.
 // No expanded vertices or indices exist on CPU or in GPU memory.
 struct ChunkSlot {uvec4 source; ivec4 origin; ivec4 xa; ivec4 zb;};
@@ -12,6 +13,7 @@ layout(std430,set=0,binding=2) readonly buffer MaterialTable {Material materials
 layout(std430,set=0,binding=3) readonly buffer FaceTable {FaceUv faceUvs[];};
 layout(std430,set=0,binding=4) readonly buffer MetaBytes {uint metadata[];};
 layout(std430,set=0,binding=5) readonly buffer LightBytes {uint lightWords[];};
+layout(std430,set=2,binding=0) readonly buffer SceneClock {uvec4 sceneHeader;};
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 layout(location=0) out vec2 vTileUv;
 layout(location=2) out vec4 vAtlasRect;
@@ -23,6 +25,7 @@ layout(location=4) out vec3 worldPosition;
 layout(location=5) out vec3 localPosition;
 layout(location=6) flat out uint chunkSlot;
 layout(location=7) flat out uint surfaceLod;
+layout(location=8) flat out float appearance;
 void main(){
     uvec2 packedValue=faces[gl_InstanceIndex];
     uint face=(packedValue.x>>15u)&7u;
@@ -56,6 +59,7 @@ void main(){
     uint rx=x^(rep&1u),ry=y^((rep>>1u)&1u),rz=z^((rep>>2u)&1u);
     uint index=(ry*32u+rz)*32u+rx;
     ChunkSlot own=slots[slot];
+    appearance=chunkAppearance(own.source.w,sceneHeader);
     uint metaBase=voxelIndirect(own.origin.w)?uint(own.zb.z):slot*8192u;
     uint packedMeta=VOXEL_WORD(metadata,metaBase,index>>2u,own.origin.w,VOXEL_UNIFORM_META);
     uint meta=(packedMeta>>((index&3u)*8u))&255u;

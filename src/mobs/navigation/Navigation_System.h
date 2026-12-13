@@ -28,7 +28,7 @@ struct Steering {
     bool has_route = false;
 };
 
-// Owned by Mobs_Update. Reads Chunk_Manager ONLY on the main thread in tick();
+// Owned by Mobs_Update. Reads Chunk_Manager ONLY on the simulation owner in tick();
 // the worker receives an immutable occupancy snapshot and never calls world code.
 class System {
 public:
@@ -61,12 +61,13 @@ private:
     std::deque<Job> m_jobs;
     mutable std::mutex m_mutex;
     std::condition_variable m_cv;
-    std::thread m_worker;
     bool m_stop = false;
     std::atomic<uint64_t> m_epoch{1};
     uint64_t m_next_ticket = 1;
     glm::vec3 m_focus{0.0f};
+    std::thread m_worker; // last: all state is constructed before the thread starts
 
+    void publish_reply(const Request& request, Search_Result result);
     static Job make_snapshot(Request request, const Chunk_Manager& world);
     void run();
 };

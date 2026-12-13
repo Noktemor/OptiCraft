@@ -443,7 +443,7 @@ bool VulkanColumnMaterialRuntime::recordDimension(VkCommandBuffer cmd,const std:
  if(!dimensionPool_){
   VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,4};VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};info.maxSets=1;info.poolSizeCount=1;info.pPoolSizes=&size;
   check(vkCreateDescriptorPool(device_,&info,nullptr,&dimensionPool_),"Dimension descriptor pool");
-  makePass(dimensionPass_,dimensionPool_,dir,"worldgen_dimension.comp",0,4,112);
+  makePass(dimensionPass_,dimensionPool_,dir,"worldgen_dimension.comp",0,4,124);
  }
  constexpr auto host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
  ensure(dimensionTables_,data.words.size()*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,host,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -457,7 +457,7 @@ bool VulkanColumnMaterialRuntime::recordDimension(VkCommandBuffer cmd,const std:
  const std::array<VkDescriptorBufferInfo,4> infos{{{dimensionTables_.buffer(),0,dimensionTables_.size()},{dimensionLevels_.buffer(),0,dimensionLevels_.size()},{output_.buffer(),0,bytes+certBytes},{dimensionShapes_.buffer(),0,dimensionShapes_.size()}}};
  std::array<VkWriteDescriptorSet,4> writes{};for(uint32_t i=0;i<4;++i){auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=dimensionPass_.set;w.dstBinding=i;w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&infos[i];}vkUpdateDescriptorSets(device_,4,writes.data(),0,nullptr);
  vkCmdFillBuffer(cmd,output_.buffer(),bytes,certBytes,0);barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
- struct Push {int32_t x,z,low,high;uint32_t count,mode,seed,phase;std::array<uint32_t,20> ids;} push{
+ struct Push {int32_t x,z,low,high;uint32_t count,mode,seed,phase;std::array<uint32_t,23> ids;} push{
      x*32,z*32,Config::world_min_y,Config::world_max_y,uint32_t(levels.size()),uint32_t(dimension.terrain),seed,0,
      {uint32_t(Block_Types::Mantle_Stone),uint32_t(Block_Types::Nether_Rock),uint32_t(Block_Types::Nether_Ember),
       uint32_t(Block_Types::Basalt),uint32_t(Block_Types::Lava),uint32_t(Block_Types::End_Stone),uint32_t(Block_Types::Obsidian),
@@ -465,8 +465,8 @@ bool VulkanColumnMaterialRuntime::recordDimension(VkCommandBuffer cmd,const std:
       uint32_t(Block_Types::Echo_Sand),uint32_t(Block_Types::Scoria),uint32_t(Block_Types::Blackglass),
       uint32_t(Block_Types::Nether_Quartz),uint32_t(Block_Types::Ember_Fungus_Stem),uint32_t(Block_Types::Ember_Fungus_Crown),
       uint32_t(Block_Types::Azure_Fungus_Stem),uint32_t(Block_Types::Azure_Fungus_Crown),uint32_t(Block_Types::Glow_Shard),
-      uint32_t(Block_Types::Ancient_Alloy_Ore)}};
- static_assert(sizeof(Push)==112, "Nether worldgen push constant must fit Vulkan minimum 128 bytes");
+      uint32_t(Block_Types::Ancient_Alloy_Ore),uint32_t(Block_Types::Chest),uint32_t(Block_Types::Cloud_Stone),uint32_t(Block_Types::Crafting_Table)}};
+ static_assert(sizeof(Push)==124, "Dimension worldgen push constant must fit Vulkan minimum 128 bytes");
  auto& p=dimensionPass_;vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipeline);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,p.pipelineLayout,0,1,&p.set,0,nullptr);if(dimension.terrain==Terrain_Mode::End || dimension.terrain==Terrain_Mode::Nether){vkCmdPushConstants(cmd,p.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);vkCmdDispatch(cmd,16,1,1);barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);}
  push.phase=1;vkCmdPushConstants(cmd,p.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);vkCmdDispatch(cmd,uint32_t(levels.size())*256,1,1);
  barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);VkBufferCopy copy{bytes,0,certBytes};vkCmdCopyBuffer(cmd,output_.buffer(),readback_.buffer(),1,&copy);

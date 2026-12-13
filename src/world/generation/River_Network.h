@@ -19,6 +19,7 @@
 #include "world/generation/Region_Cache.h"
 #include "world/generation/Gpu_River_Data.h"
 #include <optional>
+#include <span>
 
 #include <cstdint>
 #include <functional>
@@ -55,9 +56,12 @@ public:
     River_Network& operator=(const River_Network&) = delete;
 
     Column column_at(int world_x, int world_z) const;
+    // Профили чанка в порядке z,x; один неизменяемый снимок региона на чанк.
+    void copy_chunk_columns(int chunk_x,int chunk_z,std::span<Column,32*32> out) const;
     std::optional<Column> try_column_at(int world_x,int world_z) const;
     River_Kind kind_at(int world_x, int world_y, int world_z) const;
     void clear_cache() const;
+    size_t release_unused_regions() const { return m_regions.release_unused_ready(); }
     void use_fp32_contract(bool enabled);
     // Async chunk scheduling API: probe without waiting, then warm on a preparation worker.
     bool region_ready_at(int world_x, int world_z) const;

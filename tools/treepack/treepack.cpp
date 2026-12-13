@@ -3,6 +3,7 @@
 // Usage: ./treepack [assets/trees/trees.tree]
 #include "world/generation/Tree_Generator.h"
 #include "world/generation/Tree_Pack.h"
+#include "Tree_Silhouette.h"
 
 #include <algorithm>
 #include <array>
@@ -41,64 +42,6 @@ namespace {
         return v ^ (v >> 31);
     }
 
-    // Prototype of the user's "stick with randomly sized notches": narrow birch
-    // trunk, uneven side twigs, small foliage islands. Computed ONLY offline.
-    void notched_birch(const Tree_Generator::Block_Setter& put, Fast_Rng& rng) {
-        const int height = 8 + static_cast<int>(rng() % 10u);
-        std::vector<Block> logs, leaves;
-        logs.reserve(64);
-        leaves.reserve(200);
-        for (int i = 1; i <= height; ++i) logs.push_back({0, i, 0, Block_Types::Birch_Log});
-        for (int i = 4; i < height; ++i) {
-            if ((rng() % 100u) >= 48u) continue;
-            const int direction = static_cast<int>(rng() % 4u);
-            const int dx = direction == 0 ? 1 : direction == 1 ? -1 : 0;
-            const int dz = direction == 2 ? 1 : direction == 3 ? -1 : 0;
-            const int length = 1 + static_cast<int>(rng() % 3u);
-            for (int j = 1; j <= length; ++j)
-                logs.push_back({dx * j, i + (j > 1 ? 1 : 0), dz * j, Block_Types::Birch_Log});
-            const int bx = dx * length, by = i + (length > 1 ? 1 : 0), bz = dz * length;
-            const int radius = 1 + static_cast<int>(rng() % 2u);
-            for (int ox = -radius; ox <= radius; ++ox)
-                for (int oz = -radius; oz <= radius; ++oz)
-                    for (int oy = -1; oy <= 1; ++oy) {
-                        if (ox * ox + oz * oz + oy * oy > radius * radius + 1) continue;
-                        if ((rng() % 100u) < 12u) continue;
-                        leaves.push_back({bx + ox, by + oy, bz + oz, Block_Types::Birch_Leaves});
-                    }
-        }
-        for (int oy = -2; oy <= 2; ++oy) {
-            const int radius = (oy == -2 || oy == 2) ? 1 : 2;
-            for (int ox = -radius; ox <= radius; ++ox)
-                for (int oz = -radius; oz <= radius; ++oz)
-                    if (ox * ox + oz * oz <= radius * radius && (rng() % 100u) >= 16u)
-                        leaves.push_back({ox, height + oy, oz, Block_Types::Birch_Leaves});
-        }
-        for (const Block& b : leaves) put(b.x, b.y, b.z, b.id);
-        for (const Block& b : logs) put(b.x, b.y, b.z, b.id);
-    }
-
-    // Slightly irregular conifer tiers. No per-tree procedural construction at runtime.
-    void notched_spruce(const Tree_Generator::Block_Setter& put, Fast_Rng& rng) {
-        const int height = 9 + static_cast<int>(rng() % 9u);
-        std::vector<Block> logs, leaves;
-        for (int y = 1; y <= height; ++y) logs.push_back({0, y, 0, Block_Types::Spruce_Log});
-        for (int y = 3; y < height; ++y) {
-            if (rng() % 100u < 18u) continue;
-            const int base = 1 + (height - y) / 4;
-            const int r = std::clamp(base + static_cast<int>(rng() % 3u) - 1, 1, 4);
-            for (int dx = -r; dx <= r; ++dx)
-                for (int dz = -r; dz <= r; ++dz) {
-                    if (dx * dx + dz * dz > r * r + 1) continue;
-                    if (dx * dx + dz * dz > (r - 1) * (r - 1) && rng() % 100u < 22u) continue;
-                    leaves.push_back({dx, y, dz, Block_Types::Spruce_Leaves});
-                }
-        }
-        leaves.push_back({0, height + 1, 0, Block_Types::Spruce_Leaves});
-        for (const Block& b : leaves) put(b.x, b.y, b.z, b.id);
-        for (const Block& b : logs) put(b.x, b.y, b.z, b.id);
-    }
-
     std::vector<Block> make_variant(Tree_Type species, uint64_t seed) {
         std::vector<Block> result;
         std::unordered_map<uint64_t, std::size_t> locations;
@@ -112,43 +55,7 @@ namespace {
             if (added) result.push_back({x, y, z, id});
             else result[it->second].id = id;
         };
-        if (species == Tree_Type::Birch) notched_birch(put, rng);
-        else if (species == Tree_Type::Spruce) notched_spruce(put, rng);
-        else Tree_Generator::place_tree_legacy(species, 0, 0, 0, put, rng);
-
-        // Add a handful of species-coloured leaf "notches" to the original shapes.
-        // Several legacy generators have only 3-16 mathematically distinct outputs;
-        // the archive must genuinely contain 36 different silhouettes per species.
-        constexpr std::array<Block_Types, Tree_Pack::k_species_count> leaf_ids{
-            Block_Types::Oak_Leaf, Block_Types::Palm_Leaves, Block_Types::Acacia_Leaves,
-            Block_Types::Birch_Leaves, Block_Types::Spruce_Leaves, Block_Types::Jungle_Leaves,
-            Block_Types::Slimewood_Leaves, Block_Types::Beech_Leaves, Block_Types::Redwood_Leaves,
-            Block_Types::Mangrove_Leaves, Block_Types::Willow_Leaves, Block_Types::Skywood_Leaves,
-            Block_Types::Glowwood_Leaves, Block_Types::Baobab_Leaves,
-            Block_Types::Cherry_Leaves, Block_Types::Aspen_Leaves
-        };
-        const auto leaf_id = leaf_ids[static_cast<int>(species)];
-        std::vector<std::size_t> leaf_indices;
-        for (std::size_t i = 0; i < result.size(); ++i)
-            if (result[i].id == leaf_id) leaf_indices.push_back(i);
-        if (!leaf_indices.empty()) {
-            constexpr int dxs[6] = {1, -1, 0, 0, 0, 0};
-            constexpr int dys[6] = {0, 0, 0, 0, 1, -1};
-            constexpr int dzs[6] = {0, 0, 1, -1, 0, 0};
-            const int count = 3 + static_cast<int>(rng() % 5u);
-            int added = 0;
-            for (int attempt = 0; attempt < 60 && added < count; ++attempt) {
-                const Block& base = result[leaf_indices[rng() % leaf_indices.size()]];
-                const int dir = static_cast<int>(rng() % 6u);
-                const int nx = base.x + dxs[dir], ny = base.y + dys[dir], nz = base.z + dzs[dir];
-                const uint64_t key = (static_cast<uint64_t>(static_cast<uint16_t>(nx)) << 32) |
-                                     (static_cast<uint64_t>(static_cast<uint16_t>(ny)) << 16) |
-                                     static_cast<uint16_t>(nz);
-                if (locations.count(key)) continue;
-                put(nx, ny, nz, leaf_id);
-                ++added;
-            }
-        }
+        Tree_Silhouette::build(species, put, rng);
         return result;
     }
 }

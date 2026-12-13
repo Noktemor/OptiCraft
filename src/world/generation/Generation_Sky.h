@@ -27,7 +27,7 @@ inline void prepare_seeds(std::vector<uint32_t>& input, const uint8_t* emission,
     if (input.size() != input_words) return;
     input.resize(seed_input_words, 0u);
     for (size_t id=0; id<65536; ++id)
-        input[input_words + id/8] |= uint32_t(std::min<uint8_t>(emission[id],14u)) << (4*(id%8));
+        input[input_words + id/8] |= uint32_t(std::min<uint8_t>(emission[id],15u)) << (4*(id%8));
     for (unsigned y=0; y<32; ++y) {
         const int64_t wy=int64_t(base_y)+y;
         if (wy>=min_y && wy<=max_y) input.back() |= 1u<<y;

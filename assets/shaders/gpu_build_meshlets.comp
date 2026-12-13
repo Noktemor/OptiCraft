@@ -71,6 +71,7 @@ void main() {
             hi = vec3(float((record.z >> 21u) & 127u),
                       float(record.w & 127u),
                       float((record.w >> 7u) & 127u)) / 64.0;
+            if((record.y&0x10000u)!=0u)hi.y*=2.0;
             lo += cell;
             hi += cell;
         } else {

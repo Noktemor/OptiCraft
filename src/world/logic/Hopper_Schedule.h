@@ -51,7 +51,8 @@ public:
         if (m_index.contains(position)) return false;
         m_order.push_back(Node{position, 0});
         auto it = std::prev(m_order.end());
-        m_index.emplace(position, it);
+        try { m_index.emplace(position, it); }
+        catch (...) { m_order.erase(it); throw; }
         return true;
     }
     bool erase(const Key& position) {
@@ -80,6 +81,28 @@ public:
             current->last_ticked = now; // even a cooling/locked hopper was visited
             visit(current->position);
         }
+    }
+};
+
+// Reserve the deadline node BEFORE transferring any items. An unsuccessful
+// attempt must not leave behind a newly allocated idle entry.
+class Deadline_Admission {
+    using Map = std::map<Key, std::uint64_t>;
+    Map& m_deadlines;
+    Map::iterator m_entry;
+    bool m_rollback;
+public:
+    Deadline_Admission(Map& deadlines, const Key& key) : m_deadlines(deadlines) {
+        auto [it, inserted] = deadlines.try_emplace(key, 0);
+        m_entry = it;
+        m_rollback = inserted;
+    }
+    Deadline_Admission(const Deadline_Admission&) = delete;
+    Deadline_Admission& operator=(const Deadline_Admission&) = delete;
+    ~Deadline_Admission() { if (m_rollback) m_deadlines.erase(m_entry); }
+    void commit(std::uint64_t deadline) noexcept {
+        m_entry->second = deadline;
+        m_rollback = false;
     }
 };
 

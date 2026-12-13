@@ -45,7 +45,7 @@ void transition(VkCommandBuffer cmd,VkImage image,uint32_t base,uint32_t count,
 }
 }
 void VulkanBlockAtlas::initialize(VkPhysicalDevice physical,VkDevice device,
-                                   const std::string& pngPath,uint32_t tileSize){
+                                   const std::string& pngPath,uint32_t tileSize,bool repeat,bool linear){
     if(device_ || !physical || !device || !tileSize ||
        (tileSize&(tileSize-1)) || tileSize>1024)
         throw std::invalid_argument("Invalid tile size or Vulkan device for blocks atlas");
@@ -53,11 +53,11 @@ void VulkanBlockAtlas::initialize(VkPhysicalDevice physical,VkDevice device,
     stbi_set_flip_vertically_on_load(0); // static stb instance; shaders convert atlas V
     stbi_uc* image=stbi_load(pngPath.c_str(),&w,&h,&n,STBI_rgb_alpha);
     if(!image)throw std::runtime_error("Cannot decode blocks atlas PNG: "+pngPath);
-    try { if(w<=0||h<=0)throw std::runtime_error("Invalid image size");initializePixels(physical,device,uint32_t(w),uint32_t(h),image,tileSize); }
+    try { if(w<=0||h<=0)throw std::runtime_error("Invalid image size");initializePixels(physical,device,uint32_t(w),uint32_t(h),image,tileSize,repeat,linear); }
     catch(...){stbi_image_free(image);throw;}
     stbi_image_free(image);
 }
-void VulkanBlockAtlas::initializePixels(VkPhysicalDevice physical,VkDevice device,uint32_t w,uint32_t h,const uint8_t* image,uint32_t tileSize,bool repeat){
+void VulkanBlockAtlas::initializePixels(VkPhysicalDevice physical,VkDevice device,uint32_t w,uint32_t h,const uint8_t* image,uint32_t tileSize,bool repeat,bool linear){
     if(device_||!physical||!device||!image||!tileSize||(tileSize&(tileSize-1))||tileSize>1024)
         throw std::invalid_argument("Invalid raw atlas input");
     try {
@@ -70,7 +70,7 @@ void VulkanBlockAtlas::initializePixels(VkPhysicalDevice physical,VkDevice devic
         physical_=physical;device_=device;
         VkFormatProperties properties{};
         vkGetPhysicalDeviceFormatProperties(physical_,VK_FORMAT_R8G8B8A8_SRGB,&properties);
-        const auto required=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | (mipLevels_>1 ?
+        const auto required=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | (linear?VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT:0u) | (mipLevels_>1 ?
             (VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT|
              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) : 0u);
         if((properties.optimalTilingFeatures&required)!=required)
@@ -102,8 +102,8 @@ void VulkanBlockAtlas::initializePixels(VkPhysicalDevice physical,VkDevice devic
         view.subresourceRange.levelCount=mipLevels_;view.subresourceRange.layerCount=1;
         check(vkCreateImageView(device_,&view,nullptr,&view_),"vkCreateImageView(atlas)");
         VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        sampler.magFilter=VK_FILTER_NEAREST; // preserve pixel-art style
-        sampler.minFilter=VK_FILTER_NEAREST;
+        sampler.magFilter=linear?VK_FILTER_LINEAR:VK_FILTER_NEAREST;
+        sampler.minFilter=sampler.magFilter;
         sampler.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
         sampler.addressModeU=repeat?VK_SAMPLER_ADDRESS_MODE_REPEAT:VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sampler.addressModeV=sampler.addressModeU;

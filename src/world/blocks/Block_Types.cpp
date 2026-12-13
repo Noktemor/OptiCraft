@@ -3,6 +3,7 @@
 //
 
 #include "world/blocks/Block_Types.h"
+#include "world/blocks/Chest_Visual.h"
 #include "utils/logging/Logger.h"
 #include "utils/text/Json.h"
 #include "rendering/atlas/Atlas_Registry.h"
@@ -20,6 +21,12 @@
 #include <vector>
 
 namespace {
+    struct Chest_Art {
+        glm::vec4 back{};
+        std::array<glm::vec4, 2> fronts{}, backs{}, tops_x{}, tops_z{};
+        bool ready = false;
+    };
+    Chest_Art chest_art,signal_chest_art; // Immutable after block registry startup.
     // Тонкие обёртки над общими json_* хелперами (Json.h) — оставлены под теми же
     // короткими именами, которыми пользуется остальной код этого файла ниже, чтобы
     // не трогать десятки вызовов read_int(...)/read_bool(...)/trim(...) по всему файлу.
@@ -370,7 +377,7 @@ void Block_Registry::load_from_file(const std::string& path) {
                 properties.blast_resistance = std::max(0.0f, read_float(*v, properties.blast_resistance));
             }
             if (const auto* v = entry.find("light_emission")) {
-                properties.light_emission = read_int(*v, properties.light_emission);
+                properties.light_emission = std::clamp(read_int(*v, properties.light_emission),0,15);
             }
             if (const auto* v = entry.find("item")) {
                 properties.is_item = read_bool(*v, properties.is_item);
@@ -499,7 +506,13 @@ void Block_Registry::load_from_file(const std::string& path) {
                 else if (sh == "grindstone") properties.shape = Block_Shape::Grindstone;
                 else if (sh == "lectern") properties.shape = Block_Shape::Lectern;
                 else if (sh == "torch") properties.shape = Block_Shape::TorchPost;
+                else if (sh == "copper_torch") properties.shape = Block_Shape::CopperTorchPost;
                 else if (sh == "lever") properties.shape = Block_Shape::LeverPost;
+                else if (sh == "banner") properties.shape = Block_Shape::Banner;
+                else if (sh == "cake") properties.shape = Block_Shape::Cake;
+                else if (sh == "tension_hook") properties.shape = Block_Shape::TensionHook;
+                else if (sh == "tension_thread") properties.shape = Block_Shape::TensionThread;
+                else if (sh == "tamped_path") properties.shape = Block_Shape::TampedPath;
                 else if (sh != "none") LOG_WARN("Block_Registry: unknown shape '" + sh + "' for '" + properties.name + "'");
             }
             if (const auto* v = entry.find("mesh_style")) {
@@ -536,6 +549,27 @@ void Block_Registry::load_from_file(const std::string& path) {
                     properties.uv_bottom = resolve_sprite_uv(atlas_name, bottom->string_value);
                 }
                 properties.textures = read_face_textures(*texture, atlas_name, nullptr);
+                if (shared_chest_block(static_cast<Block_Types>(id))) {
+                    // Resource packs without the joinery tiles keep their old art.
+                    const auto* atlas = Atlas_Registry::get_instance().get_atlas(atlas_name);
+                    const auto read_chest = [&](const std::string& sprite, glm::vec4& out) {
+                        glm::vec4 rect{};
+                        if (!atlas || !atlas->get_sprite_pixel_rect(sprite, rect)) return false;
+                        out = atlas->get_uv_coords(sprite);
+                        return true;
+                    };
+                    const bool signal=id==static_cast<Block_ID>(Block_Types::Signal_Chest);
+                    properties.chest_art_kind=signal?2:1;
+                    auto& art=signal?signal_chest_art:chest_art;
+                    art.ready = read_chest("chest_back", art.back);
+                    for (unsigned i = 0; i < 2; ++i) {
+                        const auto n = std::to_string(i);
+                        art.ready = read_chest(signal?"oc_copper_meter":"chest_front_"+n, art.fronts[i]) && art.ready;
+                        art.ready = read_chest("chest_back_"+n, art.backs[i]) && art.ready;
+                        art.ready = read_chest("chest_top_x_"+n, art.tops_x[i]) && art.ready;
+                        art.ready = read_chest("chest_top_z_"+n, art.tops_z[i]) && art.ready;
+                    }
+                }
 
                 // "active_texture" — набор для активного состояния (горящая печь). Любой ключ,
                 // которого там нет, берётся из обычного набора, поэтому достаточно перечислить
@@ -548,6 +582,8 @@ void Block_Registry::load_from_file(const std::string& path) {
                 }
                 properties.uv_icon = properties.textures.has_front ? properties.textures.front
                                                                    : properties.textures.top;
+                if(const auto* icon=texture->find("icon");icon&&icon->is_string())
+                    properties.uv_icon=resolve_sprite_uv(atlas_name,icon->string_value);
             }
             properties.uses_meta = properties.orientation != Block_Orientation::None ||
                                    properties.has_active_state || properties.shape != Block_Shape::None;
@@ -612,6 +648,22 @@ const glm::vec4& Block_Properties::resolve_face_uv(int face, uint8_t meta, bool&
                                        ? active_textures : textures;
     const uint8_t direction = meta & Block_Meta::direction_mask;
 
+    const auto& art=chest_art_kind==2?signal_chest_art:chest_art;
+    if(chest_art_kind&&art.ready){
+        constexpr int front_faces[]{Block_Face::neg_z, Block_Face::pos_x,
+                                    Block_Face::pos_z, Block_Face::neg_x};
+        const auto facing = Chest_Visual::facing(meta);
+        const int front = front_faces[facing], back = front_faces[(facing+2u)&3u];
+        if (Chest_Visual::joined(meta)) {
+            const auto half = Chest_Visual::half(meta);
+            if (face == front) return art.fronts[half];
+            if (face == back) return art.backs[half];
+            if (face == Block_Face::pos_y)
+                return (Chest_Visual::along_x(facing) ? art.tops_x : art.tops_z)[half];
+        }
+        if (face == back) return art.back;
+    }
+
     if (orientation == Block_Orientation::Axis) {
         // Торцы — на гранях вдоль оси, кора — на остальных.
         const bool along_x = direction == Block_Meta::axis_x;
@@ -626,6 +678,9 @@ const glm::vec4& Block_Properties::resolve_face_uv(int face, uint8_t meta, bool&
         return t.side;
     }
 
+    if(shape==Block_Shape::Rail&&orientation==Block_Orientation::Facing&&
+       (face==Block_Face::pos_y||face==Block_Face::neg_y))
+        rotate_quarter=(meta&1u)!=0u;
     if (t.has_override[face]) return t.override_uv[face];
 
     if (orientation == Block_Orientation::Facing && t.has_front) {
@@ -634,7 +689,7 @@ const glm::vec4& Block_Properties::resolve_face_uv(int face, uint8_t meta, bool&
         int front=k_front_face[direction];
         // Existing orientation enum and cached block definitions stay compatible.
         if ((meta&7u)>=4u && (meta&7u)<=5u &&
-            (name=="Piston"||name=="Sticky Piston"||name=="Observer"||name=="Copper Dispenser"||name=="Copper Dropper"))
+            (name=="Piston"||name=="Sticky Piston"||name=="Observer"||name=="Copper Dispenser"||name=="Copper Dropper"||name=="Copper Assembler"))
             front=(meta&7u)==4u?Block_Face::pos_y:Block_Face::neg_y;
         if (face == front) return t.front;
     }

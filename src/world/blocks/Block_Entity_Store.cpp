@@ -1,11 +1,18 @@
+#include "world/storage/Coffer_Payload.h"
 #include "world/blocks/Block_Entity_Store.h"
+#include "world/blocks/Record_Player.h"
+#include <cmath>
+#include "world/blocks/Record_Player.h"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
+#include <limits>
+#include <iomanip>
 #include "world/blocks/Block_Types.h"
 #include "world/crafting/Infusion.h"
+#include "world/crafting/Furnace.h"
 #include "utils/text/Json.h"
 #include "utils/logging/Logger.h"
 
@@ -29,6 +36,8 @@ namespace {
             << ",\"item\":\"" << escape_json_string(name) << "\""
             << ",\"count\":" << stack.count;
         if(!stack.custom_name.empty())out << ",\"custom_name\":\"" << escape_json_string(sanitize_item_name(stack.custom_name)) << "\"";
+        if(stack.survey_id)out<<",\"survey_id\":"<<stack.survey_id;
+        if(stack.coffer){out<<",\"coffer\":\"";Coffer_Payload::write_hex(out,stack);out<<'"';}
         if (stack.damage > 0) out << ",\"damage\":" << stack.damage;
         if (stack.enchant_durability) out << ",\"unbreaking\":" << stack.enchant_durability;
         if (stack.enchant_efficiency) out << ",\"efficiency\":" << stack.enchant_efficiency;
@@ -125,24 +134,88 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
                 stack.enchant_looting=read_enchant("looting",3);
                 stack.enchant_feather_falling=read_enchant("feather_falling",4);
                 if(const auto* n=slot_entry.find("custom_name");n&&n->is_string()&&max_stack_for(stack.type)==1)stack.custom_name=sanitize_item_name(n->string_value);
-                entity.slots[slot_index] = stack;
+                if(const auto* data=slot_entry.find("coffer");data){
+                    if(!data->is_string()||!Coffer_Payload::read_hex(data->string_value,stack))return false;
+                }
+                if(const auto* m=slot_entry.find("survey_id");m){
+                    if(!m->is_number()||m->number_value<1||m->number_value>k_max_survey_ref||
+                       std::floor(m->number_value)!=m->number_value)return false;
+                    stack.survey_id=uint32_t(m->number_value);
+                }
+                if(!valid_survey_ref(stack))return false;
+                if(entity_type==Block_Entity_Type::Rift_Coffer&&stack.type==Block_Types::Rift_Coffer)return false;
+                if(entity_type==Block_Entity_Type::Record_Player&&!Record_Player::valid_disc(stack))return false;
+                entity.slots[slot_index] = std::move(stack);
             }
+        }
+
+        if (entity_type == Block_Entity_Type::Furnace) {
+            Furnace::sanitize_timers(entity);
+            const auto& input = entity.slots[Block_Entity_Slots::furnace_input];
+            const auto* key = entry.find("furnace_input");
+            // Старые снимки не содержат доказательства принадлежности прогресса.
+            if (!input.is_empty() && key && key->is_number() &&
+                key->number_value == static_cast<double>(input.type)) entity.furnace_input = input.type;
+            else entity.cook_progress = 0.f;
         }
 
         if (entity_type == Block_Entity_Type::Infusion_Station) {
             const auto read_id = [&](const char* key) {
                 const auto* v = entry.find(key);
-                return v ? json_read_int(*v, -1) : -1;
+                return v && v->is_number() ? v->number_value : -1.0;
             };
             const auto& a = entity.slots[0];
             const auto& b = entity.slots[1];
             if (!a.is_empty() && !b.is_empty() && Infusion::result(a.type,b.type) != Block_Types::Air &&
-                read_id("infusion_input") == static_cast<int>(a.type) &&
-                read_id("infusion_reagent") == static_cast<int>(b.type) &&
+                read_id("infusion_input") == static_cast<double>(a.type) &&
+                read_id("infusion_reagent") == static_cast<double>(b.type) &&
                 std::isfinite(entity.cook_progress) && entity.cook_progress >= 0 && entity.cook_progress < Infusion::seconds) {
                 entity.infusion_input = a.type;
                 entity.infusion_reagent = b.type;
             } else entity.cook_progress = 0;
+
+            const double charges=read_id("brew_charges");
+            if(std::isfinite(charges)&&std::floor(charges)==charges&&charges>=0&&charges<=Infusion::fuel_batches)
+                entity.brew_charges=static_cast<uint8_t>(charges);
+            const double progress=read_id("brew_progress");
+            const auto* inputs=entry.find("brew_inputs");
+            const auto plan=Infusion::plan(entity);
+            const bool reserved=read_id("brew_reserved")==1.0;
+            if(plan.count&&std::isfinite(progress)&&progress>=0&&progress<Infusion::batch_seconds&&
+               read_id("brew_reagent")==static_cast<double>(plan.material)){
+                // Новый снимок уже оплатил партию, в том числе последней порцией.
+                // В прежнем снимке платили в конце; списываем при миграции один раз.
+                bool prior_match=inputs&&inputs->is_array()&&inputs->array_value.size()==plan.input.size();
+                if(!reserved&&prior_match)for(std::size_t i=0;i<plan.input.size();++i){
+                    const auto& v=inputs->array_value[i];
+                    if(!v.is_number()||v.number_value!=static_cast<double>(plan.input[i]))prior_match=false;
+                }
+                if(reserved||(prior_match&&Infusion::can_fuel(entity))){
+                    if(!reserved){Infusion::refill_fuel(entity);--entity.brew_charges;}
+                    entity.brew_progress=static_cast<float>(progress);
+                    entity.brew_inputs=plan.input;entity.brew_reagent=plan.material;
+                }
+            }
+        }
+
+        if(entity_type==Block_Entity_Type::Record_Player&&Record_Player::comparator_output(entity)>0){
+            if(const auto* remaining=entry.find("record_ticks_left");remaining&&remaining->is_number()){
+                const double value=remaining->number_value;
+                const auto duration=Record_Player::duration_ticks(unsigned(Record_Player::track(entity.slots[0].type)));
+                if(std::isfinite(value)&&std::floor(value)==value&&value>=0&&value<=duration)
+                    entity.record_ticks_left=static_cast<uint16_t>(value);
+            }
+        }
+
+        if(entity_type==Block_Entity_Type::Copper_Assembler){
+            if(const auto* mask=entry.find("disabled_slots");mask){
+                const double n=mask->number_value;
+                if(!mask->is_number()||!std::isfinite(n)||std::floor(n)!=n||n<0||n>511)return false;
+                entity.assembler_mask=static_cast<uint16_t>(n);
+                // Never discard an item even if an older editor left an invalid mask.
+                for(size_t i=0;i<entity.slots.size();++i)
+                    if(!entity.slots[i].is_empty())entity.assembler_mask&=uint16_t(~(1u<<i));
+            }
         }
 
         const glm::ivec3 world_pos{
@@ -161,6 +234,7 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
     }
 
     std::ostringstream out;
+    out << std::setprecision(std::numeric_limits<float>::max_digits10);
     out << "{\"entities\":[";
     bool first = true;
     for (const auto& [world_pos, entity] : entities) {
@@ -175,15 +249,26 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
         if (entity.type == Block_Entity_Type::Furnace) {
             out << ",\"burn_left\":" << entity.burn_time_left
                 << ",\"burn_total\":" << entity.burn_time_total
-                << ",\"cook\":" << entity.cook_progress;
+                << ",\"cook\":" << entity.cook_progress
+                << ",\"furnace_input\":" << static_cast<int>(entity.furnace_input);
         }
+        if(entity.type==Block_Entity_Type::Record_Player&&Record_Player::playing(entity))
+            out<<",\"record_ticks_left\":"<<entity.record_ticks_left;
+        if(entity.type==Block_Entity_Type::Copper_Assembler&&entity.assembler_mask)
+            out<<",\"disabled_slots\":"<<unsigned(entity.assembler_mask&511u);
         if (entity.type == Block_Entity_Type::Hopper && entity.hopper_cooldown_ticks != 0) {
             out << ",\"hopper_cooldown_ticks\":" << unsigned(entity.hopper_cooldown_ticks);
         }
         if (entity.type == Block_Entity_Type::Infusion_Station) {
             out << ",\"cook\":" << (std::isfinite(entity.cook_progress) ? entity.cook_progress : 0.f)
                 << ",\"infusion_input\":" << static_cast<int>(entity.infusion_input)
-                << ",\"infusion_reagent\":" << static_cast<int>(entity.infusion_reagent);
+                << ",\"infusion_reagent\":" << static_cast<int>(entity.infusion_reagent)
+                << ",\"brew_progress\":" << (std::isfinite(entity.brew_progress)?entity.brew_progress:0.f)
+                << ",\"brew_charges\":" << static_cast<unsigned>(entity.brew_charges)
+                << ",\"brew_reserved\":" << (entity.brew_reagent!=Block_Types::Air?1:0)
+                << ",\"brew_reagent\":" << static_cast<int>(entity.brew_reagent)
+                << ",\"brew_inputs\":[" << static_cast<int>(entity.brew_inputs[0]) << ','
+                << static_cast<int>(entity.brew_inputs[1]) << ',' << static_cast<int>(entity.brew_inputs[2]) << ']';
         }
         out
             << ",\"slots\":[";
@@ -210,6 +295,7 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
         }
         file << out.str();
         file.flush();
+        file.close();
         if (!file) {
             LOG_ERROR("Block_Entity_Store::save: write failed for " + temp.string());
             return false;

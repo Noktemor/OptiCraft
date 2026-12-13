@@ -18,12 +18,19 @@
 #include <memory>
 #include <new>
 #include <utility>
+#include <stdexcept>
+#include <type_traits>
 
 template <typename T>
 class Mpmc_Queue {
 public:
+    // A reserved ring cell cannot be rolled back if a move throws. Reject
+    // incompatible payload types at compile time instead of poisoning the ring.
+    static_assert(std::is_nothrow_move_constructible_v<T> &&
+                  std::is_nothrow_move_assignable_v<T> &&
+                  std::is_nothrow_destructible_v<T>);
     explicit Mpmc_Queue(size_t capacity = 4096)
-        : m_mask(capacity - 1), m_cells(new Cell[capacity]) {
+        : m_mask(checked_capacity(capacity) - 1), m_cells(new Cell[capacity]) {
         for (size_t i = 0; i < capacity; ++i) {
             m_cells[i].seq.store(i, std::memory_order_relaxed);
         }
@@ -37,8 +44,11 @@ public:
     Mpmc_Queue(const Mpmc_Queue&) = delete;
     Mpmc_Queue& operator=(const Mpmc_Queue&) = delete;
 
-    // Всегда успешно: при переполнении кольца элемент попадает в резервный список.
-    void push(T value) {
+    // On overflow allocation failure, push_retained leaves a nothrow-movable
+    // value with its caller, which can retry without losing the result.
+    void push(T value) { push_retained(value); }
+
+    void push_retained(T& value) {
         if (try_push(value)) return;
         std::lock_guard<std::mutex> lock(m_overflow_mutex);
         m_overflow.push_back(std::move(value));
@@ -64,6 +74,13 @@ public:
     }
 
 private:
+    static size_t checked_capacity(size_t capacity) {
+        // Capacity one aliases the occupied and free sequence numbers; other
+        // non-powers-of-two alias cells through the bit mask.
+        if (capacity < 2 || (capacity & (capacity - 1)) != 0)
+            throw std::invalid_argument("MPMC ring capacity must be a power of two >= 2");
+        return capacity;
+    }
     struct Cell {
         std::atomic<size_t> seq{0};
         alignas(T) unsigned char storage[sizeof(T)];
@@ -76,7 +93,7 @@ private:
         for (;;) {
             cell = &m_cells[pos & m_mask];
             const size_t seq = cell->seq.load(std::memory_order_acquire);
-            const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos);
+            const auto diff = static_cast<std::make_signed_t<size_t>>(seq - pos);
             if (diff == 0) {
                 if (m_enqueue.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) break;
             } else if (diff < 0) {
@@ -96,7 +113,7 @@ private:
         for (;;) {
             cell = &m_cells[pos & m_mask];
             const size_t seq = cell->seq.load(std::memory_order_acquire);
-            const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos + 1);
+            const auto diff = static_cast<std::make_signed_t<size_t>>(seq - (pos + 1));
             if (diff == 0) {
                 if (m_dequeue.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) break;
             } else if (diff < 0) {

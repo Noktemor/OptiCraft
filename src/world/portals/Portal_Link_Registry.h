@@ -10,6 +10,9 @@
 #include <iomanip>
 #include <istream>
 #include <ostream>
+#include <new>
+#include <type_traits>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -23,12 +26,39 @@ struct Portal_Site {
 class Portal_Link_Registry {
 public:
     void clear() { m_sites.clear(); }
+    static constexpr size_t max_sites = 16384;
     bool remember(const Portal_Site& entry) {
-        if (entry.dimension.empty()) return false;
-        for (const auto& e : m_sites)
-            if (e.dimension == entry.dimension && e.origin == entry.origin &&
-                e.end_portal == entry.end_portal) return false;
-        m_sites.push_back(entry);
+        bool inserted = false;
+        return remember_with_edit(entry.dimension, entry.origin, entry.along_z,
+                                  entry.end_portal, [&] { inserted = true; return true; }, true)
+            && inserted;
+    }
+    // Owner-thread only: edit must not reenter or mutate this registry. Its
+    // false result means no block commit. Stage all allocations before edit;
+    // successful publication needs only a noexcept move into reserved storage.
+    template<class Edit>
+    bool remember_with_edit(const std::string& dimension, glm::ivec3 origin,
+                            bool along_z, bool end_portal, Edit&& edit,
+                            bool insert_only = false) {
+        if (dimension.empty()) return false;
+        for (auto& e : m_sites) {
+            if (e.dimension != dimension || e.origin != origin || e.end_portal != end_portal)
+                continue;
+            if (insert_only) return false;
+            if (!edit()) return false;
+            e.along_z = along_z;
+            return true;
+        }
+        if (m_sites.size() >= max_sites) return false;
+        Portal_Site pending;
+        try {
+            pending = {dimension, origin, along_z, end_portal};
+            if (m_sites.size() == m_sites.capacity())
+                m_sites.reserve(std::min(max_sites, std::max(size_t{1}, m_sites.capacity()*2)));
+        } catch (const std::bad_alloc&) { return false; }
+        if (!edit()) return false;
+        static_assert(std::is_nothrow_move_constructible_v<Portal_Site>);
+        m_sites.push_back(std::move(pending));
         return true;
     }
     bool forget(const Portal_Site& site) {
@@ -64,14 +94,33 @@ public:
             out << std::quoted(e.dimension) << ' ' << e.origin.x << ' ' << e.origin.y << ' '
                 << e.origin.z << ' ' << e.along_z << ' ' << e.end_portal << '\n';
     }
-    void load(std::istream& in) {
-        clear();
-        Portal_Site e;
-        while (in >> std::quoted(e.dimension) >> e.origin.x >> e.origin.y >> e.origin.z
-                  >> e.along_z >> e.end_portal) {
-            if (m_sites.size() >= 16384) break;
-            remember(e);
-        }
+    bool load(std::istream& in) {
+        // Do not discard the live registry or publish a partially parsed file.
+        Portal_Link_Registry staged;
+        try {
+            for (;;) {
+                in >> std::ws;
+                if (in.bad()) return false;
+                if (in.eof()) break;
+                if (!in) return false;
+                Portal_Site e;
+                if (!(in >> std::quoted(e.dimension) >> e.origin.x >> e.origin.y >> e.origin.z
+                         >> e.along_z >> e.end_portal) || e.dimension.empty()) return false;
+                // Duplicate legacy entries are harmless, but an oversized file
+                // must not silently replace the index with a truncated subset.
+                const auto duplicate = std::find_if(staged.m_sites.begin(), staged.m_sites.end(),
+                    [&](const Portal_Site& old) {
+                        return old.dimension == e.dimension && old.origin == e.origin &&
+                               old.end_portal == e.end_portal;
+                    });
+                if (duplicate != staged.m_sites.end()) continue;
+                if (staged.m_sites.size() >= max_sites) return false;
+                staged.m_sites.push_back(std::move(e));
+            }
+        } catch (const std::bad_alloc&) { return false; }
+          catch (const std::ios_base::failure&) { return false; }
+        m_sites.swap(staged.m_sites);
+        return true;
     }
 private:
     std::vector<Portal_Site> m_sites;

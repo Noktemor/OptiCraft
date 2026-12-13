@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <array>
 #include <cstddef>
-#include <deque>
+#include <list>
 #include <optional>
 #include <span>
 #include <vector>
@@ -47,6 +47,8 @@ public:
 
     GpuMeshTransactions(uint32_t maxSlots, uint64_t opaqueBytes, uint64_t miscBytes,
                         uint32_t maxBatch = 8, uint32_t workBudget = 0, uint32_t batchCount = 1);
+    GpuMeshTransactions(const GpuMeshTransactions&) = delete;
+    GpuMeshTransactions& operator=(const GpuMeshTransactions&) = delete;
     void selectBatch(uint32_t index);
     bool isCurrent(const Entry& entry) const { return current(entry); }
     void dirty(uint32_t slot, uint32_t generation, uint32_t workCost = 8, bool interactive = false);
@@ -113,19 +115,20 @@ private:
         bool inFlight = false;
         bool forceLegacy = false;
         uint32_t workCost = 8;
-        uint64_t pendingToken=0;
+        std::list<uint32_t>::iterator pendingNode;
         BufferRange opaque{}, misc{};
     };
     struct Deferred {BufferRange opaque{}, misc{}; uint64_t readyFrame=0;};
     bool current(const Entry& entry) const;
     void defer(BufferRange opaque, BufferRange misc);
+    void reserveRetirements(size_t extra);
     void enqueue(uint32_t slot);
     void cancelPending(Resident& slot) noexcept;
     void discard(Entry& entry);
     std::vector<Resident> slots_;
-    struct Pending {uint32_t slot,generation; uint64_t token;};
-    std::deque<Pending> pending_, interactivePending_;
-    uint64_t nextPendingToken_=0;
+    // One preallocated node per slot. Splicing is allocation-free and cancellation
+    // physically removes the request, so stale entries cannot accumulate.
+    std::list<uint32_t> idlePending_, pending_, interactivePending_;
     size_t pendingCount_=0;
     struct Batch { std::vector<Entry> jobs; Phase phase=Phase::Idle; BufferRange fastSlab{}, fastMiscSlab{}; uint32_t fastCapacity=0, fastMiscCapacity=0; };
     std::vector<Batch> batches_;

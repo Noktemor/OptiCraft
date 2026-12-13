@@ -169,66 +169,32 @@ void Tree_Generator::place_spruce_giant(int cx, int base_y, int cz, int trunk_si
                                         int max_radius, Block_Setter setter, Fast_Rng& rng) {
     const int lo = -(trunk_size - 1) / 2;
     const int hi = lo + trunk_size - 1;
-    const int core = trunk_size + 2;
-
-    for (int i = 1; i <= height; ++i) {
-        for (int dz = lo; dz <= hi; ++dz) {
-            for (int dx = lo; dx <= hi; ++dx) {
-                setter(cx + dx, base_y + i, cz + dz, Block_Types::Spruce_Log);
-            }
+    // Leave exposed trunk underneath the skirts; let the stem narrow above
+    // the shoulders instead of hiding a square column behind leaf blocks.
+    const int shoulder=height*3/4;
+    for(int y=1;y<=height;++y){
+        if(y>shoulder){setter(cx,base_y+y,cz,Block_Types::Spruce_Log);continue;}
+        for(int z=lo;z<=hi;++z)for(int x=lo;x<=hi;++x)
+            setter(cx+x,base_y+y,cz+z,Block_Types::Spruce_Log);
+    }
+    const int bottom=std::clamp(height/7,4,10);
+    const int spacing=std::clamp(height/8,3,8);
+    const int offset=int(rng()%uint64_t(spacing));
+    for(int y=bottom;y<=height+1;++y){
+        const auto fraction=double(height+1-y)/std::max(1,height+1-bottom);
+        const int tier=(y-bottom+offset)%spacing;
+        const double sweep=tier==1?.93:tier==0?.87:tier==2?.8:.60;
+        const int radius=std::clamp(int(std::lround(1+(max_radius-1)*std::pow(fraction,.66)*sweep)),1,max_radius);
+        for(int z=-radius;z<=radius;++z)for(int x=-radius;x<=radius;++x){
+            if(y<=shoulder&&x>=lo&&x<=hi&&z>=lo&&z<=hi)continue;
+            if(y<=height&&x==0&&z==0)continue;
+            const int d=x*x+z*z;
+            if(d>radius*radius+1)continue;
+            if(d>(radius-1)*(radius-1)&&radius>=2&&rng()%100u<24u)continue;
+            setter(cx+x,base_y+y,cz+z,Block_Types::Spruce_Leaves);
         }
     }
-
-    constexpr int crown_bottom = 3;
-    const int top = height;
-    const int span = std::max(1, top - crown_bottom);
-    // Юбки распределены по нижним 60% кроны. Между ними крона остаётся
-    // сплошной, а у основания есть небольшой просвет до первой юбки.
-    const int crown_height = top - crown_bottom;
-    const int first_skirt = crown_bottom + std::max(1, static_cast<int>(std::lround(crown_height * 0.07)));
-    const int skirt_spacing = std::max(5, crown_height / 6);
-
-    for (int level = crown_bottom; level <= top; ++level) {
-        const double t = static_cast<double>(top - level) / span;
-        const double profile = std::pow(t, 0.72);
-        const int nearest_skirt = static_cast<int>(std::lround(
-            static_cast<double>(level - first_skirt) / skirt_spacing));
-        const int skirt_center = first_skirt + nearest_skirt * skirt_spacing;
-        const double skirt_distance = std::abs(level - skirt_center);
-        const double skirt_bulge = (level >= first_skirt && t > 0.35 && skirt_distance <= 2.0)
-            ? 1.8 * (1.0 - skirt_distance / 3.0)
-            : 0.0;
-        const double ideal_radius = 1.0 + (max_radius - 1) * profile + skirt_bulge;
-        const int radius = std::clamp(static_cast<int>(std::lround(ideal_radius)), 1, max_radius);
-        const bool upper_crown = t <= 0.35;
-        const bool skirt = skirt_bulge > 1.0;
-        const int rx = radius;
-        const int rz = radius;
-
-        for (int dz = -rz; dz <= rz; ++dz) {
-            for (int dx = -rx; dx <= rx; ++dx) {
-                const double e = std::sqrt(static_cast<double>(dx * dx) / (rx * rx) +
-                                           static_cast<double>(dz * dz) / (rz * rz));
-                if (e > 1.0) continue;
-                const bool in_trunk = dx >= lo && dx <= hi && dz >= lo && dz <= hi;
-                const bool near_trunk = dx * dx + dz * dz <= core * core;
-                if (in_trunk) {
-                    if (!skirt) setter(cx + dx, base_y + level, cz + dz, Block_Types::Spruce_Leaves);
-                    continue;
-                }
-
-                // Вырез юбки ограничен нижней частью кроны; открываем только
-                // внутреннюю зону, оставляя непрерывное ядро вокруг ствола.
-                if (skirt && !near_trunk && e < 0.68) continue;
-                setter(cx + dx, base_y + level, cz + dz, Block_Types::Spruce_Leaves);
-            }
-        }
-    }
-
-    // Отдельная округлая верхушка: крайний уровень с радиусом 1 не покрывает
-    // углы квадратного ствола 3x3, поэтому без шапки сверху остаются видны брёвна.
-    disk(setter, cx, base_y + top, cz, 2, Block_Types::Spruce_Leaves);
-    disk(setter, cx, base_y + top + 1, cz, 1, Block_Types::Spruce_Leaves);
+    setter(cx,base_y+height+2,cz,Block_Types::Spruce_Leaves);
 }
 
 // Средняя ель: саженцы 2x2. Высота 20-40, ширина до 18 (радиус 8).
@@ -536,35 +502,35 @@ void Tree_Generator::place_glowwood_cave_tree(int x, int z, int floor_y, int cei
     for (int y = bottom; y <= top; ++y) {
         setter(x, y, z, Block_Types::Glowwood_Log);
     }
-    // Короткие ветви распределены по всей длине ствола, чтобы растение занимало зал
-    // от пола до потолка, а не превращалось в обычную крону у верхушки.
-    const int stride = std::max(3, h / 5);
-    for (int level = bottom + 2, tier = 0; level < top - 1; level += stride, ++tier) {
-        const int reach = (tier % 2 == 0) ? 3 : 2;
-        for (int d = 0; d < 4; ++d) {
-            const int dx = (d == 0) - (d == 1);
-            const int dz = (d == 2) - (d == 3);
-            int bx = x, bz = z;
-            for (int i = 1; i <= reach; ++i) {
-                bx = x + dx * i; bz = z + dz * i;
-                setter(bx, level + (i > 2 ? 1 : 0), bz, Block_Types::Glowwood_Log);
+    // Each tier opens a different side of the cavern. Short stair-step
+    // branches support luminous overhangs rather than four identical disks.
+    constexpr int dx[]{1,0,-1,0},dz[]{0,1,0,-1};
+    const int first=int(rng()%4u),stride=std::max(3,h/6);
+    for(int level=bottom+3,tier=0;level<top-2;level+=stride,++tier){
+        for(int arm=0;arm<2;++arm){
+            const int d=(first+tier+arm*2)&3;
+            const int reach=2+int(rng()%2u);
+            const int bx=x+dx[d]*reach,bz=z+dz[d]*reach;
+            for(int i=1;i<=reach;++i){
+                setter(x+dx[d]*i,level,z+dz[d]*i,Block_Types::Glowwood_Log);
+                if(i==reach)setter(bx,level+1,bz,Block_Types::Glowwood_Log);
             }
-            for (int ox = -1; ox <= 1; ++ox) for (int oz = -1; oz <= 1; ++oz)
-                setter(bx + ox, level + 1, bz + oz, Block_Types::Glowwood_Leaves);
-            // Нити со светящимися плодами создают отдельные точки света по высоте комнаты.
-            const int hang = 1 + static_cast<int>(rng() % 4u);
-            for (int j = 1; j <= hang; ++j)
-                setter(bx, level - j, bz, j == hang ? Block_Types::Glow_Berry : Block_Types::Glowwood_Leaves);
-        }
-        if ((tier & 1) == 0) {
-            for (int dx = -1; dx <= 1; ++dx) for (int dz = -1; dz <= 1; ++dz)
-                setter(x + dx, level + 2, z + dz, Block_Types::Glowwood_Leaves);
-            setter(x, level + 2, z, Block_Types::Glow_Bloom);
+            const int cap=level+2;
+            setter(bx,cap,bz,Block_Types::Glow_Bloom);
+            for(int ox=-2;ox<=2;++ox)for(int oz=-2;oz<=2;++oz){
+                if(ox*ox+oz*oz>5||(ox==0&&oz==0))continue;
+                if(ox*ox+oz*oz>2&&rng()%100u<31u)continue;
+                if(bx+ox==x&&bz+oz==z)continue;
+                setter(bx+ox,cap,bz+oz,Block_Types::Glowwood_Leaves);
+            }
+            const int tipX=bx+dx[d],tipZ=bz+dz[d];
+            const int hang=std::min(cap-bottom,2+int(rng()%3u));
+            for(int j=1;j<=hang;++j)
+                setter(tipX,cap-j,tipZ,j==hang?Block_Types::Glow_Berry:Block_Types::Glowwood_Leaves);
         }
     }
-    // Верхушка также светится, но оставляет зазор до потолка и не ломает породу.
-    disk(setter, x, top - 1, z, 2, Block_Types::Glowwood_Leaves);
-    setter(x, top, z, Block_Types::Glow_Bloom);
+    // Above the trunk the cave ceiling stays unchanged.
+    for(int i=0;i<4;++i)setter(x+dx[i],top,z+dz[i],Block_Types::Glowwood_Leaves);
 }
 
 // Баобаб: массивный бочкообразный ствол и небольшая разреженная крона высоко над ним.

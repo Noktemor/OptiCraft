@@ -9,6 +9,7 @@ inline bool fauna_biome(Aquatic::Kind k,Biome_Id b){
     // Дикие виды имеют отдельные природные ареалы; домашние виды не заменяют их.
     if(k==K::Wolf)return b==Biome_Id::Taiga||b==Biome_Id::Snowy_Taiga||b==Biome_Id::Forest||b==Biome_Id::Aspen_Grove;
     if(k==K::Ocelot)return b==Biome_Id::Jungle;
+    if(k==K::CrestedWhistler)return b==Biome_Id::Jungle||b==Biome_Id::Forest||b==Biome_Id::Birch_Forest||b==Biome_Id::Cherry_Grove;
     if(k==K::Jellyfish||k==K::GiantJellyfish||k==K::Squid||k==K::Dolphin)return marine(b);
     if(k==K::Turtle)return marine(b)||b==Biome_Id::Shallow_Water||b==Biome_Id::Beach;
     if(k==K::Fish||k==K::Axolotl){
@@ -22,6 +23,6 @@ inline bool fauna_biome(Aquatic::Kind k,Biome_Id b){
         default:return false;
     }
 }
-inline int local_budget(Aquatic::Habitat h,bool ocean){return h==Aquatic::Habitat::Water?(ocean?10:5):h==Aquatic::Habitat::Air?1:5;}
+inline int local_budget(Aquatic::Habitat h,bool ocean){return h==Aquatic::Habitat::Water?(ocean?10:5):h==Aquatic::Habitat::Air?1:h==Aquatic::Habitat::Bird?3:5;}
 inline int allowance(const Aquatic::Stats& s,int population,int local,int same,int budget,bool fish){return std::max(0,std::min({s.school,s.cap-population,budget-local,(fish?4:2)-same}));}
 }

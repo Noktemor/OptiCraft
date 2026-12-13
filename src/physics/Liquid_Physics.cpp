@@ -42,7 +42,8 @@ namespace Liquid_Physics {
         const int head_y = static_cast<int>(std::floor(feet.y + height * 0.9f));
 
         const auto body=Environment_Damage::resident_block(chunks,x,body_y,z).value_or(Block_Types::Air);
-        const auto head=Environment_Damage::resident_block(chunks,x,head_y,z).value_or(Block_Types::Air);
+        const auto head=Environment_Damage::resident_block(chunks,x,head_y,z);
+        s.head_resident=head.has_value();
         s.body_in_liquid = is_liquid(body);
         s.head_in_liquid = head==Block_Types::Water; // heat, not drowning, is the hazard in lava
         if (!s.body_in_liquid) return s;

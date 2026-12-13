@@ -1,3 +1,4 @@
+#include "entities/effects/Environment_Damage.h"
 #include "mobs/Effect_Perception.h"
 #include "core/game/Tick.h"
 #include "mobs/Boss.h"
@@ -33,7 +34,8 @@ namespace {
     }
     bool solid_at(const Chunk_Manager& chunks, const glm::vec3& p) {
         const glm::ivec3 c = glm::ivec3(glm::floor(p));
-        return get_block_props(chunks.get_block_world(c.x,c.y,c.z)).is_solid;
+        const auto block=Environment_Damage::resident_block(chunks,c.x,c.y,c.z);
+        return !block || get_block_props(*block).is_solid;
     }
     // Rigid volume collision for short airborne dashes. Checking the entire
     // body prevents a fast AirStep from slipping through one-block walls.
@@ -44,7 +46,7 @@ namespace {
         for (int x=low.x; x<=high.x; ++x)
             for (int y=low.y; y<=high.y; ++y)
                 for (int z=low.z; z<=high.z; ++z)
-                    if (get_block_props(chunks.get_block_world(x,y,z)).is_solid) return true;
+                    if (solid_at(chunks, glm::vec3(x,y,z))) return true;
         return false;
     }
     // Sweep short steps so a fast projectile doesn't tunnel through voxel walls.
@@ -550,7 +552,7 @@ Mob_Hit_Result Boss::raycast_body_part(const glm::vec3& eye, const glm::vec3& di
     return hit;
 }
 
-bool Boss::take_damage(float amount, const glm::vec3& attacker_position, int satellite) {
+bool Boss::take_damage(float amount, const glm::vec3& attacker_position, int satellite, Death_Admission admission) {
     (void)attacker_position;
     if (m_dying || amount <= 0.0f) return false;
     if ((m_kind == Boss_Kind::Moon_Princess || m_kind == Boss_Kind::Sun_Princess) && satellite >= 0) {
@@ -560,7 +562,9 @@ bool Boss::take_damage(float amount, const glm::vec3& attacker_position, int sat
         return false;
     }
     if (m_kind == Boss_Kind::Moon_Princess && !Celestial_Boss_Rules::moon_vulnerable(m_part_health)) return false;
-    m_health = std::max(0.0f, m_health - amount*m_effects.damage_factor());
+    const float next_health = std::max(0.0f, m_health - amount*m_effects.damage_factor());
+    if (next_health <= 0.f && !admission()) return false;
+    m_health = next_health;
     m_hurt_timer = kHurtFlashSeconds;
     return m_health <= 0.0f && kill();
 }

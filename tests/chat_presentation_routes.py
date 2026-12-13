@@ -1,0 +1,19 @@
+from pathlib import Path
+import argparse,zipfile
+p=argparse.ArgumentParser();p.add_argument('--archive');a=p.parse_args();r=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
+read=lambda n:z.read('OptiCraft/'+n).decode() if z else (r/n).read_text()
+g=read('src/core/game/Game.cpp');h=read('src/core/game/Game.h');app=read('src/core/app/Application.cpp')
+def part(start,end):return g[g.index(start):g.index(end,g.index(start)+1)]
+pub=part('void Game::publish_frame_view(','void Game::reset_player_interpolation(');push=part('void Game::push_chat_message(','void Game::update_chat(');update=part('void Game::update_chat(','void Game::submit_chat_line(');ui=part('void Game::process_ui_actions(','void Game::inventory_click(')
+checks={
+'chat owner exchange used':'Chat_Presentation_Exchange m_chat_presentation' in h,
+'log producers do not touch vector':'m_chat_presentation.push(text,is_error)' in push and 'm_chat_log' not in push,
+'draft publication belongs to frontend':'m_chat_presentation.update_frontend(delta_time,true,m_chat_input)' in update,
+'closed chat still ages':'m_chat_presentation.update_frontend(delta_time,false,m_chat_input)' in update,
+'simulation captures without live draft or log': 'm_chat_presentation.capture()' in pub and all(x not in pub for x in ('m_chat_open','m_chat_input','m_chat_log')),
+'world reset clears presentation':'m_chat_presentation.reset()' in part('void Game::teardown_world()','bool Game::close_world()'),
+'UI dispatcher uses captured viewport':'action.width != width || action.height != height' in ui and 'm_window_ptr' not in ui,
+'frontend captures viewport before dispatch':'Gameplay_Step_View::capture(*m_camera_ptr,*m_window_ptr)' in g and 'process_ui_actions(step.view.width,step.view.height)' in g and 'game.process_ui_actions(' not in app,
+}
+for k,v in checks.items():print(('PASS ' if v else 'FAIL ')+k)
+print(f'RESULT {sum(checks.values())}/{len(checks)}');raise SystemExit(not all(checks.values()))

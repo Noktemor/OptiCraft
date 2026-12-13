@@ -1,0 +1,4 @@
+void Baseline_Village_System::render(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient,Effect_Particles* particles) const {
+    for(const auto& v:m_residents)if(v->alive()&&!v->effects.has(Status_Effect::Invisibility)){if(particles)particles->append(v->effects,v->mob.get_position(),v->adult()?1.88f:1.05f,v->adult()?.42f:.26f);v->mob.render(shader,view,projection,ambient);}
+    for(const auto& g:m_golems)if(g->health>0&&!g->effects.has(Status_Effect::Invisibility)){if(particles)particles->append(g->effects,g->mob.get_position(),2.75f,.72f);g->mob.render(shader,view,projection,ambient);}
+}

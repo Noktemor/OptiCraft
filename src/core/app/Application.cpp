@@ -1,3 +1,4 @@
+#include <chrono>
 //
 // Created by noktemor on 28.03.2026.
 //
@@ -386,20 +387,28 @@ namespace {
 
         Game_State_Id get_id() const override { return Game_State_Id::Playing; }
 
-        void on_enter() override { m_application.get_game().set_gameplay_input_active(true); }
+        void on_enter() override {
+            auto& game=m_application.get_game();
+            m_last_panels=game.frontend_panels();
+            game.set_gameplay_input_active(true);
+        }
 
         void on_exit() override {
             Game& game = m_application.get_game();
-            if (m_inventory_open) game.on_inventory_closed();
-            if (game.is_container_open()) game.close_container();
-            if (game.is_chat_open()) game.close_chat();
+            if (game.is_world_loaded()) {
+                // close_world parks the simulation and returns carried items itself.
+                if (game.is_chat_open()) game.close_chat();
+            }
             game.set_gameplay_input_active(false);
             game.close_world();
         }
 
         void on_resume() override {
+            m_iso_pending=false;
             Game& game = m_application.get_game();
-            game.set_gameplay_input_active(!m_is_paused && !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
+            const auto panels=game.frontend_panels();
+            m_last_panels=panels;
+            game.set_gameplay_input_active(!m_is_paused && !panels.inventory && !panels.container && !game.is_chat_open() && !panels.minimap && !panels.expedition);
         }
 
         static Hud_Screen pause_screen() {
@@ -410,25 +419,45 @@ namespace {
                 Hud_Widget::button(tr("pause.back")),
                 Hud_Widget::button(tr("menu.options")),
                 Hud_Widget::button(tr("pause.save_quit")),
+                Hud_Widget::button(tr("crypt.title")),
             };
             return screen;
         }
 
-        void handle_input() override {
+        void handle_input() override { route_input(false); }
+
+        void service_while_presenting(float dt) {
+            if (m_close_pending) return;
+            route_input(true);
+            update_frontend();
+            const auto panels=m_application.get_game().frontend_panels();
+            m_application.get_game().submit_playing_input_while_presenting(dt,
+                !m_is_paused && !m_close_pending && !m_iso_pending,
+                !m_consume_resume_click && !panels.inventory && !panels.container && !panels.minimap && !panels.expedition &&
+                !m_application.get_game().is_chat_open());
+        }
+
+        void route_input(bool presenting) {
             Game& game = m_application.get_game();
+            m_consume_resume_click=false;
+            if (m_close_pending) {
+                if (presenting) return;
+                try_close_world(game);
+                return;
+            }
+
+            if (!game.is_game_window_focused()) return;
 
             // Экран контейнера открывает сам Game (по ПКМ, см. Game::update_gameplay), а не
             // этот стейт, поэтому фиксируем момент открытия здесь: отпускаем курсор один раз.
-            const bool container_open = game.is_container_open();
-            if (container_open != m_was_container_open) {
-                m_was_container_open = container_open;
-                game.set_gameplay_input_active(!container_open && !m_is_paused && !m_inventory_open);
-            }
+            const auto panels=sync_panel_cursor(game);
+            game.apply_panel_frontend_effect();
+            const bool container_open = panels.container;
 
             if (container_open) {
-                if(game.handle_anvil_name_input())return;
+                if(game.handle_sign_input() || game.handle_anvil_name_input())return;
                 if (game.is_key_pressed(GLFW_KEY_ESCAPE) || game.is_key_pressed(GLFW_KEY_E) || game.is_key_pressed(GLFW_KEY_F)) {
-                    game.close_container();
+                    game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Container_Close);
                     return;
                 }
                 if (left_clicked(game)) game.container_click(false);
@@ -438,9 +467,10 @@ namespace {
 
             // Чат: пока открыт, забирает весь ввод (в т.ч. Esc — раньше паузы).
             if (game.is_chat_open()) {
-                if (game.is_key_pressed(GLFW_KEY_ESCAPE)) { game.close_chat(); return; }
+                if (game.is_key_pressed(GLFW_KEY_ESCAPE)) { game.close_chat(); if(m_is_paused)game.set_gameplay_input_active(false); return; }
                 if (game.is_key_pressed(GLFW_KEY_ENTER) || game.is_key_pressed(GLFW_KEY_KP_ENTER)) {
                     game.submit_chat_line();
+                    if(m_is_paused)game.set_gameplay_input_active(false);
                     return;
                 }
                 if (game.is_key_pressed(GLFW_KEY_TAB))  { game.chat_autocomplete(); return; }
@@ -449,10 +479,11 @@ namespace {
                 return;
             }
 
-            if(game.minimap_panel_open()){game.handle_minimap_panel();return;}
+            if(panels.expedition){game.handle_crypt_menu();return;}
+            if(panels.minimap){game.handle_minimap_panel();return;}
 
             // T или / открывают чат (/ — сразу с префиксом команды).
-            if (!m_is_paused && !m_inventory_open) {
+            if (!m_is_paused && !panels.inventory) {
                 if (game.is_key_pressed(GLFW_KEY_T)) { game.open_chat(false); return; }
                 if (game.is_key_pressed(GLFW_KEY_SLASH) || game.is_key_pressed(GLFW_KEY_KP_DIVIDE)) {
                     game.open_chat(true);
@@ -461,10 +492,8 @@ namespace {
             }
 
             if (game.is_key_pressed(GLFW_KEY_ESCAPE)) {
-                if (m_inventory_open) {
-                    m_inventory_open = false;
-                    game.on_inventory_closed();
-                    game.set_gameplay_input_active(!m_is_paused);
+                if (panels.inventory) {
+                    game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Inventory_Close);
                     return;
                 }
                 m_is_paused = !m_is_paused;
@@ -473,14 +502,12 @@ namespace {
             }
 
             if (!m_is_paused && game.is_key_pressed(GLFW_KEY_E)) {
-                m_inventory_open = !m_inventory_open;
-                if (!m_inventory_open) game.on_inventory_closed();
-                else game.on_inventory_opened();
-                game.set_gameplay_input_active(!m_inventory_open);
+                const auto kind=panels.inventory?Simulation_Ui_Action_Inbox::Kind::Inventory_Close:Simulation_Ui_Action_Inbox::Kind::Inventory_Open;
+                game.request_panel_action(kind);
                 return;
             }
 
-            if (m_inventory_open) {
+            if (panels.inventory) {
                 if (game.is_key_pressed(GLFW_KEY_RIGHT)) { game.inventory_change_page(1); return; }
                 if (game.is_key_pressed(GLFW_KEY_LEFT))  { game.inventory_change_page(-1); return; }
                 if (left_clicked(game)) game.inventory_click(false);
@@ -490,8 +517,13 @@ namespace {
             }
 
             if (!m_is_paused) {
+                if(game.is_key_pressed(GLFW_KEY_F6)){
+                    game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Expedition_Open);
+                    return;
+                }
                 // F7 — изометрический снимок мира (как в Minecraft Indev).
                 if (game.is_key_pressed(GLFW_KEY_F7)) {
+                    m_iso_pending=presenting;
                     m_application.request_push(Game_State_Id::Iso_Capture);
                     return;
                 }
@@ -499,9 +531,10 @@ namespace {
                 return;
             }
 
-            if (!left_clicked(game)) return;
+            if (!left_clicked(game) || !game.has_presented_pause_screen()) return;
             switch (hovered_widget(game, pause_screen())) {
                 case 0:
+                    m_consume_resume_click=true; // a HUD click is not a world attack
                     m_is_paused = false;
                     game.set_gameplay_input_active(true);
                     break;
@@ -509,7 +542,15 @@ namespace {
                     m_application.request_push(Game_State_Id::Settings_Menu);
                     break;
                 case 2:
-                    m_application.request_return_to_main_menu();
+                    if (presenting) { m_close_pending=true; break; }
+                    try_close_world(game);
+                    break;
+                case 3:
+                    if(game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Expedition_Open)){
+                        m_consume_resume_click=true;
+                        m_is_paused=false;
+                        game.set_gameplay_input_active(true);
+                    }
                     break;
                 default:
                     break;
@@ -517,6 +558,7 @@ namespace {
         }
 
         void update(float delta_time) override {
+            if (m_close_pending) return; // retry one delivery slice before the next frame
             Game& game = m_application.get_game();
             // Отладочный хук для автотестов: OPTICRAFT_ISO_AUTOTEST=1 сам запускает изометрический
             // снимок через пару секунд после входа в мир (после него игра закрывается, см.
@@ -528,27 +570,54 @@ namespace {
                     m_application.request_push(Game_State_Id::Iso_Capture);
                 }
             }
-            if(game.is_container_open())game.update_text_input(delta_time);
-            game.update_chat(delta_time); // тикает и на паузе: строки лога затухают
+            // Frontend captures input and viewport only; the world owner drains
+            // both command queues, even while gameplay is paused.
+            const auto before=game.frontend_panels();
+            update_frontend();
             game.update_gameplay(delta_time, !m_is_paused,
-                                 !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
+                                 !m_consume_resume_click && !before.inventory && !before.container && !game.is_chat_open() && !before.minimap && !before.expedition);
+            game.apply_panel_frontend_effect();
+            sync_panel_cursor(game);
         }
 
         void render() override {
             Game& game = m_application.get_game();
-            game.render_gameplay(!m_is_paused && !m_inventory_open && !game.is_container_open() && !game.is_chat_open() && !game.minimap_panel_open());
-            if (game.is_container_open()) game.draw_container_overlay();
-            if (m_inventory_open) game.draw_inventory_overlay();
+            game.render_gameplay(!m_is_paused, true);
             if (m_is_paused) {
                 const Hud_Screen screen = pause_screen();
-                game.render_hud_screen(screen, hovered_widget(game, screen));
+                game.render_pause_screen(screen, hovered_widget(game, screen));
             }
         }
 
     private:
         bool m_is_paused{false};
-        bool m_inventory_open{false};
-        bool m_was_container_open{false};
+        bool m_close_pending{false};
+        void try_close_world(Game& game) {
+            if (game.close_world()) {
+                m_close_pending=false;
+                m_application.request_return_to_main_menu();
+            } else m_close_pending=game.close_world_pending_events();
+        }
+        bool m_iso_pending{false};
+        bool m_consume_resume_click{false};
+        std::chrono::steady_clock::time_point m_last_frontend_update=std::chrono::steady_clock::now();
+        void update_frontend() {
+            const auto now=std::chrono::steady_clock::now();
+            const float dt=std::clamp(std::chrono::duration<float>(now-m_last_frontend_update).count(),0.0f,0.1f);
+            m_last_frontend_update=now;
+            auto& game=m_application.get_game();
+            if (game.frontend_panels().container) game.update_text_input(dt);
+            game.update_chat(dt);
+        }
+        Frontend_Panel_State::Snapshot m_last_panels{};
+        Frontend_Panel_State::Snapshot sync_panel_cursor(Game& game) {
+            const auto after=game.frontend_panels();
+            if(m_last_panels.inventory!=after.inventory || m_last_panels.container!=after.container || m_last_panels.minimap!=after.minimap || m_last_panels.expedition!=after.expedition) {
+                m_last_panels=after;
+                game.set_gameplay_input_active(!m_is_paused&&!after.inventory&&!after.container&&!game.is_chat_open()&&!after.minimap&&!after.expedition);
+            }
+            return after;
+        }
         bool m_iso_autotest_done{false};
         float m_iso_autotest_timer{0.0f};
     };
@@ -597,7 +666,11 @@ namespace {
 
         Game_State_Id get_id() const override { return Game_State_Id::Settings_Menu; }
 
-        void on_enter() override { m_application.get_game().set_gameplay_input_active(false); }
+        void on_enter() override {
+            auto& game=m_application.get_game();
+            if (!game.park_for_frontend_overlay()) { m_application.request_pop(); return; }
+            game.set_gameplay_input_active(false);
+        }
         void on_exit() override { m_application.get_game().save_settings(); }
 
         void handle_input() override {
@@ -661,7 +734,8 @@ namespace {
         static constexpr int k_idx_renderer = 12;     // OpenGL-only meshlet renderer
         static constexpr int k_idx_difficulty = 13;
         static constexpr int k_idx_gpu_backend = 14;
-        int done_index() const { return in_game() ? 15 : 11; }
+        int wal_index() const { return in_game() ? 15 : 11; }
+        int done_index() const { return wal_index()+1; }
 
         static constexpr int k_vertical_positions = Config::vertical_render_max - Config::vertical_render_min + 2;
 
@@ -694,15 +768,13 @@ namespace {
                 static_cast<float>(vertical_pos) / static_cast<float>(k_vertical_positions - 1)));
 
             const int fd = game.get_flora_distance();
-            { auto w=Hud_Widget::slider(tr("options.flora_distance"), std::to_string(fd),
-                static_cast<float>(fd - 2) / static_cast<float>(Config::flora_render_distance_max - 2));
-              w.enabled=!vulkan; screen.widgets.push_back(std::move(w)); }
+            screen.widgets.push_back(Hud_Widget::slider(tr("options.flora_distance"), std::to_string(fd),
+                static_cast<float>(fd - 2) / static_cast<float>(Config::flora_render_distance_max - 2)));
 
             const float fade = game.get_chunk_fade_seconds();
-            { auto w=Hud_Widget::slider(tr("options.fade"),
+            screen.widgets.push_back(Hud_Widget::slider(tr("options.fade"),
                 tr("options.seconds", {format_fixed(fade, 2)}),
-                (fade - Config::chunk_fade_seconds_min) / (Config::chunk_fade_seconds_max - Config::chunk_fade_seconds_min));
-              w.enabled=!vulkan; screen.widgets.push_back(std::move(w)); }
+                (fade - Config::chunk_fade_seconds_min) / (Config::chunk_fade_seconds_max - Config::chunk_fade_seconds_min)));
 
             const float sens = game.get_mouse_sensitivity();
             screen.widgets.push_back(Hud_Widget::slider(tr("options.sensitivity"),
@@ -710,12 +782,12 @@ namespace {
                 (sens - k_sens_min) / (k_sens_max - k_sens_min)));
 
             const int aa = game.get_aa_mode();
-            screen.widgets.push_back(Hud_Widget::button(tr("options.aa", {aa_name(aa)}), !vulkan));
+            screen.widgets.push_back(Hud_Widget::button(tr("options.aa", {aa_name(aa)}), game.supports_post_settings()));
 
             const float grain = game.get_film_grain();
             { auto w=Hud_Widget::slider(tr("options.grain"),
                 std::to_string(static_cast<int>(std::lround(grain * 100.0f))) + "%", grain);
-              w.enabled=!vulkan; screen.widgets.push_back(std::move(w)); }
+              w.enabled=game.supports_post_settings(); screen.widgets.push_back(std::move(w)); }
 
             screen.widgets.push_back(Hud_Widget::button(tr("options.vignette", {vignette_name(game.get_vignette_level())})));
 
@@ -741,6 +813,7 @@ namespace {
                     : tr(backend == 1 ? "options.gpu_backend_safe" : "options.gpu_backend_fast");
                 screen.widgets.push_back(Hud_Widget::button(tr("options.gpu_backend", {backend_name}), !vulkan));
             }
+            screen.widgets.push_back(Hud_Widget::button(tr("options.diagnostic_wal", {tr(!game.diagnostic_wal_enabled()?"options.off":game.diagnostic_wal_failed()?"options.wal_failed":"options.on")})));
             screen.widgets.push_back(Hud_Widget::button(tr("common.done")));
             return screen;
         }
@@ -816,6 +889,8 @@ namespace {
                 game.set_gpu_backend_mode(mode < 0 ? 0 : (mode == 0 ? 1 : -1));
             } else if (in_game() && index == k_idx_renderer) {
                 game.set_meshlet_renderer_enabled(!game.get_meshlet_renderer_enabled());
+            } else if (index == wal_index()) {
+                game.set_diagnostic_wal_enabled(!game.diagnostic_wal_enabled());
             } else if (index == done_index()) {
                 m_application.request_pop();
             }
@@ -838,7 +913,8 @@ void Application::initialize() {
     if (const char* autostart = std::getenv("OPTICRAFT_AUTOSTART")) {
         std::string error;
         const bool survival = std::string(autostart) == "survival";
-        if (m_game.create_world("AutoTest", "123", survival ? Game_Mode::Survival : Game_Mode::Creative,
+        const char* seed=std::getenv("OPTICRAFT_TEST_SEED");
+        if (m_game.create_world("AutoTest", seed?seed:"123", survival ? Game_Mode::Survival : Game_Mode::Creative,
                                 "Classic", "overworld", "Plains", error)) {
             request_replace_all(Game_State_Id::Loading);
         }
@@ -847,11 +923,27 @@ void Application::initialize() {
 
 void Application::handle_input() {
     OC_ZONE("App::handle_input");
+    // A request captured while Vulkan was presenting has priority over
+    // the next input batch. In particular F7 and settings cannot be replaced
+    // by later frontend edges before their ownership barrier runs.
+    if (m_pending_transition != Pending_Transition::None) {
+        apply_pending_transition();
+        return;
+    }
     if (I_Game_State* state = active_state()) {
         OC_ZONE("App::state handle_input");
         state->handle_input();
     }
     { OC_ZONE("App::input transition"); apply_pending_transition(); }
+}
+
+bool Application::can_service_playing_while_presenting() const {
+    return m_pending_transition==Pending_Transition::None && is_playing();
+}
+
+void Application::service_playing_while_presenting(float delta_time) {
+    if (can_service_playing_while_presenting())
+        static_cast<State_Playing*>(active_state())->service_while_presenting(delta_time);
 }
 
 void Application::update(float delta_time) {
@@ -881,6 +973,11 @@ void Application::request_pop() {
 void Application::request_replace_all(Game_State_Id id) {
     m_pending_transition = Pending_Transition::Replace_All;
     m_pending_id = id;
+}
+
+bool Application::is_playing() const {
+    const auto* state=active_state();
+    return state && state->get_id()==Game_State_Id::Playing;
 }
 
 bool Application::is_playing_below_top() const {

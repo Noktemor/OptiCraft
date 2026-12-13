@@ -1,0 +1,29 @@
+#version 450
+// Normal depth, 0 near and 1 far. Keep the maximum of all covered pixels.
+layout(local_size_x=64) in;
+layout(binding=0) uniform sampler2D depthImage;
+layout(std430,binding=1) buffer Pyramid {float depths[];};
+layout(push_constant) uniform Params {
+    mat4 vp;
+    vec4 eye;
+    uvec4 dims;   // framebuffer width and height
+    uvec4 op;     // stage, source offset, first invocation, destination offset
+    uvec4 sizes;  // destination width and height, source width and height
+} pc;
+float parentDepth(uvec2 p){return depths[pc.op.y+p.y*pc.sizes.z+p.x];}
+void main(){
+    uint id=pc.op.z+gl_GlobalInvocationID.x;
+    if(id>=pc.sizes.x*pc.sizes.y)return;
+    uvec2 p=uvec2(id%pc.sizes.x,id/pc.sizes.x);
+    float d=0.0;
+    if(pc.op.x==0u){
+        uvec2 begin=p*8u,end=min(begin+8u,pc.dims.xy);
+        for(uint y=begin.y;y<end.y;++y)for(uint x=begin.x;x<end.x;++x)
+            d=max(d,texelFetch(depthImage,ivec2(x,y),0).r);
+    }else{
+        uvec2 a=p*2u,b=min(a+1u,pc.sizes.zw-1u);
+        d=max(max(parentDepth(a),parentDepth(uvec2(b.x,a.y))),
+              max(parentDepth(uvec2(a.x,b.y)),parentDepth(b)));
+    }
+    depths[pc.op.w+id]=d;
+}

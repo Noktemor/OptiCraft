@@ -18,7 +18,7 @@ struct ResidentLightBatch {
     static constexpr uint32_t missing=UINT32_MAX, words=8192, blockWords=16384;
     static constexpr uint32_t transparencyWords=2048, emissionWords=8192;
     // Same emission cap as Generation_Sky and CPU block-light seeds.
-    static constexpr uint32_t emissionLevel(uint8_t e) noexcept {return std::min(uint32_t(e),14u);}
+    static constexpr uint32_t emissionLevel(uint8_t e) noexcept {return std::min(uint32_t(e),15u);}
     static uint32_t packEmission(std::span<const uint8_t> emission,
                                  std::span<uint32_t> packed) noexcept {
         if(emission.size()!=65536||packed.size()!=emissionWords)return missing;
@@ -90,8 +90,8 @@ struct ResidentLightBatch {
         }
         jobs.swap(next); return true;
     }
-    // A block emitter has radius at most 13 voxels (15 in the legacy
-    // certificate means radius 14), less than one 32-voxel chunk. Every
+    // A block emitter reaches at most 14 voxels, less than one
+    // 32-voxel chunk. Every
     // path contributing to a core voxel stays inside its one-chunk halo,
     // including edge/corner neighbours. Only core results are publishable.
     // Unknown/missing halo slots are NOT assumed air. Fail closed; callers

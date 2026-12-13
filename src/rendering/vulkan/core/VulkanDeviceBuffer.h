@@ -7,6 +7,7 @@
 #include <string>
 
 namespace OptiCraft::Vulkan {
+struct DeviceMemoryUsage;
 class VulkanBufferError : public std::runtime_error {
 public:
     VulkanBufferError(VkResult result,const char* action):std::runtime_error(std::string(action)+" failed, VkResult="+std::to_string(result)),result(result){}
@@ -27,7 +28,7 @@ public:
 
     void create(VkPhysicalDevice physical, VkDevice device, VkDeviceSize bytes,
                 VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
-                VkMemoryPropertyFlags preferred = 0);
+                VkMemoryPropertyFlags preferred = 0, const DeviceMemoryUsage* optionalBudget = nullptr, bool reclaim = false);
     void destroy() noexcept;
     // For HOST_VISIBLE buffers; flushes only affected noncoherent atoms.
     void write(VkDeviceSize offset, const void* bytes, VkDeviceSize size);
@@ -37,6 +38,7 @@ public:
     [[nodiscard]] VkBuffer buffer() const noexcept { return buffer_; }
     [[nodiscard]] VkDeviceSize size() const noexcept { return size_; }
     [[nodiscard]] VkDeviceSize allocationBytes() const noexcept {return allocationSize_;}
+    [[nodiscard]] uint32_t heapIndex() const noexcept {return heapIndex_;}
     [[nodiscard]] explicit operator bool() const noexcept { return buffer_ != VK_NULL_HANDLE; }
 private:
     VkDevice device_ = VK_NULL_HANDLE;
@@ -46,6 +48,7 @@ private:
     VkDeviceSize allocationSize_ = 0;
     VkDeviceSize atomSize_ = 1;
     VkMemoryPropertyFlags memoryFlags_ = 0;
+    uint32_t heapIndex_ = UINT32_MAX;
     void* mapping_ = nullptr;
 };
 

@@ -7,16 +7,18 @@
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
-#include <unordered_map>
 #include <array>
+#include "input/Simulation_Input_Inbox.h"
 
 class Input_Manager {
 private:
     GLFWwindow* m_window_ptr;
 
     // Состояния клавиш
-    std::unordered_map<int, bool> m_key_current;
-    std::unordered_map<int, bool> m_key_previous;
+    using Key_State = std::array<bool, GLFW_KEY_LAST + 1>;
+    Key_State m_key_current{}, m_key_previous{};
+    Key_State m_key_pending_press{}, m_key_pending_release{};
+    Key_State m_key_frame_press{}, m_key_frame_release{};
 
     // Мышь
     bool m_is_first_mouse;
@@ -26,14 +28,15 @@ private:
     float m_mouse_delta_y;
     float m_scroll_accum = 0.0f;
     float m_scroll_frame = 0.0f;
-    std::unordered_map<int, bool> m_mouse_current;
-    std::unordered_map<int, bool> m_mouse_previous;
+    using Button_State = std::array<bool, GLFW_MOUSE_BUTTON_LAST + 1>;
+    Button_State m_mouse_current{}, m_mouse_previous{};
+    Button_State m_mouse_pending_press{}, m_mouse_frame_press{};
 
-    std::array<bool, GLFW_MOUSE_BUTTON_LAST+1> m_tick_pending{}, m_tick_pressed{};
-    bool m_tick_input_active = false;
-    unsigned m_drop_pending = 0, m_drop_pressed = 0;
+    Simulation_Input_Inbox m_tick_inbox;
+    Simulation_Input_Inbox::Sample m_tick_snapshot{};
+    bool m_tick_input_enabled = false;
 public:
-    unsigned tick_drop_request() const { return m_drop_pressed; }
+    unsigned tick_drop_request() const { return m_tick_snapshot.drop_request; }
 private:
     // Настройки
     float m_mouse_sensitivity;
@@ -52,9 +55,29 @@ public:
     Input_Manager(GLFWwindow* window_ptr);
     void rebind_window(GLFWwindow* window_ptr);
 
-    void latch_tick_input(bool enabled);
+    // Frontend captures inputs once per rendered frame. Returns false when a
+    // bounded edge queue is full; the caller should surface the overflow.
+    // Platform thread only: poll movement/release levels without consuming
+    // GLFW edges, changing frame maps, or admitting a new jump/click.
+    void refresh_tick_levels(bool enabled);
+    [[nodiscard]] bool pending_key_press(int key) const noexcept;
+    [[nodiscard]] bool latch_tick_input(bool enabled);
+    [[nodiscard]] bool latch_tick_input(bool enabled, const Simulation_Input_Inbox::Look_Basis& look);
+    [[nodiscard]] Simulation_Input_Inbox::Look_Basis tick_look_basis() const { return m_tick_snapshot.look; }
+    [[nodiscard]] Simulation_Input_Inbox::Look_Basis tick_action_look_basis() const { return m_tick_snapshot.action_look; }
+    // Lifecycle operation: both owners must be quiescent (world reset/rebind).
+    void reset_tick_input();
+    void cancel_pending_tick_input(const Simulation_Input_Inbox::Look_Basis& look) { m_tick_inbox.cancel_pending(look); }
     void begin_tick_input();
-    void end_tick_input() { m_tick_input_active = false; }
+    // Frontend mouse queries never read simulation state. Simulation queries
+    // never read the GLFW maps. The tick sample stays valid through Post/Physics.
+    bool tick_mouse_button_pressed(int button) const noexcept;
+    bool tick_mouse_button_held(int button) const noexcept;
+    // Frontend-only callbacks: retain short edges even if press and release
+    // are both delivered during one glfwPollEvents(). No heap allocations.
+    void record_key_event(int key, int action) noexcept;
+    void record_mouse_button_event(int button, int action) noexcept;
+    void discard_pending_edges() noexcept;
     void update(); // Вызывать каждый кадр
 
     // Проверка состояния клавиш
@@ -71,6 +94,8 @@ public:
         bool sprint = false;   // Ctrl, удержание — бег (игрок; лошадь читает Ctrl сама)
     };
     Move_Input get_movement_input() const;
+    // Simulation-owned immutable movement state, captured at begin_tick_input.
+    Move_Input get_tick_movement_input() const;
 
     // Ввод мыши
     struct Mouse_Delta {

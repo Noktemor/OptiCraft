@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <array>
+#include <limits>
+#include "world/storage/Durable_File.h"
 
 namespace {
     std::mutex g_registry_mutex;
@@ -12,6 +15,28 @@ namespace {
     // мгновение остаться единственным владельцем. С weak_ptr объект в этот момент
     // умер бы, и следующий вызов заново открывал бы файл и перечитывал индекс.
     std::unordered_map<std::string, std::shared_ptr<Region_File>> g_registry;
+
+    // CRC-32/ISO-HDLC. A checksum detects accidental corruption, not malicious edits.
+    uint32_t crc32(const uint8_t* data, size_t size) {
+        static constexpr auto table = [] {
+            std::array<uint32_t, 256> t{};
+            for (uint32_t i = 0; i < t.size(); ++i) {
+                uint32_t c = i;
+                for (int bit = 0; bit < 8; ++bit) c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0u);
+                t[i] = c;
+            }
+            return t;
+        }();
+        uint32_t c = 0xffffffffu;
+        for (size_t i = 0; i < size; ++i) c = (c >> 8) ^ table[(c ^ data[i]) & 255u];
+        return c ^ 0xffffffffu;
+    }
+    constexpr uint32_t checksum_flag = 0x80000000u;
+    // Format 5 readers already ignore bytes following the metadata array.
+    // Keep the marker inside the payload CRC and the legacy maximum size.
+    constexpr std::array<uint8_t,16> recovery_marker{
+        'O','P','C','R','-','G','P','U','-','R','E','C',1,0xA7,0x5C,0xD2};
+    constexpr size_t max_payload_bytes = Chunk_Block_Grid::voxel_count * 5ull + 9;
 
     void write_u32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, sizeof(v)); }
     void write_i32(uint8_t* p, int32_t v) { std::memcpy(p, &v, sizeof(v)); }
@@ -21,12 +46,47 @@ namespace {
     uint64_t read_u64(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, sizeof(v)); return v; }
 }
 
-std::shared_ptr<Region_File> Region_File::get(const std::filesystem::path& path) {
+std::shared_ptr<Region_File> Region_File::get(const std::filesystem::path& path,
+                                              const std::filesystem::path& legacy_path) {
+    if (path.empty()) return {};
     const std::string key = path.string();
     std::lock_guard<std::mutex> lock(g_registry_mutex);
 
     auto it = g_registry.find(key);
     if (it != g_registry.end()) return it->second;
+
+    // Миграция имён выполняется один раз, под тем же замком, что и checkpoint.
+    // Не создаём пустой новый region, если старое сохранение недоступно.
+    if (!legacy_path.empty() && legacy_path != path) {
+        namespace fs = std::filesystem;
+        const auto inspect = [](const fs::path& p, bool& present) {
+            std::error_code ec;
+            const auto status = fs::symlink_status(p, ec);
+            if (ec == std::errc::no_such_file_or_directory) { present = false; return true; }
+            if (ec) return false;
+            present = fs::exists(status);
+            return !present || fs::is_regular_file(status);
+        };
+        bool old_exists = false, new_exists = false;
+        if (!inspect(legacy_path, old_exists) || !inspect(path, new_exists) ||
+            (old_exists && new_exists) || g_registry.contains(legacy_path.string())) {
+            LOG_ERROR("Region_File: unsafe dimension migration: " + legacy_path.string() + " -> " + path.string());
+            return {};
+        }
+        if (old_exists) {
+            // Оба имени в одном каталоге; перенос не декодирует и не меняет данные.
+            // World_Checkpoint держит эксклюзивный lock мира между процессами.
+            std::error_code ec;
+            fs::rename(legacy_path, path, ec);
+            if (ec) {
+                LOG_ERROR("Region_File: dimension rename failed: " + ec.message());
+                return {};
+            }
+            new_exists = true;
+        }
+        // В том числе повтор после неудачного fsync при предыдущем переносе.
+        if (new_exists && !Durable_File::sync_parent(path)) return {};
+    }
 
     auto created = std::make_shared<Region_File>(path);
     g_registry[key] = created;
@@ -34,12 +94,27 @@ std::shared_ptr<Region_File> Region_File::get(const std::filesystem::path& path)
 }
 
 void Region_File::forget_under(const std::filesystem::path& directory) {
-    const std::string prefix = directory.string();
+    const auto prefix = directory.lexically_normal();
     std::lock_guard<std::mutex> lock(g_registry_mutex);
     for (auto it = g_registry.begin(); it != g_registry.end();) {
-        if (it->first.compare(0, prefix.size(), prefix) == 0) it = g_registry.erase(it);
+        const auto path = std::filesystem::path(it->first).lexically_normal();
+        const auto mismatch = std::mismatch(prefix.begin(), prefix.end(), path.begin(), path.end());
+        if (mismatch.first == prefix.end()) it = g_registry.erase(it);
         else ++it;
     }
+}
+
+bool Region_File::checkpoint_under(const std::filesystem::path& directory, const std::function<bool()>& copy) {
+    const auto prefix = directory.lexically_normal();
+    std::lock_guard registry_lock(g_registry_mutex);
+    std::vector<std::unique_lock<std::mutex>> locks;
+    for (const auto& [key, file] : g_registry) {
+        const auto path = std::filesystem::path(key).lexically_normal();
+        if (std::mismatch(prefix.begin(), prefix.end(), path.begin(), path.end()).first != prefix.end()) continue;
+        locks.emplace_back(file->m_mutex);
+        if (!file->flush_locked()) return false;
+    }
+    return copy();
 }
 
 void Region_File::flush_all() {
@@ -57,7 +132,7 @@ Region_File::Region_File(std::filesystem::path path)
 {}
 
 Region_File::~Region_File() {
-    flush();
+    try { flush(); } catch (...) {} // explicit drain/checkpoint reports errors
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +197,7 @@ bool Region_File::create_empty_locked() {
     }
 
     {
-        std::ofstream create(m_path, std::ios::binary | std::ios::trunc);
+        std::ofstream create(m_path, std::ios::binary | std::ios::app);
         if (!create) {
             LOG_ERROR("Region_File: cannot create " + m_path.string());
             return false;
@@ -137,44 +212,125 @@ bool Region_File::create_empty_locked() {
 
     m_index.clear();
     m_free_list.clear();
-    // Сектор 0 занят заголовком.
+    // Сектор 0 занят двумя слотами заголовка.
     m_next_sector = 1;
 
     // Индекс пуст, но заголовок должен быть валидным сразу.
-    if (!write_header_locked(static_cast<uint64_t>(m_next_sector) * k_sector_size, 0)) {
+    if (!write_header_locked(static_cast<uint64_t>(m_next_sector) * k_sector_size, 0, 1, 0, 0)) {
+        m_stream.close(); m_stream.clear();
         return false;
     }
-    m_stream.flush();
+    if (!sync_locked()) { m_stream.close(); m_stream.clear(); return false; }
+    if (!Durable_File::sync_parent(m_path)) { m_stream.close(); m_stream.clear(); return false; }
+    m_generation = 1;
+    m_header_slot = 0;
     m_open = true;
+    m_index_ready.store(true, std::memory_order_release);
     return true;
 }
 
-bool Region_File::read_header_locked() {
-    uint8_t header[k_header_size]{};
-    m_stream.seekg(0, std::ios::beg);
-    m_stream.read(reinterpret_cast<char*>(header), k_header_size);
-    if (!m_stream) return false;
-
-    if (std::memcmp(header, "OPCR", 4) != 0) return false;
-    if (read_u32(header + 4) != k_version) return false;
-    if (read_u32(header + 8) != k_sector_size) return false;
-
-    const uint64_t index_offset = read_u64(header + 12);
-    const uint32_t index_count = read_u32(header + 20);
-
-    const uint32_t size_x = read_u32(header + 24);
-    const uint32_t size_y = read_u32(header + 28);
-    const uint32_t size_z = read_u32(header + 32);
-    if (size_x != Config::chunk_size || size_y != Config::chunk_height ||
-        size_z != Config::chunk_size) {
-        LOG_WARN("Region_File: chunk dimensions changed, ignoring " + m_path.string());
-        return false;
-    }
-
-    return read_index_locked(index_offset, index_count);
+bool Region_File::sync_locked() {
+    m_stream.flush();
+    if (!m_stream) { m_stream.clear(); return false; }
+    return Durable_File::sync(m_path);
 }
 
-bool Region_File::write_header_locked(uint64_t index_offset, uint32_t index_count) {
+bool Region_File::read_header_locked() {
+    struct Snapshot {
+        bool valid = false;
+        uint64_t generation = 0;
+        uint32_t first = 0, count = 0;
+        decltype(m_index) entries;
+        Pages pages;
+        std::vector<Free_Range> ranges;
+    } snapshots[2];
+    unsigned observed = 0;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        uint8_t header[k_header_size]{};
+        m_stream.clear();
+        m_stream.seekg(slot * k_header_slot_stride, std::ios::beg);
+        m_stream.read(reinterpret_cast<char*>(header), k_header_size);
+        if (!m_stream || std::memcmp(header, "OPCR", 4) != 0) continue;
+        ++observed;
+        const uint32_t version = read_u32(header + 4);
+        const bool checked = version == 2 || version == k_version;
+        if ((!checked && (version != 1 || slot != 0)) || read_u32(header + 8) != k_sector_size) continue;
+        if (checked && (read_u32(header + 48) != crc32(header, 48) || !read_u64(header + 36))) continue;
+        if (read_u32(header + 24) != Config::chunk_size || read_u32(header + 28) != Config::chunk_height ||
+            read_u32(header + 32) != Config::chunk_size) continue;
+        if (!read_index_locked(read_u64(header + 12), read_u32(header + 20), version, read_u32(header + 44))) continue;
+        auto& snap = snapshots[slot];
+        snap.valid = true;
+        snap.generation = checked ? read_u64(header + 36) : 0;
+        snap.first = m_index_first_sector;
+        snap.count = m_index_sector_count;
+        snap.entries = std::move(m_index);
+        snap.pages = std::move(m_pages);
+        for (const auto& [key, page] : snap.pages) snap.ranges.push_back({page.first, (page.count * k_index_entry_size + k_sector_size - 1) / k_sector_size});
+        if (snap.count) snap.ranges.push_back({snap.first, snap.count});
+        for (const auto& [key, entry] : snap.entries) snap.ranges.push_back({entry.first_sector, entry.sector_count});
+    }
+    m_stream.clear();
+    if (!snapshots[0].valid && !snapshots[1].valid) return false;
+    const unsigned selected = !snapshots[0].valid || (snapshots[1].valid && snapshots[1].generation > snapshots[0].generation) ? 1 : 0;
+    auto& current = snapshots[selected];
+    auto& previous = snapshots[1 - selected];
+    if (!previous.valid && (observed > 1 || current.generation > 1)) {
+        LOG_WARN("Region_File: only one valid commit header; using generation " + std::to_string(current.generation) + " in " + m_path.string());
+    }
+    const auto less = [](const Free_Range& a, const Free_Range& b) {
+        return a.first_sector != b.first_sector ? a.first_sector < b.first_sector : a.sector_count < b.sector_count;
+    };
+    std::sort(current.ranges.begin(), current.ranges.end(), less);
+    m_backup_ranges.clear();
+    if (previous.valid) {
+        // Shared extents are identical. A partial overlap is not generated by this
+        // allocator; reject rather than freeing a possibly live sector later.
+        for (const auto& range : previous.ranges) {
+            if (std::binary_search(current.ranges.begin(), current.ranges.end(), range, less)) continue;
+            m_backup_ranges.push_back(range);
+        }
+    }
+    auto used = current.ranges;
+    used.insert(used.end(), m_backup_ranges.begin(), m_backup_ranges.end());
+    std::sort(used.begin(), used.end(), less);
+    m_free_list.clear();
+    uint32_t cursor = 1;
+    for (const auto& range : used) {
+        if (range.first_sector < cursor) return false;
+        if (range.first_sector > cursor) m_free_list.push_back({cursor, range.first_sector - cursor});
+        cursor = range.first_sector + range.sector_count;
+    }
+    m_next_sector = cursor;
+    m_index = std::move(current.entries);
+    // Only inspect the selected commit. Older roots must never grant admission.
+    // The full payload CRC is intentionally deferred to the background reader.
+    std::vector<Entry*> recovery_candidates;
+    for (auto& [key, entry] : m_index) {
+        if (entry.checksummed && entry.format == k_format_blocks_meta16)
+            recovery_candidates.push_back(&entry);
+    }
+    std::sort(recovery_candidates.begin(), recovery_candidates.end(),
+        [](const Entry* a,const Entry* b){return a->first_sector<b->first_sector;});
+    for (auto* entry : recovery_candidates) {
+        entry->recovery_encoded = probe_recovery_marker_locked(*entry);
+        entry->recovery_snapshot = entry->recovery_encoded;
+    }
+    m_stream.clear();
+    m_pages = std::move(current.pages);
+    m_groups.clear();
+    m_dirty_pages.clear();
+    for (const auto& [key, entry] : m_index) m_groups[page_key(key)].push_back(key);
+    if (m_pages.empty()) for (const auto& [key, group] : m_groups) m_dirty_pages.insert(key);
+    m_index_first_sector = current.first;
+    m_index_sector_count = current.count;
+    m_header_slot = selected;
+    m_generation = current.generation;
+    return true;
+}
+
+bool Region_File::write_header_locked(uint64_t index_offset, uint32_t index_count,
+                                     uint64_t generation, unsigned slot, uint32_t index_crc) {
     uint8_t header[k_header_size]{};
     std::memcpy(header, "OPCR", 4);
     write_u32(header + 4, k_version);
@@ -184,95 +340,135 @@ bool Region_File::write_header_locked(uint64_t index_offset, uint32_t index_coun
     write_u32(header + 24, static_cast<uint32_t>(Config::chunk_size));
     write_u32(header + 28, static_cast<uint32_t>(Config::chunk_height));
     write_u32(header + 32, static_cast<uint32_t>(Config::chunk_size));
-
-    m_stream.seekp(0, std::ios::beg);
+    write_u64(header + 36, generation);
+    write_u32(header + 44, index_crc);
+    write_u32(header + 48, crc32(header, 48));
+    m_stream.seekp(slot * k_header_slot_stride, std::ios::beg);
     m_stream.write(reinterpret_cast<const char*>(header), k_header_size);
     return static_cast<bool>(m_stream);
 }
 
-bool Region_File::read_index_locked(uint64_t index_offset, uint32_t index_count) {
+bool Region_File::read_index_locked(uint64_t index_offset, uint32_t index_count, uint32_t version, uint32_t index_crc) {
     m_index.clear();
+    m_pages.clear();
     m_free_list.clear();
-    m_index_first_sector = 0;
-    m_index_sector_count = 0;
-
-    // Занятые диапазоны: данные чанков и сам текущий индекс. Всё между ними — свободное место.
-    // Раньше свободное место между чанками после перезапуска терялось, а старые индексы
-    // из прошлых сессий никогда не возвращались.
+    m_index_first_sector = m_index_sector_count = 0;
+    const bool checked = version >= 2;
+    std::error_code size_error;
+    const uint64_t file_size = std::filesystem::file_size(m_path, size_error);
+    if (size_error || (checked && !index_count && index_crc)) return false;
     std::vector<Free_Range> used;
-
-    if (index_count > 0) {
-        std::vector<uint8_t> table(static_cast<size_t>(index_count) * k_index_entry_size);
-        m_stream.seekg(static_cast<std::streamoff>(index_offset), std::ios::beg);
-        m_stream.read(reinterpret_cast<char*>(table.data()),
-                      static_cast<std::streamsize>(table.size()));
-        if (!m_stream) {
-            LOG_WARN("Region_File: truncated index in " + m_path.string());
-            m_stream.clear();
-            return false;
-        }
-
-        for (uint32_t i = 0; i < index_count; ++i) {
-            const uint8_t* p = table.data() + static_cast<size_t>(i) * k_index_entry_size;
-            Key key;
-            key.x = read_i32(p + 0);
-            key.y = read_i32(p + 4);
-            key.z = read_i32(p + 8);
-
+    const auto read_table = [&](uint64_t offset, uint32_t count, uint32_t stride,
+                                bool check_crc, uint32_t expected, std::vector<uint8_t>& out) {
+        const uint64_t bytes = uint64_t(count) * stride;
+        if (!count) { out.clear(); return !check_crc || expected == 0; }
+        if (offset < k_sector_size || offset % k_sector_size || offset > file_size ||
+            bytes > file_size - offset || offset / k_sector_size > UINT32_MAX ||
+            (offset + bytes + k_sector_size - 1) / k_sector_size > UINT32_MAX ||
+            bytes > std::numeric_limits<size_t>::max() || bytes > uint64_t(std::numeric_limits<std::streamsize>::max())) return false;
+        out.resize(static_cast<size_t>(bytes));
+        m_stream.clear();
+        m_stream.seekg(static_cast<std::streamoff>(offset));
+        m_stream.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(bytes));
+        if (!m_stream || (check_crc && crc32(out.data(), out.size()) != expected)) return false;
+        used.push_back({static_cast<uint32_t>(offset / k_sector_size), static_cast<uint32_t>((bytes + k_sector_size - 1) / k_sector_size)});
+        return true;
+    };
+    const auto parse_entries = [&](const std::vector<uint8_t>& table, const Key* group) {
+        for (size_t i = 0; i < table.size(); i += k_index_entry_size) {
+            const uint8_t* p = table.data() + i;
+            Key key{read_i32(p), read_i32(p+4), read_i32(p+8)};
+            if (group && !(page_key(key) == *group)) return false;
             Entry entry;
-            entry.first_sector = read_u32(p + 12);
-            entry.sector_count = read_u32(p + 16);
-            entry.payload_bytes = read_u32(p + 20);
-            entry.format = read_u32(p + 24);
-
-            if (entry.sector_count == 0) continue;
-            m_index[key] = entry;
+            entry.first_sector = read_u32(p+12);
+            entry.sector_count = read_u32(p+16);
+            entry.payload_bytes = read_u32(p+20);
+            entry.format = read_u32(p+24);
+            entry.checksummed = checked && (entry.format & checksum_flag);
+            if (entry.checksummed) { entry.format &= ~checksum_flag; entry.checksum = read_u32(p+28); }
+            const uint64_t start = uint64_t(entry.first_sector) * k_sector_size;
+            constexpr uint64_t max_payload = max_payload_bytes;
+            if (!entry.first_sector || !entry.sector_count || !entry.payload_bytes ||
+                entry.format > k_format_blocks_meta16 || entry.payload_bytes > max_payload ||
+                uint64_t(entry.first_sector) + entry.sector_count > UINT32_MAX ||
+                entry.sector_count != (uint64_t(entry.payload_bytes) + k_sector_size - 1) / k_sector_size ||
+                start > file_size || entry.payload_bytes > file_size - start ||
+                !m_index.emplace(key, entry).second) return false;
             used.push_back({entry.first_sector, entry.sector_count});
         }
-
-        const uint64_t index_bytes = static_cast<uint64_t>(index_count) * k_index_entry_size;
-        m_index_first_sector = static_cast<uint32_t>(index_offset / k_sector_size);
-        m_index_sector_count = static_cast<uint32_t>((index_bytes + k_sector_size - 1) / k_sector_size);
-        used.push_back({m_index_first_sector, m_index_sector_count});
-    }
-
-    std::sort(used.begin(), used.end(), [](const Free_Range& a, const Free_Range& b) {
-        return a.first_sector < b.first_sector;
-    });
-
-    // Сектор 0 занят заголовком. Промежутки между занятыми диапазонами идут в свободное место.
+        return true;
+    };
+    std::vector<uint8_t> root;
+    const uint32_t stride = version == 3 ? k_directory_entry_size : k_index_entry_size;
+    if (!read_table(index_offset, index_count, stride, checked, index_crc, root)) return false;
+    if (index_count) { m_index_first_sector = used.back().first_sector; m_index_sector_count = used.back().sector_count; }
+    if (version == 3) {
+        std::vector<uint8_t> local;
+        for (size_t i = 0; i < root.size(); i += stride) {
+            const auto* p = root.data() + i;
+            const Key key{read_i32(p), read_i32(p+4), read_i32(p+8)};
+            const Page page{read_u32(p+12), read_u32(p+16), read_u32(p+20)};
+            if (!page.count || page.count > k_page_limit || !m_pages.emplace(key, page).second ||
+                !read_table(uint64_t(page.first)*k_sector_size, page.count, k_index_entry_size, true, page.crc, local) ||
+                !parse_entries(local, &key)) return false;
+        }
+    } else if (!parse_entries(root, nullptr)) return false;
+    std::sort(used.begin(), used.end(), [](const Free_Range& a, const Free_Range& b) { return a.first_sector < b.first_sector; });
     uint32_t cursor = 1;
     for (const auto& range : used) {
-        if (range.first_sector > cursor) {
-            m_free_list.push_back({cursor, range.first_sector - cursor});
-        }
-        cursor = std::max(cursor, range.first_sector + range.sector_count);
+        if (range.first_sector < cursor) return false;
+        if (range.first_sector > cursor) m_free_list.push_back({cursor, range.first_sector - cursor});
+        cursor = range.first_sector + range.sector_count;
     }
     m_next_sector = cursor;
     return true;
 }
 
+bool Region_File::probe_recovery_marker_locked(const Entry& entry) {
+    if (!entry.checksummed || entry.format != k_format_blocks_meta16 ||
+        entry.payload_bytes < 9 + recovery_marker.size()) return false;
+    const uint64_t base = uint64_t(entry.first_sector) * k_sector_size;
+    const auto read_at = [&](uint64_t offset, uint8_t* out, size_t size) {
+        m_stream.clear();
+        m_stream.seekg(static_cast<std::streamoff>(base + offset));
+        m_stream.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(size));
+        return bool(m_stream);
+    };
+    std::array<uint8_t,recovery_marker.size()> tail{};
+    if (!read_at(entry.payload_bytes - tail.size(), tail.data(), tail.size()) || tail != recovery_marker)
+        return false;
+    uint8_t prefix[5]{}, count[4]{};
+    if (!read_at(0,prefix,sizeof(prefix)) || prefix[0]>1) return false;
+    const uint64_t offset = 5ull + read_u32(prefix+1);
+    if (offset + 4 + tail.size() > entry.payload_bytes || !read_at(offset,count,sizeof(count))) return false;
+    const uint32_t n = read_u32(count);
+    return n <= Chunk_Block_Grid::voxel_count && offset + 4 + uint64_t(n)*3 + tail.size() == entry.payload_bytes;
+}
+
 bool Region_File::open_locked() {
     if (m_open) return true;
 
+    // A previous interrupted index load may have left the stream open.
+    if (m_stream.is_open()) m_stream.close();
+    m_stream.clear();
     std::error_code error;
-    const bool exists = std::filesystem::exists(m_path, error) && !error;
-
-    if (exists) {
+    const auto status = std::filesystem::symlink_status(m_path, error);
+    if (error && error != std::errc::no_such_file_or_directory) return false;
+    if (std::filesystem::exists(status)) {
         m_stream.open(m_path, std::ios::binary | std::ios::in | std::ios::out);
         if (m_stream && read_header_locked()) {
             m_open = true;
+            m_index_ready.store(true, std::memory_order_release);
             return true;
         }
-        // Файл есть, но нечитаем или от другой версии — не затираем его молча.
-        if (m_stream) m_stream.close();
+        if (m_stream.is_open()) m_stream.close();
         m_stream.clear();
-
-        const auto backup = m_path.string() + ".broken";
-        std::filesystem::rename(m_path, backup, error);
-        LOG_WARN("Region_File: unreadable region moved to " + backup);
+        m_index.clear();
+        // Never create an empty world over an unreadable file (including an incompatible
+        // version). Recovery is explicit; keep the original bytes and fail closed.
+        LOG_ERROR("Region_File: unreadable region preserved: " + m_path.string());
+        return false;
     }
-
     return create_empty_locked();
 }
 
@@ -294,6 +490,7 @@ uint32_t Region_File::allocate_sectors_locked(uint32_t sector_count) {
         return first;
     }
 
+    if (sector_count > UINT32_MAX - m_next_sector) return 0;
     const uint32_t first = m_next_sector;
     m_next_sector += sector_count;
     return first;
@@ -310,17 +507,15 @@ void Region_File::release_sectors_locked(uint32_t first_sector, uint32_t sector_
 
     // Склеиваем соседние диапазоны, иначе файл со временем фрагментируется
     // в тысячу кусков по одному сектору.
-    std::vector<Free_Range> merged;
-    merged.reserve(m_free_list.size());
-    for (const auto& range : m_free_list) {
-        if (!merged.empty() &&
-            merged.back().first_sector + merged.back().sector_count == range.first_sector) {
-            merged.back().sector_count += range.sector_count;
+    size_t used = 0;
+    for (const auto range : m_free_list) {
+        if (used && m_free_list[used-1].first_sector + m_free_list[used-1].sector_count == range.first_sector) {
+            m_free_list[used-1].sector_count += range.sector_count;
         } else {
-            merged.push_back(range);
+            m_free_list[used++] = range;
         }
     }
-    m_free_list.swap(merged);
+    m_free_list.resize(used);
 }
 
 // ---------------------------------------------------------------------------
@@ -363,6 +558,93 @@ bool Region_File::write_batch(const std::vector<Key>& keys, const std::vector<co
     return all_ok;
 }
 
+bool Region_File::write_procedural_batch(const std::vector<Key>& keys,
+                                         const std::vector<const Chunk_Block_Grid*>& blocks) {
+    if (keys.size() != blocks.size()) return false;
+    for (const auto* block : blocks) if (!block) return false;
+    std::lock_guard lock(m_mutex);
+    if (!open_locked()) return false;
+    // The absence test and insert share the disk mutex with CPU/GPU writers.
+    // Never overwrite a saved entry, including one staged by a failed commit.
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (m_index.find(keys[i]) != m_index.end()) continue;
+        if (!write_locked(keys[i], *blocks[i])) return false;
+    }
+    // A prior failure can leave staged records: skipping them must still flush.
+    return flush_locked();
+}
+
+bool Region_File::write_batch_if_changed(const std::vector<Key>& keys,
+                                         const std::vector<const Chunk_Block_Grid*>& blocks) {
+    if (keys.size() != blocks.size()) return false;
+    for (const auto* block : blocks) if (!block) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!open_locked()) return false;
+    // A false/exception may leave valid staged records, but no success receipt.
+    // A retry must still flush a dirty index even if all payloads match.
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (!write_locked(keys[i], *blocks[i], true)) return false;
+    return flush_locked();
+}
+
+bool Region_File::write_recovery_batch(const std::vector<Key>& keys,
+                                      const std::vector<const Chunk_Block_Grid*>& blocks) {
+    if(keys.empty() || keys.size()!=blocks.size()) return false;
+    for(const auto* block:blocks) if(!block) return false;
+    std::lock_guard lock(m_mutex);
+    if(!open_locked()) return false;
+    for(const auto& key:keys) invalidate_recovery_snapshot(key);
+    for(size_t i=0;i<keys.size();++i)
+        if(!write_locked(keys[i],*blocks[i],true,true)) return false;
+    if(!flush_locked()) return false;
+    std::unique_lock index_lock(m_index_mutex);
+    for(const auto& key:keys) {
+        auto& entry = m_index.at(key);
+        entry.recovery_snapshot = entry.recovery_encoded;
+    }
+    return true;
+}
+
+bool Region_File::recovery_snapshot_cached(const Key& key) const {
+    if(!m_index_ready.load(std::memory_order_acquire)) return false;
+    std::shared_lock lock(m_index_mutex);
+    const auto it=m_index.find(key);
+    return it!=m_index.end() && it->second.recovery_snapshot;
+}
+
+bool Region_File::invalidate_recovery_snapshot(const Key& key) {
+    if(!m_index_ready.load(std::memory_order_acquire)) return false;
+    std::unique_lock lock(m_index_mutex);
+    const auto it=m_index.find(key);
+    if(it==m_index.end()) return false;
+    it->second.recovery_snapshot=false;
+    return it->second.recovery_encoded;
+}
+
+bool Region_File::read_recovery_snapshot(const Key& key, Chunk_Block_Grid& blocks) {
+    std::lock_guard lock(m_mutex);
+    if(!recovery_snapshot_cached(key)) return false;
+    try {
+        if(read_locked(key,blocks,true)) return true;
+    } catch(...) {
+        invalidate_recovery_snapshot(key);
+        throw;
+    }
+    invalidate_recovery_snapshot(key);
+    return false;
+}
+
+bool Region_File::prepare_index() {
+    std::lock_guard lock(m_mutex);
+    return open_locked();
+}
+
+Region_File::Presence Region_File::cached_presence(const Key& key) const {
+    if (!m_index_ready.load(std::memory_order_acquire)) return Presence::Unknown;
+    std::shared_lock lock(m_index_mutex);
+    return m_index.find(key) == m_index.end() ? Presence::Absent : Presence::Present;
+}
+
 bool Region_File::contains(const Key& key) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!open_locked()) return false;
@@ -379,14 +661,15 @@ bool Region_File::read(const Key& key, Chunk_Block_Grid& blocks) {
     return read_locked(key, blocks);
 }
 
-bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks) {
+bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks, bool require_recovery) {
     if (!open_locked()) return false;
 
     auto it = m_index.find(key);
     if (it == m_index.end()) return false;
 
-    const Entry entry = it->second;
-    if (entry.payload_bytes == 0) return false;
+    const Entry entry = [&]{std::shared_lock lock(m_index_mutex);return it->second;}();
+    if (entry.payload_bytes == 0 || (require_recovery &&
+        (!entry.recovery_snapshot || !entry.checksummed || entry.format != k_format_blocks_meta16))) return false;
 
     m_scratch_read.resize(entry.payload_bytes);
     m_stream.seekg(static_cast<std::streamoff>(entry.first_sector) * k_sector_size,
@@ -400,6 +683,10 @@ bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks) {
         return false;
     }
 
+    if (entry.checksummed && crc32(m_scratch_read.data(), m_scratch_read.size()) != entry.checksum) {
+        LOG_ERROR("Region_File: payload checksum mismatch in " + m_path.string());
+        return false;
+    }
     blocks.clear_meta();
 
     // Внутри чанк хранится палитрой (см. Chunk_Block_Grid). На диске — плоские id: новые форматы
@@ -429,23 +716,27 @@ bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks) {
         return true;
     };
     // Id, которых нет в blocks.json (битые или устаревшие данные), превращаем в воздух.
-    const auto sanitize = [&flat]() {
+    const auto sanitize = [&flat,require_recovery]() {
         const Block_Registry& registry = Block_Registry::get_instance();
         for (Block_ID& id : flat) {
-            if (!registry.is_known(id)) id = static_cast<Block_ID>(Block_Types::Air);
+            if (!registry.is_known(id)) {
+                if (require_recovery) return false;
+                id = static_cast<Block_ID>(Block_Types::Air);
+            }
         }
+        return true;
     };
 
     if (entry.format == k_format_raw || entry.format == k_format_rle) {
         if (entry.format == k_format_raw && entry.payload_bytes != Chunk_Block_Grid::voxel_count) return false;
         if (!decode(p, total, entry.format == k_format_rle, false)) return false;
-        sanitize();
+        if (!sanitize()) return false;
         blocks.assign_flat(flat.data());
         return true;
     }
     if (entry.format == k_format_raw16 || entry.format == k_format_rle16) {
         if (!decode(p, total, entry.format == k_format_rle16, true)) return false;
-        sanitize();
+        if (!sanitize()) return false;
         blocks.assign_flat(flat.data());
         return true;
     }
@@ -458,19 +749,47 @@ bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks) {
         size_t offset = 1 + 4;
         if (offset + blocks_len + 4 > total) return false;
         if (!decode(p + offset, blocks_len, encoding == 1, entry.format == k_format_blocks_meta16)) return false;
-        sanitize();
+        if (!sanitize()) return false;
         blocks.assign_flat(flat.data());   // сбрасывает метаданные — их читаем ПОСЛЕ
         offset += blocks_len;
 
         uint32_t meta_count = 0;
         std::memcpy(&meta_count, p + offset, sizeof(meta_count));
         offset += 4;
-        if (offset + static_cast<size_t>(meta_count) * 3 > total) return false;
-        for (uint32_t k = 0; k < meta_count; ++k) {
-            uint16_t index = 0;
-            std::memcpy(&index, p + offset, sizeof(index));
-            blocks.set_meta_by_index(index, p[offset + 2]);
-            offset += 3;
+        if (offset + uint64_t(meta_count) * 3 > total) return false;
+        if (require_recovery) {
+            const uint64_t end = offset + uint64_t(meta_count)*3;
+            if (meta_count > Chunk_Block_Grid::voxel_count || end + recovery_marker.size() != total ||
+                !std::equal(recovery_marker.begin(),recovery_marker.end(),p+end)) return false;
+        }
+        const auto meta_index=[&](uint32_t k){
+            uint16_t index=0;
+            std::memcpy(&index,p+offset+size_t(k)*3,sizeof(index));
+            return index;
+        };
+        bool ordered=true;
+        uint16_t previous=0;
+        for(uint32_t k=0;k<meta_count;++k){
+            const uint16_t index=meta_index(k);
+            if(require_recovery&&index>=Chunk_Block_Grid::voxel_count)return false;
+            ordered&=index>=previous;
+            previous=index;
+        }
+        if(ordered){
+            for(uint32_t k=0;k<meta_count;++k)
+                blocks.set_meta_by_index(meta_index(k),p[offset+size_t(k)*3+2]);
+        }else{
+            // Старые сохранения записывали пары в порядке правок.
+            // Сортируем единожды, чтобы не вставлять в середину на каждом шаге.
+            std::vector<uint32_t> legacy;
+            legacy.reserve(std::min<uint32_t>(meta_count,Chunk_Block_Grid::voxel_count));
+            for(uint32_t k=0;k<meta_count;++k){
+                const auto index=meta_index(k);
+                const auto value=p[offset+size_t(k)*3+2];
+                if(index<Chunk_Block_Grid::voxel_count&&value)legacy.push_back((uint32_t(index)<<8)|value);
+            }
+            std::stable_sort(legacy.begin(),legacy.end(),[](uint32_t a,uint32_t b){return (a>>8)<(b>>8);});
+            for(const auto entry:legacy)blocks.set_meta_by_index(entry>>8,static_cast<uint8_t>(entry));
         }
         return true;
     }
@@ -486,9 +805,17 @@ bool Region_File::write(const Key& key, const Chunk_Block_Grid& blocks) {
     return flush_locked();
 }
 
-bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks) {
+bool Region_File::write_if_changed(const Key& key, const Chunk_Block_Grid& blocks) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!write_locked(key, blocks, true)) return false;
+    return flush_locked();
+}
+
+bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, bool compare_existing, bool recovery) {
     if (!open_locked()) return false;
 
+    // A normal write (including a byte-identical CPU save) revokes provenance.
+    invalidate_recovery_snapshot(key);
     // Пишем всегда 16-битными id: ограничения на число видов блоков на диске нет.
     std::vector<Block_ID>& flat = m_scratch_flat;
     flat.resize(Chunk_Block_Grid::voxel_count);
@@ -514,9 +841,10 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks) {
     // Плотный формат: [1 байт use_rle][4 байта block_len][block bytes][4 байта meta_count]
     // затем meta_count записей по 3 байта: [uint16_t index][uint8_t value]. Формат на диске
     // тот же, что и раньше (старые файлы читаются без изменений).
-    if (blocks.has_meta()) {
-        const auto& entries = blocks.meta_entries();   // плотный: [индекс, значение, ...]
-        const uint32_t meta_count = static_cast<uint32_t>(entries.size() / 2);
+    const auto& entries=blocks.packed_meta_entries();
+    const auto has_value=[](uint32_t word){return Chunk_MetaWord::value(word)!=0;};
+    const auto meta_count=static_cast<uint32_t>(std::count_if(entries.begin(),entries.end(),has_value));
+    if (meta_count || recovery) {
         meta_payload.reserve(1 + 4 + block_len + 4 + static_cast<size_t>(meta_count) * 3);
         meta_payload.push_back(use_rle ? 1 : 0);
         const auto append_u32 = [&meta_payload](uint32_t v) {
@@ -526,13 +854,19 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks) {
         append_u32(block_len);
         meta_payload.insert(meta_payload.end(), block_bytes, block_bytes + block_len);
         append_u32(meta_count);
-        for (size_t k = 0; k < meta_count; ++k) {
-            const uint16_t index = static_cast<uint16_t>(entries[2 * k] & 0xFFFFu);
-            const uint8_t value = static_cast<uint8_t>(entries[2 * k + 1]);
+        for (const auto word:entries) {
+            const uint8_t value=Chunk_MetaWord::value(word);
+            if(!value)continue; // zero is implicit in all region readers
+            const uint16_t index=static_cast<uint16_t>(Chunk_MetaWord::index(word));
             const uint8_t* b = reinterpret_cast<const uint8_t*>(&index);
             meta_payload.insert(meta_payload.end(), b, b + sizeof(index));
             meta_payload.push_back(value);
         }
+        // No extension can exceed the existing v1-v3 reader's payload bound.
+        // Such pathological records remain recoverable via the CPU loader.
+        if (recovery && meta_payload.size()+recovery_marker.size() <= max_payload_bytes)
+            meta_payload.insert(meta_payload.end(),recovery_marker.begin(),recovery_marker.end());
+        else recovery = false;
         payload = meta_payload.data();
         payload_bytes = static_cast<uint32_t>(meta_payload.size());
         format = k_format_blocks_meta16;
@@ -547,32 +881,70 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks) {
     Entry entry;
     const auto old = m_index.find(key);
     const bool had_old_entry = old != m_index.end();
-    const Entry old_entry = had_old_entry ? old->second : Entry{};
-
-    entry.first_sector = allocate_sectors_locked(needed_sectors);
-    entry.sector_count = needed_sectors;
-    entry.payload_bytes = payload_bytes;
-    entry.format = format;
-
-    m_stream.seekp(static_cast<std::streamoff>(entry.first_sector) * k_sector_size,
-                   std::ios::beg);
-    m_stream.write(reinterpret_cast<const char*>(payload), payload_bytes);
-    if (!m_stream) {
+    const Entry old_entry = [&]{std::shared_lock lock(m_index_mutex);return had_old_entry ? old->second : Entry{};}();
+    // CRC is a filter, never proof of equality. Read the existing encoded
+    // payload under the same disk lock; no per-chunk RAM shadow or hash table.
+    const uint32_t checksum = crc32(payload, payload_bytes);
+    if (compare_existing && had_old_entry && old_entry.checksummed &&
+        old_entry.format == format && old_entry.payload_bytes == payload_bytes &&
+        old_entry.checksum == checksum) {
+        m_scratch_read.resize(payload_bytes);
+        m_stream.seekg(static_cast<std::streamoff>(old_entry.first_sector) * k_sector_size,
+                       std::ios::beg);
+        m_stream.read(reinterpret_cast<char*>(m_scratch_read.data()), payload_bytes);
+        if (m_stream && std::memcmp(payload, m_scratch_read.data(), payload_bytes) == 0)
+            return true; // caller MUST still flush a dirty index
+        // Corrupt/short reads are not equality; try a fresh COW write.
         m_stream.clear();
-        // Новый диапазон не стал частью индекса — его можно безопасно вернуть в free-list.
-        release_sectors_locked(entry.first_sector, entry.sector_count);
-        LOG_ERROR("Region_File: write failed for chunk " + std::to_string(key.x) + "," +
-                  std::to_string(key.y) + "," + std::to_string(key.z));
-        return false;
     }
 
-    if (had_old_entry) {
-        // Освободим старую версию только после того, как flush_locked успешно переключит
-        // заголовок на индекс с новым payload. До этого old_entry остаётся восстановимым.
-        m_retired_data_ranges.push_back({old_entry.first_sector, old_entry.sector_count});
+
+    const Key group = page_key(key);
+    // Reserve all secondary index storage before publishing the new entry.
+    // A failed admission must not leave an entry absent from its spatial page,
+    // or retire the old payload twice during a retry.
+    m_free_list.reserve(m_free_list.size()+1);
+    if (had_old_entry) m_retired_data_ranges.reserve(m_retired_data_ranges.size()+1);
+    auto [group_it, group_inserted] = m_groups.try_emplace(group);
+    bool dirty_inserted = false;
+    bool committed = false;
+    const auto rollback = [&] {
+        if (committed) return;
+        if (dirty_inserted) m_dirty_pages.erase(group);
+        if (group_inserted) m_groups.erase(group_it);
+        if (entry.first_sector) release_sectors_locked(entry.first_sector, needed_sectors);
+    };
+    try {
+        if (!had_old_entry) group_it->second.reserve(group_it->second.size()+1);
+        dirty_inserted = m_dirty_pages.insert(group).second;
+        entry.first_sector = allocate_sectors_locked(needed_sectors);
+        if (!entry.first_sector) { rollback(); return false; }
+        entry.sector_count = needed_sectors;
+        entry.payload_bytes = payload_bytes;
+        entry.format = format;
+        entry.checksummed = true;
+        entry.checksum = checksum;
+        entry.recovery_encoded = recovery;
+        m_stream.seekp(static_cast<std::streamoff>(entry.first_sector) * k_sector_size, std::ios::beg);
+        m_stream.write(reinterpret_cast<const char*>(payload), payload_bytes);
+        if (!m_stream) {
+            m_stream.clear();
+            rollback();
+            return false;
+        }
+        {
+            std::unique_lock index_lock(m_index_mutex);
+            m_index.insert_or_assign(key, entry);
+        }
+        // From here on no allocation is needed.
+        committed = true;
+        if (had_old_entry) m_retired_data_ranges.push_back({old_entry.first_sector, old_entry.sector_count});
+        else group_it->second.push_back(key);
+        m_index_dirty = true;
+    } catch (...) {
+        rollback();
+        throw;
     }
-    m_index[key] = entry;
-    m_index_dirty = true;
     return true;
 }
 
@@ -584,75 +956,101 @@ bool Region_File::flush() {
 bool Region_File::flush_locked() {
     if (!m_open || !m_index_dirty) return true;
 
-    const uint32_t index_count = static_cast<uint32_t>(m_index.size());
-    std::vector<uint8_t> table(static_cast<size_t>(index_count) * k_index_entry_size, 0);
-
-    size_t i = 0;
-    for (const auto& [key, entry] : m_index) {
-        uint8_t* p = table.data() + i * k_index_entry_size;
-        write_i32(p + 0, key.x);
-        write_i32(p + 4, key.y);
-        write_i32(p + 8, key.z);
-        write_u32(p + 12, entry.first_sector);
-        write_u32(p + 16, entry.sector_count);
-        write_u32(p + 20, entry.payload_bytes);
-        write_u32(p + 24, entry.format);
-        ++i;
-    }
-
-    uint32_t index_first_sector = 0;
-    uint32_t index_sectors = 0;
-    uint64_t index_offset = 0;
-
-    if (!table.empty()) {
-        index_sectors = static_cast<uint32_t>((table.size() + k_sector_size - 1) / k_sector_size);
-        // Новый индекс — в свободное место. Текущий индекс занят: заголовок на него ещё указывает.
-        index_first_sector = allocate_sectors_locked(index_sectors);
-        index_offset = static_cast<uint64_t>(index_first_sector) * k_sector_size;
-
-        m_stream.seekp(static_cast<std::streamoff>(index_offset), std::ios::beg);
-        m_stream.write(reinterpret_cast<const char*>(table.data()),
-                       static_cast<std::streamsize>(table.size()));
-        if (!m_stream) {
+    if (m_generation == UINT64_MAX || m_groups.size() > UINT32_MAX) return false;
+    // Only touched spatial pages are serialized. Unchanged pages are shared by
+    // both roots. A flat v1/v2 index is migrated on the first successful write.
+    Pages next_pages = m_pages;
+    std::vector<Free_Range> created, retired_pages;
+    const size_t max_created = m_dirty_pages.size()+1;
+    created.reserve(max_created);
+    retired_pages.reserve(m_dirty_pages.size());
+    m_uncertain_ranges.reserve(m_uncertain_ranges.size()+max_created);
+    m_free_list.reserve(m_free_list.size()+max_created+m_backup_ranges.size()+m_uncertain_ranges.size());
+    std::vector<Free_Range> next_backup;
+    next_backup.reserve(m_retired_data_ranges.size()+max_created);
+    bool header_attempted = false;
+    const auto abandon = [&] {
+        for (const auto& r : created) release_sectors_locked(r.first_sector, r.sector_count);
+        return false;
+    };
+    const auto write_table = [&](const std::vector<uint8_t>& bytes, uint32_t& first) {
+        const uint64_t sectors = (bytes.size() + uint64_t(k_sector_size)-1)/k_sector_size;
+        if (!sectors || sectors > UINT32_MAX) return false;
+        first = allocate_sectors_locked(static_cast<uint32_t>(sectors));
+        if (!first) return false;
+        created.push_back({first, static_cast<uint32_t>(sectors)});
+        m_stream.seekp(static_cast<std::streamoff>(first)*k_sector_size);
+        m_stream.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!m_stream) { m_stream.clear(); return false; }
+        return true;
+    };
+    try {
+        std::vector<uint8_t> table;
+        for (const auto& group : m_dirty_pages) {
+            const auto& keys = m_groups.at(group);
+            if (keys.empty() || keys.size() > k_page_limit) return abandon();
+            table.resize(keys.size()*k_index_entry_size);
+            size_t i = 0;
+            for (const auto& key : keys) {
+                const auto& entry = m_index.at(key);
+                auto* p = table.data() + i++*k_index_entry_size;
+                write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
+                write_u32(p+12, entry.first_sector); write_u32(p+16, entry.sector_count);
+                write_u32(p+20, entry.payload_bytes);
+                write_u32(p+24, entry.format | (entry.checksummed ? checksum_flag : 0u));
+                write_u32(p+28, entry.checksum);
+            }
+            Page page{0, static_cast<uint32_t>(keys.size()), crc32(table.data(), table.size())};
+            if (!write_table(table, page.first)) return abandon();
+            if (auto old = m_pages.find(group); old != m_pages.end()) {
+                retired_pages.push_back({old->second.first, (old->second.count*k_index_entry_size+k_sector_size-1)/k_sector_size});
+            }
+            next_pages[group] = page;
+        }
+        if (next_pages.size() != m_groups.size()) return abandon();
+        table.resize(next_pages.size()*k_directory_entry_size);
+        size_t i = 0;
+        for (const auto& [key, page] : next_pages) {
+            auto* p = table.data() + i++*k_directory_entry_size;
+            write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
+            write_u32(p+12, page.first); write_u32(p+16, page.count); write_u32(p+20, page.crc);
+        }
+        uint32_t index_first_sector = 0;
+        if (!write_table(table, index_first_sector) || !sync_locked()) return abandon();
+        const uint32_t index_sectors = created.back().sector_count;
+        const unsigned next_slot = 1 - m_header_slot;
+        next_backup.insert(next_backup.end(), m_retired_data_ranges.begin(), m_retired_data_ranges.end());
+        next_backup.insert(next_backup.end(), retired_pages.begin(), retired_pages.end());
+        if (m_index_sector_count) next_backup.push_back({m_index_first_sector, m_index_sector_count});
+        header_attempted = true;
+        if (!write_header_locked(uint64_t(index_first_sector)*k_sector_size, static_cast<uint32_t>(next_pages.size()),
+                                 m_generation+1, next_slot, crc32(table.data(), table.size())) || !sync_locked()) {
+            // Do not recycle pages which may be reachable from the alternate header.
+            m_uncertain_ranges.insert(m_uncertain_ranges.end(), created.begin(), created.end());
             m_stream.clear();
-            release_sectors_locked(index_first_sector, index_sectors);
-            LOG_ERROR("Region_File: cannot write index for " + m_path.string());
             return false;
         }
-    }
-    m_stream.flush();
-    if (!m_stream) {
-        m_stream.clear();
-        if (index_sectors > 0) release_sectors_locked(index_first_sector, index_sectors);
-        LOG_ERROR("Region_File: cannot flush payload/index for " + m_path.string());
-        return false;
-    }
-    if (!write_header_locked(index_offset, index_count)) {
-        // The header may already reference the new index: do not recycle it.
-        m_stream.clear();
-        LOG_ERROR("Region_File: cannot write header for " + m_path.string());
-        return false;
-    }
-    m_stream.flush();
-    if (!m_stream) {
-        m_stream.clear();
-        LOG_ERROR("Region_File: cannot flush header for " + m_path.string());
-        return false;
-    }
+        for (const auto& range : m_backup_ranges) release_sectors_locked(range.first_sector, range.sector_count);
+        for (const auto& range : m_uncertain_ranges) release_sectors_locked(range.first_sector, range.sector_count);
+        m_uncertain_ranges.clear();
+        m_backup_ranges.swap(next_backup);
+        m_retired_data_ranges.clear();
+        m_pages = std::move(next_pages);
+        m_dirty_pages.clear();
+        m_header_slot = next_slot;
+        ++m_generation;
 
-    // Заголовок уже указывает на новый индекс: старый индекс и предыдущие версии payload
-    // теперь больше не нужны. До этого момента они намеренно оставались занятыми, чтобы
-    // прежнее сохранение можно было прочитать после аварийного завершения процесса.
-    release_sectors_locked(m_index_first_sector, m_index_sector_count);
-    for (const Free_Range& range : m_retired_data_ranges) {
-        release_sectors_locked(range.first_sector, range.sector_count);
+        m_index_first_sector = index_first_sector;
+        m_index_sector_count = index_sectors;
+        m_index_dirty = false;
+        return true;
+    } catch (...) {
+        // Before the header write the new pages are unreachable. After an
+        // attempted header write, keep their sectors reserved until a commit.
+        if (header_attempted) m_uncertain_ranges.insert(m_uncertain_ranges.end(), created.begin(), created.end());
+        else abandon();
+        throw;
     }
-    m_retired_data_ranges.clear();
-
-    m_index_first_sector = index_first_sector;
-    m_index_sector_count = index_sectors;
-    m_index_dirty = false;
-    return true;
 }
 
 size_t Region_File::get_chunk_count() {

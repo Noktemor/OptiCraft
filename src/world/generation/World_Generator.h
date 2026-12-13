@@ -131,15 +131,12 @@ public:
     }
     bool export_gpu_dimension_tables(Gpu_Dimension_Data& data) const {
         auto climate=std::make_unique<Gpu_Climate_Tables>();
-        return export_gpu_climate_tables(*climate)&&data.build(m_noise_environment,m_terrain.gradients,m_caves.gradients,*climate,*m_dimension);
+        return export_gpu_climate_tables(*climate)&&data.build(m_noise_environment.get(),m_terrain.gradients.get(),m_caves.gradients.get(),*climate,*m_dimension);
     }
     uint32_t get_generation_algorithm() const noexcept {return m_generation_algorithm;}
+    bool uses_ridge_noise() const noexcept {return m_generation_algorithm==5 || m_generation_algorithm==6;}
     // Configure before chunk workers start; Game restores this from world.json.
-    void set_generation_algorithm(uint32_t version) noexcept {
-        m_generation_algorithm=(version>=1u && version<=4u)?version:1u;
-        if(m_river_network)m_river_network->use_fp32_contract(m_generation_algorithm==4);
-        if(m_cave_network)m_cave_network->use_fp32_contract(m_generation_algorithm==4);
-    }
+    void set_generation_algorithm(uint32_t version);
     // Измерение (а значит и режим рельефа: Noise / Flat / Void, см. Dimension.h).
     Dimension_Id get_dimension_id() const { return m_dimension->id; }
     const Dimension_Info& get_dimension() const { return *m_dimension; }
@@ -168,8 +165,10 @@ public:
     void place_fortresses_in_chunk(Generation_Overlay& chunk) const;
     void place_nether_features_in_chunk(Generation_Overlay& chunk) const;
     void place_nether_structures_in_chunk(Generation_Overlay& chunk) const;
+    uint32_t rift_chest_kind(int x,int y,int z) const;
     bool nether_chest_at(int x,int y,int z) const;
     // Эти запросы не создают чанков и не читают данные GPU/CPU мира.
+    [[nodiscard]] std::shared_ptr<const Dungeon_Plan> expedition_dungeon(int cell_x,int cell_z) const;
     bool dungeon_chest_at(int x,int y,int z) const;
     bool mine_chest_at(int x,int y,int z) const;
     bool temple_chest_at(int x,int y,int z) const;
@@ -227,6 +226,7 @@ public:
     bool prepare_owned_gpu_column(int chunk_x,int chunk_z,const std::vector<int>& ys,
                                   std::vector<Gpu_Owned_Worldgen_Input>& output,bool fp32Oracle=false,bool preferCpuRegion=false) const;
     bool owned_gpu_identity_current(const Gpu_Owned_Worldgen_Identity& identity) const;
+    bool hybrid_gpu_level_supported(int chunk_y) const noexcept;
     // Worker-only village pass: no terrain/base readback. Plan order matches the CPU overlay.
     bool export_gpu_village_overlay(int cx,int cy,int cz,Gpu_Template_Overlay::Packet& out) const;
     bool export_gpu_noise_tables(Gpu_Noise_Tables& out) const;
@@ -268,6 +268,13 @@ public:
     bool generation_region_ready_for_chunk(int chunk_x, int chunk_z) const;
     void prewarm_generation_region_parts_for_chunk(int chunk_x, int chunk_z, uint8_t parts) const;
     void prewarm_generation_region_for_chunk(int chunk_x, int chunk_z) const;
+    // Only deterministic, unleased cache data; never modifies world state.
+    size_t release_unused_generation_regions() const {
+        size_t released = 0;
+        if (m_cave_network) released += m_cave_network->release_unused_regions();
+        if (m_river_network) released += m_river_network->release_unused_regions();
+        return released;
+    }
 
     World_Sample sample(int world_x, int world_y, int world_z) const;
     World_Sample sample_with_connections(int world_x, int world_y, int world_z,
@@ -291,8 +298,9 @@ public:
 private:
     struct Noise_Field {
         OpenSimplexEnv* environment = nullptr;
-        OpenSimplexGradients* gradients = nullptr;
+        std::unique_ptr<OpenSimplexGradients, decltype(&freeOpenSimplexGradients)> gradients{nullptr, &freeOpenSimplexGradients};
 
+        bool ridge=false;
         Noise_Field() = default;
         Noise_Field(OpenSimplexEnv* env, long seed);
         double noise2(double x, double z) const;
@@ -346,11 +354,12 @@ private:
     struct End_Column_Shape {
         bool island = false;
         int pillar_top = -1;
+        uint32_t rift = 0;
         double top = 0.0;
         double bottom = 0.0;
     };
     End_Column_Shape end_column_shape(int x, int z) const;
-    static Block_Types end_column_block(const End_Column_Shape& shape, int y);
+    Block_Types end_column_block(const End_Column_Shape& shape, int y) const;
     Block_Types dimension_block(int world_x, int world_y, int world_z) const;
 
     // Внутренний путь генерации: outputs и chunk_ys имеют count элементов и относятся к одной X/Z-колонке.
@@ -360,7 +369,7 @@ private:
                                       size_t index, Chunk_Block_Grid& output,
                                       Chunk* owner) const;
 
-    OpenSimplexEnv* m_noise_environment = nullptr;
+    std::unique_ptr<OpenSimplexEnv, decltype(&freeOpenSimplexEnv)> m_noise_environment{nullptr, &freeOpenSimplexEnv};
     Noise_Field m_temperature;
     Noise_Field m_humidity;
     Noise_Field m_continental;
@@ -381,6 +390,7 @@ private:
     const Dimension_Info* m_dimension;
     uint32_t m_seed;
     uint32_t m_generation_algorithm=1;
+    bool uses_fp32_generation() const noexcept {return m_generation_algorithm==4 || uses_ridge_noise();}
     int m_water_level;
     Biome_Id m_biome = Biome_Id::Plains;
     // Эпоха кэшей: у каждого нового генератора она своя, поэтому thread_local кэши
@@ -425,19 +435,22 @@ private:
 
     Fast_Rng make_rng(int world_x, int world_z, int salt = 0) const;
     Block_Types surface_block_for(int world_x, int world_z, const Column& column) const;
+    template<class Material_Column>
     Block_Types subsurface_block_for(int world_x, int world_y, int world_z,
-                                     const Column& column,
+                                     const Material_Column& column,
                                      const Subsurface_Coordinates* coordinates = nullptr,
                                      double ore_y = 0.0) const;
     Block_Types block_in_column(const Column& column,
                                 int world_x, int world_y, int world_z) const;
-    Block_Types block_in_column(const Column& column,
+    template<class Material_Column>
+    Block_Types block_in_column(const Material_Column& column,
                                 int world_x, int world_y, int world_z,
                                 const River_Network::Column* river_column,
                                 const Cave_Kind* cave_kind,
                                 const Subsurface_Coordinates* material_coordinates = nullptr,
                                 double ore_y = 0.0,
-                                Block_Types gpu_material = Block_Types::Air) const;
+                                Block_Types gpu_material = Block_Types::Air,
+                                bool defer_cpu_ore = false) const;
 };
 
 #endif // OPTICRAFT_WORLD_GENERATOR_H

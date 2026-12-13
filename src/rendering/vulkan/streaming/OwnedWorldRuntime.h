@@ -1,5 +1,6 @@
 #pragma once
 #include "rendering/vulkan/streaming/OwnedColumnProducer.h"
+#include "rendering/vulkan/streaming/GpuOwnedAdmissionBridge.h"
 #include "rendering/vulkan/streaming/OwnedChunkPersistence.h"
 #include "rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h"
 #include "rendering/vulkan/lighting/ResidentSkylightScheduler.h"
@@ -21,7 +22,9 @@
 #include <cstdlib>
 #include <string_view>
 #include <future>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 
 namespace OptiCraft::Vulkan {
 // One owner-thread coordinator per world. Bounded experimental admission;
@@ -43,51 +46,31 @@ public:
     static WorldResidencyBudget::Limits limits(uint32_t reserve,uint64_t bytes) noexcept {
         return {reserve, reserve, std::min(8u,reserve/4u),bytes};
     }
-    // Integrated GPUs are material/voxel accelerators, not the owner of the
-    // expensive regional climate/river producer. Ignore the old autonomous
-    // benchmark switch on the iGPU. Dedicated GPUs may still benchmark it.
-    // High sky-island sections retain the specialized correct fallback until
-    // their separate CPU-prepared input path supports the same structures.
-    static bool hybridWorldgenEnabled(const VulkanFrameRuntime& runtime) noexcept {
-        if (runtime.physicalDevice()) {
-            VkPhysicalDeviceProperties props{};
-            vkGetPhysicalDeviceProperties(runtime.physicalDevice(),&props);
-            if (props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return true;
-        }
-        const char* mode=std::getenv("OPTICRAFT_VK_WORLDGEN_MODE");
-        return !mode || std::string_view(mode)!="autonomous";
-    }
     OwnedWorldRuntime(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,VulkanFrameRuntime& runtime,
                       uint32_t reserve=32,uint64_t voxelBudget=256ull<<20)
-      :manager_(manager),stream_(stream),runtime_(runtime),dimension_(int32_t(manager.world_generator()->get_dimension_id())),
-       hasSky_(manager.world_generator()->get_dimension().has_sky_light),backend_(runtime),
-       prep_(manager,*manager.world_generator(),true,hybridWorldgenEnabled(runtime)),producer_(manager,stream,backend_),promotion_(manager,stream),
+      :manager_(manager),stream_(stream),runtime_(runtime),world_(requireWorld(manager.world_generator_snapshot())),dimension_(int32_t(world_->get_dimension_id())),
+       hasSky_(world_->get_dimension().has_sky_light),backend_(runtime),
+       prep_(std::make_shared<OwnedWorldgenPreparationQueue>(manager,world_,true)),producer_(manager,stream,backend_),promotion_(manager,stream),
        persistence_(std::make_unique<OwnedChunkPersistence>(manager,stream)),
        capacity_(reserve),cpuRadiusAtAttach_(manager.gpu_generation_cpu_radius()),
        residency_(limits(reserve,voxelBudget)) {
         entries_.reserve(capacity_); candidates_.reserve(capacity_);outside_.reserve(capacity_);previewSeeds_.reserve(capacity_);
-        manager_.set_gpu_generation_producer(manager_.gpu_generation_cpu_radius(),[this](const auto& r){
-            if(!accepting_)return false;
-            const auto pending=preparationCount()+producer_.pendingCount();
-            // Count both unbound work and bound queued/resident/retiring entries.
-            const WorldResidencyBudget::Usage usage{uint32_t(entries_.size()),uint32_t(pending),
-                // The shared voxel arena also contains CPU-mirrored chunks. Do not
-                // charge that entire arena against the GPU-only slot quota;
-                // DeviceMemoryAdmission below enforces the global heap budget.
-                uint64_t(entries_.size())*denseBytesPerChunk,pending*denseBytesPerChunk};
-            const auto decision=residency_.update(usage,manager_.gpu_world_window(),1,denseBytesPerChunk);
-            const bool memoryAllowed=memoryAdmission_.allow(runtime_.deviceMemoryUsage(),pending*denseBytesPerChunk,denseBytesPerChunk);
-            pressure_=decision.pressure||!memoryAllowed;
-            return memoryAllowed && decision.admissions && prep_.try_enqueue(r);
-        });
+        admission_ = AdmissionBridge::bind(prep_);
+        // GPU memory/residency admission is computed by the Vulkan owner. The
+        // Chunk_Manager callback cannot touch stream_, runtime_, entries_, or
+        // a dangling OwnedWorldRuntime pointer even during detach.
+        refreshAdmissionBudget();
+        producerSession_=manager_.request_gpu_generation_producer(AdmissionBridge::callback(admission_));
+        if(!producerSession_) throw std::runtime_error("GPU producer inbox unavailable");
     }
     ~OwnedWorldRuntime(){ if(!closed_)closeIdle(); }
     size_t preparationCount()const {
-        const auto s=prep_.stats();return s.queued+s.running+s.ready+s.failed+s.draining;
+        const auto s=prep_->stats();return s.queued+s.running+s.ready+s.failed+s.draining;
     }
     size_t generationPending()const {return preparationCount()+producer_.pendingCount();}
     uint32_t capacity()const noexcept{return capacity_;}
     uint32_t requiredReservation()const noexcept {
+        if(!accepting_)return uint32_t(entries_.size());
         return uint32_t(std::min<uint64_t>(capacity_,Gpu_World_Streaming::requestedGpuSlots(manager_.gpu_world_window())));
     }
     int cpuRadiusAtAttach()const noexcept{return cpuRadiusAtAttach_;}
@@ -96,15 +79,16 @@ public:
         const auto w=manager_.gpu_world_window();
         return std::any_of(entries_.begin(),entries_.end(),[&](const Entry& e){
             const auto k=e.chunk.owner().key;
-            return !Gpu_World_Streaming::candidate(w,k.x,k.y,k.z);
+            return !accepting_ || !Gpu_World_Streaming::candidate(w,k.x,k.y,k.z);
         });
     }
     void setFrameGpuMs(double ms) noexcept {backend_.setFrameGpuMs(ms);}
     void pumpPreparation(bool allowStart=true){
+        refreshAdmissionBudget(allowStart);
         // The producer always polls in-flight fences, even when frame pressure
         // suspends NEW Base/Overlay dispatches. Nothing is discarded on pause.
         backend_.setBaseWorkGrant(allowStart);
-        prep_.prune_stale();
+        prep_->prune_stale();
 #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
         // Stage 193: a parity-certified preview is real GPU memory, not just
         // a boolean certificate. Keep its private buffer alive while the
@@ -113,7 +97,7 @@ public:
         // A private parity result has a short lease, not permanent VRAM
         // residency. World replacement, changed seed/dimension, a different
         // target buffer, or a long-idle candidate all discard its receipts.
-        const auto* liveWorld=manager_.world_generator();
+        const auto* liveWorld=world_.get();
         const bool certifiedWorldCurrent=liveWorld && liveWorld==villageCertifiedWorld_ &&
             liveWorld->get_seed()==villageCertifiedSeed_ &&
             liveWorld->get_dimension_id()==Dimension_Id(dimension_);
@@ -198,7 +182,7 @@ public:
                        identical->ticket,villagePreviewOrigin_->worldEpoch) &&
                    cert.valid && cert.matches_cpu && cert.has_cpu_reference &&
                    currentOwner && originCurrent &&
-                   manager_.world_generator()==villageOracleWorld_ &&
+                   world_.get()==villageOracleWorld_ &&
                    villageOracleWorld_ && villageOracleWorld_->get_seed()==villageOracleSeed_ &&
                    villageOracleWorld_->get_dimension_id()==Dimension_Id(dimension_) &&
                    changePlan.has_value();
@@ -301,7 +285,7 @@ public:
                    claimedChunkCurrent(manager_,*villagePreviewOwner_) &&
                    stream_.ownershipState(villagePreviewOwner_->owner())==
                        VulkanChunkStreamGpu::OwnershipState::Resident &&
-                   manager_.world_generator()==villageOracleWorld_ &&
+                   world_.get()==villageOracleWorld_ &&
                    villageOracleWorld_->get_seed()==villageOracleSeed_ &&
                    villageOracleWorld_->get_dimension_id()==Dimension_Id(dimension_) &&
                    backend_.start_village_overlay_preview(villagePreviewWitness_,
@@ -327,7 +311,7 @@ public:
             // Continue an already owned column under spare GPU headroom even
             // when the rotating allocator does not admit a *new* column.
             const auto status=producer_.poll(result,&top,&witness,
-                allowStart || backend_.continuationHasHeadroom());
+                accepting_ && (allowStart || backend_.continuationHasHeadroom()));
             if(result){
                 if(!hasSky_)top.fill(0);
                 entries_.push_back({*result,top,std::move(witness)});
@@ -337,24 +321,27 @@ public:
             if(status==OwnedColumnProducer::Poll::Failed)stopAdmission();
         }else if(accepting_ && allowStart){
             std::vector<OwnedWorldgenPreparationQueue::Prepared> work;
-            const auto poll=prep_.poll_column(work);
+            const auto poll=prep_->poll_column(work);
             if(poll==OwnedWorldgenPreparationQueue::Poll::Ready){
-                const bool started=producer_.start_prepared(work);
+                const bool restored=work.size()==1 && bool(work.front().restored);
+                const bool started=restored
+                    ? producer_.start_restored(work.front().request,*work.front().restored)
+                    : producer_.start_prepared(work);
                 if(!started && !backend_.enabled())stopAdmission();
-                if(started && (++preparedColumnLogCount_%32u)==1u){
-                    const auto stats=prep_.stats();
+                if(started && !restored && (++preparedColumnLogCount_%32u)==1u){
+                    const auto stats=prep_->stats();
                     const double average=stats.completedColumns
                         ?double(stats.preparationMicroseconds)/double(stats.completedColumns)/1000.0:0.0;
                     LOG_INFO("Vulkan worldgen preparation: columns="+std::to_string(stats.completedColumns)+
                         " levels="+std::to_string(stats.preparedLevels)+
                         " cumulative_cpu_ms/column="+std::to_string(average)+
-                        " mode="+(hybridWorldgenEnabled(runtime_)?"hybrid":"autonomous"));
+                        " mode=hybrid");
                 }
 #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
             }else if(preparationCount()==0 && backend_.enabled()){
                 // Only use spare capacity, never delay actual chunk creation.
                 // No authoritative blocks are modified by this probe.
-                if(const auto* world=manager_.world_generator()){
+                if(const auto* world=world_.get()){
                     villageProbe_.pump(true,true,true,uint32_t(backend_.village_tiles()),
                                        world->get_seed(),World_Generator::sea_level(),
                                        [&](Gpu_Village_Sites::Cell cell){
@@ -408,7 +395,7 @@ public:
                             const uint64_t epoch=villagePreviewWitness_->villageWorldEpoch;
                             villageOracleStarted_=std::chrono::steady_clock::now();
                             try{
-                            villageCpuOracle_=std::async(std::launch::async,[world,key,ticket,epoch]()
+                            villageCpuOracle_=std::async(std::launch::async,[world=world_,key,ticket,epoch]()
                                 ->std::optional<Gpu_Village_Parity_Reference::Reference>{
                                 try{
                                     Chunk privateCpu(key.x,key.y,key.z,*world);
@@ -550,12 +537,14 @@ public:
             const auto key=e.chunk.owner().key;
             const bool near=OwnedChunkPromotionScheduler::wanted(window,dimension_,key);
             const bool far=Gpu_World_Streaming::candidate(window,key.x,key.y,key.z);
+            if(!near && *state==VulkanChunkStreamGpu::OwnershipState::Retiring)
+                stream_.abandonPromotionReplacement(e.chunk.owner());
             if(*state==VulkanChunkStreamGpu::OwnershipState::Queued){
                 // No slot was published; avoid pinning a never-admitted lease forever.
-                if(!far || ++e.queuedFrames>120)discardClaimedGpuChunk(manager_,stream_,e.chunk);
+                if(!accepting_ || !far || ++e.queuedFrames>120)discardClaimedGpuChunk(manager_,stream_,e.chunk);
             }
             if(near)candidates_.push_back(e.chunk);
-            else if(!far)outside_.push_back(e.chunk);
+            else if(!far || !accepting_)outside_.push_back(e.chunk); // persist far residents before CPU reload
         }
         // Stage 202: the normal near-zone promotion transaction can consume
         // a CPU/GPU verified village instead of the source voxels. This is
@@ -564,7 +553,7 @@ public:
         using VillageResult=OwnedChunkPromotionScheduler::CertifiedResult;
         const OwnedChunkPromotionScheduler::CertifiedCommit certified=
             [this](const ClaimedGpuChunk& chunk,VulkanChunkStreamGpu::PromotionToken token,
-                   const VulkanChunkStreamGpu::ResidentReadback& snapshot)->VillageResult {
+                   const VulkanChunkStreamGpu::ResidentReadback& snapshot,PromotionCommitInbox::Handle& commit)->VillageResult {
             if(villageRevokedOwner_ && chunk.owner()==villageRevokedOwner_->owner() &&
                chunk.claim()==villageRevokedOwner_->claim()){
                 villageRevokedOwner_.reset();
@@ -572,7 +561,7 @@ public:
             }
             if(!villageCertifiedOwner_ || chunk.owner()!=villageCertifiedOwner_->owner() ||
                chunk.claim()!=villageCertifiedOwner_->claim())return VillageResult::NotApplicable;
-            const auto* world=manager_.world_generator();
+            const auto* world=world_.get();
             const auto id=villagePublication_.identity();
             const bool valid=world && world==villageCertifiedWorld_ &&
                 world->get_seed()==villageCertifiedSeed_ &&
@@ -607,8 +596,9 @@ public:
                 villagePromotionFailures_=0;
                 return VillageResult::Rejected;
             }
-            if(!commitCertifiedVillagePromotion(manager_,stream_,chunk,token,snapshot,
-                                                *villageCertifiedSource_,*villageCertifiedPreview_)){
+            commit=submitCertifiedVillagePromotion(manager_,stream_,chunk,token,snapshot,
+                                                *villageCertifiedSource_,*villageCertifiedPreview_);
+            if(!commit){
                 // A transient CPU slot/pool refusal must not pin the GPU
                 // source in Promoting forever. Re-capture at most three times.
                 if(++villagePromotionFailures_>=3){
@@ -619,30 +609,40 @@ public:
                 }
                 return VillageResult::Rejected;
             }
-            villagePublication_.reset();
+            return VillageResult::Submitted;
+        };
+        const OwnedChunkPromotionScheduler::CertifiedCompletion completed=[this](const ClaimedGpuChunk& chunk,bool ok){
+            if(!villageCertifiedOwner_ || chunk.owner()!=villageCertifiedOwner_->owner() ||
+               chunk.claim()!=villageCertifiedOwner_->claim())return;
+            if(!ok && ++villagePromotionFailures_<3)return;
+            if(ok)villagePublication_.reset();else villagePublication_.abort();
             villageCertifiedPreview_.reset();villageCertifiedSource_.reset();
             villageCertifiedOwner_.reset();villageCertifiedWorld_=nullptr;
             villagePromotionFailures_=0;
-            if(villagePromoted_++<3)
+            if(ok && villagePromoted_++<3)
                 LOG_INFO("Vulkan village CPU-promotion completed with certified GPU blocks at ("+
                     std::to_string(chunk.owner().key.x)+","+
                     std::to_string(chunk.owner().key.y)+","+
                     std::to_string(chunk.owner().key.z)+")");
-            return VillageResult::Committed;
         };
-        auto p=promotion_.pump(cmd,slot,batch,window,dimension_,candidates_,block,sky_,allowNew,true,certified);
+        auto p=promotion_.pump(cmd,slot,batch,window,dimension_,candidates_,block,sky_,allowNew,true,certified,completed);
         const auto saved=persistence_->pump(cmd,slot,batch,outside_,allowNew&&!p.recorded);
         // The schedulers acknowledge committed retirement themselves. Also
-        // acknowledge explicit discards of never-admitted procedural sources.
+        // acknowledge explicit discards of never-admitted or durably saved sources.
         std::erase_if(entries_,[&](const Entry& e){
             if(!claimedChunkCurrent(manager_,e.chunk))return true;
             return !stream_.ownershipState(e.chunk.owner()) && releaseRetiredGpuChunk(manager_,stream_,e.chunk);
         });
         return p.recorded || saved.recorded;
     }
-    void closeIdle(){
+    bool flushAcceptedWrites(){
+        const bool recovery=producer_.flushRecoveryWrite();
+        const bool persistence=!persistence_ || persistence_->flushAcceptedWrites();
+        return recovery && persistence;
+    }
+    void closeIdle(bool destroyingStream=false){
         if(closed_)return;
-        stopAdmission();prep_.shutdown();producer_.cancel();promotion_.cancelIdle();
+        stopAdmission();prep_->shutdown();producer_.cancelAndWait();promotion_.cancelIdle();
         // Join accepted disk writes before removing any world/storage references.
         // Join the private CPU oracle BEFORE world generator destruction.
         // Never detach a task that is reading world generation structures.
@@ -651,8 +651,15 @@ public:
         villagePreviewOrigin_.reset();villagePreviewSource_.reset();villagePublication_.abort();
         villageCertifiedPreview_.reset();villageCertifiedSource_.reset();villageCertifiedOwner_.reset();
         villageRevokedOwner_.reset();villageCertifiedWorld_=nullptr;
-        persistence_.reset();stream_.retireOwnedIdle();
-        for(auto& e:entries_)releaseRetiredGpuChunk(manager_,stream_,e.chunk);
+        if(!flushAcceptedWrites()) LOG_ERROR("Vulkan detach: GPU persistence writes failed; uncommitted snapshots discarded");
+        persistence_.reset();
+        if(!destroyingStream){
+            stream_.retireOwnedIdle();
+            for(auto& e:entries_)releaseRetiredGpuChunk(manager_,stream_,e.chunk);
+        }
+        // Full renderer destruction discards the planner itself, so do not
+        // allocate retirement commands for a stream that can never record again.
+        // The world owner revokes every residual claim after device destruction.
         entries_.clear();villagePreviewWitness_.reset();villagePreviewOwner_.reset();
         sky_.reset();closed_=true;
     }
@@ -661,10 +668,48 @@ public:
     void disableNewGeneration(){stopAdmission();}
     size_t count()const noexcept{return entries_.size();}
 private:
-    void stopAdmission(){if(accepting_){accepting_=false;manager_.set_gpu_generation_producer(manager_.gpu_generation_cpu_radius(),{});}}
-    Chunk_Manager& manager_;VulkanChunkStreamGpu& stream_;VulkanFrameRuntime& runtime_;int32_t dimension_;bool hasSky_;
+    void refreshAdmissionBudget(bool allowStart=true){
+        // Revoke the previous grant before any potentially slow driver query.
+        if(!allowStart && admission_)admission_->close();
+        if(!accepting_ || closed_){
+            if(admission_)admission_->close();
+            return;
+        }
+        // Only the graphics/world owner accesses the Vulkan stream and device.
+        // Admission is an approximate, conservative gate; the preparation
+        // queue supplies the strict eight-request bound even if a burst
+        // arrives before the next budget refresh.
+        const auto pending=preparationCount()+producer_.pendingCount();
+        const WorldResidencyBudget::Usage usage{uint32_t(entries_.size()),uint32_t(pending),
+            uint64_t(entries_.size())*denseBytesPerChunk,uint64_t(pending)*denseBytesPerChunk};
+        const auto decision=residency_.update(usage,manager_.gpu_world_window(),1,denseBytesPerChunk);
+        const bool memoryAllowed=memoryAdmission_.allow(runtime_.deviceMemoryUsage(),
+                                                         uint64_t(pending)*denseBytesPerChunk,denseBytesPerChunk);
+        pressure_=decision.pressure||!memoryAllowed;
+        if(admission_)admission_->publish(allowStart && memoryAllowed?decision.admissions:0u);
+    }
+    void stopAdmission(){
+        if(!accepting_)return;
+        accepting_=false;
+        // Revoke first; a concurrently executing callback either refuses or
+        // reaches try_enqueue, which is serialized against queue shutdown.
+        if(admission_)admission_->close();
+        if(producerSession_)producerSession_->stop();
+        prep_->request_stop(); // cancel pending claims now; join only at detach
+        producer_.cancel(); // retain resident tokens and drain submitted fences
+    }
+    static std::shared_ptr<const World_Generator> requireWorld(std::shared_ptr<const World_Generator> world) {
+        if(!world)throw std::invalid_argument("Missing world generator for Vulkan runtime");
+        return world;
+    }
+    Chunk_Manager& manager_;VulkanChunkStreamGpu& stream_;VulkanFrameRuntime& runtime_;const std::shared_ptr<const World_Generator> world_;int32_t dimension_;bool hasSky_;
     uint64_t preparedColumnLogCount_=0;
-    VulkanMaterialWorldgen backend_;OwnedWorldgenPreparationQueue prep_;OwnedColumnProducer producer_;
+    using AdmissionBridge=GpuOwnedAdmissionBridge<Chunk_Manager::Gpu_Generation_Request,OwnedWorldgenPreparationQueue>;
+    VulkanMaterialWorldgen backend_;
+    std::shared_ptr<OwnedWorldgenPreparationQueue> prep_;
+    std::shared_ptr<AdmissionBridge::State> admission_;
+    Chunk_Manager::Gpu_Producer_Session producerSession_;
+    OwnedColumnProducer producer_;
     OwnedChunkPromotionScheduler promotion_;std::unique_ptr<OwnedChunkPersistence> persistence_;
     ResidentSkylightScheduler sky_;std::vector<Entry> entries_;std::vector<ClaimedGpuChunk> candidates_,outside_;
     Gpu_Village_Streaming_Queue villageProbe_;

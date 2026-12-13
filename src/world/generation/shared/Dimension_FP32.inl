@@ -13,9 +13,13 @@ float dimensionSqrt(float value){
  return r;
 }
 int dimFloorDiv(int x,int d){int q=x/d;return q-int(x-q*d<0);}
-struct EndShape {float top,bottom;int pillar;uint island;};
+// Deterministic expedition sites on a fraction of large outer islands.
+uint dimensionRiftHash(uint v){
+ v^=v>>16u;v*=0x7feb352du;v^=v>>15u;v*=0x846ca68bu;return v^(v>>16u);
+}
+struct EndShape {float top,bottom;int pillar;uint island,rift;};
 EndShape dimensionEndShape(int x,int z,uint seed){
- EndShape shape;shape.top=0.0f;shape.bottom=0.0f;shape.pillar=-1;shape.island=0u;
+ EndShape shape;shape.top=0.0f;shape.bottom=0.0f;shape.pillar=-1;shape.island=0u;shape.rift=0u;
  for(int i=0;i<6;++i){int px=i==0?48:i==1||i==5?24:i==2||i==4?-24:-48;
   int pz=i==0||i==3?0:i<3?42:-42,dx=x-px,dz=z-pz;
   if(dx>=-3&&dx<=3&&dz>=-3&&dz<=3&&dx*dx+dz*dz<=9)shape.pillar=max(shape.pillar,84+(i%3)*6);
@@ -33,6 +37,17 @@ EndShape dimensionEndShape(int x,int z,uint seed){
    int ixDistance=x-ox,izDistance=z-oz,r=19+int(a%34u);
    // A point exactly on an integer circle is outside, on every device.
    if(ixDistance*ixDistance+izDistance*izDistance>=r*r)continue;
+   // Radius >= 27 guarantees that the whole 35x13 foundation lies on the island.
+   if(r>=27 && ixDistance>=-17 && ixDistance<=17 && izDistance>=-17 && izDistance<=17){
+    uint signal=dimensionRiftHash(h^0xb71216afu);
+    // Keep every existing observatory. Other slots add new, distinct sites.
+    uint slot=signal&15u;
+    uint kind=(signal&7u)==0u?1u:slot>=1u&&slot<=3u?slot+1u:0u;
+    if(kind!=0u && (ox>1020||ox< -1020||oz>1020||oz< -1020||ox*ox+oz*oz>1040400)){
+     int u=(signal&8u)!=0u?izDistance:ixDistance,v=(signal&8u)!=0u?ixDistance:izDistance;
+     if(v>=-6&&v<=6)shape.rift=(1u+uint(u+17)+35u*uint(v+6))|((kind-1u)<<9u);
+    }
+   }
    precise float dx=float(ixDistance),dz=float(izDistance),distance=dimensionSqrt(dx*dx+dz*dz);
    precise float f=1.0f-distance*dimensionReciprocal(float(r));radius=max(radius,f);
   }
@@ -43,6 +58,7 @@ EndShape dimensionEndShape(int x,int z,uint seed){
 }
 uint dimensionEndBlock(EndShape shape,int y,WG_DIM_IDS){
  if(y<24||y>112)return 0u;
+ uint site=dimensionRiftVoxel(shape.rift,y);if(site==31u)return 0u;if(site!=0u)return ids[site-1u];
  if(shape.pillar>=0&&y>=63&&y<=shape.pillar)return ids[6];
  return shape.island!=0u&&float(y)<=shape.top&&float(y)>=shape.bottom?ids[5]:0u;
 }

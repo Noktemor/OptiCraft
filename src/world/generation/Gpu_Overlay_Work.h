@@ -70,7 +70,7 @@ struct Gpu_Overlay_Work {
         return Generation_Sky::output_words(sky_input.size()) + (propagate ? Generation_Light_Propagation::light_words : 0);
     }
     // Conservative upper bound; removed sources may overestimate, never underestimate.
-    // Match the packed seed table (emission is capped at 14).
+    // Match the packed seed table (emission is capped at 15).
     unsigned max_emission(const uint8_t* emission) const noexcept {
         if(!emission) return 0;
         unsigned maximum=0;
@@ -91,7 +91,7 @@ struct Gpu_Overlay_Work {
         unsigned maximum=spatial?0u:max_emission(emission);
         if(spatial && emission) {
             auto include=[&](uint16_t id,unsigned index) {
-                const unsigned level=std::min(unsigned(emission[id]),14u);
+                const unsigned level=std::min(unsigned(emission[id]),15u);
                 maximum=std::max(maximum,level);
                 if(level>1u) light_bounds.include(index);
             };

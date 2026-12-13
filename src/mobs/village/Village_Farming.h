@@ -31,6 +31,7 @@ inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops
         const Block_Types above=world.get_block_world(plant.x,plant.y,plant.z);
         if (Crop_Manager::is_crop_block(above) && Crop_Manager::is_mature(above)) {
             const Crop_Kind kind=Crop_Manager::kind_of(above);
+            if(Crop_Manager::fruit_of(kind)!=Block_Types::Air)continue;
             if (!world.set_block_world(plant.x,plant.y,plant.z,Crop_Manager::crop_block(kind,0)))
                 return std::nullopt;
             crops.plant(plant,kind);

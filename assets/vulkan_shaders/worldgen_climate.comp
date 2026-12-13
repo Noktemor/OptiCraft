@@ -14,6 +14,12 @@ layout(push_constant) uniform Params { int origin_x; int origin_z; };
 #define WG_FLOAT9 float[9]
 // Canonical binary32 CPU/GLSL arithmetic. Generated shader copies must match.
 float noise2d(int field,float x,float z) {
+#ifdef __cplusplus
+    if(ridge_noise_){
+        const auto seed=uint32_t(permutation[field*2048])|(uint32_t(permutation[field*2048+1])<<11u);
+        return oc::noise::RidgeNoise{seed^(uint32_t(field)*0xb4b82e39u)}.noise2(x,z);
+    }
+#endif
     precise float s=0.366025403784439f*(x+z);
     precise float xs=x+s, ys=z+s;
     int xb=int(floor(xs)), yb=int(floor(ys));

@@ -1,4 +1,7 @@
 #include <cstdlib>
+#include <cstdio>
+#include <thread>
+#include "rendering/vulkan/core/VulkanSubmissionFence.h"
 #include <chrono>
 #include <fstream>
 #include <string_view>
@@ -6,6 +9,7 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include "rendering/vulkan/core/VulkanFrameRuntime.h"
+#include "rendering/vulkan/core/VulkanDeviceLost.h"
 
 #include <algorithm>
 #include <array>
@@ -79,9 +83,31 @@ VkCompositeAlphaFlagBitsKHR chooseAlpha(VkCompositeAlphaFlagsKHR supported) {
 }
 } // namespace
 
-void VulkanFrameRuntime::check(VkResult result, const char* operation) {
+void VulkanFrameRuntime::check(VkResult result, const char* operation) const {
+    observeResult(result);
+    throwIfDeviceLost(result);
     if (result != VK_SUCCESS)
         throw std::runtime_error(std::string(operation) + " failed, VkResult=" + std::to_string(result));
+}
+
+void VulkanFrameRuntime::requireFrameAvailable() const {
+    requireDeviceAvailable();
+    if (frameFailed_) throw std::runtime_error("Vulkan frame transaction failed; backend teardown required");
+}
+
+VkResult VulkanFrameRuntime::pollFrameFence(VkFence fence) const {
+    const auto result = observeResult(vkGetFenceStatus(device_, fence));
+    // Only successful queue submissions start the watchdog. A fence reset
+    // followed by a failed submit must never be interpreted as pending work.
+    for (const auto& sync : frames_) {
+        if (sync.completed == fence) {
+            const auto status = sync.submission.observe(result, VulkanSubmissionFence::Clock::now());
+            if (status == VK_TIMEOUT && sync.submission.timedOut())
+                throw std::runtime_error("Vulkan frame submission exceeded 10 seconds; backend teardown required");
+            return status;
+        }
+    }
+    throw std::logic_error("Unknown Vulkan frame fence");
 }
 
 VulkanFrameRuntime::~VulkanFrameRuntime() { shutdown(); }
@@ -89,6 +115,8 @@ VulkanFrameRuntime::~VulkanFrameRuntime() { shutdown(); }
 void VulkanFrameRuntime::initialize(GLFWwindow* window, GpuPreference preference, bool enableValidation, bool vsync) {
     if (!window || instance_ != VK_NULL_HANDLE)
         throw std::invalid_argument("VulkanFrameRuntime requires a new GLFW_NO_API window");
+    health_.resetForNewDevice();
+    frameFailed_ = false;
     window_ = window;
     vsync_ = vsync;
     try {
@@ -97,16 +125,40 @@ void VulkanFrameRuntime::initialize(GLFWwindow* window, GpuPreference preference
         const char** required = glfwGetRequiredInstanceExtensions(&extensionCount);
         if (!required || !extensionCount) throw std::runtime_error("GLFW Vulkan instance extensions unavailable");
         std::vector<const char*> extensions(required, required + extensionCount);
+        const auto instanceExtensions = enumerate<VkExtensionProperties>(
+            [](uint32_t* n, VkExtensionProperties* p) {
+                return vkEnumerateInstanceExtensionProperties(nullptr, n, p);
+            }, "vkEnumerateInstanceExtensionProperties");
+        const auto supportsInstance=[&](const char* name){
+            return std::any_of(instanceExtensions.begin(), instanceExtensions.end(),[&](const auto& ext){
+                return std::strcmp(ext.extensionName,name)==0;
+            });
+        };
+        const auto enableInstance=[&](const char* name){
+            if (std::none_of(extensions.begin(),extensions.end(),[&](const char* ext){return std::strcmp(ext,name)==0;}))
+                extensions.push_back(name);
+        };
+#if defined(VK_EXT_swapchain_maintenance1)
+        const char* presentFenceMode=std::getenv("OPTICRAFT_VULKAN_PRESENT_FENCES");
+        if ((!presentFenceMode || std::string_view(presentFenceMode)!="0") &&
+            supportsInstance(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+            surfaceMaintenanceExt_=supportsInstance(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+#if defined(VK_KHR_swapchain_maintenance1)
+            surfaceMaintenanceKhr_=supportsInstance(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+#endif
+            if(surfaceMaintenanceExt_ || surfaceMaintenanceKhr_)
+                enableInstance(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+            if(surfaceMaintenanceExt_)enableInstance(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+#if defined(VK_KHR_swapchain_maintenance1)
+            if(surfaceMaintenanceKhr_)enableInstance(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+#endif
+        }
+#endif
         const char* layers[] = {"VK_LAYER_KHRONOS_validation"};
         if (enableValidation) {
-            const auto instanceExtensions = enumerate<VkExtensionProperties>(
-                [](uint32_t* n, VkExtensionProperties* p) {
-                    return vkEnumerateInstanceExtensionProperties(nullptr, n, p);
-                }, "vkEnumerateInstanceExtensionProperties");
-            if (std::none_of(instanceExtensions.begin(), instanceExtensions.end(), [](const auto& ext) {
-                    return std::strcmp(ext.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
-                })) throw std::runtime_error("--validation requires VK_EXT_debug_utils");
-            extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            if (!supportsInstance(VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
+                throw std::runtime_error("--validation requires VK_EXT_debug_utils");
+            enableInstance(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
             const auto available = enumerate<VkLayerProperties>(
                 [](uint32_t* n, VkLayerProperties* p) { return vkEnumerateInstanceLayerProperties(n, p); },
                 "vkEnumerateInstanceLayerProperties");
@@ -115,10 +167,10 @@ void VulkanFrameRuntime::initialize(GLFWwindow* window, GpuPreference preference
                 })) throw std::runtime_error("--validation requested but VK_LAYER_KHRONOS_validation is absent");
         }
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "OptiCraft 0.13.2 - Vulkan test 2";
-        app.applicationVersion = VK_MAKE_VERSION(0, 13, 2);
+        app.pApplicationName = "OptiCraft 0.14.0";
+        app.applicationVersion = VK_MAKE_VERSION(0, 14, 0);
         app.pEngineName = "OptiCraft";
-        app.engineVersion = VK_MAKE_VERSION(0, 13, 2);
+        app.engineVersion = VK_MAKE_VERSION(0, 14, 0);
         app.apiVersion = VK_API_VERSION_1_2;
         VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         create.pApplicationInfo = &app;
@@ -160,6 +212,11 @@ void VulkanFrameRuntime::initialize(GLFWwindow* window, GpuPreference preference
             fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
             check(vkCreateFence(device_, &fence, nullptr, &f.completed), "vkCreateFence");
         }
+        // Initialization is still on the platform/main thread. Subsequent
+        // frames receive framebuffer dimensions from the frontend.
+        int width = 0, height = 0;
+        glfwGetFramebufferSize(window_, &width, &height);
+        setFramebufferSize(width, height);
         createSwapchain();
     } catch (...) { shutdown(); throw; }
 }
@@ -262,6 +319,19 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     VkPhysicalDeviceVulkan12Features supported12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported.pNext = &supported12;
+#if defined(VK_EXT_swapchain_maintenance1)
+    const char* presentFenceExtension=nullptr;
+#if defined(VK_KHR_swapchain_maintenance1)
+    if(surfaceMaintenanceKhr_ && hasExtension(physical_,VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+        presentFenceExtension=VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+#endif
+    if(!presentFenceExtension && surfaceMaintenanceExt_ &&
+        hasExtension(physical_,VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+        presentFenceExtension=VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT presentFeature{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    if(presentFenceExtension)supported12.pNext=&presentFeature;
+#endif
     vkGetPhysicalDeviceFeatures2(physical_, &supported);
     VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     indirectCount_ = multiDrawIndirect_ && supported12.drawIndirectCount;
@@ -275,19 +345,31 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     if(separateCompute){queue.queueCount=2;enabled12.timelineSemaphore=VK_TRUE;}
 
     memoryBudgetSupported_=hasExtension(physical_,VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-    const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+    std::vector<const char*> extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    if(memoryBudgetSupported_)extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+#if defined(VK_EXT_swapchain_maintenance1)
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT enabledPresent{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    presentFences_=presentFenceExtension && presentFeature.swapchainMaintenance1;
+    if(presentFences_){
+        enabledPresent.swapchainMaintenance1=VK_TRUE;
+        enabled12.pNext=&enabledPresent;
+        extensions.push_back(presentFenceExtension);
+    }
+#endif
     VkDeviceCreateInfo create{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     create.queueCreateInfoCount = 1;
     create.pQueueCreateInfos = &queue;
     create.pEnabledFeatures = &enabled;
     create.pNext = &enabled12;
-    create.enabledExtensionCount = memoryBudgetSupported_?2u:1u;
-    create.ppEnabledExtensionNames = extensions;
+    create.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    create.ppEnabledExtensionNames = extensions.data();
     check(vkCreateDevice(physical_, &create, nullptr, &device_), "vkCreateDevice");
     vkGetDeviceQueue(device_, graphicsFamily_, 0, &graphicsQueue_);
     if (!graphicsQueue_) throw std::runtime_error("No Vulkan graphics queue returned");
     if(separateCompute)vkGetDeviceQueue(device_,graphicsFamily_,1,&worldgenQueue_);
     std::cout<<"[Vulkan] Worldgen queue: "<<(worldgenQueue_?"independent same-family timeline":"shared, bounded scheduler")<<'\n';
+    std::cout<<"[Vulkan] Swapchain retirement: "<<(presentFences_?"presentation fences":"core compatibility")<<'\n';
     refreshMemoryBudget();
 }
 
@@ -359,6 +441,8 @@ VulkanFrameRuntime::DepthImage VulkanFrameRuntime::createDepthImage() const {
 
 void VulkanFrameRuntime::createSwapchain() {
     if (!device_ || !window_ || swapchain_) throw std::logic_error("Invalid swapchain creation state");
+    const int width = requestedFbWidth_, height = requestedFbHeight_;
+    if (width <= 0 || height <= 0) return; // minimized, retry when drawable
     VkSurfaceCapabilitiesKHR caps{};
     check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps),
           "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -367,9 +451,6 @@ void VulkanFrameRuntime::createSwapchain() {
             return vkGetPhysicalDeviceSurfaceFormatsKHR(physical_, surface_, n, f);
         }, "vkGetPhysicalDeviceSurfaceFormatsKHR");
     const VkSurfaceFormatKHR selected = chooseFormat(formats);
-    int width = 0, height = 0;
-    glfwGetFramebufferSize(window_, &width, &height);
-    if (width <= 0 || height <= 0) return; // minimized, retry when drawable
     windowFbWidth_ = width;
     windowFbHeight_ = height;
     if (caps.currentExtent.width != UINT32_MAX) extent_ = caps.currentExtent;
@@ -390,7 +471,14 @@ void VulkanFrameRuntime::createSwapchain() {
     create.imageColorSpace = selected.colorSpace;
     create.imageExtent = extent_;
     create.imageArrayLayers = 1;
-    create.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkFormatProperties postFormat{};
+    vkGetPhysicalDeviceFormatProperties(physical_,selected.format,&postFormat);
+    constexpr VkFormatFeatureFlags sampleFeatures=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    sceneCopySupported_=(caps.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_SRC_BIT)&&
+        (postFormat.optimalTilingFeatures&sampleFeatures)==sampleFeatures;
+    create.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|
+        (sceneCopySupported_?VK_IMAGE_USAGE_TRANSFER_SRC_BIT:0u);
     create.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     create.preTransform = caps.currentTransform;
     create.compositeAlpha = chooseAlpha(caps.supportedCompositeAlpha);
@@ -477,6 +565,7 @@ void VulkanFrameRuntime::createSwapchain() {
     depth_.reserve(images_.size());
     framebuffers_.reserve(images_.size());
     presentReady_.reserve(images_.size());
+    if(presentFences_)presentSync_.reserve(images_.size());
     for (VkImage image : images_) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = image;
@@ -506,6 +595,12 @@ void VulkanFrameRuntime::createSwapchain() {
         VkSemaphore ready = VK_NULL_HANDLE;
         check(vkCreateSemaphore(device_, &sem, nullptr, &ready), "vkCreateSemaphore(present)");
         presentReady_.push_back(ready);
+        if(presentFences_){
+            PresentSync sync;
+            VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            check(vkCreateFence(device_,&fence,nullptr,&sync.fence),"vkCreateFence(present)");
+            presentSync_.push_back(sync);
+        }
     }
     imageInFlight_.assign(images_.size(), VK_NULL_HANDLE);
     recreateRequested_ = false;
@@ -513,40 +608,68 @@ void VulkanFrameRuntime::createSwapchain() {
 }
 
 bool VulkanFrameRuntime::resizedOrMinimized() const {
-    int w = 0, h = 0;
-    glfwGetFramebufferSize(window_, &w, &h);
-    if (w <= 0 || h <= 0) return true;
-    return windowFbWidth_ != w || windowFbHeight_ != h;
+    return requestedFbWidth_ <= 0 || requestedFbHeight_ <= 0 ||
+           windowFbWidth_ != requestedFbWidth_ || windowFbHeight_ != requestedFbHeight_;
+}
+
+VkResult VulkanFrameRuntime::pollPresentFence(uint32_t imageIndex) const {
+    if(!presentFences_)return VK_SUCCESS;
+    const auto& sync=presentSync_.at(imageIndex);
+    if(!sync.submission.pending())return VK_SUCCESS;
+    const auto result=observeResult(vkGetFenceStatus(device_,sync.fence));
+    return sync.submission.observe(result,VulkanSubmissionFence::Clock::now());
+}
+
+bool VulkanFrameRuntime::swapchainReadyForRecreation() const {
+    for(const auto& sync:frames_){
+        const auto status=pollFrameFence(sync.completed);
+        if(status==VK_NOT_READY)return false;
+        check(status,"vkGetFenceStatus(resize)");
+    }
+    for(uint32_t i=0;i<presentSync_.size();++i){
+        const auto status=pollPresentFence(i);
+        if(status==VK_NOT_READY)return false;
+        check(status,"vkGetFenceStatus(present resize)");
+    }
+    return true;
 }
 
 void VulkanFrameRuntime::recreateSwapchain() {
     if (frameOpen_) throw std::logic_error("Cannot recreate swapchain with active frame");
-    int w = 0, h = 0;
-    glfwGetFramebufferSize(window_, &w, &h);
-    if (w == 0 || h == 0) return;
-    // Resize only: the rare device-wide wait also retires presentation uses
-    // of per-image semaphores. It is NEVER used in the ordinary render loop.
-    check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle(resize)");
+    if (requestedFbWidth_ <= 0 || requestedFbHeight_ <= 0) return;
+    if (!swapchainReadyForRecreation()) return;
+    // Frame fences do NOT retire WSI's use of the wait semaphores. Where
+    // supported, only the old swapchain's presentation fences were polled.
+    // Unextended Vulkan retains the compatibility barrier on the driver lane.
+    if (!presentFences_) check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle(resize compatibility)");
     destroySwapchain();
     createSwapchain();
 }
 
-bool VulkanFrameRuntime::frameSlotReady() const {
+bool VulkanFrameRuntime::frameSlotReady() const try {
+    requireFrameAvailable();
     if (!device_ || frameOpen_) return false;
-    const auto status = vkGetFenceStatus(device_, frames_[frameSlot_].completed);
+    const auto status = pollFrameFence(frames_[frameSlot_].completed);
     if (status == VK_NOT_READY) return false;
     check(status, "vkGetFenceStatus(frame readiness)");
     if (acquiredImage_ != UINT32_MAX) {
+        const auto presentation=pollPresentFence(acquiredImage_);
+        if(presentation==VK_NOT_READY)return false;
+        check(presentation,"vkGetFenceStatus(present readiness)");
         const auto previous = imageInFlight_[acquiredImage_];
         if (previous && previous != frames_[frameSlot_].completed) {
-            const auto imageStatus = vkGetFenceStatus(device_, previous);
+            const auto imageStatus = pollFrameFence(previous);
             if (imageStatus == VK_NOT_READY) return false;
             check(imageStatus, "vkGetFenceStatus(image readiness)");
         }
     }
     return true;
+} catch (...) {
+    frameFailed_ = true;
+    throw;
 }
-bool VulkanFrameRuntime::beginFrame(Frame& frame) {
+bool VulkanFrameRuntime::beginFrame(Frame& frame) try {
+    requireFrameAvailable();
     if (!device_ || frameOpen_) throw std::logic_error("beginFrame invalid state");
     if(memoryBudgetTick_++%30u==0)refreshMemoryBudget();
     frame = {};
@@ -555,7 +678,7 @@ bool VulkanFrameRuntime::beginFrame(Frame& frame) {
         return false;
     }
     FrameSync& sync = frames_[frameSlot_];
-    const auto slotStatus=vkGetFenceStatus(device_,sync.completed);
+    const auto slotStatus=pollFrameFence(sync.completed);
     if(slotStatus==VK_NOT_READY)return false;
     check(slotStatus,"vkGetFenceStatus(frame)");
     uint32_t imageIndex=acquiredImage_;
@@ -574,10 +697,13 @@ bool VulkanFrameRuntime::beginFrame(Frame& frame) {
     acquiredImage_=imageIndex;
     }
     if (VkFence previous = imageInFlight_[imageIndex]; previous && previous != sync.completed){
-        const auto imageStatus=vkGetFenceStatus(device_,previous);
+        const auto imageStatus=pollFrameFence(previous);
         if(imageStatus==VK_NOT_READY)return false;
         check(imageStatus,"vkGetFenceStatus(image)");
     }
+    const auto presentation=pollPresentFence(imageIndex);
+    if(presentation==VK_NOT_READY)return false;
+    check(presentation,"vkGetFenceStatus(present image)");
     // Always wait before resetting a per-frame pool. No per-draw allocations.
     check(vkResetCommandPool(device_, sync.commandPool, 0), "vkResetCommandPool(frame)");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -586,14 +712,19 @@ bool VulkanFrameRuntime::beginFrame(Frame& frame) {
     frame = {sync.commandBuffer, renderPass_, framebuffers_[imageIndex], extent_, imageIndex, frameSlot_};
     acquiredImage_ = imageIndex;
     frameOpen_ = true;
+    postRecorded_ = false;
     colorPassOpen_ = false;
     colorPassRecorded_ = false;
     splitPending_ = false;
     return true;
+} catch (...) {
+    markFrameFailed();
+    throw;
 }
 
 void VulkanFrameRuntime::beginColorPass(const Frame& frame, std::array<float, 4> clearColor,
                                         bool recordSecondaryDraws, bool split) {
+    requireFrameAvailable();
     if (!frameOpen_ || colorPassOpen_ || colorPassRecorded_ ||
         frame.frameSlot != frameSlot_ || frame.imageIndex != acquiredImage_ ||
         frame.cmd != frames_[frameSlot_].commandBuffer)
@@ -617,6 +748,7 @@ void VulkanFrameRuntime::beginColorPass(const Frame& frame, std::array<float, 4>
 }
 
 void VulkanFrameRuntime::resumeColorPass(const Frame& frame, bool secondary) {
+    requireFrameAvailable();
     if(!frameOpen_ || colorPassOpen_ || !colorPassRecorded_ || !splitPending_ ||
        frame.frameSlot != frameSlot_ || frame.imageIndex != acquiredImage_ ||
        frame.cmd != frames_[frameSlot_].commandBuffer)
@@ -629,6 +761,7 @@ void VulkanFrameRuntime::resumeColorPass(const Frame& frame, bool secondary) {
 }
 
 void VulkanFrameRuntime::endColorPass(const Frame& frame) {
+    requireFrameAvailable();
     if (!frameOpen_ || !colorPassOpen_ || frame.frameSlot != frameSlot_ || frame.cmd != frames_[frameSlot_].commandBuffer)
         throw std::logic_error("endColorPass called outside the active frame");
     vkCmdEndRenderPass(frame.cmd);
@@ -636,7 +769,53 @@ void VulkanFrameRuntime::endColorPass(const Frame& frame) {
     colorPassRecorded_ = true;
 }
 
-void VulkanFrameRuntime::endFrame(const Frame& frame) {
+void VulkanFrameRuntime::copySceneForPost(const Frame& frame,VkImage sample,bool alreadySampled){
+    requireFrameAvailable();
+    if(!sceneCopySupported_||!sample||!frameOpen_||colorPassOpen_||!colorPassRecorded_||splitPending_||
+       postRecorded_||frame.frameSlot!=frameSlot_||frame.imageIndex!=acquiredImage_||
+       frame.cmd!=frames_[frameSlot_].commandBuffer)
+        throw std::logic_error("copySceneForPost invalid frame");
+    const auto swap=images_.at(frame.imageIndex);
+    const auto barrier=[](VkImage image,VkImageLayout oldLayout,VkImageLayout newLayout,
+                          VkAccessFlags src,VkAccessFlags dst){
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask=src;b.dstAccessMask=dst;b.oldLayout=oldLayout;b.newLayout=newLayout;
+        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.image=image;b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};return b;
+    };
+    const std::array before{
+        barrier(swap,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT),
+        barrier(sample,alreadySampled?VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,alreadySampled?VK_ACCESS_SHADER_READ_BIT:0u,VK_ACCESS_TRANSFER_WRITE_BIT)};
+    vkCmdPipelineBarrier(frame.cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,uint32_t(before.size()),before.data());
+    VkImageCopy copy{};
+    copy.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.dstSubresource=copy.srcSubresource;
+    copy.extent={frame.extent.width,frame.extent.height,1};
+    vkCmdCopyImage(frame.cmd,swap,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,sample,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+    const std::array after{
+        barrier(swap,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+        barrier(sample,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT)};
+    vkCmdPipelineBarrier(frame.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,0,nullptr,0,nullptr,uint32_t(after.size()),after.data());
+    postRecorded_=true;
+}
+void VulkanFrameRuntime::beginPostColorPass(const Frame& frame){
+    if(!postRecorded_||!colorPassRecorded_||colorPassOpen_||splitPending_||
+       frame.frameSlot!=frameSlot_||frame.imageIndex!=acquiredImage_)
+        throw std::logic_error("beginPostColorPass invalid frame");
+    colorPassRecorded_=false;
+    // The composite covers the entire target; no swapchain load or preserved depth is needed.
+    beginColorPass(frame,{0.f,0.f,0.f,1.f});
+}
+
+void VulkanFrameRuntime::endFrame(const Frame& frame) try {
+    requireFrameAvailable();
     if (!frameOpen_ || colorPassOpen_ || !colorPassRecorded_ || splitPending_ ||
         frame.frameSlot != frameSlot_ || frame.imageIndex != acquiredImage_ ||
         frame.cmd != frames_[frameSlot_].commandBuffer)
@@ -645,6 +824,15 @@ void VulkanFrameRuntime::endFrame(const Frame& frame) {
     check(vkEndCommandBuffer(frame.cmd), "vkEndCommandBuffer(frame)");
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const VkSemaphore done = presentReady_[frame.imageIndex];
+#if defined(VK_EXT_swapchain_maintenance1)
+    VkSwapchainPresentFenceInfoEXT fenceInfo{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
+    if(presentFences_){
+        auto& presentSync=presentSync_[frame.imageIndex];
+        check(vkResetFences(device_,1,&presentSync.fence),"vkResetFences(present)");
+        fenceInfo.swapchainCount=1;
+        fenceInfo.pFences=&presentSync.fence;
+    }
+#endif
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = 1;
     submit.pWaitSemaphores = &sync.acquired;
@@ -655,36 +843,55 @@ void VulkanFrameRuntime::endFrame(const Frame& frame) {
     submit.pSignalSemaphores = &done;
     check(vkResetFences(device_, 1, &sync.completed), "vkResetFences(frame)");
     check(vkQueueSubmit(graphicsQueue_, 1, &submit, sync.completed), "vkQueueSubmit(frame)");
+    sync.submission.submitted(VulkanSubmissionFence::Clock::now());
     imageInFlight_[frame.imageIndex] = sync.completed;
+    // The queue owns this frame, even if presentation fails afterwards.
+    // Do not leave it looking like an unsubmitted recording on that path.
+    frameOpen_ = false;
+    colorPassRecorded_ = false;
+    postRecorded_ = false;
+    acquiredImage_ = UINT32_MAX;
+    frameSlot_ = (frameSlot_ + 1) % kFramesInFlight;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
     present.pWaitSemaphores = &done;
     present.swapchainCount = 1;
     present.pSwapchains = &swapchain_;
     present.pImageIndices = &frame.imageIndex;
+#if defined(VK_EXT_swapchain_maintenance1)
+    if(presentFences_)present.pNext=&fenceInfo;
+#endif
     const VkResult result = vkQueuePresentKHR(graphicsQueue_, &present);
+    // WSI surface/out-of-date rejection still enqueues the queue operations.
+    // A failed submit (OOM, device loss, etc.) must not create a phantom fence.
+    if(presentFences_ && (result==VK_SUCCESS || result==VK_SUBOPTIMAL_KHR ||
+       result==VK_ERROR_OUT_OF_DATE_KHR || result==VK_ERROR_SURFACE_LOST_KHR))
+        presentSync_[frame.imageIndex].submission.submitted(VulkanSubmissionFence::Clock::now());
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
         recreateRequested_ = true;
     else check(result, "vkQueuePresentKHR");
     if(result==VK_SUCCESS || result==VK_SUBOPTIMAL_KHR){
         ++framesPresented_;
         // Present cadence is independent of the gameplay loop cadence.
-        static std::ofstream csv([]{const char* p=std::getenv("OPTICRAFT_FRAME_CSV");return p?std::string(p)+".present.csv":std::string{};}());
-        if(csv){
-            const auto now=std::chrono::steady_clock::now();
-            static auto previous=now;
-            if(framesPresented_>1)csv << framesPresented_ << ',' << std::chrono::duration<double,std::milli>(now-previous).count() << '\n';
-            previous=now;
-        }
+        try {
+            static std::ofstream csv([]{const char* p=std::getenv("OPTICRAFT_FRAME_CSV");return p?std::string(p)+".present.csv":std::string{};}());
+            if(csv){
+                const auto now=std::chrono::steady_clock::now();
+                static auto previous=now;
+                if(framesPresented_>1)csv << framesPresented_ << ',' << std::chrono::duration<double,std::milli>(now-previous).count() << '\n';
+                previous=now;
+            }
+        } catch (...) { /* Optional telemetry cannot invalidate a submitted frame. */ }
     }
-    frameOpen_ = false;
-    colorPassRecorded_ = false;
-    acquiredImage_ = UINT32_MAX;
-    frameSlot_ = (frameSlot_ + 1) % kFramesInFlight;
+} catch (...) {
+    markFrameFailed();
+    throw;
 }
 
 void VulkanFrameRuntime::destroySwapchain() noexcept {
     if (!device_) return;
+    for (const auto& sync : presentSync_) if(sync.fence)vkDestroyFence(device_,sync.fence,nullptr);
+    presentSync_.clear();
     for (auto semaphore : presentReady_) if (semaphore) vkDestroySemaphore(device_, semaphore, nullptr);
     presentReady_.clear();
     for (auto framebuffer : framebuffers_) if (framebuffer) vkDestroyFramebuffer(device_, framebuffer, nullptr);
@@ -707,15 +914,50 @@ void VulkanFrameRuntime::destroySwapchain() noexcept {
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
     format_ = VK_FORMAT_UNDEFINED;
+    sceneCopySupported_=false;postRecorded_=false;
     extent_ = {};
     windowFbWidth_ = windowFbHeight_ = 0;
 }
 
+void VulkanFrameRuntime::waitForIdleForTeardown() noexcept {
+    if(!device_)return;
+    // Actual Vulkan result, NOT the shared loss latch (F9 can synthesize it).
+    // On other failures we cannot prove retirement of pending GPU accesses.
+    bool warned=false;
+    for(;;){
+        const auto result=observeResult(vkDeviceWaitIdle(device_));
+        if(result==VK_ERROR_DEVICE_LOST)return; // actual driver result, not the injection latch
+        if(VulkanSubmissionFence::retirementProved(result))break;
+        if(!warned){
+            std::fprintf(stderr,"[Vulkan] device idle failed (VkResult=%d); preserving resources and retrying\n",int(result));
+            warned=true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    // Device idle only covers fence-bearing queue work. With WSI fences
+    // enabled, their own completion is required before consuming/destroying
+    // the swapchain and its binary semaphores.
+    for(auto& sync:presentSync_){
+        while(sync.submission.pending()){
+            const auto result=observeResult(vkWaitForFences(device_,1,&sync.fence,VK_TRUE,
+                VulkanSubmissionFence::retireSliceNs));
+            if(result==VK_ERROR_DEVICE_LOST)return;
+            sync.submission.observe(result,VulkanSubmissionFence::Clock::now());
+            if(result!=VK_SUCCESS && result!=VK_TIMEOUT && result!=VK_NOT_READY)
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+    }
+}
+
 void VulkanFrameRuntime::shutdown() noexcept {
+    waitForIdleForTeardown();
+    destroyIdle();
+}
+
+void VulkanFrameRuntime::destroyIdle() noexcept {
+    surfaceMaintenanceExt_=false;surfaceMaintenanceKhr_=false;
     memoryBudgetSupported_=false;memoryBudgetTick_=0;memoryBudgetSample_={};driverHeapBudget_={};driverHeapUsage_={};
     if (device_) {
-        // Shutdown/recovery only. Streaming/normal frame submissions never wait idle.
-        vkDeviceWaitIdle(device_);
         destroySwapchain();
         for (auto& f : frames_) {
             if (f.completed) vkDestroyFence(device_, f.completed, nullptr);
@@ -738,12 +980,16 @@ void VulkanFrameRuntime::shutdown() noexcept {
     instance_ = VK_NULL_HANDLE;
     physical_ = VK_NULL_HANDLE;
     depthFormat_ = VK_FORMAT_UNDEFINED;
+    presentFences_=false;
     depthSampled_=false; splitPending_=false;
     graphicsQueue_ = VK_NULL_HANDLE;
     worldgenQueue_ = VK_NULL_HANDLE;
     graphicsFamily_ = UINT32_MAX;
     window_ = nullptr;
+    requestedFbWidth_ = requestedFbHeight_ = 0;
+    windowFbWidth_ = windowFbHeight_ = 0;
     frameOpen_ = false;
+    frameFailed_ = false;
     colorPassOpen_ = false;
     colorPassRecorded_ = false;
     recreateRequested_ = false;

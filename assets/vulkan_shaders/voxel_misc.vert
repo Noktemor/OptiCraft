@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "voxel_address.glsl"
+#include "chunk_appearance.glsl"
 // One 32-byte GPU-produced record -> two triangles. Used for every non-opaque-
 // cube placed block including ALL game Block_Shape variants, plants and fluids.
 struct MiscSlot {uvec4 source; ivec4 origin; ivec4 neighborA; ivec4 neighborB;
@@ -13,6 +14,8 @@ layout(std430,set=0,binding=7) readonly buffer Geometry {uvec4 quads[];};
 layout(std430,set=0,binding=9) readonly buffer UvTable {FaceUv faces[];};
 layout(std430,set=0,binding=10) readonly buffer LightWords {uint lights[];};
 layout(std430,set=2,binding=0) readonly buffer AlphaOrder {uint alphaOrder[];};
+// Prefix of the frame's shared scene-light packet: clock and flora radius.
+layout(std430,set=3,binding=0) readonly buffer SceneClock {uvec4 sceneHeader;};
 layout(push_constant) uniform Projection {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} projection;
 layout(location=0) out vec2 texCoord;
 layout(location=1) out vec3 normal;
@@ -26,6 +29,9 @@ layout(location=5) out vec3 worldPosition;
 layout(location=6) out vec3 localPosition;
 layout(location=7) flat out uint chunkSlot;
 layout(location=8) flat out float alphaScale;
+layout(location=9) out vec2 liquidLocal;
+layout(location=10) flat out vec4 liquidRect;
+layout(location=11) flat out vec2 appearance; // progress and stable voxel hash
 layout(constant_id=0) const int ALPHA_PASS=0;
 void main(){
     // Draw-list partition ABI: firstVertex=0 for direct depth/alpha,
@@ -39,13 +45,25 @@ void main(){
     isBlended = ((mat.flags & 128u) != 0u) ? 1u : 0u;
     // Safety guard; normally the partition excludes the other class entirely.
     // Also supports the diagnostic legacy unpartitioned depth list.
-    if ((isBlended != 0u) != (ALPHA_PASS != 0)) {
+    uint face=a.w&15u;
+    const bool potted=(a.w&0x04000000u)!=0u;
+    bool distantFlora=false;
+    if(face>=6u && !potted && sceneHeader.z!=0u){
+        // Same horizontal square of chunk rings as OpenGL, including floors
+        // at negative coordinates. Never apply the slider to cube foliage.
+        vec2 cameraChunk=floor(projection.eyeAmbient.xz/32.0);
+        vec2 plantChunk=vec2(slots[a.x].origin.xz)/32.0;
+        vec2 delta=abs(plantChunk-cameraChunk);
+        distantFlora=max(delta.x,delta.y)>float(sceneHeader.z);
+    }
+    if (distantFlora || ((isBlended != 0u) != (ALPHA_PASS != 0))) {
         gl_Position=vec4(2.0,0.0,0.0,1.0);
-        texCoord=vec2(0);normal=vec3(0);kind=0u;packedLight=0u;worldPosition=vec3(0);localPosition=vec3(0);chunkSlot=0u;
+        texCoord=vec2(0);liquidLocal=vec2(0);liquidRect=vec4(0);normal=vec3(0);kind=0u;packedLight=0u;worldPosition=vec3(0);localPosition=vec3(0);chunkSlot=0u;
+        appearance=vec2(0);
         return;
     }
     uvec4 b=quads[quadIndex*2u+1u];
-    uint face=a.w&15u, meta=(a.w>>8u)&255u;
+    uint meta=(a.w>>8u)&255u;
     kind=(a.w>>16u)&31u;
     uint idx=a.z;
     MiscSlot cellSlot=slots[a.x];
@@ -55,10 +73,12 @@ void main(){
     vec3 cell=vec3(float(idx&31u),float(idx>>10u),float((idx>>5u)&31u));
     vec3 low=vec3(coord(b.x,0u),coord(b.x,1u),coord(b.x,2u));
     vec3 high=vec3(coord(b.y,0u),coord(b.y,1u),coord(b.y,2u));
+    if((a.w&0x02000000u)!=0u)high.y*=2.0;
     vec2 uv=CORNERS[indexedDepth?vertex-6u:vertex];
     vec3 p;
     if(face>=6u){
         p=vec3(face==6u?uv.x:1.0-uv.x,uv.y,uv.x);
+        if(potted)p=mix(low,high,p);
         normal=vec3(0,1,0); // two-sided flora pass
     }else{
         // Direction order: +X,-X,+Y,-Y,+Z,-Z. Textures use U across
@@ -100,15 +120,55 @@ void main(){
     vec2 textureUv=uv;
     if((kind&8u)!=0u && face<6u && (face>>1u)!=1u)textureUv.y=clamp(p.y,0.0,1.0);
     uint uvFace=min(face,5u);
+    // Cloth occupies [12,56]/64; the beam, pole and wall bracket use the timber tile.
+    if((kind&16u)!=0u && mat.shape==33u)
+        uvFace=(low.y==12.0/64.0 && high.y==56.0/64.0)?0u:2u;
+    if((kind&16u)!=0u && (mat.shape==30u || mat.shape==35u)){
+        bool cap=(low.y==40.0/64.0 && high.y==52.0/64.0) ||
+                 (low.y==12.0/64.0 && high.y==24.0/64.0);
+        // blocks.json puts the head sprite on +Y (2) and the timber on
+        // the side faces (0). Select it for every face of that component.
+        uvFace=cap?2u:0u;
+    }
+    const uint componentFace=(a.w>>4u)&7u;
+    if(componentFace!=0u)uvFace=componentFace-1u;
+    bool rotateGrain=false;
+    if((kind&16u)!=0u&&(mat.shape==6u||mat.shape==8u)&&high.y-low.y<=3.0/16.0){
+        const uint railAxis=high.x-low.x>=high.z-low.z?0u:2u;
+        const uint axis=face>>1u;
+        uvFace=axis==railAxis?2u:0u;
+        rotateGrain=axis!=railAxis&&(axis!=1u||railAxis==0u);
+    }
     FaceUv rect=faces[mat.faceBase+meta*mat.metaStride+uvFace];
-    if(rect.options.x!=0u) textureUv=vec2(textureUv.y,1.0-textureUv.x);
+    if((rect.options.x!=0u)!=rotateGrain) textureUv=vec2(textureUv.y,1.0-textureUv.x);
     // Game atlas UVs are authored for OpenGL textures loaded with STB vertical
     // flip. Vulkan uploads the PNG unchanged; invert V at sampling instead of
     // performing a full-frame CPU pixel swizzle during startup.
     texCoord=mix(rect.uv.xy,rect.uv.zw,textureUv);
     texCoord.y=1.0-texCoord.y;
+    liquidLocal=textureUv;
+    liquidRect=vec4(rect.uv.x,1.0-rect.uv.y,rect.uv.z,1.0-rect.uv.w);
     localPosition=cell+p;chunkSlot=a.x;
-    worldPosition=vec3(slots[a.x].origin.xyz)+localPosition;
+    vec3 origin=vec3(cellSlot.origin.xyz);
+    float coverage=chunkAppearance(uint(cellSlot.metaB.z),sceneHeader);
+    appearance=vec2(coverage,coverage<1.0?chunkAppearanceHash(origin+cell):0.0);
+    worldPosition=origin+localPosition;
+    if(face>=6u && !potted && uv.y>0.5){
+        // Fade expensive/visually tiny subpixel sway in the far field. Use
+        // the cell center so both diagonals fade together.
+        vec3 delta=origin+cell+vec3(0.5)-projection.eyeAmbient.xyz;
+        float dist2=dot(delta,delta);
+        if(dist2<5184.0){
+            // Same corner phase and amplitude as the OpenGL vegetation pass.
+            vec2 anchor=floor(worldPosition.xz);
+            float phase=dot(anchor,vec2(1.7,1.3));
+            float windTime=uintBitsToFloat(sceneHeader.y);
+            float fade=1.0-smoothstep(2304.0,5184.0,dist2);
+            float sway=sin(windTime*1.8+phase)*0.09*fade;
+            worldPosition.xz+=vec2(sway,sway*0.6);
+        }
+    }
+    // localPosition stays in the stationary voxel for light/AO sampling.
     // Negative held-light radius is reserved for the morning mist draw only.
     if(projection.heldLight.w<0.0){
         bool topWater=(kind&8u)!=0u && alphaScale<.99 && face==2u && (packedLight>>4u)>=12u;

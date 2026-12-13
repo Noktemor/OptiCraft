@@ -2,6 +2,7 @@
 #include "entities/effects/Status_Effects.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <array>
 #include <sstream>
@@ -13,11 +14,56 @@ namespace {
 using B=Block_Types;
 constexpr std::array<B,20> splash_types{B::Potion_Regeneration,B::Potion_Regeneration_II,B::Potion_Speed,B::Potion_Speed_II,B::Potion_Jump,B::Potion_Jump_II,B::Potion_Slowness,B::Potion_Slowness_II,B::Potion_Poison,B::Potion_Poison_II,B::Potion_Resistance,B::Potion_Resistance_II,B::Potion_Breath,B::Potion_Breath_II,B::Potion_Fireward,B::Potion_Fireward_II,B::Potion_Veil,B::Potion_Veil_II,B::Potion_Night,B::Potion_Night_II};
 }
-bool is_drinkable(B type){return (type>=B::Drink_First&&type<=B::Drink_Last)||(type>=B::Drink_Extra_First&&type<=B::Drink_Extra_Last);}
-B splash_variant(B type){if(type>=B::Drink_Extra_First&&type<=B::Drink_Extra_Last)return splash_types[16+static_cast<unsigned>(type)-static_cast<unsigned>(B::Drink_Extra_First)];return is_drinkable(type)?splash_types[static_cast<unsigned>(type)-static_cast<unsigned>(B::Drink_First)]:type;}
-B drink_variant(B type){for(size_t i=0;i<splash_types.size();++i)if(splash_types[i]==type)return static_cast<B>(i<16?static_cast<unsigned>(B::Drink_First)+i:static_cast<unsigned>(B::Drink_Extra_First)+i-16);return B::Air;}
+bool is_extended_potion(B t){
+    return t>=B::Extended_Drink_First&&t<=B::Extended_Splash_Last;
+}
+bool is_lingering(B type){return type>=B::Lingering_First&&type<=B::Lingering_Last;}
+B lingering_variant(B splash){
+    const auto i=std::find(splash_types.begin(),splash_types.end(),splash);
+    if(i!=splash_types.end())return B(unsigned(B::Lingering_First)+unsigned(i-splash_types.begin()));
+    if(splash>=B::Extended_Splash_First&&splash<=B::Extended_Splash_Last)
+        return B(unsigned(B::Lingering_First)+unsigned(splash_types.size())+unsigned(splash)-unsigned(B::Extended_Splash_First));
+    return B::Air;
+}
+bool is_drinkable(B type){
+    return (type>=B::Drink_First&&type<=B::Drink_Last)||(type>=B::Drink_Extra_First&&type<=B::Drink_Extra_Last)||
+           (type>=B::Extended_Drink_First&&type<=B::Extended_Drink_Last);
+}
+B splash_variant(B type){
+    if(type>=B::Extended_Drink_First&&type<=B::Extended_Drink_Last)
+        return B(unsigned(B::Extended_Splash_First)+unsigned(type)-unsigned(B::Extended_Drink_First));
+    if(type>=B::Drink_Extra_First&&type<=B::Drink_Extra_Last)
+        return splash_types[16+unsigned(type)-unsigned(B::Drink_Extra_First)];
+    if(type>=B::Drink_First&&type<=B::Drink_Last)return splash_types[unsigned(type)-unsigned(B::Drink_First)];
+    return type;
+}
+B drink_variant(B type){
+    if(type>=B::Extended_Splash_First&&type<=B::Extended_Splash_Last)
+        return B(unsigned(B::Extended_Drink_First)+unsigned(type)-unsigned(B::Extended_Splash_First));
+    for(size_t i=0;i<splash_types.size();++i)
+        if(splash_types[i]==type)return B(i<16?unsigned(B::Drink_First)+i:unsigned(B::Drink_Extra_First)+i-16);
+    return B::Air;
+}
+B extended_variant(B type){
+    if(is_extended_potion(type))return B::Air;
+    const auto splash=splash_variant(type);
+    for(std::size_t i=0;i<splash_types.size();i+=2)if(splash==splash_types[i])
+        return B(unsigned(is_drinkable(type)?B::Extended_Drink_First:B::Extended_Splash_First)+i/2);
+    return B::Air;
+}
 std::optional<Potion_Info> potion_of(Block_Types type) {
+    if(is_lingering(type)){
+        const auto i=unsigned(type)-unsigned(B::Lingering_First);
+        auto effect=potion_of(i<splash_types.size()?splash_types[i]:B(unsigned(B::Extended_Splash_First)+i-unsigned(splash_types.size())));
+        if(effect)effect->duration*=.25f;
+        return effect;
+    }
     type=splash_variant(type);
+    if(type>=B::Extended_Splash_First&&type<=B::Extended_Splash_Last){
+        auto base=potion_of(splash_types[2*(unsigned(type)-unsigned(B::Extended_Splash_First))]);
+        if(base)base->duration*=2.f;
+        return base;
+    }
     switch (type) {
         case Block_Types::Potion_Regeneration:
             return Potion_Info{Status_Effect::Regeneration, Config::potion_regen_duration, 0};
@@ -51,6 +97,11 @@ bool is_potion(Block_Types type) {
     return potion_of(type).has_value();
 }
 
+uint64_t Status_Effects::cloud_target_key() noexcept {
+    static std::atomic<uint64_t> next{1};
+    if(!m_cloud_target_key)m_cloud_target_key=next.fetch_add(1,std::memory_order_relaxed);
+    return m_cloud_target_key;
+}
 void Status_Effects::apply(Status_Effect effect, float duration, int amplifier) {
     if (!std::isfinite(duration)||duration<=0.f||static_cast<unsigned>(effect)>=status_effect_count)return;
     duration=std::min(duration,3600.f);amplifier=std::clamp(amplifier,0,3);
@@ -86,7 +137,7 @@ bool Status_Effects::deserialize(std::string_view data) {
     if(!next.has(Status_Effect::Poison))next.m_poison_progress=0;
     *this=std::move(next);return true;
 }
-void Status_Effects::clear() {
+void Status_Effects::clear() noexcept {
     m_slots.clear();
     m_regen_progress = 0.0f;m_poison_progress=0;m_poison_ticks=0;
 }

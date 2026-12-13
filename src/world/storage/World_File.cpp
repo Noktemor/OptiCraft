@@ -1,5 +1,6 @@
 #include "utils/configs/Config_World.h"
 #include "world/storage/World_File.h"
+#include "world/storage/Atomic_File.h"
 
 #include "utils/logging/Logger.h"
 
@@ -13,8 +14,10 @@
 #include <optional>
 #include <utility>
 #include <vector>
+#include <shared_mutex>
 
 namespace {
+    std::shared_mutex legacy_migration_gate;
     void skip_whitespace(const std::string& input, size_t& position) {
         while (position < input.size() && std::isspace(static_cast<unsigned char>(input[position]))) {
             ++position;
@@ -151,7 +154,7 @@ bool World_File::load(World_Settings& settings) const {
     }
 
     if (const auto algorithm = read_uint32_field(contents,"generation_algorithm")) {
-        if (*algorithm != 1u && *algorithm != 2u && *algorithm != 3u && *algorithm != 4u) return false;
+        if (*algorithm != 1u && *algorithm != 2u && *algorithm != 3u && *algorithm != 4u && *algorithm != 5u && *algorithm != 6u) return false;
         settings.generation_algorithm = *algorithm;
     }
     if (const auto dim = read_string_field(contents, "dimension")) settings.dimension = *dim;
@@ -163,6 +166,8 @@ bool World_File::load(World_Settings& settings) const {
     const auto pz = read_float_field(contents, "player_z");
     settings.has_player_position = px && py && pz;
     if (settings.has_player_position) { settings.player_x = *px; settings.player_y = *py; settings.player_z = *pz; }
+    settings.enchant_seed=read_uint32_field(contents,"enchant_seed").value_or(0x5A19F37Bu);
+    settings.player_absorption=read_uint32_field(contents,"player_absorption").value_or(0);
     settings.player_effects=read_string_field(contents,"player_effects").value_or("");
     if (const auto dt = read_float_field(contents, "day_time")) settings.day_time = *dt;
     if (const auto dc = read_float_field(contents, "day_count")) settings.day_count = static_cast<int>(*dc);
@@ -174,54 +179,57 @@ bool World_File::load(World_Settings& settings) const {
 }
 
 bool World_File::save(const World_Settings& settings) const {
-    std::error_code error;
-    const std::filesystem::path directory = m_path.parent_path();
-    if (!directory.empty()) {
-        std::filesystem::create_directories(directory, error);
-        if (error) {
-            LOG_ERROR("Cannot create world directory " + directory.string() + ": " + error.message());
-            return false;
+    return Atomic_File::replace(m_path, [&](std::ostream& file) {
+        file << "{\n"
+             << "  \"name\": \"" << escape_json(settings.name) << "\",\n"
+             << "  \"generation_folder\": \"" << escape_json(settings.generation_folder) << "\",\n"
+             << "  \"seed\": " << settings.seed << ",\n"
+             << "  \"generation_algorithm\": " << settings.generation_algorithm << ",\n"
+             << "  \"dimension\": \"" << escape_json(settings.dimension) << "\",\n"
+             << "  \"biome\": \"" << escape_json(settings.biome) << "\",\n"
+             << "  \"game_mode\": \"" << escape_json(settings.game_mode) << "\",\n"
+             << "  \"last_played\": \"" << escape_json(settings.last_played) << "\",\n";
+        if (settings.has_player_position) {
+            file << "  \"player_x\": " << settings.player_x << ",\n"
+                 << "  \"player_y\": " << settings.player_y << ",\n"
+                 << "  \"player_z\": " << settings.player_z << ",\n";
         }
-    }
+        file << "  \"enchant_seed\": " << settings.enchant_seed << ",\n";
+        file << "  \"player_absorption\": " << settings.player_absorption << ",\n";
+        file << "  \"player_effects\": \"" << escape_json(settings.player_effects) << "\",\n";
+        file << "  \"day_time\": " << settings.day_time << ",\n"
+             << "  \"day_count\": " << settings.day_count << "\n"
+             << "}\n";
 
-    std::ofstream file(m_path, std::ios::trunc);
-    if (!file) {
-        LOG_ERROR("Cannot write world settings: " + m_path.string());
-        return false;
-    }
-
-    file << "{\n"
-         << "  \"name\": \"" << escape_json(settings.name) << "\",\n"
-         << "  \"generation_folder\": \"" << escape_json(settings.generation_folder) << "\",\n"
-         << "  \"seed\": " << settings.seed << ",\n"
-         << "  \"generation_algorithm\": " << settings.generation_algorithm << ",\n"
-         << "  \"dimension\": \"" << escape_json(settings.dimension) << "\",\n"
-         << "  \"biome\": \"" << escape_json(settings.biome) << "\",\n"
-         << "  \"game_mode\": \"" << escape_json(settings.game_mode) << "\",\n"
-         << "  \"last_played\": \"" << escape_json(settings.last_played) << "\",\n";
-    if (settings.has_player_position) {
-        file << "  \"player_x\": " << settings.player_x << ",\n"
-             << "  \"player_y\": " << settings.player_y << ",\n"
-             << "  \"player_z\": " << settings.player_z << ",\n";
-    }
-    file << "  \"player_effects\": \"" << escape_json(settings.player_effects) << "\",\n";
-    file << "  \"day_time\": " << settings.day_time << ",\n"
-         << "  \"day_count\": " << settings.day_count << "\n"
-         << "}\n";
-
-    if (!file) {
-        LOG_ERROR("Failed while writing world settings: " + m_path.string());
-        return false;
-    }
-    return true;
+    });
 }
 
 
 std::filesystem::path World_File::get_region_path(const std::string& generation_folder) const {
-    // Разные пресеты генерации остаются изолированными: F6 переключает Classic и
-    // Islands при одном и том же world.json, и смешивать их чанки нельзя.
-    const std::filesystem::path world_root = m_path.parent_path();
-    return world_root / "chunks" / (generation_folder + ".region");
+    // Ключи измерений не меняются: они используются и вне хранилища чанков.
+    const auto dir = m_path.parent_path() / "chunks";
+    if (generation_folder == "Classic") return dir / "Terra.region";
+    if (generation_folder == "nether_Classic") return dir / "Hell.region";
+    if (generation_folder == "end_Classic") return dir / "Rift.region";
+    return dir / (generation_folder + ".region");
+}
+
+std::shared_ptr<Region_File> World_File::open_region(const std::string& generation_folder) const {
+    // Не допускаем коллизий с зарезервированными именами даже на Windows.
+    std::string lower = generation_folder;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower == "terra" || lower == "hell" || lower == "rift") {
+        LOG_ERROR("World_File: reserved storage key: " + generation_folder);
+        return {};
+    }
+    const auto path = get_region_path(generation_folder);
+    const auto legacy = m_path.parent_path() / "chunks" / (generation_folder + ".region");
+    return Region_File::get(path, legacy);
+}
+
+bool World_File::prepare_dimension_regions() const {
+    // Получение объекта не создаёт файл: новый мир остаётся ленивым.
+    return open_region("Classic") && open_region("nether_Classic") && open_region("end_Classic");
 }
 
 std::filesystem::path World_File::get_legacy_chunk_path(int chunk_x, int chunk_y, int chunk_z,
@@ -283,11 +291,14 @@ namespace {
 bool World_File::load_chunk(int chunk_x, int chunk_y, int chunk_z,
                             const std::string& generation_folder,
                             Chunk_Block_Grid& blocks) const {
-    auto region = Region_File::get(get_region_path(generation_folder));
+    std::shared_lock migration_lock(legacy_migration_gate);
+    auto region = open_region(generation_folder);
     if (!region) return false;
 
     const Region_File::Key key{chunk_x, chunk_y, chunk_z};
     if (region->read(key, blocks)) return true;
+    // Старый .bin не должен подменять сохранённый, но нечитаемый чанк.
+    if (!region->confirmed_absent(key)) return false;
 
     // Миграция: чанка нет в region-файле, но может лежать старый c_x_y_z.bin.
     // Переносим его внутрь region-файла и удаляем исходник, чтобы каталог
@@ -311,15 +322,24 @@ bool World_File::load_chunk(int chunk_x, int chunk_y, int chunk_z,
 bool World_File::save_chunk(int chunk_x, int chunk_y, int chunk_z,
                             const std::string& generation_folder,
                             const Chunk_Block_Grid& blocks) const {
-    auto region = Region_File::get(get_region_path(generation_folder));
+    auto region = open_region(generation_folder);
     if (!region) return false;
     return region->write(Region_File::Key{chunk_x, chunk_y, chunk_z}, blocks);
 }
 
-void World_File::flush_chunks(const std::string& generation_folder) const {
-    auto region = Region_File::get(get_region_path(generation_folder));
+bool World_File::flush_chunks(const std::string& generation_folder) const {
+    auto region = open_region(generation_folder);
     if (region && !region->flush()) {
         LOG_ERROR("World_File: не удалось сбросить индекс чанков: " +
                   get_region_path(generation_folder).string());
+        return false;
     }
+    return static_cast<bool>(region);
+}
+
+bool World_File::checkpoint(const std::function<bool()>& copy) const {
+    // Migration can remove a legacy file after writing its replacement region.
+    // Keep the pair stable and freeze the actual region streams during the copy.
+    std::unique_lock migration_lock(legacy_migration_gate);
+    return Region_File::checkpoint_under(m_path.parent_path(), copy);
 }

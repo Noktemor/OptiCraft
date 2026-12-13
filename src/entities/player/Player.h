@@ -13,6 +13,7 @@
 #include "world/chunks/Chunk_Manager.h"
 #include "physics/Liquid_Physics.h"
 #include "entities/effects/Status_Effects.h"
+#include "entities/player/Absorption_Buffer.h"
 
 class Player {
 private:
@@ -30,6 +31,9 @@ private:
 
     // Полёт
     bool m_is_flying = false;
+    bool m_airfoil_equipped=false,m_airfoil_open=false;
+    float m_airfoil_boost=0.f,m_airfoil_seconds=0.f;
+    void update_airfoil(float dt,const Chunk_Manager& chunks);
     bool m_double_jump_flight = false; // двойной прыжок переключает полёт (только творческий режим)
     bool m_jump_was_down = false;      // Space был зажат в прошлом кадре — ловим фронт нажатия
     float m_jump_tap_timer = 0.0f;     // > 0: идёт окно, в котором второе нажатие даст полёт
@@ -48,6 +52,10 @@ private:
     // Здоровье
     int m_health;
     int m_max_health;
+    Absorption_Buffer m_absorption;
+    using Rescue_Hook=bool(*)(void*) noexcept;
+    Rescue_Hook m_rescue_hook=nullptr;
+    void* m_rescue_ctx=nullptr;
 
     // Голод (Survival). Модель как в Minecraft 1.8: еда (0..max) + насыщение + истощение,
     // см. константы в Config.h и update_hunger(). В Creative не тратится (m_hunger_enabled).
@@ -79,7 +87,8 @@ private:
     bool m_fall_damage_enabled = false;
     int m_feather_falling_level = 0;
     float m_fall_start_height = 0.0f;
-    void apply_fall_damage();
+    bool m_amber_sliding = false;
+    void apply_fall_damage(float scale);
 
     // Ввод
     Input_Manager::Move_Input m_pending_input;
@@ -110,8 +119,13 @@ public:
     // Полёт
     void toggle_flying() { set_flying(!m_is_flying); }
     // Выключение полёта снимает и noclip.
-    void set_flying(bool flying) { m_is_flying = flying; m_velocity = glm::vec3(0.0f); if (!flying) m_noclip = false; }
+    void set_flying(bool flying) { close_airfoil(); m_is_flying = flying; m_velocity = glm::vec3(0.0f); if (!flying) m_noclip = false; }
     bool is_flying() const { return m_is_flying; }
+    bool is_gliding() const {return m_airfoil_open;}
+    void set_airfoil_equipped(bool equipped){m_airfoil_equipped=equipped;if(!equipped)close_airfoil();}
+    void close_airfoil(){m_airfoil_open=false;m_airfoil_boost=0.f;}
+    bool boost_airfoil();
+    int take_airfoil_wear(){const int wear=int(m_airfoil_seconds);m_airfoil_seconds-=float(wear);return wear;}
     // Noclip — полёт без коллизий; имеет смысл только вместе с полётом.
     void set_noclip(bool noclip) { m_noclip = noclip && m_is_flying; }
     bool is_noclip() const { return m_noclip; }
@@ -122,6 +136,7 @@ public:
     // Верховая езда
     bool is_riding() const { return m_is_riding; }
     void set_riding(bool riding) {
+        close_airfoil();
         m_is_riding = riding;
         m_velocity = glm::vec3(0.0f);
         m_fall_start_height = m_position.y; // падение с седла не считается
@@ -137,6 +152,14 @@ public:
     int get_max_health() const { return m_max_health; }
     bool is_alive() const { return m_health > 0; }
     void take_damage(int amount);
+    void set_lethal_damage_rescue(bool(*hook)(void*) noexcept,void* context) noexcept {
+        m_rescue_hook=hook;m_rescue_ctx=context;
+    }
+    void tick_absorption() noexcept {m_absorption.tick();}
+    void clear_consumable_effects() noexcept {m_effects.clear();m_absorption={};}
+    unsigned absorption_health() const noexcept {return m_absorption.points;}
+    uint32_t absorption_snapshot() const noexcept {return m_absorption.encode();}
+    void restore_absorption(uint32_t value) noexcept {m_absorption=Absorption_Buffer::decode(value);}
     void heal(int amount);
 
     // Эффекты зелий (регенерация, скорость, сила прыжка). Тикают в update().
@@ -156,6 +179,7 @@ public:
     // Есть только пока не сыт (как в Minecraft): при полной еде ПКМ с едой ничего не делает.
     bool can_eat() const { return m_food_level < Config::player_max_food; }
     // Съеденный предмет: +очки еды (до максимума) и +насыщение (не выше текущей еды).
+    bool eat_item(Block_Types type,int food_points,float saturation);
     void eat(int food_points, float saturation);
 
     // Урон от падения (Survival) — вкл/выкл извне в зависимости от текущего режима игры.
@@ -165,7 +189,7 @@ public:
     // чтобы не получить урон за падение, случившееся ещё в Creative/полёте.
     void reset_fall_tracking() { m_fall_start_height = m_position.y; }
     // Гасит текущую скорость — нужно после телепорта, чтобы игрок не "долетел" со старым импульсом.
-    void reset_velocity() { m_velocity = glm::vec3(0.0f); m_impulse = glm::vec3(0.0f); }
+    void reset_velocity() { close_airfoil(); m_velocity = glm::vec3(0.0f); m_impulse = glm::vec3(0.0f); }
 
     // Импульс от инструмента: direction — направление (нормализуется), speed — блоков/с.
     // Горизонталь уходит в m_impulse и затухает; вертикаль даётся сразу скоростью прыжка.

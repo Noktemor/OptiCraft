@@ -30,6 +30,7 @@ class CaveStamps {
     static void multiply(uint a,uint b,uint& hi,uint& lo){uint64_t v=uint64_t(a)*b;hi=uint(v>>32);lo=uint(v);}
 public:
     std::vector<Gpu_Cave_Dispatch::Stamp> stamps;
+    void useRidgeNoise(bool enabled) noexcept {noise_.useRidgeNoise(enabled);}
     CaveStamps(const Gpu_Noise_Tables& tables,std::span<const int32_t> heights,int rx,int rz,int cx,int cz)
         :heights_(heights),regionX_(rx),regionZ_(rz),chunkX_(cx),chunkZ_(cz){
         if(heights.size()!=896u*896u||!noise_.initialize(tables))throw std::invalid_argument("Cave inputs");

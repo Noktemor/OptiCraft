@@ -20,6 +20,7 @@
 
 #include <glm/glm.hpp>
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,16 +39,54 @@ public:
     class ScopedEntitySink {
     public:
         explicit ScopedEntitySink(const EntitySink& sink);
+        // Suspend an outer Vulkan capture while preparing an explicit GL pose.
+        ScopedEntitySink();
         ~ScopedEntitySink();
         ScopedEntitySink(const ScopedEntitySink&)=delete;
         ScopedEntitySink& operator=(const ScopedEntitySink&)=delete;
     private: const EntitySink* previous_=nullptr;
     };
+    // The model cache retains GL assets until graphics shutdown. A frame
+    // contains copied pose/armor values, never a Mob instance.
+    struct GL_Armor_Box { glm::vec3 center{}, size{}; Block_Types type=Block_Types::Air; };
+    struct GL_Draw {
+        std::shared_ptr<const Mob_Model> model;
+        glm::mat4 transform{1.f};
+        std::vector<glm::mat4> bones;
+        bool has_skin=false;
+        float hurt_flash=0.f;
+        int world_light=-1; // packed sky/block from the owner; -1 for previews
+        std::string hidden_material;
+        std::array<GL_Armor_Box,5> armor{};
+        Entity_Visual_Motion motion;
+        std::shared_ptr<const OptiCraft::Vulkan::EntityAnimationSample> animation,previous_animation;
+        bool interpolate_skeleton=false;
+    };
+    using GL_Entity_Sink=std::function<void(GL_Draw&&)>;
+    class Scoped_GL_Entity_Sink {
+    public:
+        explicit Scoped_GL_Entity_Sink(const GL_Entity_Sink& sink);
+        ~Scoped_GL_Entity_Sink();
+        Scoped_GL_Entity_Sink(const Scoped_GL_Entity_Sink&)=delete;
+        Scoped_GL_Entity_Sink& operator=(const Scoped_GL_Entity_Sink&)=delete;
+    private: const GL_Entity_Sink* previous_=nullptr;
+    };
+    static void render_gl_draw(const GL_Draw& draw, const Shader& shader,
+        const glm::mat4& view,const glm::mat4& projection,float ambient,
+        const glm::mat4* transform_override = nullptr,float alpha=1.f,
+        const glm::vec3& viewer=glm::vec3(0),const glm::vec4& held=glm::vec4(0));
+    // Applies only to a renderer-owned copy of the immutable Vulkan draw.
+    static void interpolate_vulkan_draw(OptiCraft::Vulkan::EntityDraw& draw,float alpha);
     Mob() = default;
 
     // Загружает (или берёт из общего кэша, если уже загружалась) модель
     // из .glb по пути. Возвращает false, если файл не найден/битый.
     bool load(const std::string& glb_path);
+    // Compatible, already loaded costumes keep the exact pose, equipment and frame identity.
+    std::shared_ptr<Mob_Model> model_asset() const { return m_model; }
+    void use_model_asset(const std::shared_ptr<Mob_Model>& skin) noexcept { if(skin)m_model=skin; }
+    int bone_index(const char* name) const;
+    void set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept;
 
     // Двигает время текущего анимационного клипа. Ничего не делает, если
     // анимация не задана (play_animation ещё не вызывался) или модель без скелета.
@@ -105,6 +144,10 @@ public:
         m_equipment.set(slot, item);
         return true;
     }
+    void restore_equipment(Mob_Equipment&& loaded) noexcept {
+        if(m_anthropomorphic)m_equipment=std::move(loaded);
+    }
+    bool equip_armor_from(Item_Stack& source) {return m_anthropomorphic&&m_equipment.equip_armor_from(source);}
     const Mob_Equipment* equipment() const { return m_anthropomorphic ? &m_equipment : nullptr; }
 
     // Габариты модели в её локальных координатах (до поворота по yaw, до масштаба), посчитанные
@@ -128,6 +171,7 @@ public:
     // деструктор Mob_Model отрабатывал в exit-хендлерах ПОСЛЕ
     // glfwTerminate() и падал на glDeleteVertexArrays с мёртвым контекстом.
     static void clear_model_cache();
+    static void release_gl_armor();
 
     // Скрыть кости, в имени которых есть token (без учёта регистра), вместе со всеми их потомками.
     // Скрытая кость схлопывается в точку сустава, поэтому её геометрия не рисуется. Нужно для
@@ -137,9 +181,13 @@ public:
     void set_hidden_material_matching(const std::string& token) { m_hidden_material_token = token; }
 
 private:
+    Entity_Visual_Id m_visual_identity;
     std::string m_hidden_bone_token;
     std::string m_hidden_material_token;
     std::shared_ptr<Mob_Model> m_model;
+    struct Pose_Offset { int bone=-1; glm::quat rotation{1.f,0.f,0.f,0.f}; };
+    std::array<Pose_Offset,4> m_pose_offsets{};
+    size_t m_pose_offset_count=0;
 
     glm::vec3 m_position{0.0f};
     float m_yaw_degrees = 0.0f;
@@ -160,9 +208,11 @@ private:
     // Считает итоговые skin-матрицы (по одной на кость, в порядке m_model->get_bones())
     // для текущего m_current_animation/m_animation_time — готовые к заливке
     // в uniform mat4 bones[] шейдера.
-    void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const Animation_Clip* clip, float time) const;
-    void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices) const;
-    void render_equipment(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity, const glm::mat4& model_matrix) const;
+    void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const Animation_Clip* clip, float time,
+        OptiCraft::Vulkan::EntityAnimationSample* capture=nullptr) const;
+    void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices,
+        OptiCraft::Vulkan::EntityAnimationSample* capture=nullptr) const;
+    std::array<GL_Armor_Box,5> capture_armor() const;
 };
 
 #endif //OPTICRAFT_MOB_H

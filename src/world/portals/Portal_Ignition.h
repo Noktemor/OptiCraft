@@ -48,6 +48,16 @@ std::optional<Frame> targeted(glm::ivec3 clicked,glm::ivec3 place,Read&& read) {
         }
     return {};
 }
+// An automatic igniter points at the opening, not at an obsidian face.
+template<class Read>
+std::optional<Frame> at_opening(glm::ivec3 place,Read&& read) {
+    if(read(place)!=Block_Types::Air)return {};
+    for(bool along_z:{false,true})for(int y=1;y<=3;++y)for(int x=1;x<=2;++x){
+        const Frame frame{place-glm::ivec3(along_z?0:x,y,along_z?x:0),along_z};
+        if(valid(frame,read))return frame;
+    }
+    return {};
+}
 template<class Read>
 std::optional<Frame> nearby(glm::ivec3 center,Read&& read) {
     for(bool z:{false,true}) for(int dy=-4;dy<=2;++dy)

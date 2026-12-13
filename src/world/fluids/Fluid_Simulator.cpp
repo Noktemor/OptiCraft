@@ -1,10 +1,12 @@
 #include "utils/configs/Config_World.h"
 #include "utils/profiling/Profiler.h"
 #include "world/fluids/Fluid_Simulator.h"
+#include "world/fluids/Sponge.h"
 
 #include "world/chunks/Chunk_Manager.h"
 
 #include <algorithm>
+#include <chrono>
 
 namespace {
     // Четыре горизонтальных направления (порядок как у Direction.Plane.HORIZONTAL).
@@ -221,8 +223,7 @@ namespace {
         }
     }
 
-    void tick_cell(Chunk_Manager& chunks, Fluid_Simulator& sim, const glm::ivec3& pos) {
-        const Cell cell = read_cell(chunks, pos);
+    void tick_cell(Chunk_Manager& chunks, Fluid_Simulator& sim, const glm::ivec3& pos,const Cell& cell) {
         if (!cell.loaded || !is_liquid(cell.type)) return;
 
         const Block_Types fluid = cell.type;
@@ -247,10 +248,7 @@ namespace {
 
 void Fluid_Simulator::schedule(const glm::ivec3& position, int delay_ticks) {
     const uint64_t due = m_tick + static_cast<uint64_t>(std::max(1, delay_ticks));
-    const auto it = m_scheduled.find(position);
-    if (it != m_scheduled.end() && it->second <= due) return;   // уже назначено раньше
-    m_scheduled[position] = due;
-    m_queue.push({due, m_sequence++, position});
+    if (m_queue.schedule(position, due, m_sequence)) ++m_sequence;
 }
 
 void Fluid_Simulator::notify_changed(Chunk_Manager& chunks, const glm::ivec3& position) {
@@ -258,10 +256,15 @@ void Fluid_Simulator::notify_changed(Chunk_Manager& chunks, const glm::ivec3& po
     static constexpr glm::ivec3 k_around[7] = {
         {0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
     };
+    bool changedToWater=false;
     for (const glm::ivec3& d : k_around) {
         const glm::ivec3 p = position + d;
         const Cell cell = read_cell(chunks, p);
-        if (cell.loaded && is_liquid(cell.type)) {
+        if (!cell.loaded) continue;
+        if (d==glm::ivec3(0))changedToWater=cell.type==Block_Types::Water;
+        if (cell.type==Block_Types::Sponge && (changedToWater || d==glm::ivec3(0))){
+            schedule(p,1);
+        }else if(is_liquid(cell.type)){
             schedule(p, get_block_props(cell.type).fluid_tick_delay);
         }
     }
@@ -270,7 +273,7 @@ void Fluid_Simulator::notify_changed(Chunk_Manager& chunks, const glm::ivec3& po
 void Fluid_Simulator::update(Chunk_Manager& chunks, float delta_time) {
     OC_ZONE("Fluid::update");
     reset_chunk_cache();
-    if (m_scheduled.empty()) {
+    if (m_queue.empty()) {
         m_accumulator = 0.0f;   // без работы время не копим: иначе после паузы был бы всплеск тиков
         return;
     }
@@ -278,38 +281,59 @@ void Fluid_Simulator::update(Chunk_Manager& chunks, float delta_time) {
     m_accumulator = std::min(m_accumulator + delta_time, 0.5f);
     int budget = Config::fluid_max_updates_per_frame;
     int processed = 0;
-    int stale = 0;
+    // Мягкий бюджет: неделимую операцию над одной клеткой не прерываем.
+    // Проверяем срок перед следующей клеткой, а не после пачки из восьми.
+    // Первую подошедшую клетку обрабатываем даже при просроченном бюджете.
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(2);
+    bool exhausted = false;
 
     while (m_accumulator >= Config::fluid_tick_seconds) {
         m_accumulator -= Config::fluid_tick_seconds;
         ++m_tick;
 
         while (!m_queue.empty() && m_queue.top().due <= m_tick && budget > 0) {
-            const Entry entry = m_queue.top();
-            m_queue.pop();
-
-            const auto it = m_scheduled.find(entry.position);
-            if (it == m_scheduled.end() || it->second != entry.due) {
-                ++stale;
-                continue;   // устаревшая запись
+            if (processed != 0 && Clock::now() >= deadline) {
+                exhausted = true;
+                break;
             }
-            m_scheduled.erase(it);
-
-            tick_cell(chunks, *this, entry.position);
+            const auto entry = m_queue.pop();
+            const auto current=read_cell(chunks,entry.position);
+            if(current.loaded && current.type==Block_Types::Sponge){
+                const auto water=Sponge::collect(entry.position,[&](const glm::ivec3& p){
+                    const auto cell=read_cell(chunks,p);
+                    return cell.loaded && cell.type==Block_Types::Water;
+                });
+                if(water.count){
+                    // A single journal commits wet sponge and drained cells
+                    // together, so a rejected edit never removes free water.
+                    try{
+                        std::vector<std::pair<glm::ivec3,Block_Types>> writes;
+                        std::vector<glm::ivec3> changed;
+                        writes.reserve(water.count+1);
+                        for(std::size_t i=0;i<water.count;++i)
+                            writes.emplace_back(water.cells[i],Block_Types::Air);
+                        writes.emplace_back(entry.position,Block_Types::Wet_Sponge);
+                        if(!chunks.set_structure_blocks_world(writes,changed))schedule(entry.position,1);
+                    }catch(const std::bad_alloc&){schedule(entry.position,1);}
+                }
+                // Absorption can do up to 65 writes; charge accordingly.
+                budget-=static_cast<int>(water.count);
+            }else{
+                tick_cell(chunks, *this, entry.position,current);
+            }
             ++processed;
             --budget;
         }
-        if (budget <= 0) break;   // остаток досчитаем в следующем кадре (сроки просрочены — ничего не теряется)
+        if (budget <= 0 || exhausted) break;   // остаток досчитаем в следующем кадре (сроки просрочены — ничего не теряется)
     }
-    if (processed || stale) {
-        OC_PLOT("Fluid scheduled cells", m_scheduled.size());
+    if (processed) {
+        OC_PLOT("Fluid scheduled cells", m_queue.size());
         OC_PLOT("Fluid processed cells", processed);
-        OC_PLOT("Fluid stale entries", stale);
     }
 }
 
 void Fluid_Simulator::clear() {
-    m_queue = {};
-    m_scheduled.clear();
+    m_queue.clear();
     m_accumulator = 0.0f;
 }

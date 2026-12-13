@@ -18,20 +18,35 @@ shared uint lodOwn[256];
 // Four lanes jointly own two adjacent rows. Each lane contributes eight
 // columns to both row masks, then one lane per row combines the four parts.
 shared uint lodRowLo[64],lodRowHi[64];
+// Aligned X neighbours share one 32-bit source word. Read it once,
+// including when the slot represents an inline uniform block.
+uint lodVoxelPair(ChunkSlot chunk,ivec3 p){
+    uint word=uint(p.y*512+p.z*16+(p.x>>1));
+    return VOXEL_WORD(blocks,chunk.source.x,word,chunk.origin.w,VOXEL_UNIFORM_BLOCK);
+}
 uint macroCode(ChunkSlot chunk,ivec3 p){
     if(any(lessThan(p,ivec3(2)))||any(greaterThanEqual(p,ivec3(30))))return LOD_EXACT;
     ivec3 base=p&ivec3(~1);
     uint n=0u,representative=0u;
     ivec3 air=base;
-    for(uint j=0u;j<8u;++j){
-        ivec3 offset=ivec3(int(j&1u),int((j>>1u)&1u),int(j>>2u));
-        uint id=atLocal(chunk,base+offset);
-        if(id==0u){air=base+offset;continue;}
-        // Never approximate a special or non-occluding material, even if a
-        // stale/diagnostic palette incorrectly enabled LOD2.
-        if((materialFlags[id]&3u)!=3u)return LOD_EXACT;
-        if(n==0u)representative=id|(j<<16u);
-        ++n;
+    for(uint j=0u;j<8u;j+=2u){
+        ivec3 offset=ivec3(0,int((j>>1u)&1u),int(j>>2u));
+        uint pair=lodVoxelPair(chunk,base+offset);
+        uint lo=pair&65535u,hi=pair>>16u;
+        // Keep original sample order (and thus the representative material)
+        // and never approximate a special/non-occluding cube.
+        if(lo==0u)air=base+offset;
+        else {
+            if((materialFlags[lo]&3u)!=3u)return LOD_EXACT;
+            if(n==0u)representative=lo|(j<<16u);
+            ++n;
+        }
+        if(hi==0u)air=base+offset+ivec3(1,0,0);
+        else {
+            if((materialFlags[hi]&3u)!=3u)return LOD_EXACT;
+            if(n==0u)representative=hi|((j+1u)<<16u);
+            ++n;
+        }
     }
     if(n<=3u)return 0u; // air-biased: retain larger cave voids
     if(n==7u){
@@ -49,11 +64,15 @@ bool sparseMacro4(ChunkSlot chunk,ivec3 p){
     if(any(lessThan(p,ivec3(4)))||any(greaterThanEqual(p,ivec3(28))))return false;
     ivec3 base=p&ivec3(~3);
     uint n=0u;
-    for(uint j=0u;j<64u;++j){
-        ivec3 offset=ivec3(int(j&3u),int((j>>2u)&3u),int(j>>4u));
-        uint id=atLocal(chunk,base+offset);
-        if(id==0u)continue;
-        if((materialFlags[id]&3u)!=3u||++n>16u)return false;
+    for(uint j=0u;j<64u;j+=2u){
+        ivec3 offset=ivec3(int(j&2u),int((j>>2u)&3u),int(j>>4u));
+        uint pair=lodVoxelPair(chunk,base+offset);
+        if(pair==0u)continue;
+        uint lo=pair&65535u,hi=pair>>16u;
+        if(lo!=0u && (materialFlags[lo]&3u)!=3u)return false;
+        if(hi!=0u && (materialFlags[hi]&3u)!=3u)return false;
+        n+=uint(lo!=0u)+uint(hi!=0u);
+        if(n>16u)return false;
     }
     return true;
 }

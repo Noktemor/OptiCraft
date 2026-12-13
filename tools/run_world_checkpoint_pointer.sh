@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+flags=(); if [[ $(uname -s) == Linux ]]; then flags+=(-DOPTICRAFT_TEST_WRAP_FSYNC -Wl,--wrap=fsync); fi
+"${CXX:-g++}" -std=c++20 -O2 ${CXXFLAGS:-} "${flags[@]}" -I"${1:-$root/src}" -I"$root/src" "$root/tests/world_checkpoint_pointer.cpp" -o "$tmp/test"
+"$tmp/test"

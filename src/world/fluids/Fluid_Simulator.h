@@ -22,9 +22,7 @@
 #include "world/blocks/Block_Types.h"
 
 #include <cstdint>
-#include <queue>
-#include <unordered_map>
-#include <vector>
+#include "utils/concurrency/Indexed_Deadline_Queue.h"
 #include <glm/glm.hpp>
 
 class Chunk_Manager;
@@ -40,22 +38,12 @@ public:
     void update(Chunk_Manager& chunks, float delta_time);
 
     void clear();
-    size_t pending_count() const { return m_scheduled.size(); }
+    size_t pending_count() const { return m_queue.size(); }
     uint64_t current_tick() const { return m_tick; }
+    size_t queued_storage_count() const { return m_queue.size(); }
 
 private:
-    struct Entry {
-        uint64_t due;
-        uint64_t sequence;
-        glm::ivec3 position;
-        bool operator>(const Entry& other) const {
-            return due != other.due ? due > other.due : sequence > other.sequence;
-        }
-    };
-
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> m_queue;
-    // Ближайший назначенный срок для клетки: запись в очереди с другим сроком считается устаревшей.
-    std::unordered_map<glm::ivec3, uint64_t, Chunk_Key_Hash> m_scheduled;
+    Indexed_Deadline_Queue<glm::ivec3, Chunk_Key_Hash> m_queue;
     uint64_t m_tick = 0;
     uint64_t m_sequence = 0;
     float m_accumulator = 0.0f;

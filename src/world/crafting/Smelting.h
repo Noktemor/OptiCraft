@@ -22,6 +22,7 @@ public:
     static Smelting_Registry& get_instance();
 
     // nullptr — этот предмет в печи не жарится.
+    const auto& entries() const noexcept {return m_recipes;}
     const Smelting_Recipe* find(Block_Types input) const;
     // Сколько секунд горит одна штука топлива; 0 — не топливо.
     float get_fuel_time(Block_Types item) const;

@@ -165,6 +165,17 @@ void Minimap::tick(const Chunk_Manager& world,glm::vec3 p,const GpuTile& gpu,con
     for(int i=0;i<3&&!scan_.empty();++i){refresh(cache,world,scan_[cursor_],cave_,gpu,gpuCave);cursor_=(cursor_+1)%scan_.size();}
     if(clock_%200==0)flush_tiles();
 }
+uint32_t Minimap::survey_pixel(int x,int z) const{
+    const int tx=floor_div(x,tile_cells),tz=floor_div(z,tile_cells);
+    const auto tile=surface_.find({tx,tz});
+    if(tile==surface_.end()||!tile->second.ready)return 0;
+    const int at=(z-tz*tile_cells)*tile_cells+x-tx*tile_cells;
+    return tile->second.heights[at]==no_height?0:tile->second.pixels[at];
+}
+void Minimap::warm_survey(const Chunk_Manager& world,glm::vec3 p,unsigned slot){
+    const int cx=Minimap::floor_div(int(std::floor(p.x)),32),cz=Minimap::floor_div(int(std::floor(p.z)),32);
+    refresh(surface_,world,{cx+int(slot%3)-1,cz+int((slot/3)%3)-1},false,{},{});
+}
 Minimap::View Minimap::view(glm::vec3 p,glm::vec3 front,const std::vector<Marker>& entities) const{
     View v;v.enlarged=enlarged;v.icons=icons;v.names=names;v.size_setting=size_setting;v.anchor=anchor;v.offset_x=offset_x;v.offset_y=offset_y;v.center_large=center_large;v.list=list;v.circle=circle;v.caption=cave_?"Cave":"Surface";v.caption+="  1:"+std::to_string(2<<zoom);
     if(coordinates)v.coordinates=std::to_string(int(std::floor(p.x)))+", "+std::to_string(int(std::floor(p.y)))+", "+std::to_string(int(std::floor(p.z)));
@@ -193,6 +204,34 @@ Minimap::View Minimap::view(glm::vec3 p,glm::vec3 front,const std::vector<Marker
     if(radar&&!fair_play)for(const auto& m:entities){if(v.markers.size()>=512)break;if(m.kind!=Kind::Point&&!(radar_mask&(1<<(int(m.kind)-1))))continue;add(m,false);}
     for(const auto& m:waypoints_){if(!waypoint_visible(m,p))continue;if(v.markers.size()<768)add(m,true);if(list){int d=int(glm::length(glm::vec2(m.pos.x-p.x,m.pos.z-p.z)));v.waypoint_lines.push_back(m.name+"  "+std::to_string(d)+"m");}}
     return v;
+}
+
+std::shared_ptr<const Minimap::Presentation> Minimap::capture_presentation(
+    glm::vec3 p, glm::vec3 front, const std::vector<Marker>& entities,
+    bool allowed, bool show_gameplay) const {
+    const bool show_map=show_gameplay && enabled && allowed;
+    if (!show_map && panel==Panel::None) return {};
+    auto frame=std::make_shared<Presentation>();
+    if (show_map) {
+        frame->map.emplace(view(p,front,entities));
+        if (world_labels) frame->labels=visible_waypoints(p);
+    }
+    if (panel!=Panel::None) {
+        auto& v=frame->panel.emplace();
+        v.settings=panel==Panel::Settings;
+        v.selection=selection;
+        v.title=v.settings?"MINIMAP SETTINGS":"WAYPOINTS - "+active_group;
+        if (v.settings) v.lines=settings_lines();
+        else for (const auto* m:ordered_waypoints(p)) {
+            std::string line=(m->shown?"[+] ":"[-] ")+m->name+" / "+m->group+
+                (m->global?" / global":" / local")+(m->temporary?" / temp":"");
+            line+=" / "+std::to_string(int(glm::length(m->pos-p)))+"m";
+            v.names.push_back(m->name);
+            v.lines.push_back(std::move(line));
+        }
+        v.rows=static_cast<int>(v.lines.size());
+    }
+    return frame;
 }
 
 std::filesystem::path Minimap::tile_path() const {auto p=path_;p+=".tiles";return p;}

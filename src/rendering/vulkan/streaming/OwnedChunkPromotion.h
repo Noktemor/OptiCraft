@@ -9,19 +9,25 @@ class ClaimedGpuChunk {
     Chunk_Manager* manager_;
     VulkanChunkStreamGpu::OwnershipToken owner_;
     uint64_t claim_;
-    ClaimedGpuChunk(Chunk_Manager* manager,VulkanChunkStreamGpu::OwnershipToken owner,uint64_t claim)
-        :manager_(manager),owner_(owner),claim_(claim){}
+    // Only the column producer issues this proof after the recovery writer succeeds.
+    // Owned block/meta pages cannot be replaced before the CPU handoff.
+    bool recoveryDurable_;
+    ClaimedGpuChunk(Chunk_Manager* manager,VulkanChunkStreamGpu::OwnershipToken owner,uint64_t claim,bool recoveryDurable=false)
+        :manager_(manager),owner_(owner),claim_(claim),recoveryDurable_(recoveryDurable){}
+    friend class OwnedColumnProducer; // constructs only after world-owner grant and GPU admission
     friend std::optional<ClaimedGpuChunk> submitClaimedGpuChunk(Chunk_Manager&,VulkanChunkStreamGpu&,uint64_t,LiveChunkPacket&&);
 public:
     Chunk_Manager* manager() const {return manager_;}
     VulkanChunkStreamGpu::OwnershipToken owner() const {return owner_;}
     uint64_t claim() const {return claim_;}
+    bool recoverySnapshotDurable() const noexcept {return recoveryDurable_;}
 };
 inline glm::ivec3 claimedPosition(const ClaimedGpuChunk& chunk) {
     return {chunk.owner().key.x,chunk.owner().key.y,chunk.owner().key.z};
 }
 inline bool claimedChunkCurrent(Chunk_Manager& manager,const ClaimedGpuChunk& chunk) {
-    return chunk.manager()==&manager && manager.gpu_chunk_claim_current(claimedPosition(chunk),chunk.claim());
+    const auto p=claimedPosition(chunk);
+    return chunk.manager()==&manager && manager.gpu_claim_read_view()->current_serial(p.x,p.y,p.z,chunk.claim());
 }
 // Reserve before scheduling procedural GPU work. Caller retains the ticket
 // while generating; cancellation of unsubmitted work uses cancel_gpu_chunk_claim.
@@ -63,65 +69,63 @@ inline std::optional<ClaimedGpuChunk> admitOwnedChunk(Chunk_Manager& manager,
     }
 }
 inline std::optional<VulkanChunkStreamGpu::PromotionToken> beginOwnedChunkPromotion(
-    Chunk_Manager& manager,VulkanChunkStreamGpu& stream,const ClaimedGpuChunk& chunk) {
-    const auto key=chunk.owner().key;
-    if(!claimedChunkCurrent(manager,chunk) ||
-       stream.ownershipState(chunk.owner())!=VulkanChunkStreamGpu::OwnershipState::Resident)return std::nullopt;
-    const auto ticket=manager.reserve_gpu_chunk_promotion(claimedPosition(chunk),
-        static_cast<Dimension_Id>(key.dimension),chunk.claim());
+    Chunk_Manager& manager,VulkanChunkStreamGpu& stream,const ClaimedGpuChunk& chunk,uint64_t ticket) {
+    // The graphics owner receives an already granted reservation. Every
+    // failure after taking the ticket returns it through the cancel inbox.
     if(!ticket)return std::nullopt;
-    auto token=stream.beginOwnedPromotion(chunk.owner(),ticket);
-    if(!token)manager.cancel_gpu_chunk_promotion(ticket);
-    return token;
+    try {
+        if(!manager.gpu_promotion_ticket_active(ticket) || !claimedChunkCurrent(manager,chunk) ||
+           stream.ownershipState(chunk.owner())!=VulkanChunkStreamGpu::OwnershipState::Resident){
+            manager.defer_gpu_chunk_promotion_cancel(ticket);return std::nullopt;
+        }
+        auto token=stream.beginOwnedPromotion(chunk.owner(),ticket);
+        if(!token)manager.defer_gpu_chunk_promotion_cancel(ticket);
+        return token;
+    }catch(...){manager.defer_gpu_chunk_promotion_cancel(ticket);throw;}
 }
 inline bool cancelOwnedChunkPromotion(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
     const ClaimedGpuChunk& chunk,VulkanChunkStreamGpu::PromotionToken token) {
-    if(!claimedChunkCurrent(manager,chunk) || token.source!=chunk.owner() ||
+    // Exact stream token is sufficient for cancellation even after world revocation.
+    if(chunk.manager()!=&manager || token.source!=chunk.owner() ||
        !stream.cancelOwnedPromotion(token))return false;
     // Manager may already have canceled a reservation after camera movement.
-    manager.cancel_gpu_chunk_promotion(token.cpuTicket);
+    manager.defer_gpu_chunk_promotion_cancel(token.cpuTicket);
     return true;
 }
-inline bool commitOwnedChunkPromotion(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
+inline PromotionCommitInbox::Handle submitOwnedChunkPromotion(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
     const ClaimedGpuChunk& chunk,VulkanChunkStreamGpu::PromotionToken token,
-    const VulkanChunkStreamGpu::ResidentReadback& snapshot,bool rebuildLight=false) {
-    if(!claimedChunkCurrent(manager,chunk) || token.source!=chunk.owner())return false;
-    return stream.commitOwnedPromotion(token,snapshot,[&]{
-        return commitResidentChunkPromotion(manager,token.cpuTicket,stream,snapshot,rebuildLight);
-    });
+    VulkanChunkStreamGpu::ResidentReadback& snapshot) {
+    if(!claimedChunkCurrent(manager,chunk) || token.source!=chunk.owner())return {};
+    return submitResidentChunkPromotion(manager,stream,token,chunk.claim(),snapshot);
 }
-// Controlled near-zone handoff of a verified village. The original resident
-// source is read back solely to validate ownership/promotion state; the BLOCKS
-// committed to CPU are reconstructed from the separately audited village
-// target. This is NOT the far GPU-only publication path. Call only after a
-// normal beginOwnedChunkPromotion + recordOwnedReadback + exact frame fence.
-// The existing Chunk_Manager registration handles CPU skylight, block light,
-// mesh invalidation, fluids and modified-chunk persistence. Failure keeps GPU
-// authority and the caller must cancel the promotion as usual.
+// Validate the certified village on the graphics owner and copy only its
+// immutable proof words. The CPU owner never dereferences the GPU proof.
 template<class Source,class Target>
-inline bool commitCertifiedVillagePromotion(
+inline PromotionCommitInbox::Handle submitCertifiedVillagePromotion(
     Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
     const ClaimedGpuChunk& owner,VulkanChunkStreamGpu::PromotionToken token,
     const VulkanChunkStreamGpu::ResidentReadback& sourceReadback,
     const Source& sourceWitness,const Target& target) {
     const auto key=owner.owner().key;
+    const auto proof=target.villageReadbackProof;
     if(!claimedChunkCurrent(manager,owner) || token.source!=owner.owner() ||
-       sourceReadback.source.key!=key ||
-       !stream.residentReadbackQuiescent(sourceReadback) ||
-       !manager.world_generator())return false;
-    auto prepared=prepareCertifiedVillageChunk(sourceWitness,target,key,*manager.world_generator());
-    if(!prepared)return false;
-    manager.prepare_gpu_promotion_lighting(*prepared);
-    return stream.commitOwnedPromotion(token,sourceReadback,[&]{
-        return manager.commit_gpu_chunk_promotion(token.cpuTicket,std::move(prepared),[&]{
-            return claimedChunkCurrent(manager,owner) &&
-                   stream.residentReadbackQuiescent(sourceReadback) &&
-                   sourceWitness.ready && sourceWitness.ticket &&
-                   target.ready && target.villageReadbackProof &&
-                   target.villageReadbackProof->validFor(sourceWitness.villageChunk,
-                       sourceWitness.ticket,target.ticket,sourceWitness.villageWorldEpoch);
-        });
-    });
+       key.dimension<0 || key.dimension>UINT16_MAX ||
+       !manager.gpu_promotion_ticket_active(token.cpuTicket) ||
+       !stream.ownedPromotionCurrent(token,sourceReadback) ||
+       !sourceWitness.ready || sourceWitness.villagePreviewOnly || !sourceWitness.ticket ||
+       !target.ready || !target.villagePreviewOnly || !target.ticket ||
+       sourceWitness.device!=target.device || !sourceWitness.device ||
+       !sourceWitness.villageWorldEpoch || sourceWitness.villageWorldEpoch!=target.villageWorldEpoch ||
+       sourceWitness.villageChunk!=Gpu_Village_Parity_Reference::ChunkKey{key.x,key.y,key.z} ||
+       target.villageChunk!=sourceWitness.villageChunk || !proof ||
+       !proof->validFor(sourceWitness.villageChunk,sourceWitness.ticket,target.ticket,sourceWitness.villageWorldEpoch))return {};
+    try {
+        const auto* begin=proof->packed.data();
+        const auto* meta=begin+Gpu_Village_Parity_Reference::blockWords;
+        return manager.submit_gpu_promotion_commit({token.cpuTicket,owner.claim(),key.x,key.y,key.z,
+            static_cast<uint16_t>(key.dimension),std::vector<uint32_t>(begin,meta),
+            std::vector<uint32_t>(meta,meta+Gpu_Village_Parity_Reference::metaWords)});
+    }catch(...){return {};}
 }
 // Call only for reproducible or durably saved data; the stream remains protected
 // until record() acknowledges retirement. A promoted source uses the same ack.
@@ -133,8 +137,14 @@ inline bool releaseRetiredGpuChunk(Chunk_Manager& manager,VulkanChunkStreamGpu& 
     const ClaimedGpuChunk& chunk) {
     // Call after a successful stream record/retirement (or authorized idle
     // teardown). A different stream is not proof of retirement.
-    if(!claimedChunkCurrent(manager,chunk) || chunk.owner().owner!=&stream ||
+    if(chunk.manager()!=&manager || chunk.owner().owner!=&stream ||
        stream.ownershipState(chunk.owner()))return false;
-    return manager.release_gpu_chunk_claim(claimedPosition(chunk),chunk.claim());
+    // A previous request may already have been acknowledged. Do not retain
+    // retired scheduler attempts forever when their exact serial disappears.
+    if(!claimedChunkCurrent(manager,chunk))return true;
+    manager.defer_retired_gpu_chunk_release(claimedPosition(chunk),chunk.claim());
+    // The next poll observes authoritative revocation. Never grant CPU access
+    // on the graphics thread, even if the GPU has already retired the source.
+    return false;
 }
 } // namespace OptiCraft::Vulkan

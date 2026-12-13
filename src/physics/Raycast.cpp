@@ -3,6 +3,8 @@
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
 #include "world/blocks/Block_Shapes.h"
+#include "world/blocks/Door_Profile.h"
+#include "world/fluids/Liquid_Bucket.h"
 #include <cmath>
 #include <algorithm>
 #include <limits>
@@ -10,7 +12,7 @@
 Raycast_Hit Raycast::cast(const glm::vec3& origin,
                           const glm::vec3& direction,
                           float max_distance,
-                          const Chunk_Manager& chunk_manager) {
+                          const Chunk_Manager& chunk_manager,Mode mode) {
     Raycast_Hit result;
 
     if (glm::length(direction) < 0.0001f) {
@@ -54,7 +56,14 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
             break;
         }
 
-        Block_Types block = chunk_manager.get_block_world(x, y, z);
+        if(mode!=Mode::Usual){
+            const auto c=chunk_manager.get_chunk_coords_for_world(x,y,z);
+            if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z))break;
+        }
+        const Block_Types block=chunk_manager.get_block_world(x,y,z);
+        const bool bucket_fluid=mode!=Mode::Usual&&Liquid_Bucket::liquid(block);
+        const bool bucket_source=bucket_fluid&&mode==Mode::Bucket_Source&&
+            Liquid_Bucket::source(block,chunk_manager.get_block_meta_world(x,y,z));
         const auto& props = get_block_props(block);
 
         // Луч останавливается на твёрдых блоках И на флоре (трава, цветы, посевы): она не
@@ -67,11 +76,12 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
         bool has_box = false;
         float box_t = traveled;
         glm::vec3 hit_lo{0.0f}, hit_hi{1.0f};
-        if (block != Block_Types::Air && block != Block_Types::Water && targetable &&
+        uint8_t shape_meta=0;
+        if (!bucket_fluid && block != Block_Types::Air && block != Block_Types::Water && targetable &&
             shape_has_precise_hitbox(props.shape)) {
             box_hit = false;
             Shape_Box boxes[16];
-            uint8_t shape_meta = chunk_manager.get_block_meta_world(x, y, z);
+            shape_meta = chunk_manager.get_block_meta_world(x, y, z);
             if (props.shape == Block_Shape::Button && chunk_manager.get_block_world(x, y, z) == Block_Types::Button_Pressed)
                 shape_meta |= Block_Meta::active_bit;
             if (props.shape == Block_Shape::Stairs) {
@@ -131,7 +141,7 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
             }
             if (box_hit) box_t = best_t;
         }
-        if (block != Block_Types::Air && block != Block_Types::Water && targetable && box_hit) {
+        if (bucket_source || (!bucket_fluid && block!=Block_Types::Air && block!=Block_Types::Water && targetable && box_hit)) {
             result.hit = true;
             result.block_x = x;
             result.block_y = y;
@@ -144,6 +154,14 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
             result.has_box = has_box;
             result.box_lo = hit_lo;
             result.box_hi = hit_hi;
+            if(has_box&&props.shape==Block_Shape::Door){
+                result.door_shape=shape_meta&15u;
+                const int other_y=y+Door_Profile::mate_dy(shape_meta);
+                if(other_y>=Config::world_min_y&&other_y<=Config::world_max_y&&
+                    chunk_manager.get_block_world(x,other_y,z)==block&&
+                    Door_Profile::matching_half(shape_meta,chunk_manager.get_block_meta_world(x,other_y,z)))
+                    result.door_shape|=16u;
+            }
             return result;
         }
 

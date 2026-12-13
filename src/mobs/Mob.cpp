@@ -56,11 +56,12 @@ struct Armor_Render_State {
     GLuint vao = 0, vbo = 0;
     std::array<GLuint, 5> textures{};
     bool ready = false;
+    uint64_t epoch = 0;
 };
 Armor_Render_State& armor_state(){ static Armor_Render_State s; return s; }
 GLuint make_color_texture(unsigned char r,unsigned char g,unsigned char b){
     GLuint id=0; const unsigned char pixel[4]{r,g,b,255};
-    glGenTextures(1,&id); glBindTexture(GL_TEXTURE_2D,id);
+    glGenTextures(1,&id); if(!id) return 0; glBindTexture(GL_TEXTURE_2D,id);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
@@ -68,8 +69,22 @@ GLuint make_color_texture(unsigned char r,unsigned char g,unsigned char b){
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
     glBindTexture(GL_TEXTURE_2D,0); return id;
 }
-void ensure_armor_resources(){
-    auto& s=armor_state(); if(s.ready) return;
+void release_armor_resources(Armor_Render_State& s) {
+    const auto epoch=Mob_Model::gl_owner_epoch();
+    if(!epoch) return; // never touch graphics state on a non-owner thread
+    if(s.epoch==epoch) {
+        if(s.vao) glDeleteVertexArrays(1,&s.vao);
+        if(s.vbo) glDeleteBuffers(1,&s.vbo);
+        glDeleteTextures(static_cast<GLsizei>(s.textures.size()),s.textures.data());
+    }
+    s={}; // stale-context names must never be deleted in a new context
+}
+bool ensure_armor_resources(){
+    const auto epoch=Mob_Model::gl_owner_epoch();
+    if(!epoch) return false;
+    auto& s=armor_state();
+    if(s.epoch!=epoch) {s={};s.epoch=epoch;}
+    if(s.ready) return true;
     constexpr float v[]={
         -0.5f,-0.5f, 0.5f, 0,0,1, 0,0,  0.5f,-0.5f, 0.5f, 0,0,1, 1,0,  0.5f, 0.5f, 0.5f, 0,0,1, 1,1,
          0.5f, 0.5f, 0.5f, 0,0,1, 1,1, -0.5f, 0.5f, 0.5f, 0,0,1, 0,1, -0.5f,-0.5f, 0.5f, 0,0,1, 0,0,
@@ -85,6 +100,7 @@ void ensure_armor_resources(){
          0.5f,-0.5f, 0.5f, 0,-1,0, 0,0, -0.5f,-0.5f,-0.5f, 0,-1,0, 1,1,  0.5f,-0.5f,-0.5f, 0,-1,0, 0,1
     };
     glGenVertexArrays(1,&s.vao); glGenBuffers(1,&s.vbo);
+    if(!s.vao || !s.vbo) {release_armor_resources(s);return false;}
     glBindVertexArray(s.vao); glBindBuffer(GL_ARRAY_BUFFER,s.vbo); glBufferData(GL_ARRAY_BUFFER,sizeof(v),v,GL_STATIC_DRAW);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)0);
     glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)(3*sizeof(float)));
@@ -95,7 +111,8 @@ void ensure_armor_resources(){
     s.textures[2]=make_color_texture(187,191,198); // iron/chain
     s.textures[3]=make_color_texture(92,219,217);  // diamond
     s.textures[4]=make_color_texture(126,126,126); // fallback
-    s.ready=true;
+    if(std::any_of(s.textures.begin(),s.textures.end(),[](GLuint id){return id==0;})) {release_armor_resources(s);return false;}
+    s.ready=true;return true;
 }
 int armor_material_index(Block_Types type){
     switch(type){
@@ -106,10 +123,10 @@ int armor_material_index(Block_Types type){
         default: return 4;
     }
 }
-struct ArmorBox { glm::vec3 center{}, size{}; Block_Types type=Block_Types::Air; };
+using ArmorBox = Mob::GL_Armor_Box;
 void draw_armor_box(const Shader& shader, const glm::mat4& root, const ArmorBox& box){
     if (box.type==Block_Types::Air) return;
-    ensure_armor_resources();
+    if(!ensure_armor_resources()) return;
     const auto& s=armor_state();
     glm::mat4 m = root;
     m = glm::translate(m, box.center);
@@ -142,13 +159,30 @@ bool Mob::load(const std::string& glb_path) {
         return m_model->is_loaded();
     }
 
-    auto model = std::make_shared<Mob_Model>();
+    auto model = Mob_Model::create();
     if (!model->load_from_file(glb_path)) {
         return false;
     }
     cache[glb_path] = model;
     m_model = model;
     return true;
+}
+
+int Mob::bone_index(const char* name) const {
+    if(!m_model)return -1;
+    const auto& bones=m_model->get_bones();
+    for(size_t i=0;i<bones.size();++i)if(bones[i].name==name)return int(i);
+    return -1;
+}
+
+void Mob::set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept {
+    if(slot>=m_pose_offsets.size() || bone<0)return;
+    m_pose_offsets[slot]={bone,rotation};
+    m_pose_offset_count=std::max(m_pose_offset_count,slot+1);
+}
+
+void Mob::release_gl_armor() {
+    if(Mob_Model::gl_owner_epoch()) release_armor_resources(armor_state());
 }
 
 void Mob::clear_model_cache() {
@@ -186,12 +220,30 @@ void Mob::update(float delta_time) {
     }
 }
 
-void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices) const {
-    const Animation_Clip* clip = m_current_animation.empty() ? nullptr : m_model->find_animation(m_current_animation);
-    compute_bone_matrices(out_skin_matrices, clip, m_animation_time);
+std::shared_ptr<const OptiCraft::Vulkan::EntityRig> Mob_Model::visual_rig() const {
+    using namespace OptiCraft::Vulkan;
+    if (m_visual_rig) return m_visual_rig;
+    auto rig=std::make_shared<EntityRig>();
+    rig->order=m_bone_eval_order;
+    rig->joints.resize(m_bones.size());
+    for (size_t i=0;i<m_bones.size();++i) {
+        auto& dst=rig->joints[i];const auto& src=m_bones[i];
+        dst.parent=src.parent_index;
+        std::copy_n(glm::value_ptr(src.root_parent_transform),16,dst.root_parent.begin());
+        std::copy_n(glm::value_ptr(src.inverse_bind_matrix),16,dst.inverse_bind.begin());
+    }
+    m_visual_rig=rig;
+    return rig;
 }
 
-void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const Animation_Clip* clip, float time) const {
+void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices,
+    OptiCraft::Vulkan::EntityAnimationSample* capture) const {
+    const Animation_Clip* clip = m_current_animation.empty() ? nullptr : m_model->find_animation(m_current_animation);
+    compute_bone_matrices(out_skin_matrices, clip, m_animation_time,capture);
+}
+
+void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const Animation_Clip* clip, float time,
+    OptiCraft::Vulkan::EntityAnimationSample* capture) const {
     const std::vector<Mob_Bone>& bones = m_model->get_bones();
     out_skin_matrices.assign(bones.size(), glm::mat4(1.0f));
     if (bones.empty()) return;
@@ -237,6 +289,15 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
             if (!channel.scale_keys.empty()) scale = sample_vec3(channel.scale_keys, time, scale);
         }
 
+        for(size_t n=0;n<m_pose_offset_count;++n)
+            if(m_pose_offsets[n].bone==bone_index)rotation=rotation*m_pose_offsets[n].rotation;
+        if (capture) {
+            auto& joint=capture->joints[bone_index];
+            joint.translation={translation.x,translation.y,translation.z};
+            joint.rotation={rotation.w,rotation.x,rotation.y,rotation.z};
+            joint.scale={scale.x,scale.y,scale.z};
+            joint.hidden=hidden[bone_index];
+        }
         const glm::mat4 local_matrix = glm::translate(glm::mat4(1.0f), translation) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);
         // Для корневых костей — не identity, а полная трансформация предков
         // выше skin.joints (см. Mob_Bone::root_parent_transform). Для
@@ -254,15 +315,35 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
     }
 }
 
-namespace {thread_local const Mob::EntitySink* entitySink=nullptr;}
+namespace {
+thread_local const Mob::EntitySink* entitySink=nullptr;
+thread_local const Mob::GL_Entity_Sink* glEntitySink=nullptr;
+}
 Mob::ScopedEntitySink::ScopedEntitySink(const EntitySink& sink):previous_(entitySink){entitySink=&sink;}
+Mob::ScopedEntitySink::ScopedEntitySink():previous_(entitySink){entitySink=nullptr;}
 Mob::ScopedEntitySink::~ScopedEntitySink(){entitySink=previous_;}
+Mob::Scoped_GL_Entity_Sink::Scoped_GL_Entity_Sink(const GL_Entity_Sink& sink):previous_(glEntitySink){glEntitySink=&sink;}
+Mob::Scoped_GL_Entity_Sink::~Scoped_GL_Entity_Sink(){glEntitySink=previous_;}
 
 void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const {
     if (!is_loaded()) return;
 
+    // Optional visual data must never make a previously valid draw fail.
+    std::shared_ptr<OptiCraft::Vulkan::EntityAnimationSample> animation;
+    if (entitySink || glEntitySink) {
+        try {
+            animation=std::make_shared<OptiCraft::Vulkan::EntityAnimationSample>();
+            animation->position={m_position.x,m_position.y,m_position.z};
+            animation->yaw=m_yaw_degrees;animation->roll=m_roll_degrees;
+            animation->pivot=m_roll_pivot_y;animation->scale=m_scale;
+            if (!m_model->get_bones().empty()) {
+                animation->rig=m_model->visual_rig();
+                animation->joints.resize(m_model->get_bones().size());
+            }
+        } catch (const std::bad_alloc&) { animation.reset(); }
+    }
     std::vector<glm::mat4> skin_matrices;
-    compute_bone_matrices(skin_matrices);
+    compute_bone_matrices(skin_matrices,animation.get());
     const bool has_skin = !skin_matrices.empty();
     if (!has_skin) skin_matrices.assign(1, glm::mat4(1.0f)); // шейдер всё равно ждёт непустой массив
 
@@ -284,49 +365,168 @@ void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& p
         for(size_t i=0;i<count;++i)std::copy_n(glm::value_ptr(skin_matrices[i]),16,draw.pose.bones[i].begin());
         draw.pose.options={float(count),m_hurt_flash,ambient_intensity,0.f};
         draw.hiddenMaterial=m_hidden_material_token;
+        draw.animation=std::move(animation);
+        draw.motion={m_visual_identity.get(),{model_matrix[3].x,model_matrix[3].y,model_matrix[3].z}};
         (*entitySink)(std::move(draw));return;
     }
+    GL_Draw draw;
+    draw.model=m_model;
+    draw.transform=model_matrix;
+    draw.bones=std::move(skin_matrices);
+    draw.has_skin=has_skin;
+    draw.hurt_flash=m_hurt_flash;
+    draw.hidden_material=m_hidden_material_token;
+    draw.armor=capture_armor();
+    if(glEntitySink){
+        draw.animation=std::move(animation);
+        draw.motion={m_visual_identity.get(),{model_matrix[3].x,model_matrix[3].y,model_matrix[3].z}};
+        (*glEntitySink)(std::move(draw));return;
+    }
+    render_gl_draw(draw,shader,view,projection,ambient_intensity);
+}
+
+namespace {
+using OptiCraft::Vulkan::EntityAnimationSample;
+// Interpolate local TRS, then evaluate the original hierarchy and inverse bind
+// transforms. Linear interpolation of final skin matrices would shorten limbs.
+float shortest_angle(float a,float b,float t) noexcept {
+    return a+std::remainder(b-a,360.f)*t;
+}
+glm::vec3 vec3_of(const std::array<float,3>& a) {return {a[0],a[1],a[2]};}
+glm::quat quat_of(const std::array<float,4>& a) {return {a[0],a[1],a[2],a[3]};}
+bool finite3(const std::array<float,3>& a) {
+    return std::all_of(a.begin(),a.end(),[](float f){return std::isfinite(f);});
+}
+bool valid_quat(const glm::quat& q) {
+    const float n=glm::dot(q,q);return std::isfinite(n)&&n>1e-12f;
+}
+bool sample_root(const EntityAnimationSample& a,const EntityAnimationSample& b,float t,glm::mat4& result) {
+    if (!finite3(a.position)||!finite3(b.position)) return false;
+    for(float f:{a.yaw,a.roll,a.pivot,a.scale,b.yaw,b.roll,b.pivot,b.scale})
+        if(!std::isfinite(f)) return false;
+    const float yaw=shortest_angle(a.yaw,b.yaw,t),roll=shortest_angle(a.roll,b.roll,t);
+    if(!std::isfinite(yaw)||!std::isfinite(roll)) return false;
+    const float pivot=glm::mix(a.pivot,b.pivot,t);
+    result=glm::translate(glm::mat4(1.f),glm::mix(vec3_of(a.position),vec3_of(b.position),t));
+    result=glm::rotate(result,glm::radians(yaw),glm::vec3(0,1,0));
+    if(roll!=0.f) {
+        result=glm::translate(result,glm::vec3(0,pivot,0));
+        result=glm::rotate(result,glm::radians(roll),glm::vec3(0,0,1));
+        result=glm::translate(result,glm::vec3(0,-pivot,0));
+    }
+    result=glm::scale(result,glm::vec3(glm::mix(a.scale,b.scale,t)));
+    return true;
+}
+bool sample_skeleton(const EntityAnimationSample& a,const EntityAnimationSample& b,float t,
+    std::vector<glm::mat4>& skin) {
+    if(!a.rig||a.rig!=b.rig||a.joints.size()!=b.joints.size()||b.joints.empty()) return false;
+    const auto& rig=*b.rig;const size_t count=b.joints.size();
+    if(rig.joints.size()!=count||rig.order.size()!=count) return false;
+    thread_local std::vector<glm::mat4> global;
+    try {global.resize(count);skin.resize(count);} catch(const std::bad_alloc&) {return false;}
+    // The rig was validated by the same loader used by compute_bone_matrices.
+    for(int i:rig.order) {
+        const auto& x=a.joints[i];const auto& y=b.joints[i];const auto& joint=rig.joints[i];
+        auto q0=quat_of(x.rotation),q1=quat_of(y.rotation);
+        if(!finite3(x.translation)||!finite3(y.translation)||!finite3(x.scale)||!finite3(y.scale)||
+           !valid_quat(q0)||!valid_quat(q1)) return false;
+        // Keep authored endpoints; shortest-arc normalized SLERP between them.
+        const auto q=t<=0.f?q0:(x.rotation==y.rotation?q1:glm::normalize(glm::slerp(glm::normalize(q0),glm::normalize(q1),t)));
+        const auto local=glm::translate(glm::mat4(1.f),glm::mix(vec3_of(x.translation),vec3_of(y.translation),t))*
+            glm::mat4_cast(q)*glm::scale(glm::mat4(1.f),glm::mix(vec3_of(x.scale),vec3_of(y.scale),t));
+        global[i]=(joint.parent>=0?global[joint.parent]:glm::make_mat4(joint.root_parent.data()))*local;
+        // Visibility is discrete and always follows the current tick; hidden
+        // parents still supply their ordinary transform to their children.
+        skin[i]=(y.hidden?global[i]*glm::scale(glm::mat4(1.f),glm::vec3(0.f)):global[i])*
+            glm::make_mat4(joint.inverse_bind.data());
+    }
+    return true;
+}
+template<class Draw>
+bool can_sample(const Draw& draw,float alpha) {
+    return draw.motion.matched&&draw.animation&&draw.previous_animation&&std::isfinite(alpha)&&alpha<1.f;
+}
+}
+
+void Mob::interpolate_vulkan_draw(OptiCraft::Vulkan::EntityDraw& draw,float alpha) {
+    const auto offset=draw.motion.offset_at(alpha);
+    for(size_t axis=0;axis<3;++axis) draw.pose.model[12+axis]+=offset[axis];
+    if(!can_sample(draw,alpha)) return;
+    const float t=std::clamp(alpha,0.f,1.f);
+    const auto& a=*draw.previous_animation;const auto& b=*draw.animation;
+    glm::mat4 root;
+    if(sample_root(a,b,t,root)) std::copy_n(glm::value_ptr(root),16,draw.pose.model.begin());
+    thread_local std::vector<glm::mat4> skin;
+    if(draw.interpolate_skeleton&&draw.pose.options[0]>0.f&&sample_skeleton(a,b,t,skin)) {
+        const size_t count=std::min(skin.size(),size_t(OptiCraft::Vulkan::EntityBones));
+        for(size_t i=0;i<count;++i) std::copy_n(glm::value_ptr(skin[i]),16,draw.pose.bones[i].begin());
+    }
+}
+
+void Mob::render_gl_draw(const GL_Draw& draw,const Shader& shader,const glm::mat4& view,
+                         const glm::mat4& projection,float ambient_intensity,const glm::mat4* transform_override,float alpha,
+                         const glm::vec3& viewer,const glm::vec4& held) {
+    if(!draw.model || !draw.model->ensure_gl_uploaded()) return;
     shader.use();
-    shader.set_mat4("model", model_matrix);
+    auto transform=transform_override?*transform_override:draw.transform;
+    if(!transform_override) {
+        const auto offset=draw.motion.offset_at(alpha);
+        transform[3]+=glm::vec4(offset[0],offset[1],offset[2],0.f);
+    }
+    const auto* bones=&draw.bones;
+    thread_local std::vector<glm::mat4> sampled;
+    if(!transform_override&&can_sample(draw,alpha)) {
+        const float t=std::clamp(alpha,0.f,1.f);
+        sample_root(*draw.previous_animation,*draw.animation,t,transform);
+        if(draw.interpolate_skeleton&&draw.has_skin&&sample_skeleton(*draw.previous_animation,*draw.animation,t,sampled)) bones=&sampled;
+    }
+    shader.set_mat4("model", transform);
     shader.set_mat4("view", view);
     shader.set_mat4("projection", projection);
-    shader.set_int("has_skin", has_skin ? 1 : 0);
-    shader.set_mat4_array("bones", skin_matrices);
+    shader.set_int("has_skin", draw.has_skin ? 1 : 0);
+    shader.set_mat4_array("bones", *bones);
     shader.set_float("ambient", ambient_intensity);
-    shader.set_float("hurt_flash", m_hurt_flash);
+    shader.set_float("hurt_flash", draw.hurt_flash);
+    shader.set_int("world_light",draw.world_light);
+    shader.set_vec3("light_viewer",viewer);
+    shader.set_vec4("held_light",held);
 
-    if (Texture* albedo = m_model->get_texture("albedo")) {
+    if (Texture* albedo = draw.model->get_texture("albedo")) {
         albedo->bind(0);
         shader.set_int("albedo_texture", 0);
     }
 
-    glBindVertexArray(m_model->get_vao());
-    const auto& ranges = m_model->get_primitive_ranges();
+    glBindVertexArray(draw.model->get_vao());
+    const auto& ranges = draw.model->get_primitive_ranges();
     if (ranges.empty()) {
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(m_model->get_index_count()), GL_UNSIGNED_INT, nullptr);
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(draw.model->get_index_count()), GL_UNSIGNED_INT, nullptr);
     } else {
         for (const auto& range : ranges) {
-            if (!m_hidden_material_token.empty() &&
-                range.material_name.find(m_hidden_material_token) != std::string::npos) continue;
-            Texture* tex = m_model->get_texture(range.texture_role);
-            if (!tex) tex = m_model->get_texture("albedo");
+            if (!draw.hidden_material.empty() &&
+                range.material_name.find(draw.hidden_material) != std::string::npos) continue;
+            Texture* tex = draw.model->get_texture(range.texture_role);
+            if (!tex) tex = draw.model->get_texture("albedo");
             if (tex) { tex->bind(0); shader.set_int("albedo_texture", 0); }
             glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(range.index_count), GL_UNSIGNED_INT,
                            reinterpret_cast<const void*>(range.first_index * sizeof(uint32_t)));
         }
     }
     glBindVertexArray(0);
-    render_equipment(shader, view, projection, ambient_intensity, model_matrix);
+    if(std::any_of(draw.armor.begin(),draw.armor.end(),[](const auto& box){return box.type!=Block_Types::Air;})) {
+        // Armor uses unskinned boxes, so bone uniforms are irrelevant.
+        shader.set_int("albedo_texture",0);
+        for(const auto& box:draw.armor) draw_armor_box(shader,transform,box);
+        glBindVertexArray(0);
+    }
 }
 
-void Mob::render_equipment(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity, const glm::mat4& model_matrix) const {
-    if (!m_anthropomorphic) return;
-    const auto* eq = equipment();
-    if (!eq) return;
-    bool any = false;
-    for (const auto& slot : eq->slots) any = any || !slot.is_empty();
-    if (!any) return;
-
+std::array<Mob::GL_Armor_Box,5> Mob::capture_armor() const {
+    if(!m_anthropomorphic) return {};
+    const auto* eq=equipment();
+    if(!eq) return {};
+    bool any=false;
+    for(const auto& slot:eq->slots) any=any||!slot.is_empty();
+    if(!any) return {};
     glm::vec3 lo(-0.3f, 0.0f, -0.15f), hi(0.3f, 1.8f, 0.15f);
     (void)get_local_bounds(lo, hi);
     const float width = std::max(0.55f, hi.x - lo.x);
@@ -340,15 +540,6 @@ void Mob::render_equipment(const Shader& shader, const glm::mat4& view, const gl
     const float leg_h = height * 0.28f;
     const float boot_h = height * 0.13f;
 
-    shader.use();
-    shader.set_mat4("view", view);
-    shader.set_mat4("projection", projection);
-    shader.set_float("ambient", ambient_intensity);
-    shader.set_float("hurt_flash", m_hurt_flash);
-    shader.set_int("albedo_texture", 0);
-    std::vector<glm::mat4> identity(1, glm::mat4(1.0f));
-    shader.set_mat4_array("bones", identity);
-
     const ArmorBox helmet{{cx, foot_y + height - head_h * 0.52f, cz}, {width * 0.98f, head_h * 0.92f, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Helmet).type};
     const ArmorBox chest{{cx, foot_y + boot_h + leg_h + torso_h * 0.50f, cz}, {width * 1.10f, torso_h, depth * 1.55f}, eq->get(Mob_Equipment_Slot::Chestplate).type};
     const ArmorBox legs{{cx, foot_y + boot_h + leg_h * 0.50f, cz}, {width * 1.02f, leg_h, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Leggings).type};
@@ -356,12 +547,7 @@ void Mob::render_equipment(const Shader& shader, const glm::mat4& view, const gl
     const ArmorBox bootL{{cx - width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType};
     const ArmorBox bootR{{cx + width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType};
 
-    draw_armor_box(shader, model_matrix, helmet);
-    draw_armor_box(shader, model_matrix, chest);
-    draw_armor_box(shader, model_matrix, legs);
-    draw_armor_box(shader, model_matrix, bootL);
-    draw_armor_box(shader, model_matrix, bootR);
-    glBindVertexArray(0);
+    return {helmet,chest,legs,bootL,bootR};
 }
 
 bool Mob::get_local_bounds(glm::vec3& out_min, glm::vec3& out_max) const {

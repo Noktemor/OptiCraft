@@ -1,11 +1,12 @@
 #pragma once
 #include "rendering/vulkan/core/VulkanFrameRuntime.h"
+#include "rendering/vulkan/resources/VulkanBlockAtlas.h"
 #include <array>
 #include <span>
 #include <cstdint>
 
 namespace OptiCraft::Vulkan {
-// One procedural full-screen triangle before opaque terrain. Twilight overlay
+// One textured full-screen triangle before opaque terrain. Twilight overlay
 // and projected solar/lunar discs share a pass; terrain draws over them.
 struct alignas(16) SkyScreenBodies {
     std::array<float,4> sun{};  // NDC center xy, projected ellipse radius xy
@@ -18,12 +19,18 @@ static_assert(sizeof(SkyScreenBodies)==128);
 class VulkanSkyPipeline {
 public:
     ~VulkanSkyPipeline(){shutdown();}
-    void initialize(VkDevice,VkRenderPass,std::span<const uint32_t> vert,std::span<const uint32_t> frag);
+    void initialize(VkPhysicalDevice,VkDevice,VkRenderPass,std::span<const uint32_t> vert,std::span<const uint32_t> frag);
     void recreate(VkRenderPass,std::span<const uint32_t> vert,std::span<const uint32_t> frag);
+    void recordUpload(VkCommandBuffer);
+    void releaseStagingAfterCompletion();
     void draw(const VulkanFrameRuntime::Frame&,const SkyScreenBodies&)const;
     void shutdown() noexcept;
 private:
     VkDevice device_=VK_NULL_HANDLE;
+    std::array<VulkanBlockAtlas,3> textures_;
+    VkDescriptorSetLayout skySetLayout_=VK_NULL_HANDLE;
+    VkDescriptorPool skyPool_=VK_NULL_HANDLE;
+    VkDescriptorSet skySet_=VK_NULL_HANDLE;
     VkPipelineLayout layout_=VK_NULL_HANDLE;
     VkPipeline pipeline_=VK_NULL_HANDLE;
 };

@@ -5,19 +5,18 @@
 #include "world/chunks/Chunk_Manager.h"
 
 namespace OptiCraft::Vulkan {
-// Called only by a future authoritative GPU-world owner. Reserving CPU space
-// does not make a renderer mirror authoritative. Keep the source alive and
-// exclude concurrent producers until this function returns success; then the
-// caller must transfer authority and stop GPU-only mutations of this key.
-inline bool commitResidentChunkPromotion(Chunk_Manager& manager,uint64_t ticket,
-    const VulkanChunkStreamGpu& stream,const VulkanChunkStreamGpu::ResidentReadback& snapshot,bool rebuildLight=false) {
-    const auto* generator=manager.world_generator();
-    if (!ticket || !generator) return false;
-    auto prepared=prepareResidentChunkPromotion(stream,snapshot,snapshot.source.key,*generator,rebuildLight);
-    if (!prepared) return false;
-    if(rebuildLight)manager.prepare_gpu_promotion_lighting(*prepared);
-    return manager.commit_gpu_chunk_promotion(ticket,std::move(prepared),[&]{
-        return stream.residentReadbackQuiescent(snapshot);
-    });
+using PromotionCommitInbox=OptiCraft::Gpu_Promotion_Commit_Inbox;
+// Only packed blocks/meta cross the ownership boundary. The stream's exclusive
+// promotion token prevents producer replacements until the owner acknowledges.
+inline PromotionCommitInbox::Handle submitResidentChunkPromotion(
+    Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
+    VulkanChunkStreamGpu::PromotionToken token,uint64_t claim,
+    VulkanChunkStreamGpu::ResidentReadback& snapshot) {
+    const auto key=snapshot.source.key;
+    if(!token || !claim || key.dimension<0 || key.dimension>UINT16_MAX ||
+       !manager.gpu_promotion_ticket_active(token.cpuTicket) ||
+       !stream.ownedPromotionCurrent(token,snapshot))return {};
+    return manager.submit_gpu_promotion_commit({token.cpuTicket,claim,key.x,key.y,key.z,
+        static_cast<uint16_t>(key.dimension),std::move(snapshot.words[0]),std::move(snapshot.words[1])});
 }
 } // namespace OptiCraft::Vulkan

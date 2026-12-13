@@ -1,4 +1,5 @@
 #include "mobs/navigation/Navigation_System.h"
+#include "mobs/navigation/Navigation_Bounds.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
 #include "utils/configs/Config_World.h"
@@ -9,18 +10,29 @@
 
 namespace Mob_Nav {
 namespace {
-    Cell cell_of(const glm::vec3& p) {
-        return {static_cast<int>(std::floor(p.x)),static_cast<int>(std::floor(p.y+0.13f)),
-                static_cast<int>(std::floor(p.z))};
-    }
     glm::vec3 feet_of(Cell c) { return {c.x+0.5f,static_cast<float>(c.y),c.z+0.5f}; }
+    // Unloaded space is not passable and is never a walkable surface.
+    // Bit 2 already means unwalkable without providing support.
+    constexpr uint8_t unknown_voxel = 4u;
+    int section(int cell,int side) noexcept {return cell/side-int(cell%side<0);}
+    uint8_t nav_flags(Block_Types block, bool open_door) {
+        uint8_t flags = get_block_props(block).is_solid && !open_door ? 1u : 0u;
+        if (block == Block_Types::Water) flags |= 2u;
+        if (block == Block_Types::Lava || block == Block_Types::Fire || block == Block_Types::Cactus) flags |= 4u;
+        return flags;
+    }
+    uint8_t nav_cell(const Chunk& chunk,int x,int y,int z){
+        const auto block=chunk.get_block(x,y,z);
+        return nav_flags(block,get_block_props(block).shape==Block_Shape::Door &&
+                              (chunk.get_meta(x,y,z)&4u)!=0u);
+    }
     float horizontal_dist2(const glm::vec3& a, const glm::vec3& b) {
         const float dx=a.x-b.x, dz=a.z-b.z;
         return dx*dx+dz*dz;
     }
 }
 
-System::System() : m_worker(&System::run, this) {}
+System::System() { m_worker = std::thread(&System::run, this); }
 System::~System() {
     {
         std::lock_guard lock(m_mutex);
@@ -32,14 +44,17 @@ System::~System() {
 }
 
 void System::clear() {
+    std::scoped_lock lock(m_submit_mutex, m_mutex);
     m_epoch.fetch_add(1, std::memory_order_release);
     m_pending.clear();
-    std::lock_guard lock(m_mutex);
     m_jobs.clear();
 }
 
 uint64_t System::submit(std::weak_ptr<Reply> reply, const glm::vec3& from, const glm::vec3& to,
                         Search_Settings settings, int priority) {
+    if (!valid_navigation_point(from) || !valid_navigation_point(to) || !valid_navigation_settings(settings)) return 0;
+    auto target = reply.lock();
+    if (!target) return 0;
     std::lock_guard submit_lock(m_submit_mutex);
     const uint64_t id = m_next_ticket++;
     // Bounded producer queue, prioritize fights and panic over idle wandering.
@@ -49,78 +64,100 @@ uint64_t System::submit(std::weak_ptr<Reply> reply, const glm::vec3& from, const
         if (it != m_pending.end() && it->priority >= priority) m_pending.erase(it);
         else return 0;
     }
-    m_pending.push_back({std::move(reply),from,to,settings,id,m_epoch.load(),priority});
+    try { m_pending.push_back({std::move(reply),from,to,settings,id,m_epoch.load(),priority}); }
+    catch (const std::bad_alloc&) { return 0; }
+    // Register the ticket before the queue becomes visible to tick().
+    { std::lock_guard reply_lock(target->mutex); target->ticket=id; target->ready=false; }
     return id;
 }
 
 System::Job System::make_snapshot(Request request, const Chunk_Manager& world) {
     Job result;
     result.request = std::move(request);
-    result.from = cell_of(result.request.from);
-    const glm::vec3 displacement = result.request.to-result.request.from;
-    const float dist = glm::length(glm::vec2(displacement.x,displacement.z));
-    // Bounded local A*: distant goals advance through successive 18-block corridors.
-    const float scale = dist > 18.0f ? 18.0f/dist : 1.0f;
-    glm::vec3 local_goal = result.request.from+displacement*scale;
-    if (result.request.settings.travel == Travel::Ground)
-        local_goal.y = std::clamp(local_goal.y,result.request.from.y-4.0f,result.request.from.y+4.0f);
-    result.goal = cell_of(local_goal);
-    constexpr int margin_xz = 8;
-    constexpr int margin_y = 5;
+    auto bounds = navigation_bounds(result.request.from,result.request.to,result.request.settings);
+    if (!bounds) return result;
+    result.from = bounds->from;
+    result.goal = bounds->goal;
+    result.snapshot = std::move(bounds->grid);
     Grid& g = result.snapshot;
-    g.ox = std::min(result.from.x,result.goal.x)-margin_xz;
-    g.oz = std::min(result.from.z,result.goal.z)-margin_xz;
-    g.oy = std::max(Config::world_min_y,std::min(result.from.y,result.goal.y)-margin_y);
-    const int end_x = std::max(result.from.x,result.goal.x)+margin_xz;
-    const int end_z = std::max(result.from.z,result.goal.z)+margin_xz;
-    const int end_y = std::min(Config::world_max_y,std::max(result.from.y,result.goal.y)+margin_y+
-                               static_cast<int>(std::ceil(result.request.settings.height))+1);
-    g.sx = end_x-g.ox+1;
-    g.sz = end_z-g.oz+1;
-    g.sy = end_y-g.oy+1;
-    g.voxels.resize(static_cast<size_t>(g.sx)*g.sy*g.sz);
-    for (int y=g.oy;y<g.oy+g.sy;++y)
-        for (int z=g.oz;z<g.oz+g.sz;++z)
-            for (int x=g.ox;x<g.ox+g.sx;++x) {
-                const Block_Types b = world.get_block_world(x,y,z);
-                const Block_Properties& props = get_block_props(b);
-                const bool open_door = props.shape == Block_Shape::Door &&
-                    (world.get_block_meta_world(x,y,z) & 4u) != 0;
-                uint8_t flags = props.is_solid && !open_door ? 1 : 0;
-                if (b == Block_Types::Water) flags |= 2;
-                if (b == Block_Types::Lava || b == Block_Types::Fire || b == Block_Types::Cactus) flags |= 4;
-                g.voxels[static_cast<size_t>(g.index(x,y,z))] = flags;
+    // Read each resident section once. A route snapshot must never trigger
+    // procedural terrain queries for every cell of a not-yet-loaded section.
+    g.voxels.resize(static_cast<size_t>(g.sx)*g.sy*g.sz,unknown_voxel);
+    constexpr int side=Config::chunk_size, height=Config::chunk_height;
+    for(int cy=section(g.oy,height);cy<=section(g.oy+g.sy-1,height);++cy)
+        for(int cz=section(g.oz,side);cz<=section(g.oz+g.sz-1,side);++cz)
+            for(int cx=section(g.ox,side);cx<=section(g.ox+g.sx-1,side);++cx){
+                const auto* chunk=world.get_chunk(cx,cy,cz);
+                if(!chunk)continue;
+                const int bx=cx*side,by=cy*height,bz=cz*side;
+                const int x0=std::max(g.ox,bx),x1=std::min(g.ox+g.sx,bx+side);
+                const int y0=std::max(g.oy,by),y1=std::min(g.oy+g.sy,by+height);
+                const int z0=std::max(g.oz,bz),z1=std::min(g.oz+g.sz,bz+side);
+                const auto& blocks=chunk->get_blocks();
+                const auto uniform=blocks.is_uniform()?blocks.uniform_block():Block_Types::Air;
+                const bool fill=blocks.is_uniform() && get_block_props(uniform).shape!=Block_Shape::Door;
+                const uint8_t flags=fill?nav_flags(uniform,false):0;
+                for(int y=y0;y<y1;++y)for(int z=z0;z<z1;++z){
+                    auto* row=g.voxels.data()+g.index(x0,y,z);
+                    if(fill)std::fill_n(row,x1-x0,flags);
+                    else for(int x=x0;x<x1;++x)row[x-x0]=nav_cell(*chunk,x-bx,y-by,z-bz);
+                }
             }
     return result;
 }
 
 void System::tick(const Chunk_Manager& world, const glm::vec3& focus) {
     m_focus = focus;
-    // Drop canceled agents before snapshotting, don't waste expensive get_block_world calls.
-    std::erase_if(m_pending,[](const Request& r) {
-        auto reply=r.reply.lock();
-        if (!reply) return true;
-        std::lock_guard lock(reply->mutex);
-        return reply->ticket != r.ticket; // cancelled/overwritten by a newer goal
-    });
-    std::stable_sort(m_pending.begin(),m_pending.end(),[](const Request& a,const Request& b) {
-        return a.priority < b.priority;
-    });
+    // Pending requests may be submitted by several AI workers. Snapshot the world
+    // without holding the producer lock; clear() may invalidate this job meanwhile.
+    {
+        std::lock_guard submit_lock(m_submit_mutex);
+        std::erase_if(m_pending,[](const Request& r) {
+            auto reply=r.reply.lock();
+            if (!reply) return true;
+            std::lock_guard lock(reply->mutex);
+            return reply->ticket != r.ticket;
+        });
+        // Stable priority order without temporary allocations in the tick.
+        // With at most two admissions per tick, choose the best on demand below.
+    }
     constexpr int max_snapshots_per_tick = 2;
-    for (int n=0;n<max_snapshots_per_tick && !m_pending.empty();++n) {
+    for (int n=0;n<max_snapshots_per_tick;++n) {
+        Request request;
         {
-            std::lock_guard lock(m_mutex);
-            if (m_jobs.size() >= 6) break; // backpressure: no huge memory/CPU spikes
+            std::scoped_lock lock(m_submit_mutex,m_mutex);
+            if (m_jobs.size() >= 6 || m_pending.empty()) break;
+            const auto best=std::min_element(m_pending.begin(),m_pending.end(),[](const Request& a,const Request& b){return a.priority<b.priority;});
+            request=std::move(*best);
+            m_pending.erase(best);
         }
-        Request request = std::move(m_pending.front());
-        m_pending.pop_front();
         if (request.reply.expired() || request.epoch != m_epoch.load()) continue;
-        Job job = make_snapshot(std::move(request),world);
-        {
-            std::lock_guard lock(m_mutex);
-            m_jobs.emplace_back(std::move(job));
+        try {
+            Job job = make_snapshot(request,world);
+            if (job.snapshot.voxels.empty()) { publish_reply(request,{}); continue; }
+            {
+                std::lock_guard lock(m_mutex);
+                if (request.epoch != m_epoch.load()) continue;
+                m_jobs.emplace_back(std::move(job));
+            }
+            m_cv.notify_one();
+        } catch (const std::bad_alloc&) {
+            // Reject this optional navigation request rather than aborting the tick.
+            publish_reply(request,{});
         }
-        m_cv.notify_one();
+    }
+}
+
+void System::publish_reply(const Request& request, Search_Result result) {
+    // Epoch validation and publication share the same lock as clear().
+    std::lock_guard lock(m_mutex);
+    if (m_stop || request.epoch != m_epoch.load(std::memory_order_acquire)) return;
+    auto reply = request.reply.lock();
+    if (!reply) return;
+    std::lock_guard reply_lock(reply->mutex);
+    if (reply->ticket == request.ticket) {
+        reply->result = std::move(result);
+        reply->ready = true;
     }
 }
 
@@ -135,20 +172,17 @@ void System::run() {
             m_jobs.pop_front();
         }
         if (job.request.epoch != m_epoch.load(std::memory_order_acquire)) continue;
-        auto reply = job.request.reply.lock();
-        if (!reply) continue;
-        Search_Result result = search(job.snapshot,job.from,job.goal,job.request.settings);
-        if (job.request.epoch != m_epoch.load(std::memory_order_acquire)) continue;
-        std::lock_guard lock(reply->mutex);
-        if (reply->ticket == job.request.ticket) {
-            reply->result = std::move(result);
-            reply->ready = true;
-        }
+        if (job.request.reply.expired()) continue;
+        Search_Result result;
+        try { result = search(job.snapshot,job.from,job.goal,job.request.settings); }
+        catch (const std::bad_alloc&) { /* optional route failed; agent can retry */ }
+        publish_reply(job.request,std::move(result));
     }
 }
 
 bool System::passable(const Chunk_Manager& world, const glm::vec3& feet, float width, float height,
                       Travel travel) const {
+    if (!valid_navigation_point(feet) || !valid_navigation_settings({width*.5f,height,travel,100})) return false;
     const float radius = width*0.5f;
     const int x0=static_cast<int>(std::floor(feet.x-radius+0.001f));
     const int x1=static_cast<int>(std::floor(feet.x+radius-0.001f));
@@ -157,20 +191,27 @@ bool System::passable(const Chunk_Manager& world, const glm::vec3& feet, float w
     const int y0=static_cast<int>(std::floor(feet.y+0.001f));
     const int y1=static_cast<int>(std::floor(feet.y+height-0.001f));
     if (y0 < Config::world_min_y || y1 > Config::world_max_y) return false;
+    constexpr int side=Config::chunk_size, section_height=Config::chunk_height;
+    struct Entry {const Chunk* data=nullptr;int x=0,y=0,z=0;bool seen=false;};
+    std::array<Entry,8> cache{};
+    const auto read=[&](int x,int y,int z,bool support){
+        if(y<Config::world_min_y||y>Config::world_max_y)return unknown_voxel;
+        const int cx=section(x,side),cy=section(y,section_height),cz=section(z,side);
+        auto& e=cache[(unsigned(cx)&1u)|((unsigned(cy)&1u)<<1u)|((unsigned(cz)&1u)<<2u)];
+        if(!e.seen||e.x!=cx||e.y!=cy||e.z!=cz)e={world.get_chunk(cx,cy,cz),cx,cy,cz,true};
+        if(!e.data)return unknown_voxel;
+        const int lx=x-cx*side,ly=y-cy*section_height,lz=z-cz*side;
+        if(support)return uint8_t(get_block_props(e.data->get_block(lx,ly,lz)).is_solid);
+        return nav_cell(*e.data,lx,ly,lz);
+    };
     for (int y=y0;y<=y1;++y)
         for (int z=z0;z<=z1;++z)
-            for (int x=x0;x<=x1;++x) {
-                const Block_Types b=world.get_block_world(x,y,z);
-                const Block_Properties& props=get_block_props(b);
-                const bool open_door=props.shape==Block_Shape::Door &&
-                    (world.get_block_meta_world(x,y,z)&4u)!=0;
-                if ((props.is_solid && !open_door) || b == Block_Types::Lava || b == Block_Types::Fire || b == Block_Types::Cactus) return false;
-            }
+            for (int x=x0;x<=x1;++x)
+                if (read(x,y,z,false)&5u) return false;
     if (travel == Travel::Ground) {
-        bool support=false;
         for (int z=z0;z<=z1;++z) for (int x=x0;x<=x1;++x)
-            support |= get_block_props(world.get_block_world(x,y0-1,z)).is_solid;
-        return support;
+            if(read(x,y0-1,z,true)&1u)return true;
+        return false;
     }
     return true;
 }
@@ -195,6 +236,8 @@ Steering Agent::steer(System& nav, const Chunk_Manager& world, float dt,
                       const glm::vec3& from, const glm::vec3& goal,
                       float width, float height, Travel mode, int priority) {
     Steering out;
+    if (!valid_navigation_point(from) || !valid_navigation_point(goal) ||
+        !valid_navigation_settings({width*.5f,height,mode,100})) { reset(); return out; }
     if (glm::length(goal-from) < 0.7f) { reset(); return out; }
     dt=std::clamp(dt,0.0f,0.25f);
     m_refresh-=dt;
@@ -257,10 +300,7 @@ Steering Agent::steer(System& nav, const Chunk_Manager& world, float dt,
         const Search_Settings cfg{width*0.5f,height,mode,mode == Travel::Flying ? 12000 : 8500};
         const uint64_t id = nav.submit(m_reply,from,goal,cfg,priority);
         if (id) {
-            std::lock_guard lock(m_reply->mutex);
-            m_ticket=id;
-            m_reply->ticket=id;
-            m_reply->ready=false;
+            m_ticket=id; // submit() already registered the reply before publishing
             m_waiting=true;
             m_request_age=0.0f;
             m_refresh=nav.lod_delay(from,priority<=1);

@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <array>
 #include <utility>
+#include <type_traits>
 
 namespace OptiCraft::Vulkan {
 namespace {
@@ -27,6 +28,19 @@ void VulkanGameChunkFeed::setSink(UploadSink upload,EvictSink evict,SnapshotLeas
 }
 void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rendered,
                                      const Chunk_Manager& world,int32_t dimension,size_t maxPackets) {
+    acceptImpl(&rendered,world,dimension,maxPackets);
+}
+void VulkanGameChunkFeed::acceptPreparedFrame(const std::vector<Renderable_Chunk>& rendered,
+                                              const PreparedChunkFrame& frame,int32_t dimension,size_t maxPackets) {
+    acceptImpl(&rendered,frame,dimension,maxPackets);
+}
+void VulkanGameChunkFeed::acceptPreparedFrame(const PreparedChunkFrame& frame,int32_t dimension,size_t maxPackets) {
+    if(frame.dimension!=dimension)return;
+    acceptImpl(nullptr,frame,dimension,maxPackets);
+}
+template<class World>
+void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* rendered,
+                                     const World& world,int32_t dimension,size_t maxPackets) {
     if(!upload_ || !trackedBudget_)return; // No idle GPU-related CPU work.
     // The OpenGL rendering distance may contain many thousands of chunks, but
     // this backend owns only a bounded number of GPU slots. Prioritize the
@@ -46,43 +60,94 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
         return dx*dx+dy*dy+dz*dz;
     };
     const auto epoch=world.vulkan_resident_epoch();
-    const auto dirtyEpoch=Chunk::dirty_event_count();
-    const auto interactiveEpoch=Chunk::interactive_event_count();
+    const auto dirtyEpoch=[&]{
+        if constexpr(std::is_same_v<World,PreparedChunkFrame>)return world.dirtyEpoch;
+        else return Chunk::dirty_event_count();
+    }();
+    const auto interactiveEpoch=[&]{
+        if constexpr(std::is_same_v<World,PreparedChunkFrame>)return world.interactiveEpoch;
+        else return Chunk::interactive_event_count();
+    }();
     const bool newInteractive=seenInteractiveEpoch_!=interactiveEpoch;
     const bool scanInteractive=drainedInteractiveEpoch_!=interactiveEpoch;
-    const bool moved=selectionCenter_!=centerChunk_ || selectionDimension_!=dimension || selectionBudget_!=trackedBudget_;
-    const bool reselect=newInteractive || moved || selectionEpoch_==UINT64_MAX || (selectionEpoch_!=epoch &&
+    const bool published=rendered==nullptr;
+    bool changedPreparedWorld=false;
+    if constexpr(std::is_same_v<World,PreparedChunkFrame>) {
+        if(published && preparedEligibility_) {
+            const auto& previous=*preparedEligibility_;
+            changedPreparedWorld=previous.generation!=world.worldGeneration ||
+                previous.worldIdentity!=world.world_identity || previous.feedRevision!=world.feedRevision;
+        }
+    }
+    const bool moved=selectionCenter_!=centerChunk_ || selectionDimension_!=dimension ||
+        selectionBudget_!=trackedBudget_ || selectionPublished_!=published;
+    const bool reselect=newInteractive || moved || changedPreparedWorld || selectionEpoch_==UINT64_MAX || (selectionEpoch_!=epoch &&
            now-lastSelection_>=std::chrono::milliseconds(16)) ||
            (selectionDirtyEpoch_!=dirtyEpoch && now-lastSelection_>=std::chrono::milliseconds(100));
     if(reselect){
         std::vector<ChunkKey> selected;
-        selected.reserve(rendered.size());
-        std::unordered_set<ChunkKey,ChunkKeyHash> nonempty;
-        nonempty.reserve(rendered.size());
-        for(const auto& c:rendered){
-            const Chunk* chunk=world.get_chunk(c.position.x,c.position.y,c.position.z);
-            if(!chunk)continue;
-            const ChunkKey key{dimension,c.position.x,c.position.y,c.position.z};
-            selected.push_back(key);
-            if(chunk->has_blocks())nonempty.insert(key);
+        std::unordered_set<ChunkKey,ChunkKeyHash> legacyNonempty;
+        // Prepared membership and solid/air status cannot change without
+        // a capture revision. Save the air-halo classification across
+        // camera and budget changes; distance/lighting ownership still move.
+        if constexpr(std::is_same_v<World,PreparedChunkFrame>) {
+            if(published) {
+                const Prepared_Eligibility_Key key{world.worldGeneration,world.world_identity,
+                    world.feedRevision,world.chunkSetEpoch,world.captureEpoch,dimension};
+                if(preparedEligibility_!=key) {
+                    std::vector<ChunkKey> candidates;
+                    std::unordered_set<ChunkKey,ChunkKeyHash> nonempty;
+                    candidates.reserve(world.chunks.size());
+                    nonempty.reserve(world.chunks.size());
+                    if(world.dimension==dimension)for(const auto& [position,chunk]:world.chunks){
+                        if(position.dimension!=dimension || !chunk)continue;
+                        candidates.push_back(position);
+                        if(chunk->has_blocks())nonempty.insert(position);
+                    }
+                    preparedAirSkipped_=std::erase_if(candidates,[&](const ChunkKey& c){
+                        return !nonempty.contains(c) && !needsAirHalo(c,nonempty);
+                    });
+                    preparedCandidates_=std::move(candidates);
+                    preparedNonempty_=std::move(nonempty);
+                    preparedEligibility_=key;
+                }
+                remoteAirSkipped_=preparedAirSkipped_;
+            }
         }
-        // Remote air has no mesh and is never sampled by a rendered neighbour.
-        // Air adjacent to terrain is retained, including its exact light grid.
-        remoteAirSkipped_=std::erase_if(selected,[&](const ChunkKey& key){
-            return !nonempty.contains(key) && !needsAirHalo(key,nonempty);
-        });
-        const auto nearer=[&](const ChunkKey& a,const ChunkKey& b){
-            const auto da=distance(a),db=distance(b);
-            if(da!=db)return da<db;
-            if(a.x!=b.x)return a.x<b.x;
-            if(a.y!=b.y)return a.y<b.y;
-            return a.z<b.z;
+        if(!published) {
+            selected.reserve(rendered->size());
+            legacyNonempty.reserve(rendered->size());
+            for(const auto& c:*rendered){
+                const auto* chunk=world.get_chunk(c.position.x,c.position.y,c.position.z);
+                if(!chunk)continue;
+                const ChunkKey key{dimension,c.position.x,c.position.y,c.position.z};
+                selected.push_back(key);
+                if(chunk->has_blocks())legacyNonempty.insert(key);
+            }
+            remoteAirSkipped_=std::erase_if(selected,[&](const ChunkKey& c){
+                return !legacyNonempty.contains(c) && !needsAirHalo(c,legacyNonempty);
+            });
+        }
+        const auto& nonempty=published?preparedNonempty_:legacyNonempty;
+        // Materialize one distance per candidate, not two per comparator.
+        struct Ranked { ChunkKey key; double distance; };
+        std::vector<Ranked> ranked;
+        const auto& candidates=published?preparedCandidates_:selected;
+        ranked.reserve(candidates.size());
+        for(const auto& key:candidates)ranked.push_back({key,distance(key)});
+        const auto nearer=[](const Ranked& a,const Ranked& b){
+            if(a.distance!=b.distance)return a.distance<b.distance;
+            if(a.key.x!=b.key.x)return a.key.x<b.key.x;
+            if(a.key.y!=b.key.y)return a.key.y<b.key.y;
+            return a.key.z<b.key.z;
         };
-        if(selected.size()>trackedBudget_){
-            std::nth_element(selected.begin(),selected.begin()+trackedBudget_,selected.end(),nearer);
-            selected.resize(trackedBudget_);
+        if(ranked.size()>trackedBudget_){
+            std::nth_element(ranked.begin(),ranked.begin()+trackedBudget_,ranked.end(),nearer);
+            ranked.resize(trackedBudget_);
         }
-        std::sort(selected.begin(),selected.end(),nearer);
+        std::sort(ranked.begin(),ranked.end(),nearer);
+        selected.clear();selected.reserve(ranked.size());
+        for(const auto& candidate:ranked)selected.push_back(candidate.key);
         std::unordered_set<ChunkKey,ChunkKeyHash> visible(selected.begin(),selected.end());
         // One conservative render-only pilot core. Keep CPU snapshots complete;
         // do not request extra resident slots or force uniform pages dense.
@@ -92,7 +157,12 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
             const auto dz=std::abs(int64_t(k.z)-centerChunk_[2]);
             if(std::max(dx,dz)<radius)return false;
             const auto* c=world.get_chunk(k.x,k.y,k.z);
-            if(!c || c->get_light_grid().is_uniform())return false;
+            if(!c)return false;
+            const bool lightUniform=[&]{
+                if constexpr(std::is_same_v<World,PreparedChunkFrame>)return c->lightUniform;
+                else return c->get_light_grid().is_uniform();
+            }();
+            if(lightUniform)return false;
             for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
                 const int64_t nx=int64_t(k.x)+x,ny=int64_t(k.y)+y,nz=int64_t(k.z)+z;
                 if(nx<INT32_MIN||nx>INT32_MAX||ny<INT32_MIN||ny>INT32_MAX||nz<INT32_MIN||nz>INT32_MAX ||
@@ -119,7 +189,7 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
         }
         selectedKeys_=std::move(selected);
         selectionEpoch_=epoch;selectionCenter_=centerChunk_;selectionDimension_=dimension;
-        selectionBudget_=trackedBudget_;lastSelection_=now;selectionDirtyEpoch_=dirtyEpoch;
+        selectionBudget_=trackedBudget_;selectionPublished_=published;lastSelection_=now;selectionDirtyEpoch_=dirtyEpoch;
         snapshotDirtyEpoch_=UINT64_MAX;
         seenInteractiveEpoch_=interactiveEpoch;
     }
@@ -135,7 +205,7 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
     // its own independent per-frame budget after this bounded producer batch.
     constexpr size_t interactiveCap=8;
     changes.reserve(std::min<size_t>(selectedKeys_.size(),std::max(maxPackets,interactiveCap)));
-    auto isInteractive=[&](const ChunkKey& key,const Chunk* chunk){
+    auto isInteractive=[&](const ChunkKey& key,const auto* chunk){
         if(!chunk || !chunk->interactive_mesh_epoch())return false;
         const auto it=sent_.find(key);
         return it==sent_.end() || it->second.instance!=chunk->get_instance_id() ||
@@ -157,7 +227,7 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
     std::array<uint16_t,kChunkVoxels> blocks;
     std::array<uint8_t,kChunkVoxels> metas, lights;
     for(const auto& key:keys){
-        const Chunk* chunk=world.get_chunk(key.x,key.y,key.z);
+        const auto* chunk=world.get_chunk(key.x,key.y,key.z);
         if(!chunk)continue;
         const bool interactive=isInteractive(key,chunk);
         if(changes.size()>=packetCap || (!interactive && changes.size()>=maxPackets))break;
@@ -180,7 +250,11 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
         if(hasKinds_){
             pkt.meshKinds=0;
             bool allOpaque=true;
-            for(const auto id:chunk->get_blocks().palette()){
+            const auto& kindsPalette=[&]() -> const auto& {
+                if constexpr(std::is_same_v<World,PreparedChunkFrame>)return chunk->paletteIds;
+                else return chunk->get_blocks().palette();
+            }();
+            for(const auto id:kindsPalette){
                 const auto kind=meshKinds_[static_cast<uint16_t>(id)];
                 pkt.meshKinds|=kind;
                 allOpaque=allOpaque && kind==1u;
@@ -192,7 +266,10 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
         }
         const bool opaque=(pkt.meshKinds&1u)!=0;
         // Only a palette-proven opaque/air chunk may approximate its interior.
-        const auto& palette=chunk->get_blocks().palette();
+        const auto& palette=[&]() -> const auto& {
+            if constexpr(std::is_same_v<World,PreparedChunkFrame>)return chunk->paletteIds;
+            else return chunk->get_blocks().palette();
+        }();
         const bool geometryEligible=hasKinds_ && opaque && (pkt.meshKinds&6u)==0u &&
             std::all_of(palette.begin(),palette.end(),
                 [&](auto id){return static_cast<uint16_t>(id)==0u || meshKinds_[static_cast<uint16_t>(id)]==1u;});
@@ -210,11 +287,26 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
             pkt.lodOnly=true;
             pkt.overlayReference={};
         } else {
-            const auto& grid=chunk->get_blocks();
-            const auto& lightGrid=chunk->get_light_grid();
             pkt.lightOnly=compactLight && sameInstance && found->second.blocks==bv &&
                 (found->second.mesh!=mv || found->second.gpuLight!=gpuLight) &&
                 found->second.opaque==opaque && found->second.geometryEligible==geometryEligible;
+            if constexpr(std::is_same_v<World,PreparedChunkFrame>) {
+                // All CPU block, metadata and light words were packed on the
+                // world-owner side. A GPU lease is optional; full CPU words
+                // are always available if a lease has expired.
+                if(pkt.lightOnly)pkt.overlayReference={};
+                else {
+                    if(gpuSourcePackets && lease_ && pkt.overlayReference.ticket && !chunk->blocksUniform)
+                        pkt.gpuSourceLease=lease_(pkt.overlayReference);
+                    if(chunk->blocksUniform || !pkt.gpuSourceLease)
+                        chunk->writeUploadBlockWords(pkt.blockWords);
+                    if(!pkt.gpuSourceLease)chunk->writeUploadMetaWords(pkt.metaWords);
+                    else if(chunk->metaWords.size()==1)pkt.metaWords=chunk->metaWords;
+                }
+                chunk->writeUploadLightWords(pkt.lightWords);
+            } else {
+            const auto& grid=chunk->get_blocks();
+            const auto& lightGrid=chunk->get_light_grid();
             if(pkt.lightOnly) pkt.overlayReference={};
             else {
                 // A strong lease is acquired on the graphics owner thread
@@ -231,7 +323,7 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
                     packBlockIds(blocks,pkt.blockWords);
                 }
                 if(compactUpload) {
-                    pkt.metaWords=packSparseMetadata(grid.meta_entries());
+                    pkt.metaWords=packChunkMetadataWords(grid.packed_meta_entries());
                     // Preserve the existing uniform-channel optimization.
                     if(pkt.gpuSourceLease && pkt.metaWords.size()!=1)
                         std::vector<uint32_t>{}.swap(pkt.metaWords);
@@ -245,6 +337,7 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
             else {
                 lightGrid.unpack(lights.data());
                 pkt.lightWords=packBytes(lights.data(),lights.size());
+            }
             }
         }
         changes.push_back(std::move(pkt));
@@ -272,11 +365,24 @@ void VulkanGameChunkFeed::acceptFrame(const std::vector<Renderable_Chunk>& rende
     }
 }
 void VulkanGameChunkFeed::chunkUnloaded(ChunkKey key){
-    if(sent_.erase(key) && evict_)evict_(key);
+    const auto it=sent_.find(key);
+    if(it==sent_.end())return;
+    // Do not acknowledge an eviction until the GPU sink accepts it.
+    // The inbox retries failed batches without losing this resident key.
+    if(evict_)evict_(key);
+    sent_.erase(it);
 }
 void VulkanGameChunkFeed::clear(){
-    if(evict_)for(const auto& pair:sent_)evict_(pair.first);
-    sent_.clear();selectedKeys_.clear();lightCore_.reset();selectionEpoch_=UINT64_MAX;remoteAirSkipped_=0;
+    // Erase each acknowledged key immediately. If a callback throws, the
+    // remaining keys can be retired on the next graphics-owner drain without
+    // double-evicting the already acknowledged keys.
+    for(auto it=sent_.begin();it!=sent_.end();) {
+        if(evict_)evict_(it->first);
+        it=sent_.erase(it);
+    }
+    selectedKeys_.clear();lightCore_.reset();selectionEpoch_=UINT64_MAX;remoteAirSkipped_=0;
+    preparedEligibility_.reset();preparedCandidates_.clear();preparedNonempty_.clear();
+    preparedAirSkipped_=0;selectionPublished_=false;
     seenInteractiveEpoch_=drainedInteractiveEpoch_=0;
     lastSnapshot_={};lastSelection_={};lastCompleteScan_={};selectionDirtyEpoch_=snapshotDirtyEpoch_=UINT64_MAX;
 }

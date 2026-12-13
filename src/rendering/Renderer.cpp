@@ -12,6 +12,9 @@
 #include <limits>
 #include <cmath>
 #include "rendering/Renderer.h"
+#include "rendering/GL_Submission_Limits.h"
+#include "rendering/GL_Readback_Contract.h"
+#include "rendering/opengl/GL_State_Guard.h"
 #include "utils/logging/Logger.h"
 #include "rendering/Frustum.h"
 
@@ -43,8 +46,14 @@ void Renderer::end_sub_viewport(int window_width, int window_height) {
 }
 
 namespace {
+    // Optional stage trace for diagnosing a blocked driver call. No output or
+    // per-frame allocations in normal gameplay.
+    void gl_frame_trace(const char* stage) {
+        static const bool enabled = [] { const char* v = std::getenv("OPTICRAFT_TRACE_GL_FRAME"); return v && std::strcmp(v, "1") == 0; }();
+        if (enabled) { std::fprintf(stderr, "[GLFRAME] %s\n", stage); std::fflush(stderr); }
+    }
     // Компиляция и линковка compute-шейдера (GL 4.3). 0 при ошибке, причина — в логе.
-    unsigned int compile_compute_program(const std::string& path) {
+    unsigned int compile_compute_program(const std::string& path, const std::string& defines = {}) {
         std::ifstream file(path);
         if (!file) {
             LOG_ERROR("Cannot open compute shader: " + path);
@@ -52,7 +61,12 @@ namespace {
         }
         std::stringstream buffer;
         buffer << file.rdbuf();
-        const std::string source = buffer.str();
+        std::string source = buffer.str();
+        if (!defines.empty()) {
+            const auto version_end = source.find('\n');
+            if (version_end == std::string::npos) return 0;
+            source.insert(version_end + 1, defines + "\n");
+        }
         const char* source_ptr = source.c_str();
 
         const GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
@@ -203,14 +217,11 @@ bool Renderer::initialize(const std::string& blocks_atlas_name) {
     }
     if (!m_sun_texture.load_from_file("assets/sky/sun_square.png", false, true) ||
         !m_moon_texture.load_from_file("assets/sky/moon_square.png", false, true) ||
-        !m_night_sky_texture.load_from_file("assets/sky/night_sky.png", false, false) ||
         !m_cloud_texture.load_from_file("assets/sky/clouds.png", false, false)) {
         LOG_ERROR("Failed to load one or more sky textures");
         return false;
     }
-    m_night_sky_texture.set_wrap_mode(GL_REPEAT, GL_REPEAT);
     m_cloud_texture.set_wrap_mode(GL_REPEAT, GL_REPEAT);
-    m_night_sky_texture.set_filter_mode(GL_LINEAR, GL_LINEAR);
     m_cloud_texture.set_filter_mode(GL_LINEAR, GL_LINEAR);
 
     // Отдельный минимальный шейдер для occlusion-запросов (см. issue_occlusion_query):
@@ -410,7 +421,8 @@ void Renderer::clear_screen(float r, float g, float b, float a) {
 void Renderer::render_dropped_items(const std::vector<Vertex>& vertices,
                                     const glm::mat4& view,
                                     const glm::mat4& projection,
-                                    float ambient_intensity) {
+                                    float ambient_intensity,
+                                    const glm::vec3& light_viewer,const glm::vec4& held_light) {
     if (vertices.empty() || !m_item_shader_ptr) return;
 
     if (m_item_vao == 0) {
@@ -445,7 +457,8 @@ void Renderer::render_dropped_items(const std::vector<Vertex>& vertices,
     m_item_shader_ptr->set_mat4("projection", projection);
     m_item_shader_ptr->set_int("textureAtlas", 0);
     m_item_shader_ptr->set_float("ambient", ambient_intensity);
-    m_item_shader_ptr->set_float("maxLightLevel", static_cast<float>(Config::max_light_level));
+    m_item_shader_ptr->set_vec3("light_viewer",light_viewer);
+    m_item_shader_ptr->set_vec4("held_light",held_light);
     m_blocks_atlas_ptr->bind(0);
 
     glEnable(GL_DEPTH_TEST);
@@ -548,8 +561,32 @@ bool Renderer::initialize_gpu_mesher() {
         return false;
     }
 
+    GLint max_groups_x = 0;
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &max_groups_x);
+    m_gpu_batch_capacity = GL_Submission_Limits::batch_capacity(kGpuBatchChunks,
+        static_cast<size_t>(std::max(0, max_groups_x)));
+    if (m_gpu_batch_capacity == 0) {
+        LOG_ERROR("OpenGL compute workgroup limit is too small for a chunk");
+        return false;
+    }
     m_gpu_greedy_program = compile_compute_program("assets/shaders/mesh_greedy.comp");
-    m_gpu_misc_program = compile_compute_program("assets/shaders/mesh_misc.comp");
+    const char* compute_device = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    m_gpu_misc_software_split = compute_device && std::strstr(compute_device, "llvmpipe");
+    if (m_gpu_misc_software_split) {
+        for (size_t i = 0; i < m_gpu_misc_software_programs.size(); ++i) {
+            m_gpu_misc_software_programs[i] = compile_compute_program("assets/shaders/mesh_misc.comp",
+                "#define OPTICRAFT_MISC_STAGE " + std::to_string(i + 1));
+            if (m_gpu_misc_software_programs[i])
+                m_gpu_misc_software_counts[i] = glGetUniformLocation(m_gpu_misc_software_programs[i], "u_chunk_count");
+        }
+        if (std::any_of(m_gpu_misc_software_programs.begin(),m_gpu_misc_software_programs.end(),[](unsigned int p){return p==0;})) {
+            for (auto& program : m_gpu_misc_software_programs) { if (program) glDeleteProgram(program); program=0; }
+            m_gpu_misc_software_split = false;
+            LOG_WARN("llvmpipe split misc shader unavailable; using combined shader");
+        } else LOG_INFO("llvmpipe: specialized shape/flora/liquid compute programs");
+    }
+    if (!m_gpu_misc_software_split)
+        m_gpu_misc_program = compile_compute_program("assets/shaders/mesh_misc.comp");
     m_gpu_volume_program = compile_compute_program("assets/shaders/mesh_volume.comp");
     m_gpu_cull_program = compile_compute_program("assets/shaders/gpu_cull_commands.comp");
     // Hi-Z is an optional second-stage optimization; the core GPU frustum/command path
@@ -578,14 +615,14 @@ bool Renderer::initialize_gpu_mesher() {
         delete m_gpu_depth_shader_ptr;
         m_gpu_depth_shader_ptr = nullptr;
     }
-    if (m_gpu_greedy_program == 0 || m_gpu_misc_program == 0 || m_gpu_volume_program == 0 || m_gpu_cull_program == 0 ||
+    if (m_gpu_greedy_program == 0 || (!m_gpu_misc_software_split && m_gpu_misc_program == 0) || m_gpu_volume_program == 0 || m_gpu_cull_program == 0 ||
         !linked(m_gpu_terrain_shader_ptr) || !linked(m_gpu_misc_shader_ptr)) {
         LOG_ERROR("GPU mesher shader setup failed");
         shutdown_gpu_mesher();
         return false;
     }
     m_gpu_loc_greedy_chunk_count = glGetUniformLocation(m_gpu_greedy_program, "u_chunk_count");
-    m_gpu_loc_misc_chunk_count = glGetUniformLocation(m_gpu_misc_program, "u_chunk_count");
+    if (m_gpu_misc_program) m_gpu_loc_misc_chunk_count = glGetUniformLocation(m_gpu_misc_program, "u_chunk_count");
     m_gpu_loc_greedy_bake_all = glGetUniformLocation(m_gpu_greedy_program, "u_bake_all");
     m_gpu_loc_volume_chunk_count = glGetUniformLocation(m_gpu_volume_program, "u_chunk_count");
     m_gpu_loc_cull_candidate_count = glGetUniformLocation(m_gpu_cull_program, "u_candidate_count");
@@ -786,7 +823,12 @@ bool Renderer::initialize_gpu_mesher() {
         for (int face = 0; face < 6; ++face) {
             for (int meta = 0; meta < 256; ++meta) {
                 uint32_t entry = 0;
-                if (props.uses_meta && !misc) {
+                if(props.shape==Block_Shape::Door&&face==Block_Face::pos_z&&
+                   props.textures.has_override[Block_Face::pos_z]){
+                    // The combined-door material consumes the full-height sprite,
+                    // independent of the physical facing of the door.
+                    entry=intern_rect(props.textures.override_uv[Block_Face::pos_z]);
+                }else if (props.uses_meta && !misc) {
                     bool rotate = false;
                     const glm::vec4& uv = props.resolve_face_uv(face, static_cast<uint8_t>(meta), rotate);
                     entry = intern_rect(uv) | (rotate ? 0x8000u : 0u);
@@ -900,6 +942,8 @@ void Renderer::shutdown_gpu_mesher() {
     if (m_gpu_section_vao != 0) glDeleteVertexArrays(1, &m_gpu_section_vao);
     if (m_gpu_greedy_program != 0) glDeleteProgram(m_gpu_greedy_program);
     if (m_gpu_misc_program != 0) glDeleteProgram(m_gpu_misc_program);
+    for (auto& program : m_gpu_misc_software_programs) { if (program) glDeleteProgram(program); program=0; }
+    m_gpu_misc_software_split = false;
     if (m_gpu_volume_program != 0) glDeleteProgram(m_gpu_volume_program);
     if (m_gpu_volume_ssbo != 0) glDeleteBuffers(1, &m_gpu_volume_ssbo);
     if (m_gpu_cull_program != 0) glDeleteProgram(m_gpu_cull_program);
@@ -1458,8 +1502,10 @@ void Renderer::release_gpu_chunk(Chunk_GL_Resources& resources) {
     }
     release_geometry(resources.gpu_handle, resources.gpu_first, resources.gpu_cap);
     resources.gpu_version = 0;
+    resources.gpu_readback_ticket = 0;
     resources.gpu_geometry_version = 0;
     resources.gpu_pending_version = 0;
+    resources.gpu_pending_readback_ticket = 0;
     resources.gpu_pending_geometry_version = 0;
     resources.appearance_start_time = 0.0f;
     resources.gpu_wanted.fill(0);
@@ -1515,6 +1561,7 @@ void Renderer::drop_pending_gpu_generation(Chunk_GL_Resources& res) {
     res.gpu_pending_cap.fill(0u);
     res.gpu_pending_wanted.fill(0u);
     res.gpu_pending_version = 0;
+    res.gpu_pending_readback_ticket = 0;
     res.gpu_pending_geometry_version = 0;
     res.gpu_pending_regrow = false;
     res.gpu_pending_capacity_observed.fill(false);
@@ -1533,10 +1580,23 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
     while (m_gpu_readback_count > 0) {
         Gpu_Readback& rb = m_gpu_readbacks[m_gpu_readback_head];
         // Ждём только самый старый и только по запросу; остальные проверяем без блокировки.
+        // If fence allocation failed, retry insertion after all earlier commands.
+        // Never retire or reuse this readback until a valid fence signals.
+        if (!rb.fence) rb.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!rb.fence) break;
         const GLenum status = glClientWaitSync(rb.fence, GL_SYNC_FLUSH_COMMANDS_BIT,
                                                wait_for_oldest ? 1000000000ull : 0ull);
         wait_for_oldest = false;
-        if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) break;
+        const auto fence_state = GL_Readback_Contract::classify(
+            status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED, status == GL_TIMEOUT_EXPIRED);
+        if (fence_state == GL_Readback_Contract::Fence::Replace) {
+            if (!rb.fence_failure_logged) LOG_ERROR("GL mesh readback fence failed; retrying fence without retiring batch");
+            rb.fence_failure_logged = true;
+            glDeleteSync(rb.fence);
+            rb.fence = nullptr;
+            break; // next poll inserts a fence after all preceding GL commands
+        }
+        if (fence_state == GL_Readback_Contract::Fence::Busy) break;
 
         // Забор не сработал бы, пока GPU не закончил батч, поэтому обе метки времени уже готовы.
         if (rb.timed_chunks > 0 && rb.stamps[0] != 0 && rb.stamps[1] != 0) {
@@ -1554,10 +1614,35 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
         }
 
         const size_t count = rb.positions.size();
+        m_gpu_readback_staging.resize(count * kGpuStreams);
         glBindBuffer(GL_COPY_READ_BUFFER, rb.buffer);
-        const auto* words = static_cast<const uint32_t*>(glMapBufferRange(
-            GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(count * kGpuStreams * sizeof(uint32_t)), GL_MAP_READ_BIT));
-        if (words) {
+        const auto read = GL_Readback_Contract::read(m_gpu_readback_staging, rb.failed_maps,
+            [&] { return static_cast<const uint32_t*>(glMapBufferRange(GL_COPY_READ_BUFFER, 0,
+                static_cast<GLsizeiptr>(m_gpu_readback_staging.size() * sizeof(uint32_t)), GL_MAP_READ_BIT)); },
+            [] { return glUnmapBuffer(GL_COPY_READ_BUFFER) == GL_TRUE; });
+        if (read == GL_Readback_Contract::Read::Retry) break;
+        if (read == GL_Readback_Contract::Read::Rebuild) {
+            LOG_ERROR("GL mesh readback invalid; discarding counters and requeueing matching meshes");
+            // Fence is signalled: retirement is safe. Never publish the copied
+            // words on map exhaustion or unmap corruption. Keep the active mesh.
+            for (size_t i = 0; i < count; ++i) {
+                const auto it = m_chunk_gl_cache.find(rb.positions[i]);
+                if (it == m_chunk_gl_cache.end()) continue;
+                auto& res = it->second;
+                if (rb.pending_geometry[i]) {
+                    if (GL_Readback_Contract::matches(res.gpu_pending_handle, res.gpu_pending_version,
+                            res.gpu_pending_readback_ticket, rb.handles[i], rb.versions[i], rb.tickets[i])) {
+                        drop_pending_gpu_generation(res);
+                        // Force a full rebuild, not a partial reuse of uncertain ranges.
+                        if (res.gpu_handle >= 0) res.gpu_regrow = true;
+                    }
+                } else if (GL_Readback_Contract::matches(res.gpu_handle, res.gpu_version,
+                               res.gpu_readback_ticket, rb.handles[i], rb.versions[i], rb.tickets[i])) {
+                    res.gpu_regrow = true;
+                }
+            }
+        } else {
+            const auto* words = m_gpu_readback_staging.data();
             for (size_t i = 0; i < count; ++i) {
                 const int handle = rb.handles[i];
                 const auto it = m_chunk_gl_cache.find(rb.positions[i]);
@@ -1567,7 +1652,8 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
                 if (pending_geometry) {
                     // A pending generation has its own handle/ranges. The active mesh is never
                     // overwritten while this compute batch is running, so it remains drawable.
-                    if (res.gpu_pending_handle != handle || res.gpu_pending_version != rb.versions[i]) continue;
+                    if (!GL_Readback_Contract::matches(res.gpu_pending_handle, res.gpu_pending_version,
+                            res.gpu_pending_readback_ticket, handle, rb.versions[i], rb.tickets[i])) continue;
                     res.gpu_pending_in_flight = false;   // readback разобран: дальше commit, сброс или повтор с новой ёмкостью
                     bool regrow = false;
                     for (int j = 0; j < kGpuStreams; ++j) {
@@ -1608,6 +1694,8 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
                             res.gpu_handle = res.gpu_pending_handle;
                             res.gpu_pending_handle = -1;
                             res.gpu_version = res.gpu_pending_version;
+                            res.gpu_readback_ticket = res.gpu_pending_readback_ticket;
+                            res.gpu_pending_readback_ticket = 0;
                             res.gpu_geometry_version = res.gpu_pending_geometry_version;
                             res.gpu_lod_stride = res.gpu_pending_lod_stride;
                             res.gpu_first = res.gpu_pending_first;
@@ -1640,7 +1728,8 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
                 }
 
                 // Light-only uploads may safely update the active handle because quad geometry is unchanged.
-                if (res.gpu_handle != handle || res.gpu_version != rb.versions[i]) continue;
+                if (!GL_Readback_Contract::matches(res.gpu_handle, res.gpu_version,
+                        res.gpu_readback_ticket, handle, rb.versions[i], rb.tickets[i])) continue;
                 bool regrow = false;
                 for (int j = 0; j < kGpuStreams; ++j) {
                     const uint32_t quads = words[i * kGpuStreams + j];
@@ -1657,7 +1746,6 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
                 }
                 if (regrow) res.gpu_regrow = true;
             }
-            glUnmapBuffer(GL_COPY_READ_BUFFER);
         }
 
         glDeleteSync(rb.fence);
@@ -1666,6 +1754,9 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
         rb.versions.clear();
         rb.handles.clear();
         rb.pending_geometry.clear();
+        rb.tickets.clear();
+        rb.failed_maps = 0;
+        rb.fence_failure_logged = false;
         m_gpu_readback_head = (m_gpu_readback_head + 1) % kGpuReadbackRing;
         --m_gpu_readback_count;
     }
@@ -1676,9 +1767,12 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
     // Чанк, у которого предыдущее поколение всё ещё строится (или ждёт другую версию меша), в батч не берём.
     // Раньше такой чанк пропускался прямо в цикле ниже: его заголовок оставался нулевым (ручка 0), а массивы
     // readback'а смещались относительно индексов батча. collect_pending такие чанки не отдаёт; это страховка.
+    if (!GL_Submission_Limits::can_submit(m_gpu_readback_count, kGpuReadbackRing, kGpuReadbackRing) ||
+        m_gpu_batch_capacity == 0) return;
     std::vector<const Renderable_Chunk*> batch;
-    batch.reserve(requested.size());
+    batch.reserve(std::min(requested.size(), m_gpu_batch_capacity));
     for (const Renderable_Chunk* candidate : requested) {
+        if (batch.size() == m_gpu_batch_capacity) break;
         const Chunk_Meshes& m = *candidate->meshes;
         const Chunk_GL_Resources& r = m_chunk_gl_cache[candidate->position];
         const bool kept = m.light_only && m.geometry_version != 0 && r.gpu_handle >= 0 &&
@@ -1843,7 +1937,8 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
             res.gpu_regrow = false;
         }
 
-        if (meshes.urgent_update && pending_geometry) res.gpu_pending_appearance_start_time = -1.0f;
+        const bool urgent = meshes.urgent_update && res.submitted_urgent_version != chunk.mesh_version;
+        if (urgent && pending_geometry) res.gpu_pending_appearance_start_time = -1.0f;
 
         const uint32_t base = static_cast<uint32_t>(m_gpu_payload_cpu.size());
         m_gpu_payload_cpu.insert(m_gpu_payload_cpu.end(), meshes.gpu_words.begin(), meshes.gpu_words.end());
@@ -1864,7 +1959,7 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
         const glm::vec4 origin(static_cast<float>(chunk.position.x * Config::chunk_size),
                                static_cast<float>(chunk.position.y * Config::chunk_height),
                                static_cast<float>(chunk.position.z * Config::chunk_size),
-                               meshes.urgent_update ? -1.0f : appearance);
+                               urgent ? -1.0f : appearance);
         uploads.push_back({handle, origin, ranges, geometry_kept, partial_geometry,
                            pending_geometry, section_update_mask});
 
@@ -1893,7 +1988,10 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
         rb.versions.push_back(chunk.mesh_version);
         rb.handles.push_back(upload_handle);
         rb.pending_geometry.push_back(pending_geometry ? 1u : 0u);
-        meshes.urgent_update = false;
+        const auto ticket = ++m_gpu_readback_serial;
+        rb.tickets.push_back(ticket);
+        (pending_geometry ? res.gpu_pending_readback_ticket : res.gpu_readback_ticket) = ticket;
+        if (urgent) res.submitted_urgent_version = chunk.mesh_version;
     }
     }
 
@@ -2000,20 +2098,38 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
     glUseProgram(m_gpu_greedy_program);
     glUniform1i(m_gpu_loc_greedy_chunk_count, static_cast<GLint>(n));
     glUniform1i(m_gpu_loc_greedy_bake_all, Config::use_gpu_light_volume() ? 0 : 1);
+    gl_frame_trace("greedy dispatch begin");
     glDispatchCompute(static_cast<GLuint>(n) * 576u, 1, 1);
+    gl_frame_trace("greedy dispatch end");
     // Формы, флора, жидкость: по строке клеток (слой y, ряд z) на инвокацию — 1024 работы на чанк, 16 групп.
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_gpu_shape_index_ssbo);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, m_gpu_shape_boxes_ssbo);
-    glUseProgram(m_gpu_misc_program);
-    glUniform1i(m_gpu_loc_misc_chunk_count, static_cast<GLint>(n));
-    glDispatchCompute(static_cast<GLuint>(n) * 16u, 1, 1);
+    if (m_gpu_misc_software_split) {
+        constexpr std::array<GLuint,3> groups{512u,16u,16u};
+        constexpr std::array<const char*,3> names{"shape dispatch", "flora dispatch", "liquid dispatch"};
+        for (size_t i = 0; i < groups.size(); ++i) {
+            gl_frame_trace(names[i]);
+            glUseProgram(m_gpu_misc_software_programs[i]);
+            glUniform1i(m_gpu_misc_software_counts[i], static_cast<GLint>(n));
+            glDispatchCompute(static_cast<GLuint>(n) * groups[i], 1, 1);
+            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        }
+    } else {
+        gl_frame_trace("misc dispatch begin");
+        glUseProgram(m_gpu_misc_program);
+        glUniform1i(m_gpu_loc_misc_chunk_count, static_cast<GLint>(n));
+        glDispatchCompute(static_cast<GLuint>(n) * 16u, 1, 1);
+    }
+    gl_frame_trace("misc dispatch end");
     // The near-chunk light volume is not needed when every quad has baked light/AO.
     // This is the same compute pipeline, with one unused optional stage omitted.
     if (Config::use_gpu_light_volume()) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, m_gpu_volume_ssbo);
         glUseProgram(m_gpu_volume_program);
         glUniform1i(m_gpu_loc_volume_chunk_count, static_cast<GLint>(n));
+        gl_frame_trace("volume dispatch begin");
         glDispatchCompute(static_cast<GLuint>(n) * 154u, 1, 1);
+        gl_frame_trace("volume dispatch end");
     }
     if (rb.stamps[1] != 0) {
         glQueryCounter(rb.stamps[1], GL_TIMESTAMP);
@@ -2305,23 +2421,39 @@ void Renderer::poll_gpu_cull_stats() {
     // GPU counters are consumed only after a fence signals. A busy slot is left alone;
     // this method never waits for the GPU and therefore cannot stall the frame.
     for (Gpu_Cull_Stats_Readback& readback : m_gpu_cull_stats_readbacks) {
-        if (!readback.fence || !readback.buffer) continue;
-        const GLenum status = glClientWaitSync(readback.fence, 0, 0);
-        if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) continue;
-
+        if (!readback.pending || !readback.buffer) continue;
+        if (!readback.fence) readback.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!readback.fence) continue;
+        const GLenum status = glClientWaitSync(readback.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        const auto fence_state = GL_Readback_Contract::classify(
+            status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED, status == GL_TIMEOUT_EXPIRED);
+        if (fence_state == GL_Readback_Contract::Fence::Replace) {
+            if (!readback.fence_failure_logged) LOG_WARN("GL cull stats fence failed; keeping slot reserved");
+            readback.fence_failure_logged = true;
+            glDeleteSync(readback.fence);
+            readback.fence = nullptr;
+            continue;
+        }
+        if (fence_state == GL_Readback_Contract::Fence::Busy) continue;
         glBindBuffer(GL_COPY_READ_BUFFER, readback.buffer);
-        const auto* values = static_cast<const uint32_t*>(glMapBufferRange(
-            GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(5u * sizeof(uint32_t)), GL_MAP_READ_BIT));
-        if (values) {
+        std::array<uint32_t, 5> values{};
+        unsigned failed_maps = 0;
+        const auto result = GL_Readback_Contract::read(values, failed_maps,
+            [] { return static_cast<const uint32_t*>(glMapBufferRange(GL_COPY_READ_BUFFER, 0,
+                static_cast<GLsizeiptr>(5u * sizeof(uint32_t)), GL_MAP_READ_BIT)); },
+            [] { return glUnmapBuffer(GL_COPY_READ_BUFFER) == GL_TRUE; });
+        // Telemetry is lossy; retain last confirmed sample, never publish corruption.
+        if (result == GL_Readback_Contract::Read::Valid) {
             m_last_rendered_chunk_count = values[0];
             m_last_rendered_triangle_count = values[1];
             m_last_rendered_section_count = values[2];
             m_last_culled_section_count = values[3];
             m_last_occluded_section_count = values[4];
-            glUnmapBuffer(GL_COPY_READ_BUFFER);
         }
         glDeleteSync(readback.fence);
         readback.fence = nullptr;
+        readback.pending = false;
+        readback.fence_failure_logged = false;
     }
 }
 
@@ -2341,11 +2473,12 @@ void Renderer::queue_gpu_cull_stats_readback(bool after_hiz) {
     for (size_t offset = 0; offset < m_gpu_cull_stats_readbacks.size(); ++offset) {
         const size_t slot = (m_gpu_cull_stats_write + offset) % m_gpu_cull_stats_readbacks.size();
         Gpu_Cull_Stats_Readback& readback = m_gpu_cull_stats_readbacks[slot];
-        if (readback.fence || !readback.buffer) continue;
+        if (readback.pending || !readback.buffer) continue;
         glBindBuffer(GL_COPY_READ_BUFFER, m_gpu_cull_stats_ssbo);
         glBindBuffer(GL_COPY_WRITE_BUFFER, readback.buffer);
         glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, source_offset, 0,
                             static_cast<GLsizeiptr>(5u * sizeof(uint32_t)));
+        readback.pending = true; // also reserve the slot when initial fence creation fails
         readback.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         m_gpu_cull_stats_write = (slot + 1) % m_gpu_cull_stats_readbacks.size();
         break;
@@ -2408,8 +2541,13 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
     // overflowed, then chunks with no GPU residency, and finally ordinary background
     // replacements. Overflowed liquid streams can otherwise remain visibly truncated
     // behind a continuous wave of newly arriving chunks.
+    const auto is_urgent = [&](const Renderable_Chunk* chunk) {
+        const auto it = m_chunk_gl_cache.find(chunk->position);
+        return chunk->meshes->urgent_update && (it == m_chunk_gl_cache.end() ||
+            it->second.submitted_urgent_version != chunk->mesh_version);
+    };
     const auto pending_priority = [&](const Renderable_Chunk* chunk) {
-        if (chunk->meshes->urgent_update) return 0;
+        if (is_urgent(chunk)) return 0;
         const auto it = m_chunk_gl_cache.find(chunk->position);
         if (it == m_chunk_gl_cache.end()) return 2;
         if (it->second.gpu_regrow || it->second.gpu_pending_regrow) return 1;
@@ -2423,71 +2561,58 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
     // Rebuilding any resident mesh invalidates the previous depth pyramid: it may contain
     // an occluder that has since been removed or reshaped.
     if (!pending.empty()) m_gpu_hiz_valid = false;
-    if (!m_gpu_sync_residency) {
-        // Player edits bypass the background GPU meshing budget. The replacement is
-        // dispatched before this frame's draws, while the old resident mesh remains
-        // visible until the new GPU result is ready.
-        std::vector<const Renderable_Chunk*> urgent;
-        auto first_background = std::stable_partition(pending.begin(), pending.end(),
-            [](const Renderable_Chunk* chunk) { return chunk->meshes->urgent_update; });
-        urgent.assign(pending.begin(), first_background);
-        const size_t max_in_flight = std::max<size_t>(1, Config::gpu_mesher_max_batches_in_flight);
-        if (!urgent.empty() && m_gpu_readback_count < max_in_flight &&
-            m_gpu_readback_count < kGpuReadbackRing) {
-            // Do not wait for the GPU here. submit_gpu_batch writes a copy-on-write handle;
-            // the previous complete mesh remains active until its fence/readback commits it.
-            submit_gpu_batch(urgent);
-            pending.erase(pending.begin(), first_background);
-        }
-    }
+    // Urgent edits are sorted first, but share the same hard frame and
+    // in-flight budget. An urgent burst must never overwrite a readback slot
+    // or exceed a dispatch/storage limit. Unsubmitted edits remain eligible.
     if (m_gpu_sync_residency) {
-        for (int pass = 0; pass < 8 && !pending.empty(); ++pass) {
-            for (size_t at = 0; at < pending.size(); at += kGpuBatchChunks) {
-                if (m_gpu_readback_count == kGpuReadbackRing) poll_gpu_readbacks(true);
-                const size_t finish = std::min(pending.size(), at + static_cast<size_t>(kGpuBatchChunks));
+        m_gpu_sync_residency_complete = false;
+        bool stalled = false;
+        const auto drain_one = [&] {
+            const auto before = m_gpu_readback_count;
+            poll_gpu_readbacks(true);
+            return GL_Submission_Limits::wait_made_progress(before, m_gpu_readback_count);
+        };
+        for (int pass = 0; pass < 8 && (!pending.empty() || m_gpu_readback_count > 0); ++pass) {
+            if (m_gpu_batch_capacity == 0) { stalled = true; break; }
+            for (size_t at = 0; at < pending.size(); at += m_gpu_batch_capacity) {
+                if (m_gpu_readback_count == kGpuReadbackRing && !drain_one()) { stalled = true; break; }
+                const size_t finish = std::min(pending.size(), at + m_gpu_batch_capacity);
                 submit_gpu_batch(std::vector<const Renderable_Chunk*>(
                     pending.begin() + static_cast<std::ptrdiff_t>(at),
                     pending.begin() + static_cast<std::ptrdiff_t>(finish)));
             }
-            while (m_gpu_readback_count > 0) poll_gpu_readbacks(true);
+            if (stalled) break;
+            while (m_gpu_readback_count > 0) {
+                if (!drain_one()) { stalled = true; break; }
+            }
+            if (stalled) break;
             pending = collect_pending();
         }
-    } else if (!pending.empty() && m_gpu_readback_count < Config::gpu_mesher_max_batches_in_flight) {
-        // Мешер делит видеокарту с отрисовкой. Раньше бюджет считался в чанках на КАДР (до 64), а в полёте
-        // могло быть 8 батчей: при 300 FPS это сотни чанков в секунду, на встроенной графике очередь GPU
-        // забивалась на секунды, и кадр висел в swap_buffers. Теперь:
-        //  * в полёте не больше Config::gpu_mesher_max_batches_in_flight батчей (по забору readback);
-        //  * размер батча подбирается так, чтобы он занял около Config::gpu_mesher_target_ms на GPU
-        //    (стоимость чанка берётся из меток glQueryCounter предыдущих батчей).
+        m_gpu_sync_residency_complete = !stalled && pending.empty() && m_gpu_readback_count == 0;
+        if (!m_gpu_sync_residency_complete)
+            LOG_WARN("Synchronous chunk residency incomplete; aborting capture rather than waiting indefinitely");
+    } else if (!pending.empty() && GL_Submission_Limits::can_submit(m_gpu_readback_count,
+                       std::max<size_t>(1, Config::gpu_mesher_max_batches_in_flight), kGpuReadbackRing)) {
         size_t byte_budget = kGpuFrameBudgetBytes;
-        size_t chunk_budget = kGpuFrameBudgetChunks;
-        if (m_gpu_mesher_ms_per_chunk > 0.0f) {
+        size_t chunk_budget = std::min(kGpuFrameBudgetChunks, m_gpu_batch_capacity);
+        if (m_gpu_mesher_ms_per_chunk > 0.0f && std::isfinite(m_gpu_mesher_ms_per_chunk)) {
             const float fit = Config::gpu_mesher_target_ms / m_gpu_mesher_ms_per_chunk;
-            chunk_budget = std::clamp<size_t>(static_cast<size_t>(fit), 1u, chunk_budget);
+            chunk_budget = std::min(chunk_budget, static_cast<size_t>(std::clamp(fit, 1.0f, static_cast<float>(kGpuFrameBudgetChunks))));
         } else {
-            chunk_budget = std::min<size_t>(chunk_budget, static_cast<size_t>(Config::gpu_mesher_first_batch_chunks));
+            chunk_budget = std::min(chunk_budget, static_cast<size_t>(Config::gpu_mesher_first_batch_chunks));
         }
-        // Прежний запас прочности по времени всего кадра GPU: может только ужесточить бюджет.
         size_t guard_chunks = kGpuFrameBudgetChunks;
-        if (m_last_gpu_frame_ms > 28.0f) {
-            byte_budget = 512u * 1024u;
-            guard_chunks = 8u;
-        } else if (m_last_gpu_frame_ms > 20.0f) {
-            byte_budget = 1u * 1024u * 1024u;
-            guard_chunks = 16u;
-        } else if (m_last_gpu_frame_ms > 14.0f) {
-            byte_budget = 2u * 1024u * 1024u;
-            guard_chunks = 32u;
-        }
+        if (m_last_gpu_frame_ms > 28.0f) { byte_budget = 512u * 1024u; guard_chunks = 8u; }
+        else if (m_last_gpu_frame_ms > 20.0f) { byte_budget = 1024u * 1024u; guard_chunks = 16u; }
+        else if (m_last_gpu_frame_ms > 14.0f) { byte_budget = 2u * 1024u * 1024u; guard_chunks = 32u; }
         chunk_budget = std::min(chunk_budget, guard_chunks);
-
         std::vector<const Renderable_Chunk*> batch;
         batch.reserve(std::min(chunk_budget, pending.size()));
         size_t bytes = 0;
         for (const Renderable_Chunk* chunk_ptr : pending) {
             if (batch.size() >= chunk_budget) break;
             const size_t chunk_bytes = chunk_ptr->meshes->gpu_words.size() * sizeof(uint32_t);
-            if (!batch.empty() && bytes + chunk_bytes > byte_budget) break;
+            if (!batch.empty() && chunk_bytes > GL_Submission_Limits::remaining_budget(byte_budget, bytes)) break;
             batch.push_back(chunk_ptr);
             bytes += chunk_bytes;
         }
@@ -2495,8 +2620,6 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
         m_gpu_stats.last_batch_chunks = static_cast<uint32_t>(batch.size());
         if (!batch.empty()) submit_gpu_batch(batch);
     } else if (pending.empty()) {
-        // Очередь пуста: в статистике должен быть ноль, а не последнее ненулевое значение (раньше счётчики
-        // «зависали» на значениях последнего непустого кадра, и по логу казалось, что чанки всё ещё ждут).
         m_gpu_stats.pending_chunks = 0;
         m_gpu_stats.last_batch_chunks = 0;
     }
@@ -2987,6 +3110,7 @@ void Renderer::draw_gpu_kind(int kind) {
 }
 
 void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
+                            std::uint64_t cache_revision,
                             const glm::mat4& view,
                             const glm::mat4& projection,
                             float ambient_intensity,
@@ -2997,6 +3121,18 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
                             glm::vec3 sun_direction,
                             bool enable_fog) {
     OC_ZONE("Renderer::render_chunks");
+    gl_frame_trace("chunks begin");
+    m_gpu_sync_residency_complete = false;
+    // A retained snapshot can outlive its world or an unloaded chunk. Do not
+    // re-admit it after the corresponding invalidation has been consumed.
+    if (!prepare_chunk_cache(cache_revision)) {
+        m_last_rendered_chunk_count = 0;
+        m_last_rendered_triangle_count = 0;
+        m_last_rendered_section_count = 0;
+        m_last_culled_section_count = 0;
+        m_last_occluded_section_count = 0;
+        return;
+    }
     // Non-blocking GPU timer: consume only query results already available; never stall a frame.
     for (Gpu_Frame_Timer_Query& timer : m_gpu_frame_timer_queries) {
         if (!timer.id || !timer.pending) continue;
@@ -3009,14 +3145,11 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             timer.pending = false;
         }
     }
-    bool gpu_timer_started = false;
     Gpu_Frame_Timer_Query& timer_slot = m_gpu_frame_timer_queries[m_gpu_frame_timer_write];
+    OptiCraft::GL::Elapsed_Query_Guard elapsed_query(timer_slot.pending,m_gpu_frame_timer_write,m_gpu_frame_timer_queries.size());
     if (!timer_slot.pending) {
         if (!timer_slot.id) glGenQueries(1, &timer_slot.id);
-        if (timer_slot.id) {
-            glBeginQuery(GL_TIME_ELAPSED, timer_slot.id);
-            gpu_timer_started = true;
-        }
+        elapsed_query.begin(timer_slot.id);
     }
 
     // Метки времени GPU по фазам кадра. Свободный слот берётся из кольца; если все заняты (GPU сильно
@@ -3055,8 +3188,12 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     // ordering for equal distances without forcing every chunk comparison through one core.
     m_frame_sort.clear();
     m_frame_sort.reserve(chunks.size());
+    // Membership is captured by the world owner; visibility belongs to THIS
+    // frame, even when simulation has not published since the camera turned.
+    const Frustum frame_frustum(projection * view);
     for (size_t index = 0; index < chunks.size(); ++index) {
-        if (!chunks[index].meshes) continue;
+        if (!chunks[index].meshes || !frame_frustum.intersects_chunk(
+            chunks[index].position, Config::chunk_size, Config::chunk_height)) continue;
         m_frame_sort.push_back({0.0f, &chunks[index], index});
     }
 
@@ -3113,7 +3250,9 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
         res.mesh_version = item.chunk->mesh_version;
         m_frame_res.push_back(&res);
     }
+    gl_frame_trace("prepare begin");
     prepare_gpu_frame(opaque_order, spectator, camera_position, projection * view);
+    gl_frame_trace("prepare end");
     gpu_phase_stamp(kStampPrepared);
 
     const float time = static_cast<float>(glfwGetTime());
@@ -3322,6 +3461,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     // Always issue each timestamp, even when the optional prepass is disabled or fails.
     // Reusing a query without writing it would mix this frame with an older frame.
     gpu_phase_stamp(kStampHiz);
+    gl_frame_trace("opaque begin");
     bind_solid_program();
     draw_gpu_kind(kKindSolid);
     bind_misc_program();
@@ -3330,6 +3470,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
     gpu_phase_stamp(kStampOpaque);
+    gl_frame_trace("opaque end");
 
     // Bind the misc program again: the compute culling pass changed the active GL program.
     bind_misc_program();
@@ -3399,7 +3540,9 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     // Блендинг на этот проход выключен, как и у остальной непрозрачной геометрии.
     if (before_liquid) {
         glDisable(GL_BLEND);
+        gl_frame_trace("entities begin");
         before_liquid();
+        gl_frame_trace("entities end");
         glEnable(GL_CULL_FACE);
     }
 
@@ -3432,15 +3575,12 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     glEnable(GL_CULL_FACE);
     glBindVertexArray(0);
 
+    gl_frame_trace("chunks end");
     gpu_phase_stamp(kStampEnd);
     if (m_gpu_phase_current >= 0) m_gpu_phase_slots[static_cast<size_t>(m_gpu_phase_current)].pending = true;
     m_gpu_phase_current = -1;
 
-    if (gpu_timer_started) {
-        glEndQuery(GL_TIME_ELAPSED);
-        timer_slot.pending = true;
-        m_gpu_frame_timer_write = (m_gpu_frame_timer_write + 1) % m_gpu_frame_timer_queries.size();
-    }
+    // elapsed_query ends the timer and publishes its pending state on every exit.
 }
 
 void Renderer::draw_sky(const glm::vec3& camera_position,
@@ -3470,13 +3610,11 @@ void Renderer::draw_sky(const glm::vec3& camera_position,
     m_sky_shader_ptr->set_mat4("view", view);
     m_sky_shader_ptr->set_mat4("projection", projection);
     m_sky_shader_ptr->set_int("objectTexture", 0);
-    m_sky_shader_ptr->set_int("nightSkyTexture", 1);
-    m_sky_shader_ptr->set_int("cloudTexture", 2);
+    m_sky_shader_ptr->set_int("cloudTexture", 1);
     m_sky_shader_ptr->set_float("animationTime", animation_time);
     m_sky_shader_ptr->set_float("nightBlend", glm::clamp(1.0f - sky_brightness, 0.0f, 1.0f));
     m_sky_shader_ptr->set_float("cloudiness", glm::clamp(cloudiness, 0.0f, 1.0f));
-    m_night_sky_texture.bind(1);
-    m_cloud_texture.bind(2);
+    m_cloud_texture.bind(1);
 
     glBindVertexArray(m_sky_quad_vao);
     if(sun_direction.y>-.28f && sun_direction.y<.34f){
@@ -3538,7 +3676,7 @@ void Renderer::draw_sky(const glm::vec3& camera_position,
     glEnable(GL_DEPTH_TEST);
 }
 
-void Renderer::invalidate_chunk_cache(const glm::ivec3& chunk_pos) {
+void Renderer::erase_chunk_cache_on_graphics_owner(const glm::ivec3& chunk_pos) {
     auto it = m_chunk_gl_cache.find(chunk_pos);
     if (it != m_chunk_gl_cache.end()) {
         delete_chunk_resources(it->second);
@@ -3546,3 +3684,40 @@ void Renderer::invalidate_chunk_cache(const glm::ivec3& chunk_pos) {
     }
 }
 
+
+bool Renderer::prepare_chunk_cache(std::uint64_t snapshot_revision) {
+    // Repeated frames of the already applied revision need no mailbox lock.
+    // New invalidations cannot mutate graphics resources until we consume them.
+    if (snapshot_revision == m_applied_cache_revision) return true;
+    if (snapshot_revision < m_applied_cache_revision) return false;
+    auto batch = m_chunk_cache_inbox.take_for(snapshot_revision);
+    if (!batch) return false;
+    apply_chunk_cache_batch(std::move(*batch));
+    return true;
+}
+
+std::uint64_t Renderer::drain_chunk_cache() {
+    apply_chunk_cache_batch(m_chunk_cache_inbox.take());
+    return m_applied_cache_revision;
+}
+
+void Renderer::apply_chunk_cache_batch(Cache_Inbox::Batch batch) {
+    if (batch.reset || !batch.unloaded.empty()) {
+        // Scratch references from the previous completed frame are not live.
+        m_frame_sort.clear();
+        m_frame_order.clear();
+        m_frame_res.clear();
+        m_gpu_hiz_valid = false;
+        m_gpu_hiz_candidate_valid = false;
+        m_gpu_hiz_stable_frames = 0;
+        if (batch.reset) {
+            for (auto& [key, resources] : m_chunk_gl_cache)
+                delete_chunk_resources(resources);
+            m_chunk_gl_cache.clear();
+        } else {
+            for (const auto& position : batch.unloaded)
+                erase_chunk_cache_on_graphics_owner(position);
+        }
+    }
+    m_applied_cache_revision = batch.revision;
+}

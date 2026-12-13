@@ -1,4 +1,9 @@
+#include "world/blocks/Torch_Mount.h"
 #include "world/blocks/Block_Shapes.h"
+#include "world/blocks/Door_Profile.h"
+#include "world/blocks/Banner_Rules.h"
+#include "world/blocks/Cake_Rules.h"
+#include <algorithm>
 #include "world/logic/Copper_Wire_Topology.h"
 #include "world/blocks/Copper_Wire_Shape.h"
 
@@ -48,6 +53,9 @@ uint8_t shape_connection_meta(Block_Shape, bool north, bool east, bool south, bo
 
 int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
     switch (shape) {
+        case Block_Shape::TampedPath:
+            out[0] = {glm::vec3(0.f),glm::vec3(1.f,15.f/16.f,1.f)};
+            return 1;
         case Block_Shape::Slab:
             out[0] = {glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(1.0f, 0.5f, 1.0f)};
             return 1;
@@ -235,32 +243,17 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             return n;
         }
         case Block_Shape::Door: {
-            // Lower half is solid; the upper half has an actual 8x8 pixel opening.
-            // Keeping the aperture in the geometry (not an opaque plank texture) lets
-            // background and light show through; the frame swings with the door.
-            constexpr float p = 1.0f / 16.0f;
-            int count = 0;
-            auto add = [&](float x0,float y0,float x1,float y1) {
-                Shape_Box b{glm::vec3(x0*p,y0*p,0),glm::vec3(x1*p,y1*p,3*p)};
-                if ((meta & 4u) != 0u) { // opened door rotates the slab into the X wall
-                    const float lx=b.lo.x,hx=b.hi.x;
-                    b.lo.x=b.lo.z;b.hi.x=b.hi.z;
-                    b.lo.z=1.0f-hx;b.hi.z=1.0f-lx;
-                }
-                for (int k=0;k<(meta&3u);++k) {
-                    const float lx=b.lo.x,hx=b.hi.x;
-                    b.lo.x=b.lo.z;b.hi.x=b.hi.z;
-                    b.lo.z=1.0f-hx;b.hi.z=1.0f-lx;
-                }
-                out[count++]=b;
+            // Extrude the opaque portions of the cutout. The four component
+            // boxes are private to collision and ray traversal, not the outline.
+            int count=0;
+            auto add=[&](Door_Profile::Rect r) {
+                const auto a=Door_Profile::rotate({r.x0,r.y0,0.f},meta);
+                const auto b=Door_Profile::rotate({r.x1,r.y1,Door_Profile::thickness},meta);
+                out[count++]={glm::min(a,b),glm::max(a,b)};
             };
-            if ((meta & 8u) == 0u) add(0,0,16,16);
-            else {
-                add(0,0,16,5);    // lower rail
-                add(0,5,4,14);    // vertical frame
-                add(12,5,16,14);
-                add(0,14,16,16);  // top rail (8x9 window)
-            }
+            if(Door_Profile::upper(meta)){
+                for(auto r:Door_Profile::frame)add(r);
+            }else add(Door_Profile::solid_face);
             return count;
         }
         case Block_Shape::Trapdoor: {
@@ -276,6 +269,26 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             }
             out[0]=b;return 1;
         }
+        case Block_Shape::TensionHook: {
+            constexpr float px=1.f/16.f;
+            out[0]={glm::vec3(5*px,2*px,14*px),glm::vec3(11*px,9*px,1.f)};
+            out[1]={glm::vec3(7*px,3*px,9*px), glm::vec3(9*px,5*px,14*px)};
+            for(int i=0;i<2;++i)for(unsigned k=0;k<(meta&3u);++k){
+                auto& b=out[i];
+                const auto lx=b.lo.x,hx=b.hi.x;
+                b.lo.x=1.f-b.hi.z;b.hi.x=1.f-b.lo.z;b.lo.z=lx;b.hi.z=hx;
+            }
+            return 2;
+        }
+        case Block_Shape::TensionThread: {
+            const float low=(meta&16u)?3.f/64.f:1.f/64.f;
+            const float high=low+1.f/64.f;
+            const unsigned axes=meta&3u;
+            int n=0;
+            if(axes!=2u)out[n++]={glm::vec3(0,low,31.f/64.f),glm::vec3(1,high,33.f/64.f)};
+            if(axes!=1u)out[n++]={glm::vec3(31.f/64.f,low,0),glm::vec3(33.f/64.f,high,1)};
+            return n;
+        }
         case Block_Shape::PressurePlate:
             out[0] = {glm::vec3(1.0f/16,0,1.0f/16),glm::vec3(15.0f/16,(meta&4u)?0.5f/16:1.0f/16,15.0f/16)};
             return 1;
@@ -290,6 +303,11 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
         }
         case Block_Shape::Carpet:
             out[0] = {glm::vec3(0),glm::vec3(1,1.0f/16,1)};return 1;
+        case Block_Shape::Cake: {
+            const auto left=1u+2u*std::min(unsigned(meta),unsigned(Cake_Rules::slices-1));
+            out[0]={glm::vec3(float(left)/16.f,0,1.0f/16),glm::vec3(15.0f/16,0.5f,15.0f/16)};
+            return 1;
+        }
         case Block_Shape::SnowLayer:
             out[0] = {glm::vec3(0),glm::vec3(1,static_cast<float>(((meta&7u)+1u))/8.0f,1)};return 1;
         case Block_Shape::Sign:
@@ -340,25 +358,30 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             out[5]={glm::vec3(6*p,0,6*p),glm::vec3(10*p,2*p,10*p)};
             return 6;
         }
-        case Block_Shape::Bed:
-            out[0]={glm::vec3(0,3.0f/16,0),glm::vec3(1,9.0f/16,1)};
-            out[1]={glm::vec3(1.0f/16,0,1.0f/16),glm::vec3(3.0f/16,3.0f/16,3.0f/16)};
-            out[2]={glm::vec3(13.0f/16,0,1.0f/16),glm::vec3(15.0f/16,3.0f/16,3.0f/16)};
-            out[3]={glm::vec3(1.0f/16,0,13.0f/16),glm::vec3(3.0f/16,3.0f/16,15.0f/16)};
-            out[4]={glm::vec3(13.0f/16,0,13.0f/16),glm::vec3(15.0f/16,3.0f/16,15.0f/16)};
-            if((meta&8u)!=0u){
-                // Raised pillow on the head half. The low two direction bits
-                // point from foot to head; all 16 bed colours reuse this shape.
-                constexpr float p=1.0f/16.0f;
-                switch(meta&3u){
-                    case 0: out[5]={glm::vec3(2*p,9*p,0),glm::vec3(14*p,11*p,5*p)}; break;
-                    case 1: out[5]={glm::vec3(11*p,9*p,2*p),glm::vec3(1,11*p,14*p)}; break;
-                    case 2: out[5]={glm::vec3(2*p,9*p,11*p),glm::vec3(14*p,11*p,1)}; break;
-                    default:out[5]={glm::vec3(0,9*p,2*p),glm::vec3(5*p,11*p,14*p)}; break;
-                }
-                return 6;
+        case Block_Shape::Bed: {
+            constexpr float p=1.f/16.f;
+            out[0]={glm::vec3(0,3*p,0),glm::vec3(1,9*p,1)};
+            const bool head=(meta&8u)!=0u;
+            const auto direction=meta&3u; // foot -> head
+            const auto edge=head?direction:(direction^2u);
+            const auto leg=[](int x,int z){return Shape_Box{{x*p,0,z*p},{(x+2)*p,3*p,(z+2)*p}};};
+            if((edge&1u)==0u){
+                const int z=edge==0u?1:13;
+                out[1]=leg(1,z);out[2]=leg(13,z);
+            }else{
+                const int x=edge==1u?13:1;
+                out[1]=leg(x,1);out[2]=leg(x,13);
             }
-            return 5;
+            // Material order is shared by the renderers: cloth, two legs, optional pillow.
+            if(!head)return 3;
+            switch(direction){
+                case 0: out[3]={{2*p,9*p,0},{14*p,11*p,5*p}};break;
+                case 1: out[3]={{11*p,9*p,2*p},{1,11*p,14*p}};break;
+                case 2: out[3]={{2*p,9*p,11*p},{14*p,11*p,1}};break;
+                default:out[3]={{0,9*p,2*p},{5*p,11*p,14*p}};break;
+            }
+            return 4;
+        }
         case Block_Shape::Candle:
             out[0]={glm::vec3(7.0f/16,0,7.0f/16),glm::vec3(9.0f/16,7.0f/16,9.0f/16)};return 1;
         case Block_Shape::Rod:
@@ -405,10 +428,29 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             return 2;
         }
         case Block_Shape::TorchPost:
-            // Solid 2x2 wooden stick and a square, emissive-looking tip (not crossed flora).
-            out[0]={glm::vec3(7.0f/16,0,7.0f/16),glm::vec3(9.0f/16,10.0f/16,9.0f/16)};
-            out[1]={glm::vec3(6.0f/16,10.0f/16,6.0f/16),glm::vec3(10.0f/16,13.0f/16,10.0f/16)};
-            return 2;
+        case Block_Shape::CopperTorchPost: {
+            const auto on=Torch_Mount::support(meta,shape==Block_Shape::CopperTorchPost);
+            constexpr float u=1.f/64.f;
+            if(on.y!=0){
+                const bool floor=on.y<0;
+                out[0]={{28*u,floor?0.f:1.f-Torch_Mount::cap_low,28*u},
+                        {36*u,floor?Torch_Mount::cap_low:1.f,36*u}};
+                out[1]={{24*u,floor?Torch_Mount::cap_low:1.f-Torch_Mount::cap_high,24*u},
+                        {40*u,floor?Torch_Mount::cap_high:1.f-Torch_Mount::cap_low,40*u}};
+                return 2;
+            }
+            // Connected, stepped voxels lean away from the support. Bounds
+            // are exact 1/64 cells so picking and both GPU tables agree.
+            const auto wall_box=[&](int near,int far,int low,int high,int half_width){
+                if(on.x>0)return Shape_Box{{(64-far)*u,low*u,(32-half_width)*u},{(64-near)*u,high*u,(32+half_width)*u}};
+                if(on.x<0)return Shape_Box{{near*u,low*u,(32-half_width)*u},{far*u,high*u,(32+half_width)*u}};
+                if(on.z>0)return Shape_Box{{(32-half_width)*u,low*u,(64-far)*u},{(32+half_width)*u,high*u,(64-near)*u}};
+                return Shape_Box{{(32-half_width)*u,low*u,near*u},{(32+half_width)*u,high*u,far*u}};
+            };
+            for(int i=0;i<5;++i)out[i]=wall_box(4*i,4*i+9,10+6*i,16+6*i,4);
+            out[5]=wall_box(16,32,40,52,8);
+            return 6;
+        }
         case Block_Shape::LeverPost:
             // Stone mounting plate + three connected, square wood/metal handle sections.
             // Adjacent cuboids meet without overlaps (internal faces are culled by the mesh shader).
@@ -417,6 +459,21 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             out[2]={glm::vec3(8.0f/16,7.0f/16,7.0f/16),glm::vec3(10.0f/16,11.0f/16,9.0f/16)};
             out[3]={glm::vec3(7.0f/16,11.0f/16,6.0f/16),glm::vec3(11.0f/16,14.0f/16,10.0f/16)};
             return 4;
+        case Block_Shape::Banner: {
+            // All bounds are exact multiples of one texel in the 1/64 mesh table.
+            constexpr float u=1.f/64.f;
+            const bool wall=(meta&Banner_Rules::wall_bit)!=0;
+            const float depth=wall?56.f*u:.5f;
+            out[0]={{8*u,12*u,depth-u},{56*u,56*u,depth+u}}; // cloth: first component
+            out[1]={{4*u,56*u,depth-4*u},{60*u,60*u,depth+4*u}};
+            out[2]=wall?Shape_Box{{28*u,56*u,depth+4*u},{36*u,60*u,1.f}}:
+                        Shape_Box{{29*u,0,depth-3*u},{35*u,12*u,depth+3*u}};
+            for(int i=0;i<3;++i)for(int k=0;k<(meta&3u);++k){
+                auto& b=out[i];const float lx=b.lo.x,hx=b.hi.x;
+                b.lo.x=1.f-b.hi.z;b.hi.x=1.f-b.lo.z;b.lo.z=lx;b.hi.z=hx;
+            }
+            return 3;
+        }
         case Block_Shape::None:
         case Block_Shape::Count:
         default:
@@ -428,6 +485,7 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
 uint8_t wire_shape_meta(uint8_t mount, const glm::ivec3& pos,
                         const std::function<Block_Types(glm::ivec3)>& type,
                         const std::function<uint8_t(glm::ivec3)>& meta) {
+    const uint8_t block_meta=mount;
     mount &= 7u;
     if (mount > 4u) mount = 0u;
     const glm::ivec3 floor_dirs[4]={{0,0,-1},{1,0,0},{0,0,1},{-1,0,0}};
@@ -450,11 +508,19 @@ uint8_t wire_shape_meta(uint8_t mount, const glm::ivec3& pos,
             (mount==0u && (meta(n)&7u)==wall_for_dir[i]));
         const bool up=mount==0u && wire_connected(n+glm::ivec3(0,1,0));
         const bool down=mount==0u && wire_connected(n+glm::ivec3(0,-1,0));
-        const bool component=t==Block_Types::Lever || t==Block_Types::Lever_On ||
-            t==Block_Types::Button || t==Block_Types::Button_Pressed ||
-            t==Block_Types::Signal_Clamp || t==Block_Types::Signal_Clamp_Off ||
-            t==Block_Types::Repeater || t==Block_Types::Repeater_On || t==Block_Types::Copper_Meter ||
-            get_block_props(t).shape==Block_Shape::Button;
+        const bool diode=t==Block_Types::Repeater||t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter;
+        bool component=t==Block_Types::Lever||t==Block_Types::Lever_On||
+            t==Block_Types::Button||t==Block_Types::Button_Pressed||
+            t==Block_Types::Signal_Clamp||t==Block_Types::Signal_Clamp_Off||diode||
+            t==Block_Types::Copper_Cell||t==Block_Types::Detector_Rail||t==Block_Types::Detector_Rail_On||
+            get_block_props(t).shape==Block_Shape::Button||get_block_props(t).shape==Block_Shape::PressurePlate;
+        if(!mount){
+            if(diode){
+                const auto d=floor_dirs[meta(n)&3u];component=step==d||step==-d;
+            }else if(t==Block_Types::Observer){
+                const unsigned m=meta(n)&7u;component=m<4u&&step==floor_dirs[m];
+            }else if(t==Block_Types::Copper_Daylight)component=true;
+        }
         if (direct || up || down || component) connected|=static_cast<uint8_t>(1u<<i);
         if(up) rising|=static_cast<uint8_t>(1u<<i);
     }
@@ -466,5 +532,5 @@ uint8_t wire_shape_meta(uint8_t mount, const glm::ivec3& pos,
         const bool bridge=type(n)==Block_Types::Copper_Wire && (meta(n)&7u)==0u;
         return Copper_Wire_Shape::encode_wall(mount,connected,bridge);
     }
-    return Copper_Wire_Shape::encode_floor(connected,rising);
+    return Copper_Wire_Shape::encode_floor(Copper_Wire_Topology::floor_arms(connected,block_meta),rising);
 }

@@ -120,6 +120,8 @@ namespace Panel_Layouts {
             layout.slots.push_back({{k_armor_column.x, k_armor_column.y + k_slot_pitch * static_cast<float>(i)},
                                     Panel_Slot_Ids::k_inventory_armor_base + i, false});
         }
+        layout.labels.push_back({tr("shield.offhand"),{114.f,63.f}});
+        layout.slots.push_back({{150.f,59.f},Panel_Slot_Ids::k_inventory_offhand,false});
         append_player_slots(layout, k_panel_margin, k_survival_storage_y, k_survival_hotbar_y, true, 0, hotbar_start);
         return layout;
     }
@@ -137,15 +139,17 @@ namespace Panel_Layouts {
         return layout;
     }
 
-    Hud_Panel_Layout crafting_table(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start) {
+    Hud_Panel_Layout crafting_table(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,bool show_output) {
         Hud_Panel_Layout layout;
         for (size_t k = 0; k < slot_count; ++k) {
             layout.slots.push_back({{k_table_grid_origin.x + k_slot_pitch * static_cast<float>(k % 3),
                                      k_table_grid_origin.y + k_slot_pitch * static_cast<float>(k / 3)},
                                     static_cast<int>(k), false});
         }
-        layout.progress.push_back({k_table_arrow, 0.0f, false});
-        layout.slots.push_back({k_table_output, Panel_Slot_Ids::k_container_output, true});
+        if(show_output){
+            layout.progress.push_back({k_table_arrow, 0.0f, false});
+            layout.slots.push_back({k_table_output, Panel_Slot_Ids::k_container_output, true});
+        }
         finish_container(layout, k_container_default_storage_y, show_player_storage, player_id_offset, hotbar_start);
         return layout;
     }
@@ -171,6 +175,27 @@ namespace Panel_Layouts {
         layout.labels.push_back({"Lapis",{43.0f,26.0f}});
         finish_container(layout, 114.0f, true, player_offset, hotbar_start);
         return layout;
+    }
+
+    Hud_Panel_Layout infusion(float batch,float legacy,unsigned charges,unsigned bottles,int hotbar_start) {
+        Hud_Panel_Layout v;
+        v.slots.push_back({{8,59},0,false});
+        v.slots.push_back({{78,17},1,false});
+        v.slots.push_back({{150,59},2,true});
+        v.slots.push_back({{54,67},3,false});
+        v.slots.push_back({{78,67},4,false});
+        v.slots.push_back({{102,67},5,false});
+        v.slots.push_back({{146,17},6,false});
+        v.labels.push_back({tr("brew.reagent"),{39,20}});
+        v.labels.push_back({tr("brew.fuel"),{106,20}});
+        v.labels.push_back({tr("brew.old"),{8,47}});
+        v.labels.push_back({tr("brew.old_output"),{133,47}});
+        v.labels.push_back({tr("brew.ready",{std::to_string(bottles)}),{51,57}});
+        v.labels.push_back({tr("brew.charges",{std::to_string(charges)}),{117,39}});
+        v.progress.push_back({{64,36},batch,false});
+        if(legacy>0.f)v.progress.push_back({{8,81},legacy,false});
+        finish_container(v,105.f,true,7,hotbar_start);
+        return v;
     }
 
     Hud_Panel_Layout furnace(size_t slot_count, float flame, float arrow, bool show_player_storage,

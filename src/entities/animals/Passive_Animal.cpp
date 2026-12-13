@@ -58,9 +58,10 @@ bool Passive_Animal::load_model() {
 
 bool Passive_Animal::shear() {
     if (m_kind != Passive_Kind::Sheep || m_dying || m_breeding.is_baby() || !m_has_wool) return false;
+    // Потенциально выделяющая память операция до изменения игрового состояния.
+    m_mob.set_hidden_material_matching("Sheep_Fur");
     m_has_wool = false;
     m_wool_regrow_seconds = 90.0f;
-    m_mob.set_hidden_material_matching("Sheep_Fur");
     return true;
 }
 
@@ -135,9 +136,10 @@ bool Passive_Animal::take_drowning_damage(float amount) {
     return false;
 }
 
-bool Passive_Animal::take_damage(float amount, const glm::vec3& attacker_position) {
+bool Passive_Animal::take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission) {
     if (m_dying || amount <= 0.0f || m_invulnerable_timer > 0.0f) return false;
     amount*=m_effects.damage_factor();
+    if (m_health - amount <= 0.f && !admission()) return false;
     m_health -= amount;
     m_invulnerable_timer = stats().invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
@@ -200,11 +202,7 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
     }
     m_breeding.update(dt);
     if (m_kind == Passive_Kind::Chicken && !m_breeding.is_baby()) {
-        m_egg_timer -= dt;
-        if (m_egg_timer <= 0.f) {
-            m_egg_ready = true;
-            m_egg_timer = std::uniform_real_distribution<float>(300.f,600.f)(m_rng);
-        }
+        m_egg_timer = std::max(0.f,m_egg_timer-dt); // zero persists until the egg is published
     }
     m_mob.set_scale(m_breeding.size_factor());
     m_invulnerable_timer = std::max(0.0f, m_invulnerable_timer - dt);
@@ -231,8 +229,9 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
     glm::vec3 position = m_mob.get_position();
     // Вода: плавающие всплывают, остальные тонут; воздух тратится, пока голова под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, s.height);
-    if (const int events = m_breath.tick(dt, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
+    if (const int events = m_breath.tick_resident(dt, wet.head_resident, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
         take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
+        if(m_dying)return;
     }
     if (wet.body_in_liquid) {
         m_vertical_velocity = Liquid_Physics::swim_vertical_velocity(wet, s.can_swim, false, m_vertical_velocity, dt);
@@ -240,13 +239,14 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
         m_vertical_velocity = std::max(Config::mob_max_fall_speed, m_vertical_velocity + Config::mob_gravity * dt);
     }
 
-    const bool panicking = m_panic_timer > 0.0f;
-    const bool seeking = m_seek_timer > 0.0f && !panicking;
+    const bool panicking = m_panic_timer > 0.0f && !m_lead_goal;
+    const bool seeking = !panicking && (m_lead_goal?Animal_Lead::pull(position,*m_lead_goal):m_seek_timer>0.f);
     glm::vec3 velocity = m_knockback;
     bool nav_jump = false;
-    const bool moving = panicking || seeking || m_walking;
+    const bool roaming=m_walking&&!m_lead_goal;
+    const bool moving = panicking || seeking || roaming;
     if (moving && nav) {
-        glm::vec3 goal = panicking ? m_panic_target : (seeking ? m_seek_target : m_wander_target);
+        glm::vec3 goal = panicking ? m_panic_target : (seeking ? m_lead_goal.value_or(m_seek_target) : m_wander_target);
         if (panicking && glm::length(glm::vec2(goal.x-position.x,goal.z-position.z)) < 2.5f) {
             m_panic_target = position + m_walk_direction * 10.0f;
             goal = m_panic_target;
@@ -263,7 +263,7 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
         m_navigation_agent.reset();
         if (panicking) velocity += m_walk_direction * s.panic_speed;
         else if (seeking) velocity += m_seek_dir * s.walk_speed * 1.8f;
-        else if (m_walking) velocity += m_walk_direction * s.walk_speed;
+        else if (roaming) velocity += m_walk_direction * s.walk_speed;
     }
     m_knockback *= std::exp(-6.0f * dt);
     if (glm::length(m_knockback) < 0.05f) m_knockback = glm::vec3(0.0f);
@@ -282,7 +282,7 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
     else if (std::abs(velocity.z) > 0.01f) blocked = true;
 
     if ((blocked || nav_jump) && m_on_ground) {
-        if (panicking || seeking || m_walking) { m_vertical_velocity = 7.0f*m_effects.jump_factor(); m_on_ground = false; }
+        if (moving) { m_vertical_velocity = 7.0f*m_effects.jump_factor(); m_on_ground = false; }
         if (m_walking && !panicking && !seeking) { m_state_timer = 0.0f; } // упёрлась — выбирает новое направление
     }
 

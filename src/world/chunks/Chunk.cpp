@@ -20,6 +20,8 @@
 #include <memory>
 #include <array>
 #include <map>
+#include <mutex>
+#include <unordered_map>
 
 namespace {
     std::atomic<uint64_t> g_mesh_version_counter{0};
@@ -61,42 +63,50 @@ void Chunk_Block_Grid::apply_bits(uint8_t bits) {
 }
 
 void Chunk_Block_Grid::repack(uint8_t new_bits, const uint16_t* remap) {
-    std::vector<uint16_t> indices(voxel_count);
-    for (size_t i = 0; i < voxel_count; ++i) {
-        const uint16_t old_index = index_at(i);
-        indices[i] = remap ? remap[old_index] : old_index;
-    }
-
-    apply_bits(new_bits);
+    // Build packed words with the old decoder still intact. A failed allocation
+    // leaves both the old encoding and palette valid.
     if (new_bits == 0) {
-        m_words.clear();
-        m_words.shrink_to_fit();
+        std::vector<uint64_t>().swap(m_words);
+        m_shared_words.reset();
+        m_word_dict=0;
+        apply_bits(0);
         return;
     }
-
-    const size_t per_word = static_cast<size_t>(1) << m_word_shift;
-    m_words.assign(voxel_count / per_word, 0);
-    for (size_t w = 0; w < m_words.size(); ++w) {
+    const size_t per_word = 64u / new_bits;
+    std::vector<uint64_t> words(voxel_count / per_word);
+    for (size_t w = 0; w < words.size(); ++w) {
         uint64_t packed = 0;
         for (size_t k = 0; k < per_word; ++k) {
-            packed |= static_cast<uint64_t>(indices[w * per_word + k]) << (k * new_bits);
+            const uint16_t old_index = index_at(w * per_word + k);
+            const uint16_t next = remap ? remap[old_index] : old_index;
+            packed |= static_cast<uint64_t>(next) << (k * new_bits);
         }
-        m_words[w] = packed;
+        words[w] = packed;
     }
+    m_words.swap(words);
+    m_shared_words.reset();
+    m_word_dict=0;
+    apply_bits(new_bits);
 }
 
-uint16_t Chunk_Block_Grid::palette_index_for(Block_ID block_id) {
+uint16_t Chunk_Block_Grid::palette_index_for(Block_ID block_id, bool reuse_empty) {
     for (size_t i = 0; i < m_palette.size(); ++i) {
         if (m_palette[i] == block_id) return static_cast<uint16_t>(i);
     }
     // Запись, которую больше никто не использует (блок целиком заменили), можно занять
     // повторно — так палитра не растёт при активной правке чанка.
     for (size_t i = 0; i < m_palette.size(); ++i) {
-        if (m_counts[i] == 0) {
+        if (reuse_empty && m_counts[i] == 0) {
             m_palette[i] = block_id;
             return static_cast<uint16_t>(i);
         }
     }
+    // Reserve both arrays before changing the encoding or their logical lengths.
+    const size_t required = m_palette.size() + 1;
+    if (m_palette.capacity() < required)
+        m_palette.reserve(std::max(required, m_palette.capacity() * 2));
+    if (m_counts.capacity() < required)
+        m_counts.reserve(std::max(required, m_counts.capacity() * 2));
     // Палитра переполнилась для текущей ширины — расширяем её (1 -> 2 -> 4 -> 8 -> 16 бит).
     if (m_palette.size() >= capacity_for_bits(m_bits)) {
         repack(bits_for_palette(m_palette.size() + 1));
@@ -107,42 +117,66 @@ uint16_t Chunk_Block_Grid::palette_index_for(Block_ID block_id) {
 }
 
 void Chunk_Block_Grid::assign_flat(const Block_ID* flat) {
-    // Таблица "id -> номер в новой палитре" живёт в thread_local: заполнять 65536 записей на
-    // каждый чанк было бы дорого, поэтому после работы возвращаем занятые слоты в исходное состояние.
+    // libc compares words in vectors: completely uniform volumes skip both
+    // palette passes (and release unused compressed data).
+    if(std::memcmp(flat,flat+1,(voxel_count-1)*sizeof(Block_ID))==0){
+        fill(static_cast<Block_Types>(flat[0]));
+        return;
+    }
+    // Reuse thread-local scratch, but do not poison it when allocation fails.
+    // All destination capacity is reserved before replacing any live data.
+    struct Slot { Block_ID id; uint16_t count; };
     thread_local std::vector<uint32_t> slot_of(k_max_block_types, 0xFFFFFFFFu);
-
-    m_palette.clear();
-    m_counts.clear();
+    thread_local std::vector<Slot> slots;
+    struct Reset_Slots {
+        std::vector<uint32_t>& lookup;
+        std::vector<Slot>& used;
+        ~Reset_Slots() {
+            for (const auto& slot : used) lookup[slot.id] = 0xFFFFFFFFu;
+            used.clear();
+        }
+    } reset{slot_of,slots};
     for (size_t i = 0; i < voxel_count; ++i) {
         const Block_ID id = flat[i];
         if (slot_of[id] == 0xFFFFFFFFu) {
-            slot_of[id] = static_cast<uint32_t>(m_palette.size());
-            m_palette.push_back(id);
-            m_counts.push_back(0);
+            slots.push_back({id,0});
+            slot_of[id] = static_cast<uint32_t>(slots.size()-1);
         }
-        ++m_counts[slot_of[id]];
+        ++slots[slot_of[id]].count;
     }
+    const uint8_t bits = bits_for_palette(slots.size());
+    const size_t word_count = bits ? voxel_count / (64u / bits) : 0;
+    m_palette.reserve(slots.size());
+    m_counts.reserve(slots.size());
+    m_words.reserve(word_count);
 
-    apply_bits(bits_for_palette(m_palette.size()));
+    m_palette.resize(slots.size());
+    m_counts.resize(slots.size());
+    for (size_t i = 0; i < slots.size(); ++i) {
+        m_palette[i] = slots[i].id;
+        m_counts[i] = slots[i].count;
+    }
+    m_words.resize(word_count);
+    m_shared_words.reset();
+    m_word_dict=0;
+    apply_bits(bits);
     m_meta.clear();
-    if (m_bits == 0) {
-        // Сохраняем capacity: shrink_to_fit на каждом пустом чанке приводит к
-        // повторным освобождениям/выделениям при стриминге мира.
-        m_words.clear();
-    } else {
-        const size_t per_word = static_cast<size_t>(1) << m_word_shift;
-        m_words.assign(voxel_count / per_word, 0);
-        for (size_t w = 0; w < m_words.size(); ++w) {
-            uint64_t packed = 0;
-            const Block_ID* src = flat + w * per_word;
-            for (size_t k = 0; k < per_word; ++k) {
-                packed |= static_cast<uint64_t>(slot_of[src[k]]) << (k * m_bits);
-            }
-            m_words[w] = packed;
+    const auto pack=[&]<unsigned Bits>(){
+        constexpr size_t per_word=64u/Bits;
+        for(size_t w=0;w<word_count;++w){
+            uint64_t packed=0;
+            const Block_ID* src=flat+w*per_word;
+            for(size_t k=0;k<per_word;++k)packed|=uint64_t(slot_of[src[k]])<<(k*Bits);
+            m_words[w]=packed;
         }
+    };
+    switch(bits){
+        case 1:pack.template operator()<1>();break;
+        case 2:pack.template operator()<2>();break;
+        case 4:pack.template operator()<4>();break;
+        case 8:pack.template operator()<8>();break;
+        case 16:pack.template operator()<16>();break;
     }
-
-    for (const Block_ID id : m_palette) slot_of[id] = 0xFFFFFFFFu;
 }
 
 void Chunk_Block_Grid::unpack(Block_ID* out) const {
@@ -152,19 +186,173 @@ void Chunk_Block_Grid::unpack(Block_ID* out) const {
     }
     const size_t per_word = static_cast<size_t>(1) << m_word_shift;
     size_t i = 0;
-    for (const uint64_t word : m_words) {
-        for (size_t k = 0; k < per_word; ++k) {
-            out[i++] = m_palette[(word >> (k * m_bits)) & m_value_mask];
+    for(size_t w=0;w<voxel_count/per_word;++w){
+        uint64_t word=word_at(w);
+        for(size_t k=0;k<per_word;++k){
+            out[i++]=m_palette[word&m_value_mask];
+            word>>=m_bits;
         }
+    }
+}
+
+void Chunk_Block_Grid::copy_palette_words(std::vector<uint64_t>& out) const {
+    if(!m_word_dict){out=m_words;return;}
+    const auto& encoded=m_shared_words?*m_shared_words:m_words;
+    const size_t size=voxel_count/(64u/m_bits);
+    out.resize(size);
+    const auto decode=[&]<unsigned Bits>(){
+        constexpr uint64_t mask=(uint64_t{1}<<Bits)-1;
+        constexpr size_t per_word=64/Bits;
+        if(m_sparse_word_dict){
+            // Последовательная распаковка не вычисляет ранг бита на каждом
+            // слове: заполняем группу частым значением и читаем исключения подряд.
+            const size_t groups=(size+63)/64;
+            const auto* headers=encoded.data()+m_word_dict;
+            const auto* stream=headers+2*groups;
+            for(size_t g=0;g<groups;++g){
+                const uint64_t info=headers[2*g+1];
+                auto* target=out.data()+g*64;
+                std::fill_n(target,std::min(size-g*64,size_t{64}),encoded[info>>32]);
+                size_t i=uint32_t(info);
+                for(uint64_t bits=headers[g*2];bits;bits&=bits-1,++i){
+                    const auto code=(stream[i/per_word]>>(i%per_word*Bits))&mask;
+                    target[std::countr_zero(bits)]=encoded[code];
+                }
+            }
+            return;
+        }
+        const auto* stream=encoded.data()+m_word_dict;
+        size_t i=0;
+        for(;i+per_word<=size;i+=per_word){
+            uint64_t word=stream[i/per_word];
+            for(size_t j=0;j<per_word;++j,word>>=Bits)out[i+j]=encoded[word&mask];
+        }
+        if(i<size){
+            uint64_t word=stream[i/per_word];
+            for(;i<size;++i,word>>=Bits)out[i]=encoded[word&mask];
+        }
+    };
+    switch(m_word_dict_bits){
+        case 1:decode.template operator()<1>();break;
+        case 2:decode.template operator()<2>();break;
+        case 4:decode.template operator()<4>();break;
+        case 8:decode.template operator()<8>();break;
+        case 16:decode.template operator()<16>();break;
+        default:for(size_t i=0;i<size;++i)out[i]=word_at(i);break;
+    }
+}
+
+void Chunk_Block_Grid::ensure_dense_words(){
+    if(!m_word_dict)return;
+    std::vector<uint64_t> dense;
+    copy_palette_words(dense);
+    m_words.swap(dense);
+    m_shared_words.reset();
+    m_word_dict=0;
+}
+
+void Chunk_Block_Grid::compress_readmostly(){
+    if(m_word_dict || m_words.empty())return;
+    // Fixed bounded candidate dictionary; no allocations per entry. Reject
+    // high-entropy chunks early and preserve the existing representation.
+    struct Scratch {
+        std::array<uint64_t,512> dictionary;
+        std::array<uint16_t,1024> slot;
+        std::array<uint16_t,voxel_count/4> index;
+    };
+    static thread_local Scratch work;
+    work.slot.fill(UINT16_MAX);
+    size_t count=0;
+    for(size_t i=0;i<m_words.size();++i){
+        const uint64_t word=m_words[i];
+        uint64_t key=word;key^=key>>33;key*=0xff51afd7ed558ccdull;key^=key>>33;
+        size_t j=key&(work.slot.size()-1);
+        while(work.slot[j]!=UINT16_MAX && work.dictionary[work.slot[j]]!=word)
+            j=(j+1)&(work.slot.size()-1);
+        if(work.slot[j]==UINT16_MAX){
+            if(count==work.dictionary.size())return;
+            work.dictionary[count]=word;
+            work.slot[j]=uint16_t(count++);
+        }
+        work.index[i]=work.slot[j];
+    }
+    const unsigned bits=count<=2?1u:count<=4?2u:count<=16?4u:count<=256?8u:16u;
+    const size_t groups=(m_words.size()+63)/64;
+    const size_t dense_words=count+(m_words.size()*bits+63)/64;
+    std::array<uint64_t,(voxel_count/4/64)*2> masks;
+    size_t exceptions=0;
+    for(size_t g=0;g<groups;++g){
+        const size_t first=g*64,last=std::min(first+64,m_words.size());
+        // Per-group common value (majority candidate). A sparse exception
+        // stream keeps random access through a bitmap and a prefix rank.
+        uint16_t common=work.index[first];
+        int votes=0;
+        for(size_t i=first;i<last;++i){
+            if(!votes){common=work.index[i];votes=1;}
+            else votes+=work.index[i]==common?1:-1;
+        }
+        uint64_t mask=0;
+        for(size_t i=first;i<last;++i)if(work.index[i]!=common)mask|=uint64_t{1}<<(i-first);
+        masks[g*2]=mask;
+        masks[g*2+1]=(uint64_t(common)<<32)|exceptions;
+        exceptions+=std::popcount(mask);
+    }
+    const size_t sparse_words=count+groups*2+(exceptions*bits+63)/64;
+    // Prefer direct decode at similar sizes. Hot edits expand once.
+    const bool sparse=sparse_words*8<dense_words*7;
+    const size_t words=sparse?sparse_words:dense_words;
+    if(words*4>m_words.size()*3)return;
+    std::vector<uint64_t> packed(words,0);
+    std::copy_n(work.dictionary.data(),count,packed.data());
+    if(sparse){
+        std::copy_n(masks.data(),groups*2,packed.data()+count);
+        const size_t base=count+groups*2;
+        size_t i=0;
+        for(size_t g=0;g<groups;++g){
+            for(uint64_t mask=masks[g*2];mask;mask&=mask-1){
+                const auto index=work.index[g*64+std::countr_zero(mask)];
+                const size_t pos=(i++)*bits;
+                packed[base+(pos>>6)]|=uint64_t(index)<<(pos&63);
+            }
+        }
+    }else for(size_t i=0;i<m_words.size();++i){
+        const size_t pos=i*bits;
+        packed[count+(pos>>6)]|=uint64_t(work.index[i])<<(pos&63);
+    }
+    m_words.swap(packed);
+    m_word_dict=uint16_t(count);
+    m_word_dict_bits=uint8_t(bits);
+    m_sparse_word_dict=sparse;
+    if(m_words.size()>=16 && m_words.size()<=256){
+        // Share repeated *encoded index* payloads across chunks. Palettes
+        // and metadata remain per chunk; matching requires exact words even
+        // on a hash collision. Weak bounded shards cannot pin unloaded data.
+        struct Shard {
+            std::mutex mutex;
+            std::unordered_map<uint64_t,std::weak_ptr<const std::vector<uint64_t>>> cache;
+        };
+        static std::array<Shard,16> shards;
+        uint64_t hash=0xcbf29ce484222325ull;
+        for(uint64_t w:m_words)hash=(hash^w)*1099511628211ull;
+        auto& shard=shards[(hash^(hash>>32))&15u];
+        std::lock_guard lock(shard.mutex);
+        const auto it=shard.cache.find(hash);
+        if(it!=shard.cache.end()){
+            if(auto same=it->second.lock();same && *same==m_words){
+                m_shared_words=std::move(same);
+                std::vector<uint64_t>().swap(m_words);
+                return;
+            }
+        }
+        m_shared_words=std::make_shared<const std::vector<uint64_t>>(std::move(m_words));
+        if(shard.cache.size()>=256)shard.cache.clear();
+        shard.cache.insert_or_assign(hash,m_shared_words);
     }
 }
 
 void Chunk_Block_Grid::unpack_meta(uint8_t* out) const {
     std::memset(out, 0, voxel_count);
-    for (size_t j = 0; j < m_meta.size(); j += 2) {
-        if (m_meta[j + 1] != 0)
-            out[static_cast<size_t>(m_meta[j] & 0x0FFFFFu)] = static_cast<uint8_t>(m_meta[j + 1]);
-    }
+    for(const auto word:m_meta)out[Chunk_MetaWord::index(word)]=Chunk_MetaWord::value(word);
 }
 
 void Chunk_Block_Grid::compact() {
@@ -203,17 +391,35 @@ Chunk::Chunk(int chunk_x, int chunk_y, int chunk_z, const World_Generator& gener
     m_column_top_opaque.fill(-1);
 }
 
+namespace {
+// Scan only layers that can contain an opaque block. Collect in byte scratch
+// before packing, and stop once every column has found its top.
+void pack_opaque_tops(Chunk_Height_Map& out,const Block_ID* flat,const bool* transparent,
+                      const std::array<uint16_t,Config::chunk_height>& counts){
+    constexpr size_t cols=Chunk_Height_Map::count;
+    std::array<int8_t,cols> top;
+    top.fill(-1);
+    size_t remaining=cols;
+    for(int y=Config::chunk_height-1;y>=0 && remaining;--y){
+        if(!counts[y])continue;
+        const auto* row=flat+size_t(y)*cols;
+        for(size_t i=0;i<cols;++i)if(top[i]<0 && !transparent[row[i]]){
+            top[i]=int8_t(y);--remaining;
+        }
+    }
+    out.assign(top);
+}
+}
+
 void Chunk::recalculate_metadata() {
     m_layer_block_count.fill(0);
-    m_column_top_opaque.fill(-1);
     if (m_blocks.is_uniform()) {
         const Block_ID id = static_cast<Block_ID>(m_blocks.uniform_block());
         if (id != static_cast<Block_ID>(Block_Types::Air)) {
             m_layer_block_count.fill(Config::chunk_size * Config::chunk_size);
         }
-        if (!Block_Registry::get_instance().sky_transparent_table()[id]) {
-            m_column_top_opaque.fill(static_cast<int8_t>(Config::chunk_height - 1));
-        }
+        m_column_top_opaque.fill(Block_Registry::get_instance().sky_transparent_table()[id]
+            ? -1 : Config::chunk_height - 1);
         return;
     }
 
@@ -228,41 +434,23 @@ void Chunk::recalculate_metadata() {
         for (int i = 0; i < layer; ++i) count += (row[i] != air);
         m_layer_block_count[y] = count;
     }
-    for (int y = Config::chunk_height - 1; y >= 0; --y) {
-        const size_t base = static_cast<size_t>(y) * layer;
-        for (size_t column = 0; column < static_cast<size_t>(layer); ++column) {
-            if (m_column_top_opaque[column] >= 0) continue;
-            if (!sky_transparent[flat[base + column]]) m_column_top_opaque[column] = static_cast<int8_t>(y);
-        }
-    }
+    pack_opaque_tops(m_column_top_opaque,flat.data(),sky_transparent,m_layer_block_count);
 }
 
 // Строит карту высот одним последовательным проходом по распакованной сетке. В отличие
 // от поиска неба для каждого вокселя, это делается один раз при генерации/загрузке чанка.
 void Chunk::recalculate_column_heightmap() {
-    m_column_top_opaque.fill(-1);
     if (m_blocks.is_uniform()) {
         const Block_ID id = static_cast<Block_ID>(m_blocks.uniform_block());
-        if (!Block_Registry::get_instance().sky_transparent_table()[id]) {
-            m_column_top_opaque.fill(static_cast<int8_t>(Config::chunk_height - 1));
-        }
+        m_column_top_opaque.fill(Block_Registry::get_instance().sky_transparent_table()[id]
+            ? -1 : Config::chunk_height - 1);
         return;
     }
 
     static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
     m_blocks.unpack(flat.data());
     const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
-    constexpr int layer = Config::chunk_size * Config::chunk_size;
-    for (int y = Config::chunk_height - 1; y >= 0; --y) {
-        const size_t base = static_cast<size_t>(y) * layer;
-        for (int z = 0; z < Config::chunk_size; ++z) {
-            for (int x = 0; x < Config::chunk_size; ++x) {
-                const size_t column = static_cast<size_t>(z) * Config::chunk_size + x;
-                if (m_column_top_opaque[column] >= 0) continue;
-                if (!sky_transparent[flat[base + column]]) m_column_top_opaque[column] = static_cast<int8_t>(y);
-            }
-        }
-    }
+    pack_opaque_tops(m_column_top_opaque,flat.data(),sky_transparent,m_layer_block_count);
 }
 
 void Chunk::generate_blocks() {
@@ -288,7 +476,8 @@ void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precom
     if (already_known_air) {
         m_blocks.fill(Block_Types::Air);
         m_layer_block_count.fill(0);
-        m_is_modified = false;
+        m_column_top_opaque.fill(-1);
+        clear_modified();
         return;
     }
 
@@ -332,7 +521,8 @@ void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precom
             }
             m_blocks.compact();
             recalculate_metadata();
-            m_is_modified = false;
+            try {m_blocks.compress_readmostly();}catch(const std::bad_alloc&){}
+            clear_modified();
             return;
         }
     }
@@ -359,7 +549,8 @@ void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precom
     m_blocks.compact();
     if (!layer_metadata_precomputed) recalculate_metadata();
     else recalculate_column_heightmap();
-    m_is_modified = false;
+    try {m_blocks.compress_readmostly();}catch(const std::bad_alloc&){}
+    clear_modified();
 }
 
 // Called only for a private chunk after full GPU overlay parity verification.
@@ -375,7 +566,7 @@ void Chunk::adopt_generation_overlay(const std::vector<uint32_t>& words, uint64_
     if (edits) mark_mesh_dirty();
     m_blocks.compact();
     recalculate_metadata();
-    m_is_modified=false;
+    clear_modified();
 }
 
 std::unique_ptr<Chunk> Chunk::from_resident_words(int x,int y,int z,Dimension_Id dimension,
@@ -920,8 +1111,13 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
 
     // Виды геометрии по секциям и связность для отсечения укрытий.
     std::array<uint8_t, Config::chunk_section_count> section_kinds{};
+    std::array<bool,Config::chunk_section_count> tall_shape{};
     for (size_t i = 0; i < kVoxels; ++i) {
-        section_kinds[i / (kLayer * Config::chunk_section_height)] |= tab.kinds[S.blocks[i]];
+        const size_t section=i/(kLayer*Config::chunk_section_height);
+        const auto id=S.blocks[i];
+        section_kinds[section] |= tab.kinds[id];
+        if(i/kLayer%Config::chunk_section_height==Config::chunk_section_height-1&&
+           ((tab.flags[id]>>kFlagShapeShift)&63u)==uint32_t(Block_Shape::Door))tall_shape[section]=true;
     }
     for (int s = 0; s < Config::chunk_section_count; ++s) {
         Chunk_Section_Range& range = meshes.sections[s];
@@ -932,7 +1128,7 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
         if (range.has_geometry) {
             // Квады лежат внутри Y-диапазона секции (волна воды и покачивание флоры — доли блока).
             range.min_y = static_cast<float>(base_y + y_begin);
-            range.max_y = static_cast<float>(base_y + y_begin + Config::chunk_section_height);
+            range.max_y = static_cast<float>(base_y + y_begin + Config::chunk_section_height + int(tall_shape[s]));
         }
         meshes.gpu_kinds = static_cast<uint8_t>(meshes.gpu_kinds | range.kinds);
     }
@@ -1247,7 +1443,7 @@ Gpu_Mesh_Tables gpu_mesh_tables() {
     for (uint32_t shape = 1; shape < static_cast<uint32_t>(Block_Shape::Count); ++shape) {
         for (uint32_t meta = 0; meta < 256; ++meta) {
             Shape_Box boxes[16];
-            const int count = shape_boxes(static_cast<Block_Shape>(shape), static_cast<uint8_t>(meta), boxes);
+            const int count = shape_render_boxes(static_cast<Block_Shape>(shape), static_cast<uint8_t>(meta), boxes);
             const size_t at = (static_cast<size_t>(shape) * 256 + meta) * 2;
             out.shape_index[at] = static_cast<uint32_t>(count);
             out.shape_index[at + 1] = static_cast<uint32_t>(out.shape_boxes.size() / 2);
@@ -1272,13 +1468,23 @@ uint64_t Chunk::allocate_geometry_version() {
     return ++g_geometry_version_counter;
 }
 
-void Chunk::apply_mesh(Chunk_Meshes meshes) {
-    if (!same_connectivity(m_meshes, meshes)) g_connectivity_epoch.fetch_add(1, std::memory_order_relaxed);
-    m_meshes = std::move(meshes);
+bool Chunk::apply_mesh(Chunk_Meshes meshes) {
+    // Allocate before changing the version or connectivity. On allocation
+    // failure retain the previous complete mesh and schedule a full retry.
+    std::shared_ptr<const Chunk_Meshes> next;
+    try {
+        next = std::make_shared<const Chunk_Meshes>(std::move(meshes));
+    } catch (const std::bad_alloc&) {
+        mark_mesh_dirty();
+        return false;
+    }
+    if (!same_connectivity(get_meshes(), *next)) g_connectivity_epoch.fetch_add(1, std::memory_order_relaxed);
+    m_meshes = std::move(next);
     m_dirty_section_mask = 0u;
     m_is_mesh_dirty = false;
     m_geometry_dirty = false;
     m_mesh_version = ++g_mesh_version_counter;
+    return true;
 }
 
 void Chunk::touch_mesh_version() {
@@ -1286,7 +1492,7 @@ void Chunk::touch_mesh_version() {
 }
 
 bool Chunk::is_empty() const {
-    return m_meshes.gpu_kinds == 0;
+    return get_meshes().gpu_kinds == 0;
 }
 
 Block_Types Chunk::get_block(int x, int y, int z) const {
@@ -1319,7 +1525,7 @@ void Chunk::set_meta(int x, int y, int z, uint8_t value) {
     mark_section_mesh_dirty(y);
     // Метаданные (например, направление печи или состояние блока) тоже являются
     // частью сохранения чанка: не сбрасываем этот флаг до записи в Region_File.
-    m_is_modified = true;
+    mark_modified();
 }
 
 bool Chunk::set_block(int x, int y, int z, Block_Types type) {
@@ -1361,35 +1567,43 @@ bool Chunk::set_block(int x, int y, int z, Block_Types type) {
         }
     }
 
+    const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
+    const bool was_opaque = !sky_transparent[static_cast<Block_ID>(slot)];
+    const bool now_opaque = !sky_transparent[static_cast<Block_ID>(type)];
+    const size_t column = static_cast<size_t>(z) * Config::chunk_size + x;
+    const int column_top=m_column_top_opaque[column];
+    if ((!was_opaque && now_opaque && y>column_top) ||
+        (was_opaque && !now_opaque && y==column_top)) {
+        m_column_top_opaque.prepare_write();
+    }
+
+    // Потенциально бросающие операции должны закончиться до изменения
+    // счётчиков и высот. После записи блока карта уже не выделяет память.
+    m_blocks.set(x, y, z, type);
     const bool was_air = (slot == Block_Types::Air);
     const bool now_air = (type == Block_Types::Air);
     if (was_air && !now_air) ++m_layer_block_count[y];
     else if (!was_air && now_air) --m_layer_block_count[y];
 
-    const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
-    const bool was_opaque = !sky_transparent[static_cast<Block_ID>(slot)];
-    const bool now_opaque = !sky_transparent[static_cast<Block_ID>(type)];
-    const size_t column = static_cast<size_t>(z) * Config::chunk_size + x;
-    int8_t& column_top = m_column_top_opaque[column];
     if (!was_opaque && now_opaque) {
-        if (y > column_top) column_top = static_cast<int8_t>(y);
+        if (y > column_top) m_column_top_opaque.set(column,y);
     } else if (was_opaque && !now_opaque && y == column_top) {
-        // Удалён верхний блок колонны: ищем следующий только внутри этих 32 слоёв.
-        column_top = -1;
-        for (int scan_y = y - 1; scan_y >= 0; --scan_y) {
-            if (!sky_transparent[static_cast<Block_ID>(m_blocks.get(x, scan_y, z))]) {
-                column_top = static_cast<int8_t>(scan_y);
+        // The removed block was the top: search only inside this section.
+        int next=-1;
+        for (int scan_y=y-1;scan_y>=0;--scan_y) {
+            if (!sky_transparent[static_cast<Block_ID>(m_blocks.get(x,scan_y,z))]) {
+                next=scan_y;
                 break;
             }
         }
+        m_column_top_opaque.set(column,next);
     }
 
-    m_blocks.set(x, y, z, type);
     ++m_blocks_version;
     if (!fully_hidden_replacement) mark_section_mesh_dirty(y);
     // Любая игровая правка блока делает чанк кандидатом на сохранение при выгрузке,
     // Chunk_Manager::save_all() или очистке/смене мира.
-    m_is_modified = true;
+    mark_modified();
     return !fully_hidden_replacement;
 }
 

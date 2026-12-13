@@ -141,7 +141,7 @@ Knight_Ai::Knight_Ai(std::string name, const glm::vec3& spawn_position)
     : m_name(std::move(name)), m_position(spawn_position), m_last_seen_position(spawn_position) {
     m_arena.center = spawn_position;
     m_arena.floor_y = spawn_position.y;
-    m_position = m_arena.clamp(spawn_position, 1.5f);
+    m_position = m_arena.clamp(spawn_position, BODY_HALF_X+.1f);
 }
 
 // Мгновенно разворачивает модель к заданной точке; используется при постановке босса/сценарном появлении.
@@ -156,29 +156,85 @@ void Knight_Ai::face_towards(const glm::vec3& target) {
 // Загружает обязательную модель, проверяет скелет и все клипы, без которых поведение босса неполноценно.
 bool Knight_Ai::load_model() {
     m_model.set_anthropomorphic(true);
-    if (!m_model.load(MODEL_PATH)) {
-        LOG_ERROR(std::string("Knight_Ai: required model could not be loaded: ") + MODEL_PATH);
-        return false;
-    }
-    if (!m_model.has_skeleton()) {
-        LOG_ERROR(std::string("Knight_Ai: required model has no skeletal rig: ") + MODEL_PATH);
-        return false;
-    }
+    static constexpr const char* paths[] = {
+        MODEL_PATH, "assets/mobs/knight_cracked.glb", "assets/mobs/knight_fur.glb"
+    };
     static constexpr const char* required_animations[] = {
         "Idle", "Walk", "Attack_Slash", "Attack_Double", "Attack_Slam",
         "Jump", "Charge", "Spin", "Hit", "Death"
     };
-    for (const char* animation : required_animations) {
-        if (!m_model.has_animation(animation)) {
-            LOG_ERROR(std::string("Knight_Ai: required animation '") + animation + "' is missing from " + MODEL_PATH);
+    static constexpr const char* cloth[] = {
+        "Cloth_Cape_Upper", "Cloth_Cape_Middle", "Cloth_Cape_Hem", "Cloth_Scarf"
+    };
+    for(size_t phase=0;phase<m_phase_models.size();++phase){
+        const char* path=paths[phase];
+        if(!m_model.load(path) || !m_model.has_skeleton()){
+            LOG_ERROR(std::string("Knight_Ai: required skinned phase model failed: ") + path);
             return false;
         }
+        for(const char* clip:required_animations)if(!m_model.has_animation(clip)){
+            LOG_ERROR(std::string("Knight_Ai: missing animation '") + clip + "' in " + path);
+            return false;
+        }
+        for(size_t i=0;i<m_cloth_joints.size();++i){
+            const int joint=m_model.bone_index(cloth[i]);
+            if(joint<0 || (phase && joint!=m_cloth_joints[i])){
+                LOG_ERROR(std::string("Knight_Ai: incompatible cloth rig in ") + path);
+                return false;
+            }
+            m_cloth_joints[i]=joint;
+        }
+        glm::vec3 low,high;
+        const auto fit=m_model.get_local_bounds(low,high)
+            ?Knight_Visual_Fit::from_idle_bounds(low.y,high.y,VISUAL_HEIGHT):std::nullopt;
+        if(!fit){
+            LOG_ERROR(std::string("Knight_Ai: cannot size phase model: ")+path);
+            return false;
+        }
+        m_phase_models[phase]=m_model.model_asset();
+        m_phase_visual_fit[phase]=*fit;
+        LOG_INFO("Knight_Ai: phase "+std::to_string(phase+1)+" visual height "+
+                 std::to_string((high.y-low.y)*fit->scale)+" blocks (Idle, feet to crown; scale "+
+                 std::to_string(fit->scale)+")");
     }
-    m_model.set_position(m_position);
-    m_model.set_scale(1.0f);
+    select_phase_model();
     m_model.set_yaw_degrees(glm::degrees(m_yaw));
     set_animation("Idle", true);
     return true;
+}
+
+size_t Knight_Ai::phase_model_index() const noexcept {
+    return static_cast<size_t>(std::clamp(m_phase,1,3)-1);
+}
+
+void Knight_Ai::sync_visual_position() noexcept {
+    m_model.set_position(m_position+glm::vec3(0.f,m_phase_visual_fit[phase_model_index()].origin_y,0.f));
+}
+
+void Knight_Ai::select_phase_model() noexcept {
+    const auto phase=phase_model_index();
+    m_model.use_model_asset(m_phase_models[phase]);
+    m_model.set_scale(m_phase_visual_fit[phase].scale);
+    sync_visual_position();
+}
+
+void Knight_Ai::step_cloth(float dt,float speed) {
+    const float step=std::clamp(dt,0.f,0.05f);
+    m_cloth_time+=step;
+    const float target=std::clamp(speed*.040f,0.f,.48f);
+    m_cloth_velocity+=(45.f*(target-m_cloth_pitch)-11.f*m_cloth_velocity)*step;
+    m_cloth_pitch+=m_cloth_velocity*step;
+    const float ripple=.052f*std::sin(m_cloth_time*5.6f);
+    const float sway=.053f*std::sin(m_cloth_time*3.8f);
+    for(size_t i=0;i<3;++i){
+        const float wave=i==0?ripple:i==1?-ripple*.40f:ripple*.70f;
+        const auto pitch=glm::angleAxis((i==0?m_cloth_pitch:m_cloth_pitch*.16f)+wave,glm::vec3(1.f,0.f,0.f));
+        const auto roll=glm::angleAxis(sway*(i==0?.3f:.64f),glm::vec3(0.f,0.f,1.f));
+        m_model.set_pose_offset(i,m_cloth_joints[i],pitch*roll);
+    }
+    const auto scarf=glm::angleAxis(.21f*std::sin(m_cloth_time*4.7f)+m_cloth_pitch*.64f,glm::vec3(0.f,1.f,0.f))*
+        glm::angleAxis(-ripple*1.4f,glm::vec3(1.f,0.f,0.f));
+    m_model.set_pose_offset(3,m_cloth_joints[3],scarf);
 }
 
 // Проверяет физическую видимость игрока: луч от корпуса рыцаря к глазам игрока блокируют только непрозрачные блоки.
@@ -577,6 +633,7 @@ void Knight_Ai::update_phase() {
     const int next_phase = ratio <= 0.34f ? 3 : (ratio <= 0.68f ? 2 : 1);
     if (next_phase == m_phase) return;
     m_phase = next_phase;
+    select_phase_model();
     m_state_timer = 1.0f;
     m_attack_cooldown = std::min(m_attack_cooldown, Tick::cooldown_ticks(0.65));
     m_model.set_animation_speed(1.0f);
@@ -1156,10 +1213,12 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
 
     if (m_dying) {
         m_death_timer += dt;
+        step_cloth(dt,0.f);
         m_model.update(dt);
         return result;
     }
 
+    const glm::vec3 old_position=m_position;
     update_phase();
     update_ai(dt, player, chunks, result);
 
@@ -1169,7 +1228,7 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
         m_velocity.y -= GRAVITY * dt;
         glm::vec3 next = m_position;
         next.y += m_velocity.y * dt;
-        next = m_arena.clamp(next, 1.5f);
+        next = m_arena.clamp(next, BODY_HALF_X+.1f);
         if (can_occupy(next, chunks)) m_position.y = next.y;
         else if (m_velocity.y < 0.0f) m_grounded = true, m_velocity.y = 0.0f;
     }
@@ -1178,18 +1237,25 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
         m_velocity.y = 0.0f;
     }
     if (m_grounded) m_position.y = std::max(m_position.y, m_arena.floor_y);
-    m_position = m_arena.clamp(m_position, 1.5f);
-    m_model.set_position(m_position);
+    m_position = m_arena.clamp(m_position, BODY_HALF_X+.1f);
+    sync_visual_position();
     m_model.set_yaw_degrees(glm::degrees(m_yaw));
+    step_cloth(dt,horizontal_distance(old_position,m_position)/std::max(dt,.001f));
     m_model.update(dt);
     return result;
 }
 
 // Применяет полученный урон, прерывает текущий приём, включает реакцию Hit и при нуле HP убивает босса.
-bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position) {
+bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission) {
     if (m_dying || amount <= 0.0f) return false;
     amount*=m_effects.damage_factor();
-    m_health = std::max(0.0f, m_health - amount);
+    const float next_health = std::max(0.0f, m_health - amount);
+    if (next_health <= 0.f) {
+        if (!admission()) return false;
+        // No fallible tactical/animation preparation between admission and death.
+        return kill();
+    }
+    m_health = next_health;
     m_hurt_timer = kHurtSeconds;
     if (!m_has_target) {
         m_has_target = true;
@@ -1209,7 +1275,6 @@ bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position) {
     m_state_timer = 0.28f;
     m_attack_cooldown = std::max(m_attack_cooldown, Tick::cooldown_ticks(0.25));
     if (m_model.has_animation("Hit")) set_animation("Hit", false);
-    if (m_health <= 0.0f) return kill();
     update_phase();
     return false;
 }
@@ -1222,7 +1287,7 @@ bool Knight_Ai::kill() {
     m_death_timer = 0.0f;
     m_state = Knight_State::Dead;
     m_model.set_animation_speed(1.0f);
-    set_animation("Death", false);
+    try { set_animation("Death", false); } catch (...) { /* death is already committed */ }
     return true;
 }
 
@@ -1250,8 +1315,8 @@ Boss_State_Save::Knight_Record Knight_Ai::persistent_state() const {
 
 bool Knight_Ai::restore_state(const Boss_State_Save::Knight_Record& r) {
     if(!Boss_State_Save::valid(r))return false;
-    m_position=r.position;m_model.set_position(m_position);m_health=r.health;
-    m_yaw=r.yaw;m_model.set_yaw_degrees(glm::degrees(m_yaw));m_phase=r.phase;
+    m_position=r.position;m_health=r.health;
+    m_yaw=r.yaw;m_model.set_yaw_degrees(glm::degrees(m_yaw));m_phase=r.phase;select_phase_model();
     m_state=static_cast<Knight_State>(r.state);
     m_current_attack=static_cast<Knight_Attack>(r.attack);
     m_state_timer=r.state_timer;m_attack_cooldown=r.attack_cooldown;

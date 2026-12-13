@@ -2,6 +2,7 @@
 #include "utils/logging/Logger.h"
 
 #include <filesystem>
+#include <glm/gtc/matrix_transform.hpp>
 
 namespace {
     const char* k_model_path = "assets/mobs/player.glb";
@@ -39,19 +40,45 @@ void Player_Model::update(float delta_time, const glm::vec3& feet, float yaw_deg
     m_mob.update(delta_time);
 }
 
-void Player_Model::render_world(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const {
-    if (!m_loaded) return;
-    m_mob.render(shader, view, projection, ambient);
+Player_Model_Frame Player_Model::capture_pose(const Mob& source,
+        const glm::vec3& feet, float yaw, bool vulkan) {
+    Player_Model_Frame frame;
+    if (!source.is_loaded()) return frame;
+    Mob pose=source; // shared asset, independent instance state
+    pose.set_position(feet);
+    pose.set_yaw_degrees(yaw);
+    pose.set_hidden_bones_matching("head");
+    // Empty shader has no GL program. Scoped sinks intercept before any GL call.
+    const Shader unused;
+    const glm::mat4 identity(1.f);
+    if(vulkan) {
+        const Mob::EntitySink sink=[&](auto&& draw){frame.vulkan_world=std::move(draw);};
+        const Mob::ScopedEntitySink capture(sink);
+        pose.render(unused,identity,identity,1.f);
+    } else {
+        const Mob::ScopedEntitySink suspend_vulkan;
+        const Mob::GL_Entity_Sink world=[&](auto&& draw){frame.world=std::move(draw);};
+        {const Mob::Scoped_GL_Entity_Sink capture(world);pose.render(unused,identity,identity,1.f);}
+        pose.set_hidden_bones_matching("");
+        pose.set_position(glm::vec3(0.f));
+        pose.set_yaw_degrees(0.f);
+        const Mob::GL_Entity_Sink preview=[&](auto&& draw){frame.preview=std::move(draw);};
+        {const Mob::Scoped_GL_Entity_Sink capture(preview);pose.render(unused,identity,identity,1.f);}
+    }
+    return frame;
 }
 
-void Player_Model::render_preview(const Shader& shader, const glm::mat4& view, const glm::mat4& projection,
-                                  float ambient, float yaw_degrees) {
-    if (!m_loaded) return;
-    // В превью голова видна: отдельная копия не нужна, поэтому скрытие снимаем на время рисования.
-    // Mob::set_hidden_bones_matching принимает пустую строку — это выключает скрытие.
-    m_mob.set_hidden_bones_matching("");
-    m_mob.set_position(glm::vec3(0.0f));
-    m_mob.set_yaw_degrees(yaw_degrees);
-    m_mob.render(shader, view, projection, ambient);
-    m_mob.set_hidden_bones_matching("head");
+std::shared_ptr<const Player_Model_Frame> Player_Model::capture_frame(
+        const glm::vec3& feet,float yaw,bool vulkan,int packed_light) const {
+    if (!enabled || !m_loaded) return {};
+    auto frame=capture_pose(m_mob,feet,yaw,vulkan);
+    frame.world.world_light=packed_light;
+    frame.vulkan_world.pose.options[3]=float(packed_light+1);
+    return std::make_shared<const Player_Model_Frame>(std::move(frame));
+}
+
+void Player_Model::render_preview(const Player_Model_Frame& frame,const Shader& shader,
+        const glm::mat4& view,const glm::mat4& projection,float ambient,float yaw) {
+    const auto transform=glm::rotate(frame.preview.transform,glm::radians(yaw),glm::vec3(0,1,0));
+    Mob::render_gl_draw(frame.preview,shader,view,projection,ambient,&transform);
 }

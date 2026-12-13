@@ -30,6 +30,7 @@ namespace Panel_Layouts {
         constexpr int k_inventory_craft_output = 200; // результат крафта 2x2
         constexpr int k_inventory_armor_base = 300;   // 300..303 — слоты брони (шлем, нагрудник, поножи, ботинки)
         constexpr int k_inventory_armor_count = 4;
+        constexpr int k_inventory_offhand = 304;
         constexpr int k_container_output = -2;        // результат верстака / выход печи в сессии
         constexpr int k_creative_palette_base = 400;  // 400..426 — палитра Creative (27 слотов текущей страницы)
         constexpr int k_creative_palette_count = 45;
@@ -48,10 +49,11 @@ namespace Panel_Layouts {
 
     // Контейнеры. player_id_offset — число слотов самого контейнера (и парной половины сундука).
     Hud_Panel_Layout chest(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start);
-    Hud_Panel_Layout crafting_table(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start);
+    Hud_Panel_Layout crafting_table(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,bool show_output=true);
     // flame/arrow — заполненность индикаторов 0..1.
     Hud_Panel_Layout anvil(int player_offset, int hotbar_start);
     Hud_Panel_Layout enchanting_table(int player_offset, int hotbar_start);
+    Hud_Panel_Layout infusion(float batch,float legacy,unsigned charges,unsigned bottles,int hotbar_start);
     Hud_Panel_Layout furnace(size_t slot_count, float flame, float arrow, bool show_player_storage,
                              int player_id_offset, int hotbar_start);
 

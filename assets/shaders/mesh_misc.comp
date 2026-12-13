@@ -18,6 +18,12 @@
 //            y: бит 15 — это лава (вода = 0), индекс UV занимает 0..14;
 //               (длина - 1) << 16 — верх воды дальних LOD-чанков сливается
 //            в полосу клеток по X (все четыре угла на одной высоте, один свет); у остальных граней 0
+// Default hardware path is unchanged. On llvmpipe, compile three smaller
+// programs to avoid the giant LLVM coroutine created by the combined kernel.
+// Shape work is independent per cell; liquids retain the row to merge tops.
+#ifndef OPTICRAFT_MISC_STAGE
+#define OPTICRAFT_MISC_STAGE 0
+#endif
 layout(local_size_x = 64) in;
 
 layout(std430, binding = 0) readonly buffer Headers { uvec4 headers[]; };
@@ -176,7 +182,7 @@ void emit(uint handle, uint kind, uint sec, uvec4 rec) {
 
 uvec4 make_rec(int x, int y, int z, uint face, uint light, uint rect, uint zz, uint ww) {
     return uvec4(uint(x) | (uint(y) << 5u) | (uint(z) << 10u) | (face << 15u) | (light << 18u),
-                 rect & 0xFFFFu, zz, ww);
+                 rect & 0x1FFFFu, zz, ww);
 }
 
 // Слияние верхних граней воды в полосы по X (только дальние LOD-чанки, см. main). Состояние текущей
@@ -217,7 +223,16 @@ uint height16(float h) {
 }
 
 void main() {
+#if OPTICRAFT_MISC_STAGE == 1
+    const uint cell_index = gl_GlobalInvocationID.x;
+    const uint g = cell_index >> 5u;
+    const int first_x = int(cell_index & 31u);
+    const int last_x = first_x + 1;
+#else
     const uint g = gl_GlobalInvocationID.x;
+    const int first_x = 0;
+    const int last_x = 32;
+#endif
     const uint chunk = g / ITEMS_PER_CHUNK;
     if (chunk >= uint(u_chunk_count)) return;
     const uint row = g - chunk * ITEMS_PER_CHUNK;
@@ -235,19 +250,37 @@ void main() {
     // считает вершинный шейдер по мировой позиции вершины), а вдали она неразличима, зато плоская гладь
     // океана — 1024 квада на секцию чанка — становится 32 квадами.
     const bool merge_top = clamp(info.z, 1u, 4u) > 1u;
+#if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 3
     g_run_len = 0;
+#endif
 
-    for (int x = 0; x < 32; ++x) {
+    for (int x = first_x; x < last_x; ++x) {
         const uint id = read_channel(hb, 0u, uint((y * 32 + z) * 32 + x));
         const uint fl = block_flags[id];
         if ((fl & (FLAG_FLORA | FLAG_LIQUID | FLAG_SHAPED)) == 0u) continue;
         const ivec3 cell = ivec3(x, y, z);
 
+        // Match the original priority, including any overlapping flags.
+#if OPTICRAFT_MISC_STAGE == 1
+        if ((fl & FLAG_SHAPED) == 0u) continue;
+#elif OPTICRAFT_MISC_STAGE == 2
+        if ((fl & FLAG_SHAPED) != 0u || (fl & FLAG_FLORA) == 0u) continue;
+#elif OPTICRAFT_MISC_STAGE == 3
+        if ((fl & (FLAG_SHAPED | FLAG_FLORA)) != 0u) continue;
+#endif
         // Порядок как у CPU: сначала форма, затем флора, затем жидкость.
+#if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 1
         if ((fl & FLAG_SHAPED) != 0u) {
             const uint shape = (fl >> FLAG_SHAPE_SHIFT) & 63u;
             const uint raw_meta = read_channel(hb, 1u, uint((y * 32 + z) * 32 + x));
             uint meta = shape == 2u ? stairs_effective_meta(hb, cell, raw_meta) : raw_meta;
+            bool fullDoor=false;
+            if(shape==9u){
+                const bool upper=(meta&8u)!=0u;
+                const int other_y=y+(upper?-1:1);
+                fullDoor=block_at(hb,x,other_y,z)==id&&((meta_at(hb,x,other_y,z)^meta)&15u)==8u;
+                if(fullDoor&&upper)continue; // the lower cell owns all six quads
+            }
             // The original Button_Pressed (id 160) uses a distinct block id; variant
             // buttons encode the pressed state in metadata bit 3.
             if (shape == 4u && id == 160u) meta |= 8u;
@@ -307,15 +340,23 @@ void main() {
                             (bf&FLAG_SHAPE_CULLS)!=0u && ((bf>>FLAG_SHAPE_SHIFT)&63u)==0u &&
                             !((nf&FLAG_SHAPE_CULLS)!=0u && ns==0u);
                     }
-                    const bool component=ns==4u || nid==157u || nid==158u ||
-                        nid==159u || nid==160u || nid==161u || nid==162u ||
-                        nid==163u || nid==164u;
+                    const bool diode=nid==163u||nid==164u||nid==680u;
+                    bool component=ns==4u || ns==11u || (nid>=157u&&nid<=162u) || diode ||
+                        (nid>=965u && nid<=967u); // cell / detector rail
+                    if(mount==0u){
+                        if(diode)component=all(equal(step,floor_dirs[nm&3u]))||all(equal(step,-floor_dirs[nm&3u]));
+                        else if(nid==511u)component=nm<4u&&dir==nm;
+                        else if(nid==683u)component=true;
+                    }
                     if(direct||up||down||component)arms|=1u<<dir;
                     if(up)rising|=1u<<dir;
                 }
                 // 81 напольная форма: четыре независимых тройных состояния.
                 if(mount==0u){
                     const uint weights[4]=uint[4](1u,3u,9u,27u);
+                    if(arms==0u)arms=(meta&64u)!=0u?0u:15u;
+                    else if((arms&5u)==0u)arms=10u;
+                    else if((arms&10u)==0u)arms=5u;
                     meta=0u;
                     for(uint dir=0u;dir<4u;++dir){
                         const uint mask=1u<<dir;
@@ -331,6 +372,16 @@ void main() {
                         (meta_at(hb,n.x,n.y,n.z)&7u)==0u;
                     meta=81u+(mount-1u)*32u+arms*2u+(bridge?1u:0u);
                 }
+            }
+            // Only a render quad inside the bowl. Do not put a liquid voxel
+            // in the world or add any box to the cauldron's collision shape.
+            if(id==418u && meta>=1u && meta<=4u){
+                const uint h=16u+12u*min(meta,3u);
+                const uint liquid=(meta==4u?44u:7u);
+                const uint lo=8u|(h<<7u)|(8u<<14u)|(56u<<21u);
+                const uint hi=h|(56u<<7u);
+                const uint rect=rect_lut[(liquid*6u+2u)*256u]&0x7FFFu;
+                emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,2u,light_at(hb,x,y+1,z),rect,lo,hi));
             }
             const uvec2 index = shape_index[shape * 256u + meta];
             for (uint b = 0u; b < index.x; ++b) {
@@ -357,20 +408,47 @@ void main() {
                     ivec3 n = cell;
                     n[axis] += pos ? 1 : -1;
                     const uint nid = block_at(hb, n.x, n.y, n.z);
-                    if (on_boundary && nid != 0u && (block_flags[nid] & FLAG_SHAPE_CULLS) != 0u) continue;
+                    if (!fullDoor && on_boundary && nid != 0u && (block_flags[nid] & FLAG_SHAPE_CULLS) != 0u) continue;
                     // Component material for lever and torch: rock base / wood shaft / metal or flame cap.
                     // Top/side/bottom in blocks.json are deliberately three different sprites.
                     uint material_face = uint(f);
                     if (shape == 32u) material_face = b == 0u ? 2u : (b == 3u ? 3u : 0u);
-                    if (shape == 30u) material_face = b == 0u ? 0u : 2u;
-                    const uint rect = rect_lut[(id * 6u + material_face) * 256u] & 0x7FFFu;
+                    if (shape == 30u || shape == 35u) material_face = b+1u == index.x ? 2u : 0u;
+                    if (shape == 33u) material_face = b == 0u ? 0u : 2u; // banner cloth / supports
+                    if (shape == 23u) material_face = b == 0u ? 2u : (b == 3u ? 3u : 0u); // bed cloth / pillow / wood
+                    if(shape==9u||shape==10u)
+                        material_face=hi[axis]-lo[axis]<=12?(fullDoor?4u:(shape==9u&&(meta&8u)!=0u?3u:2u)):0u;
+                    bool rotate_grain=false;
+                    // Fence posts show sawn ends on top; rails show them along
+                    // their own axis. Run the long grain along, not across, a rail.
+                    if((shape==6u||shape==8u)&&hi[1]-lo[1]<=12){
+                        const int rail_axis=hi[0]-lo[0]>=hi[2]-lo[2]?0:2;
+                        material_face=uint(axis)==uint(rail_axis)?2u:0u;
+                        rotate_grain=axis!=rail_axis&&(axis!=1||rail_axis==0);
+                    }
+                    uint rect = rect_lut[(id * 6u + material_face) * 256u] & 0x7FFFu;
+                    if(rotate_grain)rect|=0x8000u;
+                    if(fullDoor)rect|=0x10000u; // double Y for shaped records
+                    if((id==968u||id==969u)&&axis==1&&(meta&1u)!=0u)rect|=0x8000u;
                     const uint light = light_at(hb, n.x, n.y, n.z);
                     emit(handle, KIND_SHAPED, sec, make_rec(x, y, z, uint(f), light, rect, face_box.x, face_box.y));
                 }
             }
+            if(id==424u&&raw_meta>=1u&&raw_meta<=14u){
+                const uint plants[14]=uint[14](9u,440u,445u,446u,441u,442u,443u,128u,129u,124u,130u,131u,132u,30u);
+                const uint plant=plants[raw_meta-1u];
+                const uint rect=rect_lut[(plant*6u+2u)*256u]&0x7FFFu;
+                const uint light=light_at(hb,x,y,z);
+                // Faces 6/7 in the shaped stream are a fixed potted sprite,
+                // not distance-culled or wind-animated ground foliage.
+                emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,6u,light,rect,0u,0u));
+                emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,7u,light,rect,0u,0u));
+            }
             continue;
         }
 
+#endif
+#if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 2
         if ((fl & FLAG_FLORA) != 0u) {
             if (skip_flora) continue;
             const uint rect = rect_lut[(id * 6u + 2u) * 256u] & 0x7FFFu;   // uv_top
@@ -380,6 +458,8 @@ void main() {
             continue;
         }
 
+#endif
+#if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 3
         // --- Жидкость ---
         // Сначала только видимость граней (шесть чтений соседей): клетка внутри толщи воды не даёт ни одной
         // грани, и считать для неё высоты углов (до 16 чтений блоков плюс метаданные) незачем. Раньше высоты
@@ -461,6 +541,9 @@ void main() {
             }                                                       // f == 3 (дно) — плоское, нули
             emit(handle, KIND_LIQUID, sec, make_rec(x, y, z, uint(f), light, rect, c0 | (c1 << 16u), c2 | (c3 << 16u)));
         }
+#endif
     }
+#if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 3
     flush_top_run(handle, sec, y, z);
+#endif
 }

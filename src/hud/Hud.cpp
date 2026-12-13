@@ -4,6 +4,7 @@
 #include "utils/text/Utf8.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "world/blocks/Block_Shapes.h"
+#include "world/blocks/Door_Profile.h"
 #include <glad/gl.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -101,7 +102,7 @@ bool Hud::initialize() {
     glGenBuffers(1, &m_highlight_vbo);
     glBindVertexArray(m_highlight_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_highlight_vbo);
-    glBufferData(GL_ARRAY_BUFFER, 12 * 2 * 3 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, Door_Profile::max_line_floats * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
     glEnableVertexAttribArray(0);
     glBindVertexArray(0);
@@ -533,8 +534,8 @@ void Hud::end_icon_batch() {
     m_batch_atlas = nullptr;
 }
 
-void Hud::draw_slot_contents(const std::vector<Hud_Inventory_Slot>& slots,
-                             const std::vector<glm::vec2>& icon_positions,
+void Hud::draw_slot_contents(std::span<const Hud_Inventory_Slot> slots,
+                             std::span<const glm::vec2> icon_positions,
                              float icon_size, float scale, const Texture_Atlas& atlas) {
     const size_t n = std::min(slots.size(), icon_positions.size());
     begin_icon_batch(atlas);
@@ -590,7 +591,7 @@ void Hud::draw_crosshair(int window_width, int window_height, bool target_hit) {
 }
 
 void Hud::draw_player_status(int window_width, int window_height,
-                             int health, int max_health, int food, int max_food,
+                             int health, int max_health, unsigned absorption, int food, int max_food,
                              float air, float max_air) {
     begin_ui(window_width, window_height);
     const float s = static_cast<float>(get_gui_scale(window_width, window_height));
@@ -620,6 +621,11 @@ void Hud::draw_player_status(int window_width, int window_height,
         } else if (health > lo + hp_per_heart / 2 - (hp_per_heart % 2 == 0 ? 0 : 0) && health > lo) {
             draw_sprite("heart_half", x, y, 9.0f * s, 9.0f * s);
         }
+    }
+
+    for(unsigned i=0;i<(std::min(absorption,16u)+1u)/2u;++i){
+        const float x=hotbar_x+float(i)*8.0f*s,y=row_y-10.0f*s;
+        draw_sprite(2u*i+2u<=absorption?"absorption_full":"absorption_half",x,y,9.0f*s,9.0f*s);
     }
 
     // Пузырьки воздуха над сердцами: показываем, только когда голова под водой и воздух не полный.
@@ -688,11 +694,11 @@ void Hud::draw_boss_bar(int window_width, int window_height, const std::string& 
     end_ui();
 }
 
-void Hud::draw_effect_status(int w,int h,const Status_Effects& effects){
+void Hud::draw_effect_status(int w,int h,std::span<const Effect_Slot> effects){
     if(effects.empty())return;
     begin_ui(w,h);const float s=float(get_gui_scale(w,h));
     const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f}};
-    float y=58.f*s;for(const auto& effect:effects.slots()){
+    float y=58.f*s;for(const auto& effect:effects){
         const int sec=int(std::ceil(effect.remaining));
         const auto label=std::string(effect_name(effect.effect))+" "+std::to_string(effect.amplifier+1)+"  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60);
         const float width=get_text_width(label,s)+16*s,x=4*s;
@@ -700,6 +706,117 @@ void Hud::draw_effect_status(int w,int h,const Status_Effects& effects){
         draw_rect(x+2*s,y+3*s,7*s,7*s,glm::vec4(colors[static_cast<unsigned>(effect.effect)],1));
         draw_text(label,x+12*s,y+3*s,s);y+=15*s;
     }end_ui();
+}
+
+void Hud::draw_fishing(int w,int h,const glm::mat4& view_projection,glm::vec3 bobber,float bite,bool offhand){
+    const auto pos=view_projection*glm::vec4(bobber,1);
+    if(pos.w<=0.f||std::abs(pos.x)>=pos.w||std::abs(pos.y)>=pos.w)return;
+    const float x=(.5f+.5f*pos.x/pos.w)*w,y=(.5f-.5f*pos.y/pos.w)*h;
+    const float s=std::clamp(float(get_gui_scale(w,h)),1.f,2.f);
+    const float end_x=w*(offhand?.35f:.65f),end_y=h*.83f;
+    begin_ui(w,h);
+    for(int i=1;i<22;++i){
+        const float t=float(i)/22;
+        draw_rect(std::lerp(x,end_x,t),std::lerp(y,end_y,t)+12.f*s*t*(1-t),s,s,
+                  glm::vec4(.8f,.88f,.87f,.6f));
+    }
+    draw_rect(x-2*s,y-3*s,4*s,5*s,glm::vec4(.91f,.92f,.87f,1.f));
+    draw_rect(x-2*s,y-s,4*s,3*s,glm::vec4(.82f,.23f,.17f,1.f));
+    if(bite>0.f){
+        draw_rect(x-10*s,y+5*s,20*s,2*s,glm::vec4(.08f,.13f,.15f,.95f));
+        draw_rect(x-10*s,y+5*s,20*s*bite,2*s,glm::vec4(1.f,.72f,.24f,1));
+    }
+    end_ui();
+}
+
+void Hud::draw_crypt_menu(int w,int h,const Crypt_Menu& menu,glm::vec2 cursor,const Texture_Atlas& atlas) {
+    if(w<=0||h<=0)return;
+    const auto l=Crypt_Menu::Layout::fit(w,h);
+    const auto s=l.s;
+    const glm::vec4 mint(.43f,.9f,.78f,1),bone(.93f,.93f,.87f,1),muted(.66f,.76f,.75f,1);
+    const auto text=[&](const std::string& source,float x,float y,float scale,float width,const glm::vec4& color){
+        auto str=source.substr(0,source.find('\n'));
+        const auto size=scale*s;
+        if(get_text_width(str,size)>width*s){
+            while(!str.empty()&&get_text_width(str+"...",size)>width*s)Utf8::pop_back(str);
+            str+="...";
+        }
+        draw_text(str,x,y,size,color,false);
+    };
+    begin_ui(w,h);
+    draw_rect(0,0,float(w),float(h),glm::vec4(.019f,.035f,.042f,.73f));
+    draw_rect(l.x-2*s,l.y-2*s,356*s,210*s,glm::vec4(.12f,.27f,.27f,1));
+    draw_rect(l.x,l.y,352*s,206*s,glm::vec4(.068f,.095f,.107f,1));
+    draw_rect(l.x,l.y,352*s,3*s,mint);
+    text(menu.title,l.x+12*s,l.y+13*s,1.24f,132,mint);
+    draw_rect(l.x+12*s,l.y+34*s,328*s,s,glm::vec4(.16f,.29f,.3f,1));
+    for(unsigned i=0;i<menu.text.size();++i)
+        text(menu.text[i],l.x+12*s,l.y+(45.f+i*17)*s,i==0?1.12f:.96f,menu.recipes?215.f:328.f,i==0?bone:muted);
+    if(menu.recipes){
+        draw_rect(l.x+12*s,l.y+40*s,213*s,17*s,glm::vec4(.11,.17,.18,1));
+        text(menu.query,l.x+16*s,l.y+45*s,.94f,205,mint);
+    }
+    if(menu.show_recipe){
+        std::array<glm::vec2,9> positions{};
+        std::string tooltip;
+        for(int i=0;i<9;++i){
+            if(menu.show_furnace&&i!=4)continue;
+            positions[i]={l.x+(229.f+19.f*(i%3))*s,l.y+(46.f+19.f*(i/3))*s};
+            auto q=positions[i];
+            draw_rect(q.x-s,q.y-s,18*s,18*s,menu.tags[i]?glm::vec4(.26,.43,.43,1):glm::vec4(.16,.24,.25,1));
+            draw_rect(q.x,q.y,16*s,16*s,glm::vec4(.035,.05,.06,1));
+            if(cursor.x>=q.x&&cursor.x<q.x+16*s&&cursor.y>=q.y&&cursor.y<q.y+16*s&&!menu.ingredients[i].empty)
+                tooltip=menu.ingredients[i].name;
+        }
+        draw_slot_contents(menu.ingredients,positions,16*s,s,atlas);
+        const std::array<glm::vec2,1> product_position{{{l.x+315*s,l.y+67*s}}};
+        draw_rect(l.x+313*s,l.y+65*s,20*s,20*s,glm::vec4(.23,.48,.45,1));
+        draw_rect(l.x+314*s,l.y+66*s,18*s,18*s,glm::vec4(.05,.085,.09,1));
+        draw_slot_contents(std::span<const Hud_Inventory_Slot>(&menu.product,1),product_position,16*s,s,atlas);
+        draw_text(">",l.x+296*s,l.y+70*s,1.f*s,mint,false);
+        const auto p=product_position[0];
+        if(cursor.x>=p.x&&cursor.x<p.x+16*s&&cursor.y>=p.y&&cursor.y<p.y+16*s)tooltip=menu.product.name;
+        text(tooltip,l.x+230*s,l.y+113*s,.75f,108,mint);
+        for(std::size_t j=0;j<menu.legend.size();++j)
+            text(menu.legend[j],l.x+12*s,l.y+(113.f+9*j)*s,.76f,205,muted);
+    }
+    text(menu.feedback,l.x+12*s,l.y+120*s,.88f,328,menu.error?glm::vec4(1,.62f,.47f,1):mint);
+    const int hover=l.hit(cursor.x,cursor.y);
+    for(int i=0;i<int(menu.buttons.size());++i){
+        const auto& b=menu.buttons[i];
+        if(b.action==Crypt_Menu::Action::None)continue;
+        const bool current=(b.action==Crypt_Menu::Action::Atlas&&menu.atlas)||
+                           (b.action==Crypt_Menu::Action::Contracts&&!menu.atlas&&!menu.recipes&&!menu.achievements)||
+                           (b.action==Crypt_Menu::Action::Recipes&&menu.recipes)||
+                           (b.action==Crypt_Menu::Action::Achievements&&menu.achievements);
+        const glm::vec4 bg=!b.enabled?glm::vec4(.105f,.138f,.145f,1):
+            (hover==i||current)?glm::vec4(.18f,.36f,.34f,1):glm::vec4(.12f,.23f,.25f,1);
+        draw_rect(l.bx(i),l.by(i),l.bw(i),22*s,bg);
+        if(current)draw_rect(l.bx(i),l.by(i)+20*s,l.bw(i),2*s,mint);
+        text(b.name,l.bx(i)+5*s,l.by(i)+7*s,.9f,l.bw(i)/s-10,b.enabled?bone:muted*.68f);
+    }
+    end_ui();
+}
+
+void Hud::draw_crypt_tracker(int w,int h,const Crypt_Tracker& tracker) {
+    if(w<300||h<220)return;
+    const float s=std::clamp(float(get_gui_scale(w,h)),1.f,2.f);
+    const float left=10.f*s,y=float(h)*.29f;
+    const std::string heading="SIGNAL CRYPTS";
+    const float width=std::max({104.f*s,get_text_width(tracker.title,s)+16*s,
+        get_text_width(tracker.detail,.84f*s)+16*s});
+    begin_ui(w,h);
+    draw_rect(left,y,width,49*s,glm::vec4(.055,.078,.094,.91));
+    draw_rect(left,y,2*s,49*s,glm::vec4(.23,.83,.71,.98));
+    draw_text(heading,left+7*s,y+5*s,.74f*s,glm::vec4(.42,.84,.77,1),false);
+    draw_text(tracker.title,left+7*s,y+15*s,s,glm::vec4(.94,.95,.9,1),false);
+    draw_text(tracker.detail,left+7*s,y+27*s,.84f*s,glm::vec4(.74,.82,.81,1),false);
+    for(unsigned i=0;i<4;++i) {
+        const bool done=i<3?(tracker.signals&(1u<<i)):tracker.secured;
+        draw_rect(left+(7+11*i)*s,y+40*s,8*s,3*s,
+            done?glm::vec4(.28,.9,.68,1):glm::vec4(.28,.35,.38,1));
+    }
+    end_ui();
 }
 
 void Hud::draw_copper_signal(int w,int h,std::optional<int> signal){
@@ -718,6 +835,19 @@ void Hud::draw_copper_signal(int w,int h,std::optional<int> signal){
         if(level>0)draw_rect(x+4.f*s,y+12.f*s,(width-8.f*s)*float(level)/15.f,2.f*s,color);
     }
     end_ui();
+}
+
+void Hud::draw_raised_shield(int w,int h,const Texture_Atlas& atlas,const glm::vec4& uv,bool offhand,float progress) {
+    if(w<=0||h<=0||progress<=0.f)return;
+    const float half=.16f*std::min(float(w),float(h));
+    const float r=std::clamp(progress,0.f,1.f);
+    const float eased=r*r*(3-2*r);
+    const float side=offhand?-1.f:1.f;
+    const glm::vec2 center{w*(.5f+side*std::lerp(.43f,.20f,eased)),h*std::lerp(1.1f,.81f,eased)};
+    const auto at=[&](float x,float y){return center+half*glm::vec2(x-.12f*side*y,y+.14f*side*x);};
+    begin_ui(w,h);begin_icon_batch(atlas);
+    quad_skewed(at(-1,-1),at(1,-1),at(1,1),at(-1,1),uv,glm::vec4(1));
+    end_icon_batch();end_ui();
 }
 
 void Hud::draw_item_use(int w,int h,const Texture_Atlas& atlas,const glm::vec4& uv,bool bow,float fraction){
@@ -746,8 +876,8 @@ void Hud::draw_action_progress(int window_width, int window_height, float fracti
 
 void Hud::draw_hotbar(int window_width, int window_height,
                       const Texture_Atlas& block_atlas,
-                      const std::vector<Hud_Inventory_Slot>& slots,
-                      int selected_index, bool survival) {
+                      std::span<const Hud_Inventory_Slot> slots,
+                      int selected_index, bool survival,const Hud_Inventory_Slot& offhand,float guard) {
     const size_t visible = std::min<size_t>(slots.size(), 9);
     if (visible == 0) return;
 
@@ -761,14 +891,19 @@ void Hud::draw_hotbar(int window_width, int window_height,
         draw_sprite("hotbar_sel", hx - s + selected_index * 20.0f * s, hy - s, 24.0f * s, 24.0f * s);
     }
 
-    std::vector<glm::vec2> positions;
-    positions.reserve(visible);
+    std::array<glm::vec2, 9> positions{};
     for (size_t i = 0; i < visible; ++i) {
-        positions.emplace_back(hx + (3.0f + 20.0f * static_cast<float>(i)) * s, hy + 3.0f * s);
+        positions[i] = {hx + (3.0f + 20.0f * static_cast<float>(i)) * s, hy + 3.0f * s};
     }
-    std::vector<Hud_Inventory_Slot> shown(slots.begin(), slots.begin() + static_cast<long>(visible));
-    draw_slot_contents(shown, positions, 16.0f * s, s, block_atlas);
+    draw_slot_contents(slots.first(visible), std::span(positions).first(visible), 16.0f * s, s, block_atlas);
 
+    if(!offhand.empty && hx>=25.f*s){
+        const auto side=hx-25.f*s;
+        draw_rect(side,hy,22*s,22*s,guard>0.f?glm::vec4(.40f,.67f,.78f,.96f):glm::vec4(.22f,.25f,.25f,.95f));
+        draw_rect(side+s,hy+s,20*s,20*s,glm::vec4(.04f,.05f,.05f,.94f));
+        const std::array<glm::vec2,1> off_position{glm::vec2{side+3*s,hy+3*s}};
+        draw_slot_contents(std::span<const Hud_Inventory_Slot>(&offhand,1),off_position,16*s,s,block_atlas);
+    }
     // Название выбранного предмета всплывает над хотбаром на пару секунд после смены слота.
     const double now = glfwGetTime();
     if (selected_index != m_last_selected_slot) {
@@ -811,6 +946,22 @@ void Hud::draw_vignette(int window_width, int window_height) {
     glEnable(GL_DEPTH_TEST);
 }
 
+void Hud::draw_pumpkin_mask(int w,int h){
+    // A wide sightline and a clear centre keep the crosshair/normal HUD usable.
+    begin_ui(w,h);
+    const glm::vec4 rind(.12f,.047f,.021f,.87f),edge(.40f,.16f,.045f,.52f);
+    const float x=float(w),y=float(h);
+    draw_rect(0,0,x,y*.13f,rind);
+    draw_rect(0,y*.88f,x,y*.12f,rind);
+    draw_rect(0,y*.13f,x*.084f,y*.75f,rind);
+    draw_rect(x*.916f,y*.13f,x*.084f,y*.75f,rind);
+    draw_rect(x*.084f,y*.13f,x*.832f,y*.012f,edge);
+    draw_rect(x*.084f,y*.868f,x*.832f,y*.012f,edge);
+    draw_rect(x*.084f,y*.142f,x*.012f,y*.15f,edge);
+    draw_rect(x*.904f,y*.142f,x*.012f,y*.15f,edge);
+    end_ui();
+}
+
 void Hud::draw_underwater_overlay(int window_width, int window_height) {
     if (window_width <= 0 || window_height <= 0) return;
     begin_ui(window_width, window_height);
@@ -832,6 +983,16 @@ void Hud::draw_box_highlight(const glm::vec3& lo, const glm::vec3& hi,
                              const glm::mat4& projection) {
     std::vector<float> vertices;
     build_box_wireframe(vertices, lo - glm::vec3(0.002f), hi + glm::vec3(0.002f));
+    draw_highlight_lines(vertices,view,projection);
+}
+
+void Hud::draw_door_highlight(glm::ivec3 clicked,uint8_t meta,bool joined,
+                             const glm::mat4& view,const glm::mat4& projection) {
+    const auto edges=Door_Profile::outline(clicked,meta,joined);
+    draw_highlight_lines({edges.coords.data(),edges.count},view,projection);
+}
+
+void Hud::draw_highlight_lines(std::span<const float> vertices,const glm::mat4& view,const glm::mat4& projection) {
 
     if (m_ui_sink) {
         // Project existing selection edges into screen space, omitting edges with endpoints behind the camera.
@@ -878,7 +1039,7 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
 
     char buffer[128];
     std::vector<std::string> lines;
-    lines.emplace_back("OptiCraft 0.13.2");
+    lines.emplace_back("OptiCraft 0.14.0");
     std::snprintf(buffer, sizeof(buffer), stats.vulkan_gpu_world?"%.0f fps, %.2f ms/present":"%.0f fps, %.2f ms", stats.fps, stats.frame_time_ms);
     lines.emplace_back(buffer);
     std::snprintf(buffer, sizeof(buffer), "Seed: %u  Gen: %s", stats.seed, stats.generation_folder.c_str());
@@ -911,7 +1072,7 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
     std::snprintf(buffer, sizeof(buffer), "XYZ: %.3f / %.3f / %.3f",
                   stats.player_position.x, stats.player_position.y, stats.player_position.z);
     lines.emplace_back(buffer);
-    lines.emplace_back(stats.is_flying ? "State: ghost (flying)" : "State: walker");
+    lines.emplace_back(stats.is_gliding ? "State: gliding" : stats.is_flying ? "State: ghost (flying)" : "State: walker");
     lines.emplace_back("Biome: " + stats.biome_name);
     if (!stats.effects_line.empty()) lines.emplace_back(stats.effects_line);
 
@@ -968,7 +1129,7 @@ void Hud::draw_chat_overlay(int window_width, int window_height,
                             const std::vector<Hud_Chat_Line>& log_lines,
                             const std::string& input_line,
                             bool chat_open,
-                            bool caret_visible) {
+                            bool caret_visible, bool reserve_absorption_row) {
     const size_t max_lines = chat_open ? 14 : 8;
     std::vector<const Hud_Chat_Line*> visible;
     for (auto it = log_lines.rbegin(); it != log_lines.rend() && visible.size() < max_lines; ++it) {
@@ -986,7 +1147,7 @@ void Hud::draw_chat_overlay(int window_width, int window_height,
 
     const float input_h = 12.0f * gs;
     const float input_y = window_height - input_h - 2.0f * gs;
-    const float log_bottom = chat_open ? input_y - 4.0f * gs : window_height - 46.0f * gs;
+    const float log_bottom = chat_open ? input_y - 4.0f * gs : window_height - (reserve_absorption_row?56.0f:46.0f) * gs;
 
     float y = log_bottom - line_h;
     for (const Hud_Chat_Line* line : visible) {
@@ -1162,6 +1323,10 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         } else {
             draw_sprite("slot", x, y, 18.0f * s, 18.0f * s);
         }
+        if(slot.disabled){
+            draw_rect(x+s,y+s,16*s,16*s,glm::vec4(.20f,.18f,.19f,.82f));
+            draw_text_centered("X",x+9*s,y+5*s,s,glm::vec4(.92f,.69f,.55f,1),false);
+        }
         if(layout.category_tabs && slot.id==500){
             draw_rect(x+s,y+s,16*s,16*s,glm::vec4(.73f,.38f,.37f,1));
             draw_text_centered("X",x+9*s,y+5*s,s,glm::vec4(.22f,.06f,.06f,1),false);
@@ -1280,8 +1445,11 @@ void Hud::draw_minimap(int w,int h,const Minimap::View& map) {
         if(map.names&&!m.name.empty())draw_text_centered(m.name,a,b+5,1.f);
     }
     const glm::vec2 center(x+size/2,y+size/2);
-    for(int i=0;i<=4;++i){glm::vec2 a=center+map.direction*float(i*2);draw_rect(a.x-2,a.y-2,4,4,glm::vec4(.08f,.08f,.08f,1));}
-    for(int i=0;i<=4;++i){glm::vec2 a=center+map.direction*float(i*2);draw_rect(a.x-1,a.y-1,2,2,glm::vec4(1));}
+    if(map.cursor_delta){
+        const glm::vec2 cursor=center+*map.cursor_delta*(size/Minimap::cells);
+        for(int i=0;i<=4;++i){glm::vec2 a=cursor+map.direction*float(i*2);draw_rect(a.x-2,a.y-2,4,4,glm::vec4(.08f,.08f,.08f,1));}
+        for(int i=0;i<=4;++i){glm::vec2 a=cursor+map.direction*float(i*2);draw_rect(a.x-1,a.y-1,2,2,glm::vec4(1));}
+    }
     auto compass=[&](const char* label,glm::vec2 d){float k=(size/2-9.f)/std::max(std::abs(d.x),std::abs(d.y));auto a=center+d*k;draw_text_centered(label,a.x,a.y-4,1.f);};
     compass("N",map.north);compass("S",-map.north);compass("E",{-map.north.y,map.north.x});compass("W",{map.north.y,-map.north.x});
     draw_rect(x-3,y+size+3,size+6,footer,glm::vec4(.08f,.1f,.12f,.84f));
@@ -1295,6 +1463,19 @@ void Hud::draw_minimap(int w,int h,const Minimap::View& map) {
     end_ui();
 }
 
+void Hud::draw_mob_name(int w,int h,const glm::mat4& vp,glm::vec3 anchor,const std::string& name){
+    const auto clip=vp*glm::vec4(anchor,1.f);
+    if(clip.w<=.01f)return;
+    const auto ndc=glm::vec3(clip)/clip.w;
+    const float y=(.5f-ndc.y*.5f)*h-12.f,x=(ndc.x*.5f+.5f)*w;
+    const float width=get_text_width(name,1.f);
+    if(y<3.f||y>h-13.f||x<width*.5f+4.f||x>w-width*.5f-4.f)return;
+    begin_ui(w,h);
+    draw_rect(x-width*.5f-4,y-2,width+8,13,glm::vec4(.025f,.027f,.033f,.76f));
+    draw_text_centered(name,x,y,1.f,glm::vec4(1.f,.94f,.78f,1.f));
+    end_ui();
+}
+
 void Hud::draw_waypoint_labels(int w,int h,const glm::mat4& vp,glm::vec3 player,const std::vector<Minimap::Marker>& marks){
     begin_ui(w,h);size_t shown=0;
     for(const auto& m:marks){if(shown>=32)break;const glm::vec3 delta=m.pos-player;const float distance=glm::length(delta);if(distance<3.f||distance>2048.f)continue;
@@ -1305,14 +1486,12 @@ void Hud::draw_waypoint_labels(int w,int h,const glm::mat4& vp,glm::vec3 player,
     }end_ui();
 }
 
-void Hud::draw_minimap_panel(int w,int h,const Minimap& map,glm::vec3 p){
+void Hud::draw_minimap_panel(int w,int h,const Minimap::Panel_View& map){
     begin_ui(w,h);float width=std::min(540.f,w-24.f),x=(w-width)/2.f,y=24.f;
-    int count=std::max(1,std::min(18,(h-105)/19));std::vector<std::string> lines;
-    bool settings=map.panel==Minimap::Panel::Settings;
-    if(settings)lines=map.settings_lines();else for(auto* m:map.ordered_waypoints(p)){
-        std::string line=(m->shown?"[+] ":"[-] ")+m->name+" / "+m->group+(m->global?" / global":" / local")+(m->temporary?" / temp":"");
-        line+=" / "+std::to_string(int(glm::length(m->pos-p)))+"m";lines.push_back(line);}
-    draw_rect(x,y,width,60+count*19,glm::vec4(.045f,.06f,.085f,.96f));draw_text_centered(settings?"MINIMAP SETTINGS":"WAYPOINTS - "+map.active_group,x+width/2,y+8,1.4f);
+    int count=std::max(1,std::min(18,(h-105)/19));
+    const auto& lines=map.lines;
+    const bool settings=map.settings;
+    draw_rect(x,y,width,60+count*19,glm::vec4(.045f,.06f,.085f,.96f));draw_text_centered(map.title,x+width/2,y+8,1.4f);
     const int start=std::max(0,std::min(map.selection-count/2,std::max(0,int(lines.size())-count)));
     for(int i=start;i<int(lines.size())&&i<start+count;++i){float yy=y+28+(i-start)*19;if(i==map.selection)draw_rect(x+6,yy-2,width-12,18,glm::vec4(.20f,.32f,.44f,1));draw_text(lines[i],x+12,yy,1.f);}
     if(lines.empty())draw_text("No waypoints. B: add",x+12,y+30,1.f);

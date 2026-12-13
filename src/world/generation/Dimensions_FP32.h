@@ -17,9 +17,11 @@ class Dimensions {
  float dimensionNoise3(int f,vec3 p){return (f==0?terrain_:caves_).open_simplex3(p);}
  float dimensionNoise2(int f,float x,float z){return climate_.noise2d(f==0?5:6,x,z);}
 public:
+ void useRidgeNoise(bool enabled) noexcept {terrain_.useRidgeNoise(enabled);caves_.useRidgeNoise(enabled);}
  Dimensions(Climate& climate,const Gpu_Noise_Tables& terrain,const Gpu_Noise_Tables& caves):climate_(climate){if(!terrain_.initialize(terrain)||!caves_.initialize(caves))throw std::runtime_error("FP32 dimension tables");}
 #define precise
-#define WG_DIM_IDS const std::array<uint32_t,20>& ids
+#define WG_DIM_IDS const std::array<uint32_t,23>& ids
+#include "shared/Rift_Structures.inl"
 #include "shared/Dimension_FP32.inl"
 #undef WG_DIM_IDS
 #undef precise

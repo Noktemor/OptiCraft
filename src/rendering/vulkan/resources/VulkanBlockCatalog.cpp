@@ -35,7 +35,7 @@ GpuBlockCatalog GpuBlockCatalog::build(const Block_Registry& registry) {
             auto& index = result.shapeIndex[shape * 256 + meta];
             index.first = uint32_t(result.shapeBoxes.size());
             Shape_Box boxes[16]{};
-            const int count = shape_boxes(static_cast<Block_Shape>(shape), uint8_t(meta), boxes);
+            const int count = shape_render_boxes(static_cast<Block_Shape>(shape), uint8_t(meta), boxes);
             if (count < 0 || count > 16)
                 throw std::runtime_error("Block shape table exceeded 16 boxes");
             index.count = uint32_t(count);
@@ -93,12 +93,22 @@ GpuBlockCatalog GpuBlockCatalog::build(const Block_Registry& registry) {
             (kind == VisualShaped && p.is_transparent && !p.is_opaque))
             desc.flags |= VisualBlended;
         if (kind == VisualLiquid && id == uint32_t(Block_Types::Water)) desc.flags |= VisualWater;
-        desc.metaStride = metaDependent ? 6u : 0u;
-        const uint32_t variants = metaDependent ? 256u : 1u;
+        // Banner meta changes geometry only. Share a single six-face material
+        // set instead of 256 identical face sets per cloth and heraldic color.
+        const bool variantFaces=metaDependent && p.shape!=Block_Shape::Banner;
+        desc.metaStride = variantFaces ? 6u : 0u;
+        const uint32_t variants = variantFaces ? 256u : 1u;
         for (uint32_t meta = 0; meta < variants; ++meta) {
             for (uint32_t face = 0; face < 6; ++face) {
                 bool rotated = false;
-                const glm::vec4& uv = p.resolve_face_uv(int(face), uint8_t(meta), rotated);
+                glm::vec4 uv = p.resolve_face_uv(int(face), uint8_t(meta), rotated);
+                if (shared_chest_block(static_cast<Block_Types>(id))) {
+                    // GL chest sprites are authored in increasing world X/Z.
+                    // Vulkan opaque faces reverse U on +X/-Z, and top starts Z/X.
+                    if (face == Block_Face::pos_x || face == Block_Face::neg_z)
+                        std::swap(uv.x, uv.z);
+                    if (face == Block_Face::pos_y) rotated = true;
+                }
                 result.faces.push_back({{uv.x, uv.y, uv.z, uv.w}, {uint32_t(rotated), 0, 0, 0}});
             }
         }

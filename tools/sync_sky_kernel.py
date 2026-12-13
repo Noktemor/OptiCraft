@@ -10,6 +10,7 @@ layout(push_constant) uniform Params {int origin_x,origin_z,min_y,max_y;uint see
 #define WG_INT8 int[8]
 #define WG_FLOAT8 float[8]
 #define WG_FLOAT9 float[9]
+#define SKY_INOUT(type) inout type
 '''+core+'''
 float skyField(int field,float x,float z,int octaves,float frequency){
  precise float amp=1.0,sum=0.0,weight=0.0;

@@ -4,6 +4,7 @@
 #include "world/blocks/Block_Types.h"
 #include "utils/logging/Logger.h"
 #include <glad/gl.h>
+#include "rendering/opengl/GL_State_Guard.h"
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -125,7 +126,9 @@ bool Gpu_Worldgen::initialize(const World_Generator& generator) {
 bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chunk_z,
     const std::array<Gpu_Material_Column, Config::chunk_size * Config::chunk_size>& columns,
     const std::vector<int>& chunk_ys) {
-    if (busy() || chunk_ys.empty() || chunk_ys.size() > 9 || !initialize(generator)) return false;
+    if (busy() || m_disabled || chunk_ys.empty() || chunk_ys.size() > 9) return false;
+    if (!OptiCraft::GL::clear_errors_bounded()) { m_disabled=true; return false; }
+    if (!initialize(generator)) return false;
     std::array<Gpu_Fp32_Material::Column,1024> compact{};
     if (!Gpu_Fp32_Material::safeOrigin(chunk_x,chunk_z) ||
         !Gpu_Fp32_Material::encode(columns,compact))return false;
@@ -168,7 +171,8 @@ bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chun
     m_sync = reinterpret_cast<void*>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
     glFlush();
     glUseProgram(0);
-    if (!m_sync || glGetError() != GL_NO_ERROR) {
+    const bool dispatch_ok = glGetError() == GL_NO_ERROR;
+    if (!m_sync || !dispatch_ok) {
         LOG_WARN("GPU worldgen dispatch failed; switching to CPU");
         abandon();
         m_disabled = true;
@@ -179,6 +183,7 @@ bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chun
 
 bool Gpu_Worldgen::poll(std::vector<uint32_t>& output, double& gpu_ms) {
     if (!m_sync) return false;
+    if (!OptiCraft::GL::clear_errors_bounded()) { m_disabled=true; abandon(); return false; }
     const GLenum status = glClientWaitSync(reinterpret_cast<GLsync>(m_sync), 0, 0);
     if (status == GL_TIMEOUT_EXPIRED) return false;
     if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) {
@@ -186,6 +191,16 @@ bool Gpu_Worldgen::poll(std::vector<uint32_t>& output, double& gpu_ms) {
         abandon();
         return false;
     }
+    // Even after the compute fence, a driver may not have published its timer
+    // result yet. Never request GL_QUERY_RESULT until availability is explicit.
+    GLint query_ready = GL_FALSE;
+    glGetQueryObjectiv(m_timer_query, GL_QUERY_RESULT_AVAILABLE, &query_ready);
+    if (glGetError() != GL_NO_ERROR) {
+        m_disabled = true;
+        abandon();
+        return false;
+    }
+    if (query_ready != GL_TRUE) return false;
     output.resize(m_count * Config::chunk_size * Config::chunk_size * Config::chunk_height);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_output_buffer);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,

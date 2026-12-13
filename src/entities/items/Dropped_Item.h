@@ -15,9 +15,16 @@
 #ifndef OPTICRAFT_DROPPED_ITEM_H
 #define OPTICRAFT_DROPPED_ITEM_H
 
+#include <span>
+#include "core/game/Game_Entity_Frame_Exchange.h"
 #include "world/logic/Piston_Entities.h"
+#include "world/logic/Signal_Target.h"
+#include "entities/items/Dropped_Item_Residency.h"
 #include "utils/configs/Config_Items.h"
 #include <functional>
+#include <cstdint>
+#include <iosfwd>
+#include <optional>
 #include <map>
 #include <array>
 #include <glm/glm.hpp>
@@ -29,6 +36,13 @@
 class Chunk_Manager;
 struct Block_Entity;
 
+struct Arrow_Button_Anchor {
+    glm::ivec3 pos;
+    Block_Types type;
+    uint8_t mount;
+    bool operator==(const Arrow_Button_Anchor&) const = default;
+};
+
 struct Dropped_Item {
     Item_Stack stack;
     int experience = 0; // XP orb (not a normal inventory item); 0 = conventional drop
@@ -38,17 +52,27 @@ struct Dropped_Item {
     float pickup_delay = 0.0f; // пока > 0 — подобрать нельзя
     float phase = 0.0f;        // сдвиг фазы вращения/покачивания, чтобы предметы не крутились в унисон
     bool on_ground = false;
+    // Transient proof of a stationary fixed point at Tick::SECONDS. Never serialized.
+    uint64_t rest_instance = 0, rest_blocks_version = 0;
 
     // Брошенный зелье-шарик: летит, не подбирается и не сливается, разбивается о блок или моба.
     bool thrown = false;
-    bool hostile_throw=false, automated_throw=false;
+    bool hostile_throw=false, automated_throw=false, guardian_throw=false;
     float projectile_damage=0.f;
     bool shattered = false;    // разбился — будет удалён на этом же шаге
+    std::optional<Arrow_Button_Anchor> button_anchor;
 
     // Предмет уже отдан инвентарю и «долетает» до игрока (чисто визуально), затем исчезает.
     bool collecting = false;
     float collect_time = 0.0f;
     glm::vec3 collect_from{0.0f};
+    Entity_Visual_Id visual_identity; // transient, never serialized
+};
+
+struct Dropped_Item_Codec {
+    static bool write(std::ostream&,const Dropped_Item&);
+    static bool read(std::istream&,Dropped_Item&);
+    static bool equal(const Dropped_Item&,const Dropped_Item&) noexcept;
 };
 
 // Что выпадает из блока при добыче в Survival (учитывает поля drop/drop_count/drop_chance из
@@ -65,7 +89,15 @@ struct Thrown_Hit {
     float reach=0.f;
     float damage=0.f;
     bool automated=false;
+    bool guardian=false;
+    std::optional<Arrow_Button_Anchor> button_anchor;
+    std::optional<Signal_Target::Impact> signal_impact;
+    std::optional<glm::vec3> impact_origin;
 };
+
+using Projectile_Trace=std::function<float(glm::vec3,glm::vec3,float,bool)>;
+
+#include "world/fishing/Fishing_Item_Hook.h"
 
 class Dropped_Item_Manager {
 public:
@@ -73,12 +105,11 @@ public:
 
     // Брошенный шарик: летит по баллистике с гравитацией. Разбивается, когда задел блок,
     // когда mob_hit(позиция) вернул true (моб рядом) или по истечении potion_thrown_lifetime.
-    bool spawn_thrown(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity,bool hostile=false,float damage=0.f,bool automated=false);
+    bool spawn_thrown(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity,bool hostile=false,float damage=0.f,bool automated=false,bool guardian=false);
     // Забирает места разбитых шариков (и очищает список).
     std::vector<Thrown_Hit> take_thrown_hits();
 
-    // Кладёт предмет в мир. Если предметов уже слишком много (Config::dropped_item_max_count),
-    // самые старые удаляются.
+    // Кладёт предмет в мир, не уничтожая ранее выпавшие ресурсы.
     void spawn(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity,
                float pickup_delay = Config::dropped_item_pickup_delay);
 
@@ -87,8 +118,28 @@ public:
     void spawn_block_drops(const glm::ivec3& block_pos, Block_Types block,
                            const std::vector<Item_Stack>& container_contents);
 
+    // Prepare mining loot, including container contents and XP, before any world edit.
+    // Commit synchronously on the simulation owner, with no further allocations.
+    bool prepare_player_drops(glm::ivec3 pos, Block_Types block, bool harvested,
+                              int fortune, const std::vector<Item_Stack>& contents,
+                              std::function<void()>& commit);
+    // Stage loot and its RNG state; reserve before piston entity staging.
+    bool prepare_piston_drops(const std::vector<std::pair<glm::ivec3,Block_Types>>& blocks,
+                              std::function<void()>& commit);
+    bool prepare_stack_batch(std::span<const Item_Stack> stacks,const glm::vec3& position,
+                             const glm::vec3& velocity,float pickup_delay,std::function<void()>& commit);
+    struct Blast_Loot { glm::ivec3 pos; Block_Types block; std::vector<Item_Stack> contents; };
+    // Prepare physical drops before editing world; commit destroys only pre-existing loot.
+    bool prepare_blast_drops(const std::vector<Blast_Loot>& loot, glm::vec3 center,
+                             float radius, std::function<void()>& commit);
     // Дроп из моба: слегка подбрасывается вверх и в стороны.
     void spawn_from_mob(const glm::vec3& mob_position, const Item_Stack& stack);
+    // Подготовка единичного дропа до изменения существа; commit без аллокаций.
+    bool prepare_mob_drop(const glm::vec3& position, const Item_Stack& stack,
+                          std::function<void()>& commit);
+    // Atomic owner-thread publication of all items and XP from one death.
+    bool prepare_mob_rewards(const glm::vec3& position, std::span<const Item_Stack> loot,
+                             int experience, std::function<void()>& commit);
     void spawn_experience(const glm::vec3& position, int amount);
 
     // Физика, слияние, подбор, время жизни. pickup_inventory == nullptr — подбирать нельзя
@@ -98,9 +149,31 @@ public:
                 const glm::vec3& player_position,
                 float player_height,
                 Inventory* pickup_inventory,
-                const std::function<float(glm::vec3,glm::vec3,float)>& mob_hit = {});
+                const Projectile_Trace& mob_hit = {});
 
-    // Добавляет в out вершины всех предметов (кубики/спрайты) в мировых координатах.
+    // Value-only render data: sampled on the owning simulation thread, including
+    // block-light values. Rendering this revision never touches m_items or chunks.
+    struct Visual_Item {
+        Block_Types type = Block_Types::Air;
+        int count = 0;
+        glm::vec3 position{}, velocity{}, collect_from{};
+        float phase = 0.f, collect_time = 0.f, light = 0.f;
+        bool thrown = false, collecting = false;
+        Entity_Visual_Motion motion;
+        float visual_time=0.f, previous_visual_time=0.f;
+        [[nodiscard]] bool same_motion_kind(const Visual_Item& other) const noexcept {
+            return type==other.type && thrown==other.thrown && collecting==other.collecting;
+        }
+    };
+    struct Visual_Snapshot {
+        float time = 0.f;
+        glm::vec3 collect_target{};
+        std::vector<Visual_Item> items;
+    };
+    [[nodiscard]] Visual_Snapshot capture_visual(const Chunk_Manager& chunk_manager) const;
+    static void build_visual_mesh(std::vector<Chunk_Vertex>& out, const Visual_Snapshot& data, float alpha=1.f);
+
+    // Legacy owner-thread route, retained for callers outside the Game frame.
     void build_mesh(std::vector<Chunk_Vertex>& out, const Chunk_Manager& chunk_manager) const;
 
     bool take_xp_sound(){bool value=m_xp_sound;m_xp_sound=false;return value;}
@@ -109,13 +182,47 @@ public:
     Hopper_Index hopper_index() const;
     bool collect_hopper(glm::ivec3 p,Block_Entity& entity,const Hopper_Index& index);
     void stage_piston_entities(Piston_Entities::Transaction& tx);
-    size_t size() const { return m_items.size(); }
+    // Снимок физических предметов и опыта. Визуальные копии и снаряды не сохраняются.
+    void save(std::ostream& out) const;
+    bool load(std::istream& in);
+    // Lifecycle route: import persistent records directly to bounded disk batches.
+    bool load_streaming(std::istream& in,std::FILE* (*scratch_factory)()=std::tmpfile);
+    // get_items() is an active-only view for the minimap and simulation.
+    size_t size() const { return m_items.size()+m_dormant.size(); }
+    size_t dormant_size() const { return m_dormant.size(); }
+    size_t dormant_disk_size() const { return m_dormant.disk_size(); }
+    size_t dormant_ram_size() const { return m_dormant.ram_size(); }
+    bool spill_dormant_batch() { return m_dormant.spill_one(); }
+    // Call before copper physics, with the chunk set stable on its owner.
+    bool refresh_residency(const Chunk_Manager& chunks);
+    template<class Loaded,class Enumerate>
+    bool refresh_residency(size_t loaded_count,Loaded&& loaded,Enumerate&& enumerate){
+        const bool ready=m_dormant.wake(m_items,loaded_count,loaded,enumerate);
+        m_dormant.park(m_items,loaded,[](const Dropped_Item& i){
+            return !i.thrown && !i.collecting && !i.shattered && !i.stack.is_empty() &&
+                i.age<Config::dropped_item_lifetime && i.position.y>=float(Config::world_min_y)-8.f;
+        });
+        return ready;
+    }
+    template<class Loaded,class Enumerate>
+    bool refresh_residency_async(size_t loaded_count,Loaded&& loaded,Enumerate&& enumerate){
+        const bool ready=m_dormant.wake_async(m_items,loaded_count,loaded,enumerate);
+        m_dormant.park(m_items,loaded,[](const Dropped_Item& i){
+            return !i.thrown && !i.collecting && !i.shattered && !i.stack.is_empty() &&
+                i.age<Config::dropped_item_lifetime && i.position.y>=float(Config::world_min_y)-8.f;
+        });
+        return ready;
+    }
     const std::vector<Dropped_Item>& get_items() const { return m_items; }
-    void clear() { m_items.clear(); m_thrown_hits.clear(); m_pickup_sound=m_xp_sound=false; }
+    std::optional<Fishing_Item_Hook::Contact> trace_fishing_item(glm::vec3 start,glm::vec3 travel,float cap) const;
+    std::optional<glm::vec3> hooked_item_center(std::uint64_t id) const;
+    bool reel_fishing_item(std::uint64_t id,glm::vec3 eye,float reach);
+    void clear() { m_items.clear(); m_dormant.clear(); m_thrown_hits.clear(); m_pickup_sound=m_xp_sound=false; }
 
 private:
     bool m_pickup_sound=false,m_xp_sound=false;
     std::vector<Dropped_Item> m_items;
+    Dropped_Item_Residency::Store<Dropped_Item,Dropped_Item_Codec> m_dormant;
     std::vector<Thrown_Hit> m_thrown_hits;
     std::mt19937 m_rng;
     float m_time = 0.0f;
@@ -124,13 +231,14 @@ private:
 
     bool collides_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const;
     bool is_chunk_loaded_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const;
-    void simulate(Dropped_Item& item, float delta_time, const Chunk_Manager& chunk_manager);
+    const Chunk* resident_chunk_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const;
+    void simulate(Dropped_Item& item, float delta_time, const Chunk_Manager& chunk_manager, const Chunk& resident);
     void try_pickup(Dropped_Item& item, const glm::vec3& player_position, float player_height,
                     Inventory& inventory);
-    void merge_nearby();
+    void merge_nearby(const Chunk_Manager& chunks);
     void simulate_thrown(Dropped_Item& item, float delta_time, const Chunk_Manager& chunk_manager,
-                         const std::function<float(glm::vec3,glm::vec3,float)>& mob_hit,const glm::vec3& player,float height);
-    void enforce_limit();
+                         const Projectile_Trace& mob_hit,const glm::vec3& player,float height);
+    void reserve_publication(size_t additional);
 };
 
 #endif //OPTICRAFT_DROPPED_ITEM_H

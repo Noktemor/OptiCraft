@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <fstream>
@@ -147,7 +148,7 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         createHiZ();
         uiPipeline_.initialize(runtime,shader("ui.vert"),shader("ui.frag"));
         vignettePipeline_.initialize(device_,runtime.renderPass(),shader("vignette.vert"),shader("vignette.frag"));
-        skyPipeline_.initialize(device_,runtime.renderPass(),shader("vignette.vert"),shader("sky.frag"));
+        skyPipeline_.initialize(runtime.physicalDevice(),device_,runtime.renderPass(),shader("vignette.vert"),shader("sky.frag"));
         itemPipeline_.initialize(runtime,miscPipeline_.atlasSetLayout(),sceneLights_.layout(),shader("item.vert"),shader("item.frag"));
         entityPipeline_.initialize(runtime,miscPipeline_.atlasSetLayout(),sceneLights_.layout(),shader("entity.vert"),shader("entity.frag"));
         const auto initial=config.meshing.workBudget?config.meshing.workBudget:config.meshing.batchLimit*8u;
@@ -171,12 +172,13 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
 }
 void VulkanLiveWorldRenderer::createHiZ(){
     hiz_.shutdown();
-    const char* disable=std::getenv("OPTICRAFT_VULKAN_HIZ");
-    if(!runtime_->supportsDepthPyramid() || (disable && std::string(disable)=="0"))return;
+    const char* setting=std::getenv("OPTICRAFT_VULKAN_HIZ");
+    const std::string_view hizSetting=setting?setting:"";
+    if(!runtime_->supportsDepthPyramid() || hizSetting=="0")return;
     try{
         std::array<VkBuffer,VulkanFrameRuntime::kFramesInFlight> misc{};
         for(size_t i=0;i<misc.size();++i)misc[i]=indirect_[i].misc.buffer();
-        hiz_.initialize(*runtime_,hizBuffers_,shader("voxel_hiz.comp"),misc,meshing_.miscQuads(),meshing_.miscQuadBytes());
+        hiz_.initialize(*runtime_,hizBuffers_,shader("voxel_hiz_build.comp"),shader("voxel_hiz.comp"),misc,meshing_.miscQuads(),meshing_.miscQuadBytes());
     }
     catch(const std::exception& e){std::cerr<<"[Vulkan] Hi-Z unavailable: "<<e.what()<<'\n';}
     std::cout<<"[Vulkan] Hi-Z "<<(hiz_.ready()?"available, min residents ":"disabled, threshold ")<<hizMinResidents_<<'\n';
@@ -209,7 +211,7 @@ void VulkanLiveWorldRenderer::recordIndirect(VkCommandBuffer cmd,VkBuffer comman
 }
 void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
      const VulkanFrameRuntime::Frame& frame,const WorldViewParams& view,const GpuFrustum& frustum,
-     bool drawWorld,float vignetteStrength,const SkyScreenBodies& skyBodies,const std::array<float,4>& clearColor,const UiBatch& ui,std::span<const ItemVertex> items,std::span<const EntityDraw> entities,std::span<const ScenePointLight> lights){
+     bool drawWorld,float vignetteStrength,int fxaa,float grain,const SkyScreenBodies& skyBodies,const std::array<float,4>& clearColor,const UiBatch& ui,std::span<const ItemVertex> items,std::span<const EntityDraw> entities,std::span<const ScenePointLight> lights,uint32_t floraDistance,float chunkFade){
     if(!device_||&runtime!=runtime_||!frame.cmd)
         throw std::invalid_argument("VulkanLiveWorldRenderer invalid frame");
     if(runtime.swapchainGeneration()!=pipelineSwapchainGeneration_){
@@ -219,6 +221,10 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
         uiPipeline_.recreate(frame.renderPass,shader("ui.vert"),shader("ui.frag"));
         vignettePipeline_.recreate(frame.renderPass,shader("vignette.vert"),shader("vignette.frag"));
         skyPipeline_.recreate(frame.renderPass,shader("vignette.vert"),shader("sky.frag"));
+        if(postPipeline_.ready()){
+            try{postPipeline_.recreate(frame.renderPass,shader("vignette.vert"),shader("post.frag"));}
+            catch(const VulkanBufferError& e){if(e.result==VK_ERROR_DEVICE_LOST)throw;postUnavailable_=true;}
+        }
         itemPipeline_.recreate(frame.renderPass,shader("item.vert"),shader("item.frag"));
         entityPipeline_.recreate(frame.renderPass,shader("entity.vert"),shader("entity.frag"));
     }
@@ -230,20 +236,26 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
         const uint64_t mask=timestampBits_>=64?UINT64_MAX:((uint64_t(1)<<timestampBits_)-1u);
         auto elapsed=[&](uint32_t offset,double& ms){
             uint64_t ticks[2]{};
-            if(vkGetQueryPoolResults(device_,meshQueries_,query+offset,2,sizeof(ticks),ticks,
-                                    sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)!=VK_SUCCESS)return false;
+            const auto result=runtime.observeResult(vkGetQueryPoolResults(device_,meshQueries_,query+offset,2,sizeof(ticks),ticks,
+                                    sizeof(uint64_t),VK_QUERY_RESULT_64_BIT));
+            // Missing profiling data is optional; a lost device is not.
+            runtime.requireDeviceAvailable();
+            if(result!=VK_SUCCESS)return false;
             ms=double((ticks[1]-ticks[0])&mask)*timestampNs_/1e6;return true;
         };
-        if(timestampWork_[frame.frameSlot]){
-            double ms=0;
-            if(elapsed(0,ms)){workBudget_.sample(ms,timestampWork_[frame.frameSlot],timestampCount_[frame.frameSlot]);meshing_.setWorkBudget(workBudget_.budget());}
-        }
         if(flags){
             for(uint32_t i=0;i<gpuTimes_.size();++i){
                 gpuTimes_[i]=0;
                 if((flags&(1u<<i)) && !elapsed(2+2*i,gpuTimes_[i]))gpuTimes_[i]=-1;
             }
         }
+        if(flags && gpuTimes_[0]>0)workBudget_.observeFrame(gpuTimes_[0]);
+        if(timestampWork_[frame.frameSlot]){
+            double ms=0;
+            if(elapsed(0,ms))workBudget_.sample(ms,timestampWork_[frame.frameSlot],timestampCount_[frame.frameSlot]);
+        }
+        // Apply the completed frame's pressure even when it did not mesh.
+        if(flags)meshing_.setWorkBudget(workBudget_.budget());
         if(ownedWorld_ && ownedTimingValid_[frame.frameSlot] && flags && gpuTimes_[0]>0){
             using B=AdaptiveWorldWorkBudget;
             B::Sample sample;sample.serial=++workSampleSerial_;sample.frameMs=gpuTimes_[0];
@@ -264,16 +276,18 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
     }
     auto stamp=[&](uint32_t offset){if(meshQueries_)vkCmdWriteTimestamp(frame.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,meshQueries_,query+offset);};
     // BeginFrame has waited this slot fence; no GPU/CPU stall for the light list.
-    sceneLights_.upload(frame.frameSlot,drawWorld?lights:std::span<const ScenePointLight>{});
+    sceneLights_.upload(frame.frameSlot,drawWorld?lights:std::span<const ScenePointLight>{},skyBodies.sunDirection[3],floraDistance,chunkFade);
     meshing_.beginFrame(frame.frameSlot);
     if(initialUploadsRecorded_ && !staticStagingReleased_ && frame.frameSlot==uploadFrameSlot_){
         materials_.releaseStagingAfterCompletion();
         atlas_.releaseStagingAfterCompletion();
+        skyPipeline_.releaseStagingAfterCompletion();
         staticStagingReleased_=true;
     }
     if(!initialUploadsRecorded_){
         materials_.recordUpload(frame.cmd);
         atlas_.recordUpload(frame.cmd);
+        skyPipeline_.recordUpload(frame.cmd);
         atlasSet_=atlas_.createDescriptorSet(miscPipeline_.atlasSetLayout());
         initialUploadsRecorded_=true;uploadFrameSlot_=frame.frameSlot;
     }
@@ -294,7 +308,21 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
     }
     ownedGrants_=grants;
     const bool allowUploads=meshing_.acceptsUploads();
-    auto changed=stream_.record(frame.cmd,frame.frameSlot,allowUploads);
+    // Budget optional arena growth, not updates fitting existing arenas or
+    // retirement. Keep the exact snapshot alive through synchronous recording.
+    const auto memoryBudget=runtime.deviceMemoryUsage();
+    static const bool adaptiveStream=[]{
+        const char* flag=std::getenv("OPTICRAFT_VULKAN_STREAM_PACING");
+        return !flag || std::string_view(flag)!="0";
+    }();
+    const auto uploadStart=std::chrono::steady_clock::now();
+    streamUploadLimit_=workBudget_.transferLimit(stream_.uploadCapacity());
+    auto changed=stream_.record(frame.cmd,frame.frameSlot,allowUploads,&memoryBudget,
+                                streamUploadLimit_,adaptiveStream);
+    streamRecordCpuMs_=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-uploadStart).count();
+    if(adaptiveStream && allowUploads && !changed.uploads.empty())
+        workBudget_.observeTransferCpu(streamRecordCpuMs_,uint32_t(changed.uploads.size()));
     minimap_.record(stream_,frame.cmd,frame.frameSlot);
     residentLightScheduler_.observe(changed);
     if(ownedWorld_)ownedWorld_->observe(changed);
@@ -350,7 +378,7 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
         vkCmdWriteTimestamp(frame.cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,meshQueries_,query);
     }
     const auto publishedBefore=meshing_.stats().published;
-    const uint32_t work=meshing_.record(frame.cmd,frame.frameSlot,changed);
+    const uint32_t work=meshing_.record(frame.cmd,frame.frameSlot,changed,skyBodies.sunDirection[3]);
     if(!changed.empty() || meshing_.stats().published!=publishedBefore)++drawRevision_;
     if(measure){
         vkCmdWriteTimestamp(frame.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,meshQueries_,query+1);
@@ -398,6 +426,18 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
         vkCmdPushConstants(target.cmd,opaquePipeline_.layout(),VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(view),&view);
         recordIndirect(target.cmd,f.opaque.buffer(),live,compactDraws_?f.opaqueCount.buffer():VK_NULL_HANDLE);
     };
+    bool post=drawWorld&&(fxaa==1||grain>0.f)&&runtime.supportsSceneCopy()&&!postUnavailable_;
+    if(post){
+        try{
+            if(!postPipeline_.ready())postPipeline_.initialize(runtime,shader("vignette.vert"),shader("post.frag"));
+            postPipeline_.prepare(runtime,frame);
+        }catch(const VulkanBufferError& e){
+            if(e.result==VK_ERROR_DEVICE_LOST)throw;
+            post=false;postUnavailable_=true;std::cerr<<"[Vulkan] Optional post effects unavailable: "<<e.what()<<'\n';
+        }catch(const std::exception& e){
+            post=false;postUnavailable_=true;std::cerr<<"[Vulkan] Optional post effects unavailable: "<<e.what()<<'\n';
+        }
+    }
     const bool parallel=drawWorld && live>=64 && parallelPass_.available();
     if(useHiZ){
         runtime.beginColorPass(frame,clearColor,false,true);
@@ -425,7 +465,7 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
                         alphaSort_.commands(target.frameSlot),0,live,true,multiDraw_,maxIndirectCount_,sceneLights_.set(target.frameSlot));
                 }
             }
-        }else{
+        }else if(!post){
             if(drawWorld)vignettePipeline_.draw(target,vignetteStrength);
             uiPipeline_.draw(target,ui,atlasSet_);
         }
@@ -435,16 +475,25 @@ void VulkanLiveWorldRenderer::recordFrame(VulkanFrameRuntime& runtime,
         if(!parallelDrawLogged_){parallelDrawLogged_=true;std::cout<<"[Vulkan] Production parallel graphics recording active\n";}
     }else for(size_t group=0;group<5;++group)drawGroup(group,frame);
     runtime.endColorPass(frame);
+    if(post){
+        postPipeline_.copy(runtime,frame);
+        runtime.beginPostColorPass(frame);
+        postPipeline_.draw(runtime,frame,fxaa,grain,skyBodies.sunDirection[3]);
+        vignettePipeline_.draw(frame,vignetteStrength);
+        uiPipeline_.draw(frame,ui,atlasSet_);
+        runtime.endColorPass(frame);
+        if(!postLogged_){postLogged_=true;std::cout<<"[Vulkan] FXAA/film grain post effects active\n";}
+    }
     stamp(3);
 }
 void VulkanLiveWorldRenderer::attachWorld(Chunk_Manager& manager){
     const char* enabled=std::getenv("OPTICRAFT_VULKAN_OWNED_WORLD");
+    const auto generator=manager.world_generator_snapshot();
     if(!ownedWorldRequested(enabled,std::getenv("OPTICRAFT_GPU_WORLDGEN")) || ownedWorld_ || !runtime_ || residentLightUnavailable_ ||
        !stream_.indirectVoxelPages() || !OwnedWorldRuntime::reservedCapacity(residentCapacity()) ||
-       !manager.world_generator())return;
-    const auto& dim=manager.world_generator()->get_dimension();
-    const std::array<int,1> probe{0};
-    if((dim.terrain!=Terrain_Mode::Noise || !dim.ground) && !manager.world_generator()->autonomous_base_supported(probe))return;
+       !generator)return;
+    // Only CPU-prepared regional material acceleration is admitted in gameplay.
+    if(!generator->hybrid_gpu_level_supported(0))return;
     const auto reserve=OwnedWorldRuntime::reservedCapacity(
         residentCapacity(),manager.gpu_generation_cpu_radius());
     // Voxel arena soft admission limit, not total VRAM: includes retired voxel buffers.
@@ -471,9 +520,9 @@ void VulkanLiveWorldRenderer::pumpWorldgen(){
     ownedWorld_->setFrameGpuMs(gpuTimes_[0]);
     ownedWorld_->pumpPreparation(ownedMayStart_);
 }
-void VulkanLiveWorldRenderer::detachWorldIdle(){
+void VulkanLiveWorldRenderer::detachWorldIdle(bool destroyingStream){
     minimap_.resetIdle();
-    if(ownedWorld_){ownedWorld_->closeIdle();ownedWorld_.reset();meshing_.setWorkBudget(workBudget_.budget());}
+    if(ownedWorld_){ownedWorld_->closeIdle(destroyingStream);ownedWorld_.reset();meshing_.setWorkBudget(workBudget_.budget());}
     for(auto& sky:ownedSky_)sky.reset();ownedSkyUnavailable_=false;
     ownedTimedWork_={};ownedTimingValid_={};ownedGrants_={};
 }
@@ -487,6 +536,7 @@ void VulkanLiveWorldRenderer::shutdown()noexcept{
     hiz_.shutdown();
     entityPipeline_.shutdown();
     itemPipeline_.shutdown();
+    postPipeline_.shutdown();postUnavailable_=false;postLogged_=false;
     vignettePipeline_.shutdown();
     skyPipeline_.shutdown();
     uiPipeline_.shutdown();

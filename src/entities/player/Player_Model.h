@@ -18,6 +18,11 @@
 
 class Shader;
 
+struct Player_Model_Frame {
+    Mob::GL_Draw world, preview;
+    OptiCraft::Vulkan::EntityDraw vulkan_world;
+};
+
 class Player_Model {
 public:
     static constexpr bool enabled = false; // Temporary player visual disable.
@@ -28,19 +33,19 @@ public:
     // feet — ноги игрока; yaw — куда смотрит (градусы); moving — идёт ли игрок (меняет клип).
     void update(float delta_time, const glm::vec3& feet, float yaw_degrees, bool moving);
 
-    // Вид от первого лица: модель в мире, голова скрыта.
-    void render_world(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const;
-
-    // Превью в инвентаре: своя камера и свой поворот (yaw), голова видна.
-    void render_preview(const Shader& shader, const glm::mat4& view, const glm::mat4& projection,
-                        float ambient, float yaw_degrees);
+    [[nodiscard]] std::shared_ptr<const Player_Model_Frame> capture_frame(
+        const glm::vec3& feet, float yaw, bool vulkan,int packed_light=-1) const;
+    [[nodiscard]] static Player_Model_Frame capture_pose(const Mob& source,
+        const glm::vec3& feet, float yaw, bool vulkan);
+    static void render_preview(const Player_Model_Frame& frame, const Shader& shader,
+        const glm::mat4& view, const glm::mat4& projection, float ambient, float yaw);
+    void reset() { m_mob=Mob{}; m_tried=m_loaded=m_walking=false; }
 
 private:
     Mob m_mob;
     bool m_tried = false;
     bool m_loaded = false;
     bool m_walking = false;
-    float m_preview_time = 0.0f;
 
     void set_walking(bool walking);
 };

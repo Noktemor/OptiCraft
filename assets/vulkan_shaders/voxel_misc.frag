@@ -3,6 +3,7 @@
 #define SCENE_LIGHT_SET 3
 #include "dynamic_light.glsl"
 #include "voxel_address.glsl"
+#include "chunk_appearance.glsl"
 layout(set=1,binding=0) uniform sampler2D atlas;
 layout(location=0) in vec2 texCoord;
 layout(location=1) in vec3 normal;
@@ -17,6 +18,9 @@ layout(push_constant) uniform Projection {mat4 vp; vec4 eyeAmbient; vec4 fogColo
 layout(location=6) in vec3 localPosition;
 layout(location=7) flat in uint chunkSlot;
 layout(location=8) flat in float alphaScale;
+layout(location=9) in vec2 liquidLocal;
+layout(location=10) flat in vec4 liquidRect;
+layout(location=11) flat in vec2 appearance;
 struct MiscSlot {uvec4 source; ivec4 origin; ivec4 neighborA; ivec4 neighborB; ivec4 metaA; ivec4 metaB;};
 struct Material {uint faceBase;uint metaStride;uint shape;uint flags;};
 layout(std430,set=0,binding=0) readonly buffer BlockWords {uint blocks[];};
@@ -89,6 +93,7 @@ void main(){
     // Draw-list partition selects the class before graphics. Keep a safety
     // guard and support diagnostic legacy mode. Alpha does not write depth.
     if ((isBlended != 0u) != (ALPHA_PASS != 0)) discard;
+    if(appearance.x<1.0 && (appearance.x<=0.0 || appearance.y>appearance.x))discard;
     if(projection.heldLight.w<0.0){
         float mist=waterMorningMist(worldPosition,projection.eyeAmbient.xyz,projection.fogEnd.yzw);
         if(mist<=.001 || (packedLight>>4u)<12u)discard;
@@ -96,7 +101,22 @@ void main(){
         color=vec4(mistColor,mist*.56);
         return;
     }
-    vec4 c=texture(atlas,texCoord);
+    vec4 c;
+    float shimmer=1.0;
+    const bool liquid=(kind&8u)!=0u;
+    const bool water=liquid&&alphaScale<.99;
+    float time=0.0;
+    if(liquid){
+        time=uintBitsToFloat(sceneCount.y);
+        vec2 flow=water?vec2(sin(time*.15)*.15,time*.35):vec2(time*.045,time*.025);
+        vec2 uv=clamp(fract(liquidLocal+flow),vec2(.001),vec2(.999));
+        vec2 tile=liquidRect.zw-liquidRect.xy;
+        // Use the unwrapped local UV derivatives so crossing a tile edge
+        // cannot force a coarse mip or leak a neighboring atlas sprite.
+        c=textureGrad(atlas,liquidRect.xy+uv*tile,dFdx(liquidLocal)*tile,dFdy(liquidLocal)*tile);
+        shimmer=water?(.985+.015*sin(worldPosition.x*1.3+worldPosition.z*1.1+time*.7)):
+                       (.97+.03*sin(worldPosition.x+worldPosition.z+time*.8));
+    }else c=texture(atlas,texCoord);
     if(c.a<0.1)discard;
     float sky=float((packedLight>>4u)&15u)/15.0;
     float block=float(packedLight&15u)/15.0;
@@ -110,7 +130,25 @@ void main(){
     if(isBlended==0u && (kind&4u)==0u)shade*=ambientOcclusion(range);
     float fogAmount=smoothstep(projection.fogColorStart.w,projection.fogEnd.x,range);
     vec3 fogTint=atmosphericFogColor(projection.fogColorStart.rgb,eyeDelta,sun,fogAmount);
-    vec3 shaded=mix(c.rgb*shade,fogTint,fogAmount);
+    vec3 surface=c.rgb*shade*shimmer;
+    // New effect after GL animation parity: local sun glints on the upper
+    // surface only. The perturbation affects light, not the physical mesh.
+    if(water&&normal.y>.9&&sky>.35&&sun.y>.02&&range2<4096.0&&eyeDelta.y<0.0){
+        vec3 view=-eyeDelta/max(range,.001);
+        vec2 phase=vec2(dot(worldPosition.xz,vec2(.93,.58)),dot(worldPosition.xz,vec2(-.48,1.15)))+
+                   vec2(time*.94,-time*.68);
+        vec2 waves=sin(phase)*.105;
+        vec3 surfaceNormal=normalize(vec3(waves.x,1.0,waves.y));
+        vec3 halfway=normalize(view+sun);
+        float h=max(dot(surfaceNormal,halfway),0.0);
+        // Four squarings approximate the broad lobe without per-pixel pow.
+        h*=h;h*=h;h*=h;h*=h;
+        float edge=1.0-clamp(view.y,0.0,1.0);
+        float fade=(1.0-smoothstep(1156.0,4096.0,range2))*smoothstep(.02,.23,sun.y);
+        float gleam=h*fade*sky*(.13+.08*edge);
+        surface+=mix(vec3(1.0,.62,.32),vec3(.79,.91,1.0),smoothstep(.05,.48,sun.y))*gleam;
+    }
+    vec3 shaded=mix(surface,fogTint,fogAmount);
     float opacity=isBlended!=0u?c.a*alphaScale:1.0;
     if((kind&8u)!=0u && isBlended!=0u && alphaScale<.99 && normal.y>.9 && sky>=.8){
         float mist=waterMorningMist(worldPosition,projection.eyeAmbient.xyz,sun);

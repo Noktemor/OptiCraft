@@ -1,4 +1,5 @@
 #include "rendering/vulkan/streaming/VulkanChunkStreamGpu.h"
+#include "rendering/vulkan/core/DeviceMemoryUsage.h"
 #include "rendering/vulkan/meshing/VulkanGpuMesher.h"
 #include "rendering/vulkan/meshing/VulkanMiscMesher.h"
 #include "rendering/vulkan/rendering/SurfaceLod.h"
@@ -6,6 +7,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -90,6 +94,7 @@ void VulkanChunkStreamGpu::initialize(VkPhysicalDevice physical,VkDevice device,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         opaqueFaces_.resize(config.maxResident);
+        appearance_.resize(config.maxResident);
         miscFaces_.resize(config.maxResident);
         repeated_.resize(config.maxResident);
         skyRoofs_.resize(config.maxResident);
@@ -107,8 +112,14 @@ void VulkanChunkStreamGpu::submit(std::vector<LiveChunkPacket>&& packets) {
         acquireOverlay(packet.overlayReference,device_)!=packet.gpuSourceLease)
         throw LodControlSourceMissing("Vulkan stream: GPU source lease invalid");
     std::lock_guard lock(ownershipMutex_);
-    for(const auto& packet:packets)if(owned_.contains(packet.position))
-        throw LodControlSourceMissing("Vulkan stream: exclusive GPU world source");
+    for(const auto& packet:packets)if(const auto it=owned_.find(packet.position);it!=owned_.end()){
+        const auto expected=it->second.replacementInstance;
+        // Only a full CPU snapshot, or a matching subsequent control against
+        // an already queued CPU snapshot, can cross a committed handoff.
+        if(!expected || packet.chunkInstance<expected || packet.gpuSourceLease ||
+           ((packet.lodOnly || packet.lightOnly) && !planner_->hasPendingChange(packet.position)))
+            throw LodControlSourceMissing("Vulkan stream: exclusive GPU world source");
+    }
     planner_->submit(std::move(packets));
 }
 bool VulkanChunkStreamGpu::submitGpuSnapshot(LiveChunkPacket&& packet) {
@@ -149,6 +160,28 @@ VulkanChunkStreamGpu::submitOwnedGpuSnapshot(LiveChunkPacket&& packet) {
     owned_.emplace(key,OwnedEntry{token,packet.chunkInstance,{},false});
     try {
         packet.gpuSourceLease=std::move(source);
+        std::vector<LiveChunkPacket> batch;
+        batch.push_back(std::move(packet));
+        planner_->submit(std::move(batch));
+    } catch(...) {owned_.erase(key);throw;}
+    return token;
+}
+std::optional<VulkanChunkStreamGpu::OwnershipToken>
+VulkanChunkStreamGpu::submitOwnedDiskSnapshot(LiveChunkPacket&& packet) {
+    if(!planner_ || !config_.indirectVoxelPages || packet.lodOnly || packet.lightOnly ||
+       packet.gpuSourceLease || packet.overlayReference.ticket ||
+       (packet.blockWords.size()!=1 && packet.blockWords.size()!=16384) ||
+       (packet.metaWords.size()!=1 && packet.metaWords.size()!=8192) ||
+       !packet.chunkInstance)return std::nullopt;
+    std::lock_guard lock(ownershipMutex_);
+    const auto key=packet.position;
+    if(owned_.size()>=config_.maxResident || owned_.contains(key) ||
+       planner_->lookup(key) || planner_->hasPendingChange(key))
+        return std::nullopt;
+    const auto serial=allocateOwnershipSerial();if(!serial)return std::nullopt;
+    const OwnershipToken token{this,key,serial};
+    owned_.emplace(key,OwnedEntry{token,packet.chunkInstance,{},false});
+    try {
         std::vector<LiveChunkPacket> batch;
         batch.push_back(std::move(packet));
         planner_->submit(std::move(batch));
@@ -224,7 +257,10 @@ void VulkanChunkStreamGpu::retireOwnedIdle() {
 void VulkanChunkStreamGpu::evict(ChunkKey key) {
     if (!planner_) throw std::logic_error("VulkanChunkStreamGpu not initialized");
     std::lock_guard lock(ownershipMutex_);
-    if(!owned_.contains(key))planner_->evict(key);
+    const auto it=owned_.find(key);
+    if(it==owned_.end())planner_->evict(key);
+    else if(it->second.replacementInstance){planner_->evict(key);it->second.replacementInstance=0;}
+
 }
 VulkanGameChunkFeed::UploadSink VulkanChunkStreamGpu::uploadSink() {
     return [this](std::vector<LiveChunkPacket>&& packets){ submit(std::move(packets)); };
@@ -251,12 +287,26 @@ void VulkanChunkStreamGpu::setMiscQuadRange(uint32_t slot,uint32_t generation,
     miscFaces_[slot]={generation,base,capacity};
     dirtyGeometry_.push_back(slot);
 }
+void VulkanChunkStreamGpu::recordFirstAppearance(VkCommandBuffer cmd,uint32_t slot,uint32_t generation,float sceneTime){
+    if(appearance_.at(slot))return;
+    const auto resident=planner_->slotInfo(slot);
+    if(!resident || resident->generation!=generation)return;
+    const float start=std::isfinite(sceneTime)?std::max(0.f,sceneTime):0.f;
+    // Encode float seconds plus one. 0/1 remain legacy sentinels; opaque
+    // source.w still tests nonzero for the resident skylight slot API.
+    const uint32_t encoded=std::bit_cast<uint32_t>(start+1.f);
+    appearance_[slot]=encoded;
+    vkCmdUpdateBuffer(cmd,opaqueSlots_.buffer(),
+        VkDeviceSize(slot)*sizeof(GpuChunkSlot)+offsetof(GpuChunkSlot,source)+3*sizeof(uint32_t),sizeof(encoded),&encoded);
+    vkCmdUpdateBuffer(cmd,miscSlots_.buffer(),
+        VkDeviceSize(slot)*sizeof(GpuMiscSlot)+offsetof(GpuMiscSlot,neighborMetaB)+2*sizeof(int32_t),sizeof(encoded),&encoded);
+}
 uint64_t VulkanChunkStreamGpu::voxelAllocatedBytes() const noexcept {
     uint64_t bytes=blockWords_.allocationBytes()+metaWords_.allocationBytes()+lightWords_.allocationBytes();
     for(const auto& frame:retiredVoxels_)for(const auto& b:frame)bytes+=b.allocationBytes();
     return bytes;
 }
-bool VulkanChunkStreamGpu::growChannel(size_t kind,uint32_t needed,uint32_t frameSlot){
+bool VulkanChunkStreamGpu::growChannel(size_t kind,uint32_t needed,uint32_t frameSlot,const DeviceMemoryUsage* optionalBudget){
     auto& pool=pages_[kind];
     if(needed<=pool.capacity())return true;
     auto& retired=retiredVoxels_[frameSlot][kind];
@@ -265,7 +315,7 @@ bool VulkanChunkStreamGpu::growChannel(size_t kind,uint32_t needed,uint32_t fram
     VulkanDeviceBuffer next;
     auto allocate=[&](uint32_t n){
         try{next.create(physical_,device_,VkDeviceSize(n)*kChannelBytes[kind],
-            kStorage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);return true;}
+            kStorage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0,optionalBudget);return true;}
         catch(const VulkanBufferError& e){
             if(e.result!=VK_ERROR_OUT_OF_DEVICE_MEMORY && e.result!=VK_ERROR_OUT_OF_HOST_MEMORY)throw;
             return false;
@@ -277,36 +327,46 @@ bool VulkanChunkStreamGpu::growChannel(size_t kind,uint32_t needed,uint32_t fram
         if(capacity==target || !allocate(capacity)){retryFrames_[kind]=30;return false;}
     }
     auto& current=kind==0?blockWords_:kind==1?metaWords_:lightWords_;
-    retired=std::move(current);current=std::move(next);
-    pool.grow(capacity);++voxelEpoch_;++growthCount_;
+    pool.grow(capacity);
+    retired=std::move(current);current=std::move(next);++voxelEpoch_;++growthCount_;
     return true;
 }
-void VulkanChunkStreamGpu::tryShrinkChannels(uint32_t frameSlot,bool idle){
+void VulkanChunkStreamGpu::tryShrinkChannels(uint32_t frameSlot,bool idle,bool quiescent,const DeviceMemoryUsage* budget){
     if(!config_.indirectVoxelPages || !config_.growVoxelArenas || !config_.shrinkDelayFrames)return;
+    // Only one migration per record, and never overlap shrink migrations
+    // across in-flight frames: the transient peak matters under pressure.
+    const bool migrationPending=std::any_of(retiredVoxels_.begin(),retiredVoxels_.end(),[](const auto& frame){
+        return std::any_of(frame.begin(),frame.end(),[](const auto& b){return bool(b);});
+    });
     for(size_t k=0;k<3;++k){
         auto& pool=pages_[k];
+        auto& current=k==0?blockWords_:k==1?metaWords_:lightWords_;
         const uint32_t floor=std::min(maxPages_[k],std::max(1u,config_.initialPages[k]));
         const uint32_t cap=pool.capacity();
-        // Hysteresis: do not resize for temporary empty slots during streaming.
-        if(!idle || cap<=floor || pool.densePages()>cap/4u || retiredVoxels_[frameSlot][k]){
+        const bool pressure=budget && heapUnderPressure(*budget,current.heapIndex());
+        // No admitted uploads: page offsets for those packets have not yet
+        // been assigned. Do not shrink under an outstanding upload backlog.
+        if(!quiescent || (!idle && !pressure) || cap<=floor || (!pressure && pool.densePages()>cap/4u)){
             idleFrames_[k]=0;continue;
         }
-        if(++idleFrames_[k]<config_.shrinkDelayFrames)continue;
+        if(idleFrames_[k]<config_.shrinkDelayFrames)++idleFrames_[k];
+        if((!pressure && idleFrames_[k]<config_.shrinkDelayFrames) || retryFrames_[k] || migrationPending)continue;
+        const uint32_t target=VoxelChannelPages::trimTarget(cap,floor,pool.densePages(),pool.usedExtent(),pressure);
+        if(target==cap)continue;
         idleFrames_[k]=0;
-        if(retryFrames_[k])continue;
-        const uint32_t target=std::max({floor,cap/2u,pool.usedExtent()});
-        // Require a meaningful reduction; no relocation of live pages.
-        if(target>cap-cap/4u || target>=cap)continue;
         VulkanDeviceBuffer next;
         try{next.create(physical_,device_,VkDeviceSize(target)*kChannelBytes[k],
-            kStorage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);}
+            kStorage|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,0,budget,true);}
         catch(const VulkanBufferError& e){
             if(e.result!=VK_ERROR_OUT_OF_DEVICE_MEMORY && e.result!=VK_ERROR_OUT_OF_HOST_MEMORY)throw;
             retryFrames_[k]=30;continue;
         }
-        auto& current=k==0?blockWords_:k==1?metaWords_:lightWords_;
+        // Alignment can make a smaller logical buffer no smaller physically.
+        if(next.allocationBytes()>=current.allocationBytes()){retryFrames_[k]=30;continue;}
+        pool.shrink(target);
         retiredVoxels_[frameSlot][k]=std::move(current);current=std::move(next);
-        pool.shrink(target);++voxelEpoch_;++shrinkCount_;
+        ++voxelEpoch_;++shrinkCount_;
+        return;
     }
 }
 bool VulkanChunkStreamGpu::currentLightFrame(VkCommandBuffer cmd,uint32_t frameSlot,uint64_t serial) const noexcept {
@@ -527,6 +587,29 @@ bool VulkanChunkStreamGpu::recordOwnedReadback(VkCommandBuffer cmd,uint32_t fram
     readbacks_[frameSlot].snapshot->promotion=token;
     return true;
 }
+bool VulkanChunkStreamGpu::ownedPromotionCurrent(PromotionToken token,const ResidentReadback& snapshot) const {
+    std::lock_guard lock(ownershipMutex_);
+    const auto it=owned_.find(token.source.key);
+    return token && it!=owned_.end() && it->second.promotion==token &&
+        snapshot.promotion==token && snapshot.source.key==token.source.key &&
+        snapshot.source.instance==it->second.instance && residentReadbackQuiescent(snapshot);
+}
+bool VulkanChunkStreamGpu::finishOwnedPromotion(PromotionToken token,uint64_t cpuInstance) {
+    std::lock_guard lock(ownershipMutex_);
+    const auto it=owned_.find(token.source.key);
+    if(!token || it==owned_.end() || it->second.promotion!=token)return false;
+    auto& entry=it->second;
+    if(cpuInstance && !planner_->beginPromotionReplacement(token.source.key,entry.instance,cpuInstance))return false;
+    entry.replacementInstance=cpuInstance;
+    entry.promotion={};entry.retiring=true;
+    return true;
+}
+void VulkanChunkStreamGpu::abandonPromotionReplacement(OwnershipToken token) {
+    std::lock_guard lock(ownershipMutex_);
+    const auto it=owned_.find(token.key);
+    if(it!=owned_.end() && it->second.token==token && it->second.replacementInstance &&
+       !planner_->hasPendingChange(token.key))it->second.replacementInstance=0;
+}
 bool VulkanChunkStreamGpu::commitOwnedPromotion(PromotionToken token,const ResidentReadback& snapshot,
                                                const std::function<bool()>& commitCpu){
     {
@@ -543,7 +626,7 @@ bool VulkanChunkStreamGpu::commitOwnedPromotion(PromotionToken token,const Resid
     e.promotion={};e.retiring=true;
     return true;
 }
-StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameSlot,bool allowUploads) {
+StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameSlot,bool allowUploads,const DeviceMemoryUsage* optionalBudget,uint32_t uploadLimit,bool nearbyFirst) {
     if (!device_ || !primary || frameSlot>=kFrameSlots)
         throw std::invalid_argument("VulkanChunkStreamGpu::record invalid frame");
     // Invalidate even on a no-op record or a reused command-buffer handle.
@@ -571,7 +654,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
                 if(packet.lightOnly && k<2)continue;
                 if(dense[k] && !wasDense)++next[k];
                 else if(!dense[k] && wasDense)--next[k];
-                if(next[k]>pages_[k].capacity() && !growChannel(k,next[k],frameSlot)){
+                if(next[k]>pages_[k].capacity() && !growChannel(k,next[k],frameSlot,optionalBudget)){
                     ++admissionMisses_;return false;
                 }
             }
@@ -588,8 +671,16 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
     StreamBatch batch;
     {
         std::lock_guard lock(ownershipMutex_);
-        for(const auto& [key,e]:owned_)if(e.retiring)planner_->evict(key);
-        batch=planner_->take(config_.uploadsPerFrame,admit,onRelease,!allowUploads);
+        for(const auto& [key,e]:owned_)if(e.retiring && !e.replacementInstance)planner_->evict(key);
+        batch=planner_->take(std::min(config_.uploadsPerFrame,uploadLimit),admit,onRelease,!allowUploads,nearbyFirst);
+        // The replacement is now admitted in the same slot. CPU authority
+        // continues normally; old draw allocations are owned by the mesher.
+        for(const auto& upload:batch.uploads){
+            const auto it=owned_.find(upload.packet.position);
+            if(it!=owned_.end() && it->second.replacementInstance &&
+               upload.packet.chunkInstance>=it->second.replacementInstance && !upload.resetDraw && upload.uploadVoxels)
+                owned_.erase(it);
+        }
         for(auto it=owned_.begin();it!=owned_.end();){
             if(it->second.retiring && !planner_->lookup(it->first) && !planner_->hasPendingChange(it->first))
                 it=owned_.erase(it);
@@ -597,7 +688,8 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         }
     }
     batch.streamOwner=this;batch.streamRecordSerial=lightFrameSerial_;
-    tryShrinkChannels(frameSlot,batch.uploads.empty() && batch.releases.empty() && planner_->pendingCount()==0);
+    const bool quiescent=batch.uploads.empty() && planner_->pendingCount()==0;
+    tryShrinkChannels(frameSlot,quiescent && batch.releases.empty(),quiescent,optionalBudget);
     const bool migrating=std::any_of(retiredVoxels_[frameSlot].begin(),retiredVoxels_[frameSlot].end(),
         [](const auto& b){return bool(b);});
     if (batch.empty() && dirtyGeometry_.empty() && !migrating){finish();return batch;}
@@ -680,7 +772,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
     drawResets.reserve(batch.releases.size()+batch.uploads.size());
     for (const auto& release:batch.releases) {
         drawResets.push_back(release.slot);
-        opaqueFaces_[release.slot]={};miscFaces_[release.slot]={};
+        opaqueFaces_[release.slot]={};miscFaces_[release.slot]={};appearance_[release.slot]=0;
         repeated_[release.slot]={};
         exactDelta_.invalidateSlot(release.slot);
         skyRoofs_[release.slot]={};
@@ -734,7 +826,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         }
         if(upload.resetDraw) {
             drawResets.push_back(slot);
-            opaqueFaces_[slot]={};miscFaces_[slot]={};
+            opaqueFaces_[slot]={};miscFaces_[slot]={};appearance_[slot]=0;
         }
     }
     // Neighbor origins/offsets are metadata. The compute shader still performs
@@ -749,7 +841,8 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         if(resident) {
             const auto& k=resident->key;
             opaque.source[0]=slot*kChunkBlockWords;
-            opaque.source[3]=1;
+            opaque.source[3]=appearance_[slot]?appearance_[slot]:1u;
+            misc.neighborMetaB[2]=std::bit_cast<int32_t>(appearance_[slot]);
             const FaceRange& faces=opaqueFaces_[slot];
             if(faces.generation==resident->generation) {
                 opaque.source[1]=faces.base;opaque.source[2]=faces.count;
@@ -874,7 +967,7 @@ void VulkanChunkStreamGpu::shutdown() noexcept {
     for(auto& frame:staging_)frame.buffer.destroy();
     liveSlots_.destroy();publishedDraws_.destroy();miscSlots_.destroy();
     opaqueSlots_.destroy();lightWords_.destroy();metaWords_.destroy();blockWords_.destroy();
-    opaqueFaces_.clear();miscFaces_.clear();dirtyGeometry_.clear();stagingBytes_.clear();
+    opaqueFaces_.clear();miscFaces_.clear();appearance_.clear();dirtyGeometry_.clear();stagingBytes_.clear();
     repeated_.clear();exactDelta_.clear();skyRoofs_.clear();for(auto& pool:pages_)pool.reset(0,1);uploadStats_={};
     liveSlotCount_=0;device_=VK_NULL_HANDLE;physical_=VK_NULL_HANDLE;
     maxPages_={};retryFrames_={};idleFrames_={};voxelEpoch_=growthCount_=shrinkCount_=admissionMisses_=0;

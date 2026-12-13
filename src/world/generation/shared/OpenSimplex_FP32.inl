@@ -1,5 +1,11 @@
 // Shared CPU/GLSL kernel. Regenerate shader copies with tools/sync_worldgen_kernel.py.
 float open_simplex3(vec3 p) WG_CONST {
+#ifdef __cplusplus
+    if(ridge_noise_){
+        const auto seed=uint32_t(permutation[0])|(uint32_t(permutation[1])<<11u);
+        return oc::noise::RidgeNoise{seed^0x1d116e29u}.noise3(p.x,p.y,p.z);
+    }
+#endif
     precise float xz = p.x + p.z;
     precise float s2 = xz * -0.211324865405187f;
     precise float yy = p.y * 0.577350269189626f;

@@ -98,6 +98,9 @@ namespace Config {
     // если меньше, при каждом апдейте доспавнивается недостающее количество
     // рядом с игроком (см. Mobs_Update::spawn_missing_pigs).
     constexpr int min_pig_count = 8;
+    // Общий потолок естественного спавна живых резидентных диких животных.
+    // Не ограничивает восстановление, размножение или прирученных мобов.
+    constexpr int max_wild_passive_count = 96;
     // Радиус (в блоках, по XZ) вокруг игрока, в котором рождаются новые свиньи.
     constexpr float pig_spawn_radius_min = 5.0f;
     constexpr float pig_spawn_radius_max = 15.0f;

@@ -1,0 +1,26 @@
+# Check sibling binaries from content, not timestamps: ZIP extraction can give
+# edited JSON and an old compiled copy the same modification time.
+file(GLOB_RECURSE compiled RELATIVE "${ASSET_ROOT}" "${ASSET_ROOT}/*.ocb")
+if(NOT compiled)
+    message(FATAL_ERROR "No compiled assets checked")
+endif()
+file(MAKE_DIRECTORY "${CHECK_ROOT}")
+foreach(relative IN LISTS compiled)
+    string(REGEX REPLACE "\\.ocb$" ".json" source "${relative}")
+    if(NOT EXISTS "${ASSET_ROOT}/${source}")
+        continue() # intentionally binary-only asset
+    endif()
+    string(MD5 name "${relative}")
+    set(temp "${CHECK_ROOT}/${name}.ocb")
+    execute_process(COMMAND "${JSON2BIN}" "${ASSET_ROOT}/${source}" "${temp}"
+        RESULT_VARIABLE result OUTPUT_QUIET)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Asset conversion failed: ${source}")
+    endif()
+    file(SHA256 "${temp}" generated)
+    file(SHA256 "${ASSET_ROOT}/${relative}" tracked)
+    file(REMOVE "${temp}")
+    if(NOT generated STREQUAL tracked)
+        message(FATAL_ERROR "Stale compiled asset: ${relative}. Regenerate it with json2bin.")
+    endif()
+endforeach()

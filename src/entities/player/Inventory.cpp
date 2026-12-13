@@ -1,8 +1,11 @@
+#include "world/storage/Coffer_Payload.h"
 //
 // Created by noktemor on 26.08.2026.
 //
 
 #include "entities/player/Inventory.h"
+#include "world/storage/Inventory_Codec.h"
+#include "entities/player/Item_Stack_Transfer.h"
 #include "world/crafting/Recipe.h"
 #include "world/enchanting/Enchanting.h"
 #include <algorithm>
@@ -184,8 +187,7 @@ void Inventory::click_panel_slot(size_t index) {
 
 void Inventory::left_click_stack(Item_Stack& slot, Item_Stack& carried) {
     // Клик по слоту с тем же блоком — досыпаем в стак, а не меняем местами.
-    if (!carried.is_empty() && !slot.is_empty() && slot.type == carried.type &&
-        slot.damage == carried.damage && slot.count < max_stack_for(slot.type)) {
+    if (!carried.is_empty() && !slot.is_empty() && Item_Stack_Transfer::same(slot, carried) && slot.count < max_stack_for(slot.type)) {
         const int space = max_stack_for(slot.type) - slot.count;
         const int moved = std::min(space, carried.count);
         slot.count += moved;
@@ -201,17 +203,19 @@ void Inventory::right_click_stack(Item_Stack& slot, Item_Stack& carried) {
         // Пустая рука: берём половину (с округлением вверх).
         if (slot.is_empty()) return;
         const int take = (slot.count + 1) / 2;
-        carried = slot;
-        carried.count = take;
+        Item_Stack prepared = slot;
+        prepared.count = take;
+        carried = std::move(prepared);
         slot.count -= take;
         if (slot.count <= 0) slot = Item_Stack{};
         return;
     }
     // В руке стак: кладём ровно один предмет в пустой слот или в стак того же типа.
     if (slot.is_empty()) {
-        slot = carried;
-        slot.count = 1;
-    } else if (slot.type == carried.type && slot.damage == carried.damage &&
+        Item_Stack prepared = carried;
+        prepared.count = 1;
+        slot = std::move(prepared);
+    } else if (Item_Stack_Transfer::same(slot, carried) &&
                slot.count < max_stack_for(slot.type)) {
         slot.count += 1;
     } else {
@@ -232,6 +236,30 @@ void Inventory::right_click_panel_slot(size_t index) {
         return;
     }
     right_click_stack(slot, m_carried);
+}
+
+bool Inventory::prepare_craft_grid(const std::array<Block_Types,k_craft_size>& types) {
+    if(m_mode!=Game_Mode::Survival||!m_carried.is_empty()||!m_pending_container_return.is_empty())return false;
+    for(const auto& cell:m_craft_grid)if(!cell.is_empty())return false;
+    std::array<Item_Stack*,k_craft_size> sources{};
+    for(std::size_t n=0;n<types.size();++n){
+        if(types[n]==Block_Types::Air)continue;
+        for(std::size_t k=0;k<k_panel_slot_count;++k){
+            auto* slot=get_panel_slot_mutable(k);
+            if(!slot||slot->type!=types[n]||slot->is_empty()||!slot->custom_name.empty()||slot->damage||
+               slot->enchant_durability||slot->enchant_efficiency||slot->enchant_fortune||slot->enchant_sharpness||
+               slot->enchant_protection||slot->enchant_looting||slot->enchant_feather_falling)continue;
+            if(slot->count>std::count(sources.begin(),sources.begin()+n,slot)){sources[n]=slot;break;}
+        }
+        if(!sources[n])return false;
+    }
+    if(std::none_of(sources.begin(),sources.end(),[](const auto* s){return s!=nullptr;}))return false;
+    // All source debits are validated first; only empty cells receive plain items.
+    for(std::size_t i=0;i<types.size();++i)if(auto* slot=sources[i]){
+        m_craft_grid[i]=Item_Stack{types[i],1};
+        if(--slot->count==0)*slot={};
+    }
+    return true;
 }
 
 Item_Stack Inventory::get_craft_slot(size_t index) const {
@@ -257,10 +285,10 @@ void Inventory::click_craft_slot(size_t index, bool right) {
 }
 
 void Inventory::click_craft_output() {
-    const Item_Stack result = peek_craft_output();
-    if (result.is_empty()) return;
+    Item_Stack result = peek_craft_output();
+    if (result.is_empty() || result.count > max_stack_for(result.type)) return;
     if (!m_carried.is_empty() &&
-        !(m_carried.type == result.type && m_carried.damage == 0 &&
+        !(Item_Stack_Transfer::same(m_carried, result) &&
           m_carried.count + result.count <= max_stack_for(result.type))) {
         return;
     }
@@ -270,8 +298,18 @@ void Inventory::click_craft_output() {
         if (cell.count <= 0) cell = Item_Stack{};
     }
     m_carried_infinite=false;
-    if (m_carried.is_empty()) m_carried = result;
+    if (m_carried.is_empty()) m_carried = std::move(result);
     else m_carried.count += result.count;
+}
+
+void Inventory::click_offhand(bool right) {
+    if(m_carried_infinite)return; // only finite owned stacks may enter equipment
+    if(right)right_click_stack(m_offhand,m_carried);
+    else left_click_stack(m_offhand,m_carried);
+}
+
+void Inventory::swap_offhand() {
+    std::swap(m_offhand,m_hotbar.at(static_cast<size_t>(m_selected_index)));
 }
 
 Item_Stack Inventory::get_armor_slot(size_t index) const {
@@ -286,9 +324,33 @@ namespace {
     }
 }
 
+bool Inventory::equip_armor_from(Item_Stack& source) {
+    if(source.is_empty())return false;
+    const auto slot=static_cast<size_t>(get_block_props(source.type).armor_slot);
+    if(slot==0||slot>k_armor_count||!m_armor[slot-1].is_empty())return false;
+    auto worn=source; // Копия сохраняет имя, износ и зачарования.
+    worn.count=1;
+    m_armor[slot-1]=std::move(worn);
+    if(--source.count<=0)source={};
+    return true;
+}
+
 void Inventory::click_armor_slot(size_t index, bool right) {
     if (index >= k_armor_count) return;
     if (!fits_armor_slot(m_carried, index)) return;
+    if(index==0&&m_carried.type==Block_Types::Carved_Pumpkin&&!m_carried.is_empty()){
+        auto& worn=m_armor[index];
+        if(!worn.is_empty()&&worn.type==m_carried.type)return;
+        if(m_carried.count>1){
+            if(!worn.is_empty())return;
+            auto single=m_carried;
+            single.count=1;
+            worn=std::move(single);
+            --m_carried.count;
+            m_carried_infinite=false;
+            return;
+        }
+    }
     m_carried_infinite = false;
     if (right) right_click_stack(m_armor[index], m_carried);
     else left_click_stack(m_armor[index], m_carried);
@@ -309,37 +371,68 @@ int Inventory::armor_points() const {
     return points;
 }
 
+void Inventory::wear_airfoil(int amount) {
+    auto& wing=m_armor[1];
+    if(amount<=0||wing.type!=Block_Types::Rift_Airfoil||wing.is_empty())return;
+    const int limit=effective_max_durability(wing);
+    wing.damage=std::min(wing.damage+amount,std::max(0,limit-1));
+}
+
 void Inventory::damage_armor(int amount) {
     if (m_mode != Game_Mode::Survival || amount <= 0) return;
     for (Item_Stack& piece : m_armor) {
-        if (piece.is_empty()) continue;
+        if (piece.is_empty() || piece.type==Block_Types::Rift_Airfoil) continue;
         piece.damage += amount;
         if (piece.damage >= effective_max_durability(piece)) piece = Item_Stack{};
     }
 }
 
+void Inventory::return_stack_to_inventory(Item_Stack& stack) {
+    if (stack.is_empty()) return;
+    // insert_stack обладает строгой гарантией исключений; исходный остаток
+    // уменьшаем только после успешной фиксации назначения.
+    try {
+        stack.count -= try_add_stack(stack);
+        if (stack.is_empty()) stack = {};
+    } catch (const std::bad_alloc&) {
+        // Повтор при освобождении места/памяти; исходный стак остаётся владельцем.
+    }
+}
+
 void Inventory::return_craft_to_inventory() {
-    for (Item_Stack& cell : m_craft_grid) {
-        if (!cell.is_empty()) try_add_stack(cell);
-        cell = Item_Stack{};
+    for (Item_Stack& cell : m_craft_grid) return_stack_to_inventory(cell);
+}
+
+void Inventory::retry_container_return() {
+    return_stack_to_inventory(m_pending_container_return);
+}
+
+bool Inventory::return_container_cursor(Item_Stack& source) {
+    retry_container_return();
+    return_stack_to_inventory(source);
+    if (source.is_empty()) return true;
+    if (has_pending_container_return()) return false;
+    m_pending_container_return = std::move(source);
+    source = {};
+    return true;
+}
+
+void Inventory::reveal_container_return() {
+    retry_container_return();
+    if (has_pending_container_return() && m_carried.is_empty()) {
+        m_carried = std::move(m_pending_container_return);
+        m_pending_container_return = {};
+        m_carried_infinite = false;
     }
 }
 
 void Inventory::drop_carried_into_inventory() {
+    retry_container_return();
     return_craft_to_inventory();
-    if (m_carried.is_empty()) {
-        m_carried = Item_Stack{};
-        return;
-    }
-    // Копия из бесконечной палитры возвращать некуда: просто отпускаем.
     if (m_carried_infinite) {
-        m_carried = Item_Stack{};
+        m_carried = {};
         m_carried_infinite = false;
-        return;
-    }
-    // Реальный стак нельзя терять при закрытии панели: раскладываем обратно.
-    try_add_stack(m_carried);
-    m_carried = Item_Stack{};
+    } else return_stack_to_inventory(m_carried);
 }
 
 int Inventory::get_selected_grid_index() const {
@@ -348,7 +441,8 @@ int Inventory::get_selected_grid_index() const {
 }
 
 Block_Types Inventory::get_selected_block() const {
-    return get_hotbar_slot(static_cast<size_t>(m_selected_index)).type;
+    const auto& slot = m_hotbar[static_cast<size_t>(m_selected_index)];
+    return slot.is_empty() ? Block_Types::Air : slot.type;
 }
 
 const std::string& Inventory::get_selected_block_name() const {
@@ -357,34 +451,6 @@ const std::string& Inventory::get_selected_block_name() const {
     if (block == Block_Types::Air) return empty_name;
     const auto& slot=m_hotbar[static_cast<size_t>(m_selected_index)];
     return slot.custom_name.empty()?get_block_props(block).name:slot.custom_name;
-}
-
-void Inventory::merge_into(std::vector<Item_Stack>& slots, Block_Types type, int& remaining) {
-    const int max_stack = max_stack_for(type);
-    for (Item_Stack& slot : slots) {
-        if (remaining <= 0) return;
-        if (slot.type == type && slot.count > 0 && slot.count < max_stack && slot.damage == 0) {
-            const int can_take = max_stack - slot.count;
-            const int take = std::min(can_take, remaining);
-            slot.count += take;
-            remaining -= take;
-        }
-    }
-}
-
-void Inventory::fill_empty(std::vector<Item_Stack>& slots, Block_Types type, int& remaining, int damage, const Item_Stack* full_stack) {
-    const int max_stack = max_stack_for(type);
-    for (Item_Stack& slot : slots) {
-        if (remaining <= 0) return;
-        if (slot.is_empty()) {
-            const int take = std::min(max_stack, remaining);
-            if (full_stack) slot = *full_stack;
-            slot.type = type;
-            slot.count = take;
-            slot.damage = damage;
-            remaining -= take;
-        }
-    }
 }
 
 void Inventory::consume_from(std::vector<Item_Stack>& slots, Block_Types type, int& remaining) {
@@ -410,15 +476,14 @@ Item_Stack Inventory::get_selected_stack() const {
     return get_hotbar_slot(static_cast<size_t>(m_selected_index));
 }
 
-bool Inventory::damage_selected_tool(int amount) {
-    if (m_mode != Game_Mode::Survival) return false;
-    Item_Stack& slot = m_hotbar[static_cast<size_t>(m_selected_index)];
+namespace {
+bool wear_tool(Item_Stack& slot,int amount) {
     if (slot.is_empty()) return false;
     const int max_durability = effective_max_durability(slot);
     if (max_durability <= 0) return false;
     // Unbreaking: each durability point is consumed with probability 1/(level+1).
     for (int i = 0; i < amount; ++i) {
-        static uint32_t luck = 0xBAA77EEDu;
+        static thread_local uint32_t luck = 0xBAA77EEDu;
         luck ^= luck << 13; luck ^= luck >> 17; luck ^= luck << 5;
         if (slot.enchant_durability <= 0 || luck % static_cast<uint32_t>(slot.enchant_durability+1) == 0) ++slot.damage;
     }
@@ -429,6 +494,16 @@ bool Inventory::damage_selected_tool(int amount) {
     return false;
 }
 
+} // namespace
+
+bool Inventory::damage_selected_tool(int amount) {
+    return m_mode==Game_Mode::Survival&&wear_tool(m_hotbar[static_cast<size_t>(m_selected_index)],amount);
+}
+
+bool Inventory::damage_offhand(int amount) {
+    return m_mode==Game_Mode::Survival&&wear_tool(m_offhand,amount);
+}
+
 bool Inventory::enchant_selected_durability(int level) {
     Item_Stack& slot = m_hotbar[static_cast<size_t>(m_selected_index)];
     if (slot.is_empty() || get_block_props(slot.type).max_durability <= 0) return false;
@@ -436,8 +511,14 @@ bool Inventory::enchant_selected_durability(int level) {
     return true;
 }
 
-bool Inventory::consume_selected(int count) {
-    if (m_mode != Game_Mode::Survival) return false;
+bool Inventory::has_selected_resource(Block_Types expected, int count) const noexcept {
+    if (count <= 0 || expected == Block_Types::Air) return false;
+    const auto& slot = m_hotbar[static_cast<size_t>(m_selected_index)];
+    return slot.type == expected && slot.count >= count;
+}
+
+bool Inventory::consume_selected(int count) noexcept {
+    if (m_mode != Game_Mode::Survival || count <= 0) return false;
     Item_Stack& slot = m_hotbar[static_cast<size_t>(m_selected_index)];
     if (slot.is_empty() || slot.count < count) return false;
     slot.count -= count;
@@ -445,20 +526,28 @@ bool Inventory::consume_selected(int count) {
     return true;
 }
 
-int Inventory::try_add_stack(const Item_Stack& stack) {
-    const Block_Types type = stack.type;
-    const int amount = stack.count;
-    if (amount <= 0 || type == Block_Types::Air) return 0;
+int Inventory::insert_stack(const Item_Stack& stack, bool exact) {
+    std::array<Item_Stack*, k_panel_slot_count> targets{};
+    size_t i = 0;
+    for (auto& slot : m_hotbar) targets[i++] = &slot;
+    for (auto& slot : m_storage) targets[i++] = &slot;
+    return Item_Stack_Transfer::insert(targets, stack, exact);
+}
 
-    int remaining = amount;
-    // Сначала пытаемся доложить в уже существующие стаки (хотбар приоритетнее, как в
-    // Minecraft), и только потом — в пустые слоты.
-    merge_into(m_hotbar, type, remaining);
-    merge_into(m_storage, type, remaining);
-    fill_empty(m_hotbar, type, remaining, stack.damage, &stack);
-    fill_empty(m_storage, type, remaining, stack.damage, &stack);
+int Inventory::try_add_stack(const Item_Stack& stack) { return insert_stack(stack, false); }
 
-    return amount - remaining;
+bool Inventory::try_add_stack_exact(const Item_Stack& stack) {
+    return !stack.is_empty() && insert_stack(stack, true) == stack.count;
+}
+
+void Inventory::click_stacks(Item_Stack& slot, Item_Stack& cursor, bool right) {
+    if (&slot == &cursor) return;
+    if (right) right_click_stack(slot, cursor);
+    else left_click_stack(slot, cursor);
+}
+
+void Inventory::click_external_cursor(size_t index, Item_Stack& cursor, bool right) {
+    if (auto* slot = get_panel_slot_mutable(index)) click_stacks(*slot, cursor, right);
 }
 
 bool Inventory::add_resource(Block_Types type, int amount) {
@@ -484,6 +573,92 @@ bool Inventory::remove_resource(Block_Types type, int amount) {
     consume_from(m_hotbar, type, remaining);
     consume_from(m_storage, type, remaining);
     return true;
+}
+
+Inventory::Exchange_Result Inventory::exchange_resources(Block_Types cost, int cost_count,
+                                                          Block_Types result, int result_count,
+                                                          Exchange_Observer observer, void* context,bool selected_only,
+                                                          Exchange_Commit world_edit,void* world_context) {
+    using R = Exchange_Result;
+    static_assert(std::is_nothrow_move_assignable_v<Item_Stack>);
+    const auto valid = [](Block_Types type) {
+        const auto id = static_cast<Block_ID>(type);
+        return type != Block_Types::Air && id < Block_Registry::get_instance().id_capacity() &&
+               !Block_Registry::get_instance().is_reserved(id) && !get_block_props(type).name.empty();
+    };
+    if (cost_count <= 0 || result_count <= 0 || !valid(cost) || !valid(result)) return R::Invalid;
+    const Item_Stack output{result, result_count};
+    const int limit = max_stack_for(result);
+    struct Edit { Item_Stack* slot; int count; bool replace; };
+    std::array<Edit, k_panel_slot_count> plan{};
+    size_t index = 0;
+    for (auto* slots : {&m_hotbar, &m_storage}) for (auto& slot : *slots)
+        plan[index++] = {&slot, slot.is_empty() ? 0 : slot.count, slot.is_empty()};
+
+    int remaining = cost_count;
+    const auto* selected=&m_hotbar[static_cast<size_t>(m_selected_index)];
+    for (auto& e : plan) {
+        if(selected_only&&e.slot!=selected)continue;
+        if (e.count > 0 && e.slot->type == cost) {
+            const int take = std::min(remaining, e.count);
+            e.count -= take;
+            remaining -= take;
+            if (e.count == 0) e.replace = true;
+        }
+        if (!remaining) break;
+    }
+    if (remaining) return R::Insufficient;
+
+    // Тот же приоритет, что при обычной вставке: совместимые стаки, затем пустые.
+    remaining = result_count;
+    for (auto& e : plan) {
+        if (!e.replace && e.count > 0 && e.count < limit && Item_Stack_Transfer::same(*e.slot, output)) {
+            const int add = std::min(remaining, limit - e.count);
+            e.count += add;
+            remaining -= add;
+        }
+        if (!remaining) break;
+    }
+    if (remaining) for (auto& e : plan) {
+        if (e.count == 0) {
+            e.count = std::min(remaining, limit);
+            remaining -= e.count;
+        }
+        if (!remaining) break;
+    }
+    if (remaining) return R::Full;
+    if(world_edit&&!world_edit(world_context))return R::Rejected;
+
+    if(observer) {
+        std::optional<std::string> before,after;
+        try {
+            using Codec=World_Transaction::Inventory_Codec;
+            before=Codec::capture(*this);
+            if(before) if(auto next=Codec::decode(*before)) {
+                // Plan order: hotbar, storage. Wire order: storage, hotbar.
+                for(size_t i=0;i<plan.size();++i) {
+                    const auto& e=plan[i];
+                    auto& item=next->items[i<k_hotbar_size?k_panel_storage_slots+i:i-k_hotbar_size];
+                    if(e.replace&&e.count>0)item=Item_Stack_Transfer::unnamed(output,e.count);
+                    else if(e.count==0)item=Item_Stack{};
+                    else item.count=e.count;
+                }
+                after=Codec::encode(*next);
+            }
+        }catch(...){}
+        observer(context,before?std::string_view(*before):std::string_view{},
+                         after?std::string_view(*after):std::string_view{});
+    }
+
+    // После проверки вместимости только noexcept-присваивания. Не трогаем
+    // метаданные оставшихся стаков, курсоры, броню, опыт, крафт и настройки.
+    for (auto& e : plan) {
+        if (e.replace && e.count > 0) *e.slot = Item_Stack_Transfer::unnamed(output, e.count);
+        else if (e.count == 0) {
+            if (!e.slot->is_empty()) *e.slot = Item_Stack{};
+        } else e.slot->count = e.count;
+    }
+    return R::Success;
 }
 
 int Inventory::xp_required_for_level(int lv) {
@@ -514,11 +689,21 @@ void Inventory::add_xp(int amount) {
     m_experience=static_cast<int>(std::min<int64_t>(2000000000LL,static_cast<int64_t>(m_experience)+amount));
 }
 
-bool Inventory::spend_levels(int levels) {
-    if (levels<=0) return true;
+bool Inventory::spend_levels(int levels) noexcept {
+    if (levels < 0) return false;
+    if (levels == 0) return true;
     const int current=xp_level();
     if (current<levels) return false;
-    m_experience -= xp_required_for_level(current)-xp_required_for_level(current-levels);
+    const int start=xp_required_for_level(current);
+    const int span=xp_required_for_level(current+1)-start;
+    const int target=current-levels;
+    const int target_start=xp_required_for_level(target);
+    const int target_span=xp_required_for_level(target+1)-target_start;
+    // Сохраняем долю шкалы (с округлением вниз), а не старое число очков:
+    // иначе остаток более длинного уровня может вернуть уже списанный уровень.
+    // На верхнем пределе (10000) следующего уровня нет, прогресс равен нулю.
+    const int progress=span>0 ? std::clamp(m_experience-start,0,span-1) : 0;
+    m_experience=target_start+(span>0 ? static_cast<int>(static_cast<int64_t>(progress)*target_span/span) : 0);
     return true;
 }
 
@@ -527,6 +712,7 @@ std::string Inventory::serialize() const {
     out << "sel " << m_selected_index << "\n";
     out << "xp " << m_experience << "\n";
     auto write_extra = [&](char group, size_t i, const Item_Stack& stack) {
+        if(stack.survey_id)out<<"survey "<<group<<' '<<i<<' '<<stack.survey_id<<'\n';
         if(!stack.custom_name.empty())out<<"name "<<group<<" "<<i<<" "<<std::quoted(sanitize_item_name(stack.custom_name))<<"\n";
         if (stack.enchant_efficiency || stack.enchant_fortune || stack.enchant_sharpness ||
             stack.enchant_protection || stack.enchant_looting || stack.enchant_feather_falling)
@@ -537,6 +723,7 @@ std::string Inventory::serialize() const {
     };
     for (size_t i = 0; i < m_hotbar.size(); ++i) {
         if (m_hotbar[i].is_empty()) continue;
+        if(m_hotbar[i].coffer){out<<"coffer h "<<i<<' ';Coffer_Payload::write_hex(out,m_hotbar[i]);out<<'\n';continue;}
         out << "h " << i << " " << static_cast<int>(m_hotbar[i].type) << " " << m_hotbar[i].count << "\n";
         if (m_hotbar[i].damage > 0) out << "hd " << i << " " << m_hotbar[i].damage << "\n";
         if (m_hotbar[i].enchant_durability > 0) out << "he " << i << " " << m_hotbar[i].enchant_durability << "\n";
@@ -544,6 +731,7 @@ std::string Inventory::serialize() const {
     }
     for (size_t i = 0; i < m_storage.size(); ++i) {
         if (m_storage[i].is_empty()) continue;
+        if(m_storage[i].coffer){out<<"coffer s "<<i<<' ';Coffer_Payload::write_hex(out,m_storage[i]);out<<'\n';continue;}
         out << "s " << i << " " << static_cast<int>(m_storage[i].type) << " " << m_storage[i].count << "\n";
         if (m_storage[i].damage > 0) out << "sd " << i << " " << m_storage[i].damage << "\n";
         if (m_storage[i].enchant_durability > 0) out << "se " << i << " " << m_storage[i].enchant_durability << "\n";
@@ -556,15 +744,84 @@ std::string Inventory::serialize() const {
         if (m_armor[i].enchant_durability > 0) out << "ae " << i << " " << m_armor[i].enchant_durability << "\n";
         write_extra('a',i,m_armor[i]);
     }
+    // Сетка и реальные курсоры принадлежат игроку, а не графическому окну.
+    auto write_return = [&](size_t index, const Item_Stack& v) {
+        if (v.is_empty()) return;
+        out << "ui_return " << index << ' ' << static_cast<int>(v.type) << ' ' << v.count
+            << ' ' << v.damage << ' ' << v.enchant_durability << ' ' << v.enchant_efficiency
+            << ' ' << v.enchant_fortune << ' ' << v.enchant_sharpness << ' ' << v.enchant_protection
+            << ' ' << v.enchant_looting << ' ' << v.enchant_feather_falling
+            << ' ' << std::quoted(sanitize_item_name(v.custom_name));
+        if(v.coffer){out<<' ';Coffer_Payload::write_hex(out,v);}
+        if(v.survey_id)out<<' '<<v.survey_id;
+        out<<'\n';
+    };
+    for (size_t i=0; i<k_craft_size; ++i) write_return(i,m_craft_grid[i]);
+    if (!m_carried_infinite) write_return(k_craft_size,m_carried);
+    write_return(k_craft_size+1,m_pending_container_return);
+    write_return(k_craft_size+2,m_offhand);
     return out.str();
 }
 
 void Inventory::deserialize(const std::string& text) {
+    m_offhand={};
     std::istringstream in(text);
     std::string tag;
     while (in >> tag) {
-        if (tag == "xp") {
+        if(tag=="coffer"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);char where;size_t index;
+            Item_Stack v{Block_Types::Rift_Coffer,1};
+            if(!(row>>where>>index)||!Coffer_Payload::read_token(row,v))continue;
+            row>>std::ws;if(!row.eof())continue;
+            if(where=='h'&&index<m_hotbar.size())m_hotbar[index]=std::move(v);
+            if(where=='s'&&index<m_storage.size())m_storage[index]=std::move(v);
+        } else if (tag == "ui_return") {
+            std::string rest; std::getline(in,rest); std::istringstream row(rest);
+            size_t index=0; int id=0; Item_Stack v;
+            if (row >> index >> id >> v.count >> v.damage >> v.enchant_durability
+                    >> v.enchant_efficiency >> v.enchant_fortune >> v.enchant_sharpness
+                    >> v.enchant_protection >> v.enchant_looting >> v.enchant_feather_falling
+                    >> std::quoted(v.custom_name)) {
+                if (id>0 && id<static_cast<int>(k_max_block_types) && v.count>0 &&
+                    index<=k_craft_size+2) {
+                    v.type=static_cast<Block_Types>(id);
+                    row>>std::ws;
+                    if(v.type==k_filled_survey_map){
+                        if(!(row>>v.survey_id)||!valid_survey_ref(v))continue;
+                    }else if(!row.eof()&&!Coffer_Payload::read_token(row,v))continue;
+                    row>>std::ws;if(!row.eof())continue;
+                    if (v.count>max_stack_for(v.type)) continue;
+                    v.custom_name=sanitize_item_name(v.custom_name);
+                    v.damage=std::max(0,v.damage);
+                    v.enchant_durability=std::clamp(v.enchant_durability,0,3);
+                    v.enchant_efficiency=std::clamp(v.enchant_efficiency,0,5);
+                    v.enchant_fortune=std::clamp(v.enchant_fortune,0,3);
+                    v.enchant_sharpness=std::clamp(v.enchant_sharpness,0,5);
+                    v.enchant_protection=std::clamp(v.enchant_protection,0,5);
+                    v.enchant_looting=std::clamp(v.enchant_looting,0,3);
+                    v.enchant_feather_falling=std::clamp(v.enchant_feather_falling,0,4);
+                    if (index<k_craft_size) m_craft_grid[index]=std::move(v);
+                    else if (index==k_craft_size) { m_carried=std::move(v);m_carried_infinite=false; }
+                    else if(index==k_craft_size+1) m_pending_container_return=std::move(v);
+                    else if(Block_Registry::get_instance().is_known(static_cast<Block_ID>(v.type))&&
+                            !Block_Registry::get_instance().is_reserved(static_cast<Block_ID>(v.type))){
+                        const int max=effective_max_durability(v);
+                        if(max>0 ? v.damage<max : v.damage==0)m_offhand=std::move(v);
+                    }
+                }
+            }
+        } else if (tag == "xp") {
             int v=0; in >> v; m_experience=std::clamp(v,0,2000000000);
+        } else if(tag=="survey"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t i;uint32_t id;
+            if(row>>group>>i>>id){
+                Item_Stack* dest=nullptr;
+                if(group=='h'&&i<m_hotbar.size())dest=&m_hotbar[i];
+                if(group=='s'&&i<m_storage.size())dest=&m_storage[i];
+                if(dest&&dest->type==k_filled_survey_map&&dest->count==1&&id&&id<=k_max_survey_ref)
+                    dest->survey_id=id;
+            }
         } else if(tag=="name"){
             std::string rest;std::getline(in,rest);std::istringstream row(rest);char group;size_t i;std::string name;
             if(row>>group>>i>>std::quoted(name)){
@@ -623,6 +880,9 @@ void Inventory::deserialize(const std::string& text) {
             std::string rest; std::getline(in, rest);
         }
     }
+    for(auto& slot:m_hotbar)if(!valid_survey_ref(slot))slot={};
+    for(auto& slot:m_storage)if(!valid_survey_ref(slot))slot={};
+
 }
 
 Item_Stack* Inventory::get_panel_slot_mutable(size_t index) {
@@ -636,11 +896,9 @@ void Inventory::quick_move_panel(size_t index) {
     if (!slot || slot->is_empty()) return;
     // Из хранилища — в хотбар, из хотбара — в хранилище.
     std::vector<Item_Stack>& target = index >= k_panel_hotbar_start ? m_storage : m_hotbar;
-    int remaining = slot->count;
-    merge_into(target, slot->type, remaining);
-    fill_empty(target, slot->type, remaining, slot->damage, slot);
-    if (remaining <= 0) *slot = Item_Stack{};
-    else slot->count = remaining;
+    const int added = Item_Stack_Transfer::insert(target, *slot);
+    slot->count -= added;
+    if (slot->count <= 0) *slot = Item_Stack{};
 }
 
 void Inventory::quick_move_craft_slot(size_t index) {
@@ -656,11 +914,7 @@ void Inventory::quick_craft_output() {
     for (int guard = 0; guard < 64; ++guard) {
         const Item_Stack result = peek_craft_output();
         if (result.is_empty()) return;
-        const int added = try_add(result.type, result.count);
-        if (added < result.count) {          // не влезло целиком — откатываем и выходим
-            if (added > 0) remove_resource(result.type, added);
-            return;
-        }
+        if (!try_add_stack_exact(result)) return;
         for (Item_Stack& cell : m_craft_grid) {
             if (cell.is_empty()) continue;
             if (--cell.count <= 0) cell = Item_Stack{};

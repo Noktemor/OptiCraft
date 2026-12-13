@@ -237,9 +237,11 @@ void Hostile_Mob::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const {
 glm::vec3 Hostile_Mob::get_hitbox_min() const { glm::vec3 lo, hi; compute_hitbox(lo, hi); return lo; }
 glm::vec3 Hostile_Mob::get_hitbox_max() const { glm::vec3 lo, hi; compute_hitbox(lo, hi); return hi; }
 
-bool Hostile_Mob::take_drowning_damage(float amount) {
+bool Hostile_Mob::take_drowning_damage(float amount,Death_Admission admission) {
     if (m_dying || amount <= 0.0f) return false;
-    m_health -= amount*m_effects.damage_factor();
+    amount*=m_effects.damage_factor();
+    if(m_health-amount<=0.f&&!admission())return false;
+    m_health-=amount;
     m_hurt_flash_timer = 0.4f;
     if (m_health <= 0.0f) {
         m_split_pending=m_kind==Hostile_Kind::Slime&&m_slime_tier>0;
@@ -251,7 +253,7 @@ bool Hostile_Mob::take_drowning_damage(float amount) {
     return false;
 }
 
-bool Hostile_Mob::take_damage(float amount, const glm::vec3& attacker_position) {
+bool Hostile_Mob::take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission) {
     if (m_dying || amount <= 0.0f || m_invulnerable_timer > 0.0f) return false;
     amount*=m_effects.damage_factor();
     // Thick volcanic plates mitigate ordinary impacts and make the species
@@ -259,6 +261,7 @@ bool Hostile_Mob::take_damage(float amount, const glm::vec3& attacker_position) 
     if(m_kind==Hostile_Kind::Emberback)amount*=0.74f;
     const int armor = armor_points();
     if (armor > 0) amount *= std::max(0.20f, 1.0f - 0.04f * static_cast<float>(armor));
+    if (m_health - amount <= 0.f && !admission()) return false;
     m_health -= amount;
     m_invulnerable_timer = stats().invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
@@ -286,7 +289,8 @@ bool Hostile_Mob::take_damage(float amount, const glm::vec3& attacker_position) 
     return false;
 }
 
-Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager, const Hostile_Context& context, Mob_Nav::System* nav) {
+Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager, const Hostile_Context& context, Mob_Nav::System* nav,
+                                   Death_Admission environmental_admission) {
     const Hostile_Stats& s = stats();
     const int regen_ticks = m_effects.update(dt);
     if (!m_dying && regen_ticks > 0) m_health = std::min(s.max_health, m_health + static_cast<float>(regen_ticks));
@@ -342,7 +346,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
             m_daylight_burn_progress += dt;
             while (m_daylight_burn_progress >= 1.0f) {
                 m_daylight_burn_progress -= 1.0f;
-                take_drowning_damage(1.0f);
+                take_drowning_damage(1.0f,environmental_admission);
                 m_hurt_flash_timer = 0.4f;
                 if (m_dying) { m_windup.cancel(); return {}; }
             }
@@ -350,8 +354,8 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
             m_daylight_burn_progress = 0.0f;
         }
     }
-    if (const int events = m_breath.tick(dt, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
-        take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
+    if (const int events = m_breath.tick_resident(dt, wet.head_resident, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
+        take_drowning_damage(static_cast<float>(events) * Config::drown_damage,environmental_admission);
         if(m_dying) {m_windup.cancel();return {}; }
     }
     if (wet.body_in_liquid) {

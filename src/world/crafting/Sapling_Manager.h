@@ -23,6 +23,7 @@
 #include <vector>
 #include "world/blocks/Block_Types.h"
 #include "math/Hash_Utils.h"
+#include "world/crafting/Resident_Plant_Map.h"
 
 class Chunk_Manager;
 
@@ -38,6 +39,7 @@ public:
 
     // Игрок поставил саженец в pos (блок в мире ставит вызывающий).
     void plant(const glm::ivec3& pos, Block_Types sapling);
+    bool plant_world(const glm::ivec3& pos, Block_Types sapling, Chunk_Manager& world);
     // Саженец в pos сломан или заменён (блок в мире меняет вызывающий).
     void remove(const glm::ivec3& pos);
     bool fertilize(const glm::ivec3& pos,const Chunk_Manager& chunks);
@@ -64,6 +66,10 @@ private:
     bool group_loaded(const Chunk_Manager& chunk_manager, const glm::ivec3& origin, int size) const;
 
     float roll_total(int size, Block_Types species);
+    // Prepare new group nodes before changing existing memberships. Only local groups are touched.
+    void replace_groups(const std::vector<glm::ivec3>& old_origins,
+                        const std::vector<std::pair<glm::ivec3, Group>>& replacements,
+                        const std::vector<glm::ivec3>& removed);
     void make_single(const glm::ivec3& pos, Block_Types species);
     void form_group_around(const glm::ivec3& pos);
     // Распускает группу: её саженцы, которые ещё живы (alive), снова становятся одиночными и
@@ -76,7 +82,8 @@ private:
     // pos саженца -> origin группы, которой он принадлежит
     std::unordered_map<glm::ivec3, glm::ivec3, Chunk_Key_Hash> m_member_origin;
     // origin группы -> состояние группы
-    std::unordered_map<glm::ivec3, Group, Chunk_Key_Hash> m_groups;
+    Resident_Plant_Map<Group> m_groups;
+    std::vector<glm::ivec3> m_active_origins;
     std::mt19937 m_rng;
 };
 

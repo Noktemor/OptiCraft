@@ -6,10 +6,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
+#include <atomic>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Все чанки одного пресета генерации лежат в ОДНОМ файле вместо отдельного
@@ -21,32 +25,24 @@
 // система перестаёт нормально кэшировать. Одним файлом это одна ручка, один seek
 // и одна запись.
 //
-// Формат (little-endian, как и раньше — движок собирается только под LE):
+// Формат OPCR v3 (little-endian, совместимое чтение v1/v2):
+//   Сектор 0: два слота заголовка по 64 байта, смещения 0 и 256.
+//   0 magic, 4 version, 8 sector_size, 12 index_offset (u64),
+//   20 index_count, 24/28/32 chunk dimensions, 36 generation (u64),
+//   44 CRC32 индекса, 48 CRC32 байтов заголовка [0,48).
+//   v3: index_offset/count/CRC описывают каталог пространственных страниц.
+//   Запись каталога (24 байта): x/y/z страницы, first_sector, count, CRC32.
+//   Страница содержит до 512 чанков (8x8x8), координаты округляются вниз.
+//   Далее — сектора payload и локальные таблицы индексов (32 байта на запись).
+//   0/4/8 x/y/z, 12 first_sector, 16 sector_count, 20 payload_bytes,
+//   24 format (старший бит: наличие CRC), 28 CRC32 payload.
+//   v1/v2 содержат плоский индекс; миграция COW при первой записи.
 //
-//   [Заголовок, 64 байта]
-//     "OPCR"            4   магия
-//     version           4   = 1
-//     sector_size       4   = 512
-//     index_offset      8   смещение таблицы индекса в байтах
-//     index_count       4   число записей в индексе
-//     size_x/y/z        4*3 размеры чанка, под которые писался файл
-//     reserved          28
-//
-//   [Сектора с данными чанков]
-//
-//   [Таблица индекса: index_count записей по 32 байта]
-//     int32 x, y, z         координаты чанка
-//     uint32 first_sector   смещение данных в секторах
-//     uint32 sector_count   сколько секторов занято
-//     uint32 payload_bytes  длина полезных данных
-//     uint32 format         0 = сырые байты, 1 = RLE
-//     uint32 reserved
-//
-// Устойчивость к падению: индекс пишется в СВОБОДНОЕ место (не поверх текущего), и только
-// после успешного сброса данных на диск обновляется index_offset в заголовке.
-// Старый индекс освобождается уже после этого.
-// Если процесс умрёт посередине, заголовок всё ещё указывает на прошлый
-// валидный индекс, и мир откатится ровно на одно сохранение, а не развалится.
+// Commit: COW payload/index -> flush + fsync -> альтернативный заголовок
+// -> flush + fsync. Обе валидные ревизии защищены от переиспользования
+// секторов. При открытии выбирается новейший корректный заголовок/индекс.
+// Оба слота расположены в одном логическом секторе для миграции v1 без
+// перемещения старых данных. Потеря всего сектора не восстанавливается.
 class Region_File {
 public:
     struct Key {
@@ -69,8 +65,11 @@ public:
     // Один Region_File на путь. World_File копируется по значению внутрь
     // Chunk_Manager, поэтому сам файл живёт отдельно и разделяется через
     // shared_ptr — иначе две копии World_File открыли бы один файл дважды.
-    static std::shared_ptr<Region_File> get(const std::filesystem::path& path);
+    static std::shared_ptr<Region_File> get(const std::filesystem::path& path,
+                                            const std::filesystem::path& legacy_path = {});
     static void flush_all();
+    // Freeze region creation, read-side lazy creation, and writes while copying a world.
+    static bool checkpoint_under(const std::filesystem::path& directory, const std::function<bool()>& copy);
     // Забыть открытые region-файлы внутри каталога (перед удалением мира с диска).
     static void forget_under(const std::filesystem::path& directory);
 
@@ -82,12 +81,30 @@ public:
 
     bool read(const Key& key, Chunk_Block_Grid& blocks);
     bool write(const Key& key, const Chunk_Block_Grid& blocks);
+    // GPU recovery/retirement: skip an identical encoded image only after exact
+    // comparison; still commit any dirty index from an earlier failed write.
+    bool write_if_changed(const Key& key, const Chunk_Block_Grid& blocks);
     // Пакетные операции: замок и сброс индекса один раз на всю пачку. outs[i] / blocks[i] — буферы
     // вызывающего. read_batch сортирует чтения по расположению на диске. ok[i] = 1, если чанк прочитан.
     bool read_batch(const std::vector<Key>& keys, const std::vector<Chunk_Block_Grid*>& outs,
                     std::vector<uint8_t>& ok);
     bool write_batch(const std::vector<Key>& keys, const std::vector<const Chunk_Block_Grid*>& blocks);
+    // Insert-only procedural cache; a saved edit or GPU snapshot always wins.
+    bool write_procedural_batch(const std::vector<Key>& keys, const std::vector<const Chunk_Block_Grid*>& blocks);
+    // Одна фиксация COW для пачки; совпадающие снимки не переписываются.
+    bool write_batch_if_changed(const std::vector<Key>& keys, const std::vector<const Chunk_Block_Grid*>& blocks);
     bool contains(const Key& key);
+    enum class Presence { Unknown, Absent, Present };
+    // Только индекс в памяти: не открывает файл и не ждёт запись/fsync.
+    Presence cached_presence(const Key& key) const;
+    // Durable procedural marker in the CRC-protected v3 format-5 payload.
+    // On reopen the marker is a candidate; full CRC and structure are checked on read.
+    bool recovery_snapshot_cached(const Key& key) const;
+    bool read_recovery_snapshot(const Key& key, Chunk_Block_Grid& blocks);
+    // Returns true if a durable marker must be removed by the next CPU save.
+    bool invalidate_recovery_snapshot(const Key& key);
+    bool write_recovery_batch(const std::vector<Key>& keys, const std::vector<const Chunk_Block_Grid*>& blocks);
+    bool prepare_index();
     // Promotion must not interpret unavailable storage as an empty index.
     // No opening/recovery or file creation on this conservative path.
     bool confirmed_absent(const Key& key);
@@ -103,6 +120,10 @@ private:
         uint32_t sector_count = 0;
         uint32_t payload_bytes = 0;
         uint32_t format = 0;
+        uint32_t checksum = 0;
+        bool checksummed = false;
+        bool recovery_snapshot = false; // admission (revocable within a session)
+        bool recovery_encoded = false;  // marker present in the staged payload
     };
 
     struct Free_Range {
@@ -113,7 +134,16 @@ private:
     static constexpr uint32_t k_sector_size = 512;
     static constexpr uint32_t k_header_size = 64;
     static constexpr uint32_t k_index_entry_size = 32;
-    static constexpr uint32_t k_version = 1;
+    static constexpr uint32_t k_version = 3;
+    static constexpr uint32_t k_directory_entry_size = 24;
+    static constexpr uint32_t k_page_limit = 512;
+    struct Page { uint32_t first = 0, count = 0, crc = 0; };
+    using Pages = std::unordered_map<Key, Page, Key_Hash>;
+    static Key page_key(const Key& k) {
+        const auto floor8 = [](int n) { return n / 8 - (n % 8 < 0); };
+        return {floor8(k.x), floor8(k.y), floor8(k.z)};
+    }
+    static constexpr uint32_t k_header_slot_stride = 256;
     static constexpr uint32_t k_format_raw = 0;
     static constexpr uint32_t k_format_rle = 1;
     // 2 = блоки (RLE или сырые) + разреженные метаданные блоков (ориентация/активность).
@@ -133,14 +163,28 @@ private:
     std::filesystem::path m_path;
     std::fstream m_stream;
     std::unordered_map<Key, Entry, Key_Hash> m_index;
+    // После публикации индекс меняется только короткой операцией под этим замком.
+    // Дисковый mutex никогда не захватывается читателем cached_presence.
+    mutable std::shared_mutex m_index_mutex;
+    std::atomic<bool> m_index_ready{false};
+    Pages m_pages;
+    std::unordered_map<Key, std::vector<Key>, Key_Hash> m_groups;
+    std::unordered_set<Key, Key_Hash> m_dirty_pages;
+    // A failed header sync leaves a potentially published alternate snapshot.
+    std::vector<Free_Range> m_uncertain_ranges;
     std::vector<Free_Range> m_free_list;
     // Старые payload-диапазоны нельзя переиспользовать, пока новый индекс не закреплён
     // заголовком на диске: при аварийном завершении старый индекс должен остаться читаемым.
     std::vector<Free_Range> m_retired_data_ranges;
+    // Only extents exclusive to the previous committed snapshot. Shared extents
+    // remain owned by m_index. Do not recycle until the alternate slot commits.
+    std::vector<Free_Range> m_backup_ranges;
+    uint64_t m_generation = 0;
+    unsigned m_header_slot = 0;
     uint32_t m_next_sector = 0;       // первый сектор за концом занятых данных
     bool m_index_dirty = false;
-    // Где сейчас лежит индекс на диске (0 / 0 — индекса нет). Старый индекс освобождается
-    // только после того, как заголовок начал указывать на новый.
+    // Где лежит активный индекс (0 / 0 — индекса нет). После commit он
+    // становится резервным и освобождается только при следующем commit.
     uint32_t m_index_first_sector = 0;
     uint32_t m_index_sector_count = 0;
     bool m_open = false;
@@ -153,14 +197,18 @@ private:
     // Плоский (распакованный) вид чанка: на диске формат прежний, а в памяти чанк палитровый.
     std::vector<Block_ID> m_scratch_flat;
 
-    bool read_locked(const Key& key, Chunk_Block_Grid& blocks);
-    bool write_locked(const Key& key, const Chunk_Block_Grid& blocks);
+    bool read_locked(const Key& key, Chunk_Block_Grid& blocks, bool require_recovery = false);
+    bool probe_recovery_marker_locked(const Entry& entry);
+    bool write_locked(const Key& key, const Chunk_Block_Grid& blocks, bool compare_existing = false, bool recovery = false);
     bool flush_locked();
     bool open_locked();
     bool create_empty_locked();
     bool read_header_locked();
-    bool write_header_locked(uint64_t index_offset, uint32_t index_count);
-    bool read_index_locked(uint64_t index_offset, uint32_t index_count);
+    bool write_header_locked(uint64_t index_offset, uint32_t index_count,
+                             uint64_t generation, unsigned slot, uint32_t index_crc);
+    bool sync_locked();
+    bool read_index_locked(uint64_t index_offset, uint32_t index_count,
+                           uint32_t version, uint32_t index_crc);
 
     uint32_t allocate_sectors_locked(uint32_t sector_count);
     void release_sectors_locked(uint32_t first_sector, uint32_t sector_count);

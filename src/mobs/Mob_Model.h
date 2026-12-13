@@ -110,16 +110,17 @@ struct Mob_Vertex {
 // Одну загруженную Mob_Model можно (и нужно) переиспользовать для многих
 // экземпляров Mob в мире — сама геометрия/текстуры на GPU одни на всех,
 // у каждого Mob своё только текущее состояние анимации и transform.
-// ВАЖНО про время жизни: деструктор освобождает GL-ресурсы (VAO/VBO/EBO),
-// поэтому любой Mob_Model (и любой Mob, который его держит) должен быть
-// уничтожен ДО разрушения GL-контекста (Window). Если у Game/контейнера
-// с мобами объявление идёт раньше Window по членам класса — порядок
-// автоматически правильный (члены рушатся в обратном порядке объявления).
-// Проверено на практике: если этот порядок нарушить, деструктор падает
-// в glDeleteVertexArrays на мёртвом контексте (segfault).
+// CPU assets are prepared before publication. GL upload is lazy and owner-only.
+// Use create() for shared ownership: final release may occur on a reader thread.
 class Mob_Model {
 public:
     Mob_Model() = default;
+    static std::shared_ptr<Mob_Model> create();
+    static void open_gl_owner();
+    static void drain_gl_retired();
+    static void close_gl_owner();
+    [[nodiscard]] static uint64_t gl_owner_epoch() noexcept;
+    bool ensure_gl_uploaded() const;
     ~Mob_Model();
 
     Mob_Model(const Mob_Model&) = delete;
@@ -145,6 +146,8 @@ public:
     // Вершины, оставленные в оперативной памяти после загрузки на GPU (у свиньи их немного) —
     // нужны для расчёта реальных габаритов модели, см. Mob::get_local_bounds().
     std::shared_ptr<const OptiCraft::Vulkan::EntityAsset> vulkan_asset() const;
+    // Simulation-owner lazy cache, published only as immutable CPU data.
+    std::shared_ptr<const OptiCraft::Vulkan::EntityRig> visual_rig() const;
     const std::vector<Mob_Vertex>& get_cpu_vertices() const { return m_cpu_vertices; }
 
     struct Hit_Region {
@@ -182,15 +185,21 @@ public:
 private:
     bool m_is_loaded = false;
 
-    unsigned int m_vao = 0;
-    unsigned int m_vbo = 0;
-    unsigned int m_ebo = 0;
+    mutable unsigned int m_vao = 0;
+    mutable unsigned int m_vbo = 0;
+    mutable unsigned int m_ebo = 0;
+    mutable bool m_gl_ready = false;
+    mutable uint64_t m_gl_epoch = 0;
+    Mob_Model* m_retired_next = nullptr;
+    static void retire(Mob_Model*) noexcept;
+    void abandon_gl() noexcept;
     size_t m_index_count = 0;
 
     std::vector<Primitive_Range> m_primitive_ranges;
     std::vector<Mob_Vertex> m_cpu_vertices;
     std::vector<uint32_t> m_cpu_indices;
     mutable std::shared_ptr<const OptiCraft::Vulkan::EntityAsset> m_vulkan_asset;
+    mutable std::shared_ptr<const OptiCraft::Vulkan::EntityRig> m_visual_rig;
     mutable bool m_hit_regions_ready = false;
     mutable std::vector<Hit_Region> m_hit_regions;
     bool m_has_bounds = false;
@@ -208,7 +217,7 @@ private:
     // именованию файлов текстур в Blender не нужна вообще.
     std::unordered_map<std::string, std::unique_ptr<Texture>> m_textures;
 
-    void upload_mesh(const std::vector<Mob_Vertex>& vertices, const std::vector<uint32_t>& indices);
+    void upload_mesh(const std::vector<Mob_Vertex>& vertices, const std::vector<uint32_t>& indices) const;
 };
 
 #endif //OPTICRAFT_MOB_MODEL_H

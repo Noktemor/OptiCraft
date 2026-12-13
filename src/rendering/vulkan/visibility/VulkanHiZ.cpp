@@ -1,5 +1,7 @@
 #include "rendering/vulkan/visibility/VulkanHiZ.h"
 #include <algorithm>
+#include <chrono>
+#include <iostream>
 #include <stdexcept>
 namespace OptiCraft::Vulkan {
 namespace {
@@ -27,7 +29,7 @@ void depthBarrier(VkCommandBuffer cmd,VkImage image,bool read){
 }
 void VulkanHiZ::initialize(VulkanFrameRuntime& runtime,
     const std::array<VulkanCullerBuffers,VulkanFrameRuntime::kFramesInFlight>& buffers,
-    std::span<const uint32_t> spv,
+    std::span<const uint32_t> buildSpv,std::span<const uint32_t> cullSpv,
     const std::array<VkBuffer,VulkanFrameRuntime::kFramesInFlight>& miscCommands,VkBuffer miscQuads,VkDeviceSize miscQuadBytes){
     shutdown();if(!runtime.supportsDepthPyramid())return;
     extent_=runtime.extent();if(!extent_.width||!extent_.height)return;
@@ -68,11 +70,26 @@ void VulkanHiZ::initialize(VulkanFrameRuntime& runtime,
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params)};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&layout_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
         check(vkCreatePipelineLayout(device_,&pl,nullptr,&pipelineLayout_));
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};mi.codeSize=spv.size_bytes();mi.pCode=spv.data();VkShaderModule module=VK_NULL_HANDLE;
-        check(vkCreateShaderModule(device_,&mi,nullptr,&module));
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=pipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
-        const auto result=vkCreateComputePipelines(device_,VK_NULL_HANDLE,1,&ci,nullptr,&pipeline_);vkDestroyShaderModule(device_,module,nullptr);check(result);
-    }catch(...){shutdown();} // optional acceleration: original frustum path remains available
+        auto compile=[&](std::span<const uint32_t> code,const char* name,VkPipeline& out){
+            std::cerr<<"[Vulkan] Hi-Z creating "<<name<<" pipeline\n";
+            const auto start=std::chrono::steady_clock::now();
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize=code.size_bytes();mi.pCode=code.data();
+            VkShaderModule module=VK_NULL_HANDLE;
+            check(vkCreateShaderModule(device_,&mi,nullptr,&module));
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.layout=pipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+            ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
+            const auto result=vkCreateComputePipelines(device_,VK_NULL_HANDLE,1,&ci,nullptr,&out);
+            vkDestroyShaderModule(device_,module,nullptr);
+            check(result);
+            std::cerr<<"[Vulkan] Hi-Z "<<name<<" ready in "
+                <<std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now()-start).count()<<" ms\n";
+        };
+        compile(buildSpv,"pyramid",buildPipeline_);
+        compile(cullSpv,"culling",cullPipeline_);
+    }catch(...){shutdown();throw;} // optional acceleration: original frustum path remains available
 }
 void VulkanHiZ::record(VulkanFrameRuntime& runtime,const VulkanFrameRuntime::Frame& frame,const WorldViewParams& view,uint32_t count){
     auto& s=slots_.at(frame.frameSlot);const auto cmd=frame.cmd;
@@ -84,16 +101,22 @@ void VulkanHiZ::record(VulkanFrameRuntime& runtime,const VulkanFrameRuntime::Fra
     // The first pass read these same indirect buffers. Complete those reads before overwrite.
     memoryBarrier(cmd,VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT);
     if(s.buffers.compact){vkCmdFillBuffer(cmd,s.buffers.buffers[4],0,4,0);memoryBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);}
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_);
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,buildPipeline_);
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout_,0,1,&s.set,0,nullptr);
-    Params p{view.vp,view.eyeAmbient,{extent_.width,extent_.height,count,s.buffers.compact?1u:0u},{}};
+    Params p{view.vp,view.eyeAmbient,{extent_.width,extent_.height,count,s.buffers.compact?1u:0u},{},{}};
     auto dispatch=[&](uint32_t work){for(uint32_t first=0;first<work;){const uint32_t batch=uint32_t(std::min(uint64_t(work-first),uint64_t(maxGroups_)*64));p.op[2]=first;vkCmdPushConstants(cmd,pipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);vkCmdDispatch(cmd,(batch+63)/64,1,1);first+=batch;}};
     uint32_t w=(extent_.width+7)/8,h=(extent_.height+7)/8;
-    for(uint32_t level=0;;++level){p.op[0]=level?1u:0u;p.op[1]=level;dispatch(w*h);
+    uint32_t previousW=0,previousH=0,previousStart=0,start=0;
+    for(bool base=true;;base=false){
+        p.op[0]=base?0u:1u;
+        p.op[1]=previousStart;p.op[3]=start;p.sizes={w,h,previousW,previousH};
+        dispatch(w*h);
         memoryBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
         if(w==1&&h==1)break;
+        previousW=w;previousH=h;previousStart=start;start+=w*h;
         w=(w+1)/2;h=(h+1)/2;
     }
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,cullPipeline_);
     p.op[0]=2;dispatch(count);
     // Preserve the already sorted misc order; zero only proven hidden commands.
     p.op[0]=3;dispatch(count);
@@ -102,12 +125,13 @@ void VulkanHiZ::record(VulkanFrameRuntime& runtime,const VulkanFrameRuntime::Fra
 }
 void VulkanHiZ::shutdown()noexcept{
     if(!device_)return;
-    if(pipeline_)vkDestroyPipeline(device_,pipeline_,nullptr);
+    if(cullPipeline_)vkDestroyPipeline(device_,cullPipeline_,nullptr);
+    if(buildPipeline_)vkDestroyPipeline(device_,buildPipeline_,nullptr);
     if(pipelineLayout_)vkDestroyPipelineLayout(device_,pipelineLayout_,nullptr);
     if(pool_)vkDestroyDescriptorPool(device_,pool_,nullptr);
     if(layout_)vkDestroyDescriptorSetLayout(device_,layout_,nullptr);
     if(sampler_)vkDestroySampler(device_,sampler_,nullptr);
     for(auto& s:slots_){s.pyramid.destroy();s.set=VK_NULL_HANDLE;}
-    pipeline_=VK_NULL_HANDLE;pipelineLayout_=VK_NULL_HANDLE;pool_=VK_NULL_HANDLE;layout_=VK_NULL_HANDLE;sampler_=VK_NULL_HANDLE;device_=VK_NULL_HANDLE;
+    buildPipeline_=cullPipeline_=VK_NULL_HANDLE;pipelineLayout_=VK_NULL_HANDLE;pool_=VK_NULL_HANDLE;layout_=VK_NULL_HANDLE;sampler_=VK_NULL_HANDLE;device_=VK_NULL_HANDLE;
 }
 }

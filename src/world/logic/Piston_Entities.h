@@ -31,6 +31,10 @@ public:
             if(m_cells.empty())m_bounds=b;
             else {m_bounds.lo=glm::min(m_bounds.lo,b.lo);m_bounds.hi=glm::max(m_bounds.hi,b.hi);}
             m_cells.push_back({b,cell.slime});
+            if(cell.carries_top&&motion.y==0){
+                m_top_supports.push_back(p);
+                m_bounds.hi.y=std::max(m_bounds.hi.y,p.y+1.f+2*k_support_tolerance);
+            }
         }
     }
     Push displacement(const Box& body) const {
@@ -45,12 +49,25 @@ public:
             // one cell; a pre-existing overlap is rejected by final clearance.
             distance=std::max(distance,std::min(n,1.f));slime|=cell.slime;
         }
+        // Carry bodies supported by the source's top, not by the destination
+        // or the whole swept rectangle. Slime retains its collision impulse
+        // only when a side actually intersects the body.
+        for(const auto& p:m_top_supports){
+            const float gap=body.lo.y-(p.y+1.f);
+            const float x=(body.lo.x+body.hi.x)*.5f,z=(body.lo.z+body.hi.z)*.5f;
+            if(std::abs(gap)<=k_support_tolerance&&x>=p.x&&x<p.x+1.f&&z>=p.z&&z<p.z+1.f){
+                Push result{};result.delta[axis]=float(sign)*(slime?1.001f:1.f);result.slime=slime;
+                return result;
+            }
+        }
         Push result{};if(distance>0){result.delta[axis]=float(sign)*(distance+.001f);result.slime=slime;}
         return result;
     }
 private:
+    static constexpr float k_support_tolerance=.004f;
     struct Cell {Box box;bool slime;};
     glm::ivec3 m_motion;Box m_bounds{};std::vector<Cell> m_cells;
+    std::vector<glm::vec3> m_top_supports;
 };
 // Validate the entire destination AABB; exact face contacts do not intersect.
 // Missing cells are treated as obstructed.

@@ -19,6 +19,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <new>
+#include <type_traits>
 #include <vector>
 
 // Width — ширина корзины в единицах приоритета, Count — число корзин (приоритеты >= Width*Count
@@ -39,11 +42,14 @@ public:
         for (auto& flags : m_nonempty) flags.store(0, std::memory_order_relaxed);
     }
 
-    void push(T value, int priority) {
+    void push(T value, int priority) { push_retained(value, priority); }
+
+    // Preserve caller ownership if the overflow deque cannot allocate.
+    void push_retained(T& value, int priority) {
         const int bucket = std::clamp(priority / kBucketWidth, 0, kBucketCount - 1);
         // Публикуем элемент раньше бита непустоты: consumer, увидевший бит, гарантированно
         // попробует уже опубликованный элемент. Несколько producer безопасно ставят один бит.
-        m_buckets[static_cast<size_t>(bucket)]->push(std::move(value));
+        m_buckets[static_cast<size_t>(bucket)]->push_retained(value);
         const size_t word = static_cast<size_t>(bucket) >> 6u;
         const uint64_t mask = uint64_t{1} << (static_cast<unsigned>(bucket) & 63u);
         m_nonempty[word].fetch_or(mask, std::memory_order_release);
@@ -77,12 +83,58 @@ public:
         return false;
     }
 
+    // World-owner only. Reserve before removing any task; retain the unpublished
+    // suffix across updates if a destination bucket cannot allocate. Workers still
+    // access only the regular MPMC buckets. A bounded pass cannot chase producers.
+    template<class Score>
+    bool reprioritize(Score&& score, std::atomic<size_t>* count = nullptr) {
+        static_assert(std::is_nothrow_default_constructible_v<T> &&
+                      std::is_nothrow_move_assignable_v<T> &&
+                      std::is_nothrow_move_constructible_v<T>);
+        constexpr size_t max_pass = 4096;
+        m_reprioritize_retry = true;
+        try {
+            if (m_reprioritize.empty()) {
+                m_reprioritize.reserve(max_pass);
+                for (size_t i = 0; i < max_pass; ++i) {
+                    T item{};
+                    if (!try_pop(item)) break;
+                    if (count) count->fetch_sub(1);
+                    m_reprioritize.push_back(std::move(item));
+                }
+            }
+            while (m_reprioritize_cursor < m_reprioritize.size()) {
+                T& item = m_reprioritize[m_reprioritize_cursor];
+                const std::optional<int> priority = score(item);
+                if (priority) {
+                    // Count before publication: a worker may immediately pop it.
+                    if (count) count->fetch_add(1);
+                    try { push_retained(item, *priority); }
+                    catch (...) { if (count) count->fetch_sub(1); throw; }
+                }
+                ++m_reprioritize_cursor;
+            }
+            m_reprioritize.clear();
+            m_reprioritize_cursor = 0;
+            m_reprioritize_retry = false;
+            return true;
+        } catch (const std::bad_alloc&) { return false; }
+    }
+
+    bool reprioritize_pending() const noexcept { return m_reprioritize_retry; }
+
     void clear() {
+        m_reprioritize.clear();
+        m_reprioritize_cursor = 0;
+        m_reprioritize_retry = false;
         for (auto& bucket : m_buckets) bucket->clear();
         for (auto& flags : m_nonempty) flags.store(0, std::memory_order_release);
     }
 
 private:
+    std::vector<T> m_reprioritize;
+    size_t m_reprioritize_cursor = 0;
+    bool m_reprioritize_retry = false;
     std::vector<std::unique_ptr<Mpmc_Queue<T>>> m_buckets;
     std::array<std::atomic<uint64_t>, kFlagWords> m_nonempty{};
 };

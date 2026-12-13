@@ -173,9 +173,121 @@
       "output": "Cooked Fish",
       "count": 1,
       "time": 10
+    },
+    {
+      "input": "Packed Clay",
+      "output": "Fired Clay",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "White Fired Clay",
+      "output": "White Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Orange Fired Clay",
+      "output": "Orange Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Magenta Fired Clay",
+      "output": "Magenta Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Light Blue Fired Clay",
+      "output": "Light Blue Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Yellow Fired Clay",
+      "output": "Yellow Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Lime Fired Clay",
+      "output": "Lime Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Pink Fired Clay",
+      "output": "Pink Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Gray Fired Clay",
+      "output": "Gray Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Light Gray Fired Clay",
+      "output": "Light Gray Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Cyan Fired Clay",
+      "output": "Cyan Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Purple Fired Clay",
+      "output": "Purple Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Blue Fired Clay",
+      "output": "Blue Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Brown Fired Clay",
+      "output": "Brown Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Green Fired Clay",
+      "output": "Green Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Red Fired Clay",
+      "output": "Red Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Black Fired Clay",
+      "output": "Black Glazed Tiles",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Wet Sponge",
+      "output": "Sponge",
+      "count": 1,
+      "time": 10
     }
   ],
   "fuels": [
+    {
+      "item": "Lava Bucket",
+      "burn_time": 1000
+    },
     {
       "item": "Charcoal",
       "burn_time": 80

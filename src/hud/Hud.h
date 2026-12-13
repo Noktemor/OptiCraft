@@ -1,9 +1,12 @@
 #ifndef OPTICRAFT_HUD_H
 #define OPTICRAFT_HUD_H
 
+#include "hud/Crypt_Tracker.h"
+#include "hud/Crypt_Menu.h"
 #include <optional>
 #include <glm/glm.hpp>
 #include "hud/Minimap.h"
+#include "hud/Hud_Inventory_Slot.h"
 #include "entities/effects/Status_Effects.h"
 #include <array>
 #include <functional>
@@ -48,6 +51,7 @@ struct Hud_Debug_Stats {
     size_t sections_culled;
     size_t sections_occluded;
     bool is_flying; // "призрак" (ghost/noclip-полёт) vs "странник" (ходит по земле)
+    bool is_gliding=false;
     float day_night_normalized_time; // [0,1) — см. Day_Night_Cycle::get_normalized_time
     std::string biome_name; // текущий биом под игроком, см. World_Generator::get_biome_name
     std::string effects_line; // активные эффекты игрока (пусто — без строки)
@@ -78,26 +82,6 @@ struct Hud_Debug_Stats {
 struct Hud_Rect {
     float x = 0, y = 0, w = 0, h = 0;
     bool contains(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
-};
-
-// Один слот инвентаря/хотбара для отрисовки: иконка (координаты UV в текстурном атласе) + имя.
-struct Hud_Inventory_Slot {
-    glm::vec4 icon_uv; // (u0, v0, u1, v1), см. Texture_Atlas::get_uv_coords — плоская иконка
-    std::string name;
-    int count = 0;     // >1 — рисуем число поверх иконки (стак ресурсов в Survival)
-    bool empty = false; // true — пустой слот (Survival: ещё не собрано), иконка не рисуется
-    float durability = -1.0f; // 0..1 остаток прочности инструмента; < 0 — не инструмент или целый (полоска не рисуется)
-    bool enchanted = false; // purple trim in item slots
-    // Блок рисуется как изометрический куб с тремя гранями (как в Minecraft); предметы и
-    // растения («крестики») остаются плоскими и используют icon_uv.
-    bool as_cube = false;
-    bool as_stairs = false; // ступеньки имеют отдельную ступенчатую изометрическую форму
-    bool as_slab = false;   // плита ниже обычного куба
-    Block_Shape icon_shape = Block_Shape::None; // специальная объемная форма (плиты, двери, кровати, рычаги и факелы)
-    glm::vec4 uv_cube_top{0.0f};
-    glm::vec4 uv_cube_left{0.0f};   // левая видимая грань (у печи/сундука здесь лицевая сторона)
-    glm::vec4 uv_cube_right{0.0f};
-    glm::vec4 uv_cube_bottom{0.0f}; // материал третьего компонента (ручка рычага)
 };
 
 // Строка чата: текст, ошибка ли это (рисуется красным) и сколько секунд ещё показывать её
@@ -167,6 +151,7 @@ struct Hud_Panel_Slot {
     glm::vec2 pos;     // левый верхний угол РАМКИ слота (18x18), GUI-пиксели от угла панели
     int id = 0;        // что вернуть вызывающему коду при клике/наведении
     bool output = false; // слот-результат (крупнее, без подложки-углубления)
+    bool disabled = false; // выключенная пустая ячейка сборщика
 };
 
 struct Hud_Panel_Label {
@@ -265,7 +250,7 @@ public:
 
     // --- игровой HUD ---------------------------------------------------------
     void draw_waypoint_labels(int w,int h,const glm::mat4& vp,glm::vec3 player,const std::vector<Minimap::Marker>& marks);
-    void draw_minimap_panel(int w,int h,const Minimap& map,glm::vec3 p);
+    void draw_minimap_panel(int w,int h,const Minimap::Panel_View& map);
     void draw_minimap(int window_width,int window_height,const Minimap::View& map);
     void draw_crosshair(int window_width, int window_height, bool target_hit);
     // Сердца и куриные ножки над хотбаром (только Survival).
@@ -275,18 +260,23 @@ public:
     void draw_boss_bar(int window_width, int window_height, const std::string& name,
                        float health, float max_health, const std::string& state, int row);
     void draw_player_status(int window_width, int window_height,
-                            int health, int max_health,
+                            int health, int max_health, unsigned absorption,
                             int food, int max_food,
                             float air = 0.0f, float max_air = 0.0f);
     // Тонкая полоска под прицелом: прогресс ломания блока / поедания еды (fraction 0..1).
-    void draw_effect_status(int w,int h,const Status_Effects& effects);
+    void draw_effect_status(int w,int h,std::span<const Effect_Slot> effects);
+    void draw_crypt_menu(int w,int h,const Crypt_Menu& menu,glm::vec2 cursor,const Texture_Atlas& atlas);
+    void draw_fishing(int w,int h,const glm::mat4& view_projection,glm::vec3 bobber,float bite,bool offhand);
+    void draw_crypt_tracker(int w,int h,const Crypt_Tracker& tracker);
+    void draw_mob_name(int w,int h,const glm::mat4& vp,glm::vec3 anchor,const std::string& name);
     void draw_copper_signal(int w,int h,std::optional<int> signal);
+    void draw_raised_shield(int w,int h,const Texture_Atlas& atlas,const glm::vec4& uv,bool offhand,float progress);
     void draw_item_use(int width,int height,const Texture_Atlas& atlas,const glm::vec4& uv,bool bow,float fraction);
     void draw_action_progress(int window_width, int window_height, float fraction, const glm::vec4& color);
     void draw_hotbar(int window_width, int window_height,
                      const Texture_Atlas& block_atlas,
-                     const std::vector<Hud_Inventory_Slot>& slots,
-                     int selected_index, bool survival);
+                     std::span<const Hud_Inventory_Slot> slots,
+                     int selected_index, bool survival,const Hud_Inventory_Slot& offhand={},float guard=0.f);
     void draw_block_highlight(const glm::ivec3& block_pos,
                               const glm::mat4& view,
                               const glm::mat4& projection);
@@ -294,17 +284,20 @@ public:
     void draw_box_highlight(const glm::vec3& lo, const glm::vec3& hi,
                             const glm::mat4& view,
                             const glm::mat4& projection);
+    void draw_door_highlight(glm::ivec3 clicked,uint8_t meta,bool joined,
+                             const glm::mat4& view,const glm::mat4& projection);
     void draw_vignette(int window_width, int window_height);
     // Сила виньетки 0..1 (0 — выключена). Задаётся уровнем из настроек.
     void set_vignette_strength(float strength) { m_vignette_strength = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength); }
     float get_vignette_strength() const { return m_vignette_strength; }
     void draw_underwater_overlay(int window_width, int window_height);
+    void draw_pumpkin_mask(int w,int h);
     void draw_debug_overlay(int window_width, int window_height, const Hud_Debug_Stats& stats);
     void draw_chat_overlay(int window_width, int window_height,
                            const std::vector<Hud_Chat_Line>& log_lines,
                            const std::string& input_line,
                            bool chat_open,
-                           bool caret_visible);
+                           bool caret_visible, bool reserve_absorption_row=false);
 
     // Ширина строки в экранных пикселях при данном целом масштабе шрифта.
     float get_text_width(const std::string& text, float scale) const;
@@ -343,11 +336,13 @@ private:
                      const glm::vec4& uv, const glm::vec4& color);
     void begin_icon_batch(const Texture_Atlas& atlas);
     void end_icon_batch();
-    void draw_slot_contents(const std::vector<Hud_Inventory_Slot>& slots,
-                            const std::vector<glm::vec2>& icon_positions,
+    void draw_slot_contents(std::span<const Hud_Inventory_Slot> slots,
+                            std::span<const glm::vec2> icon_positions,
                             float icon_size, float scale, const Texture_Atlas& atlas);
     void draw_widget(const Hud_Widget& widget, const Hud_Rect& rect, bool hovered,
                      float scale, bool caret_visible);
+
+    void draw_highlight_lines(std::span<const float> vertices,const glm::mat4& view,const glm::mat4& projection);
 
     Shader* m_line_shader = nullptr;
     Shader* m_vignette_shader = nullptr;

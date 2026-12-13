@@ -60,12 +60,19 @@ public:
 
     // Батч-запрос для вертикального столбца: регион ищется один раз, а не на каждый воксель.
     // Результат i записывается в out[i * y_stride]; это позволяет сразу писать в layout y,z,x.
+    // A full 32^3 aligned section. Output must be zero-initialized.
+    void stamp_chunk_kinds(int chunk_x,int chunk_z,int first_y,Cave_Kind* out) const;
+    // Для материала важны только вырезание и вода. Раздельные сетевые и
+    // закрытые пещеры остаются в региональном хранилище без изменений.
+    struct Material_Row { uint32_t carved=0, wet=0; };
+    void stamp_material_rows(int chunk_x,int chunk_z,int first_y,Material_Row* rows) const;
     void fill_column_kinds(int world_x, int world_z, int first_y, int count,
                            Cave_Kind* out, size_t y_stride = 1) const;
 
     // Для тестов и инструментов: сбросить кэш регионов (результат не меняется).
     void clear_cache() const;
-    void use_fp32_contract(bool enabled);
+    size_t release_unused_regions() const { return m_regions.release_unused_ready() + m_gpu_stamps.release_unused_ready(); }
+    void use_fp32_contract(bool enabled,bool ridge=false);
     bool export_gpu_noise_tables(Gpu_Noise_Tables&) const;
     bool export_gpu_tables(Gpu_Cave_Dispatch::Tables& out) const;
     // Async chunk scheduling API: probe without waiting, then warm on a preparation worker.
@@ -84,6 +91,7 @@ public:
 
 private:
     bool m_fp32=false;
+    bool m_ridge=false;
     void build_fp32_region(Region&) const;
     std::shared_ptr<const Region> fetch_region(int rx, int rz) const;
 

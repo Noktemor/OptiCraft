@@ -5,9 +5,12 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
+#include "input/Minimap_Panel_Input.h"
 class Chunk_Manager;
 
 // Owner-thread map of published block grids. No worldgen fallback, no chunk pins,
@@ -24,6 +27,7 @@ public:
         std::vector<Marker> markers; // x,z are screen cell coordinates, y is distance/unused
         glm::vec2 direction{0,-1};
         glm::vec2 north{0,-1};
+        std::optional<glm::vec2> cursor_delta{glm::vec2(0)};
         std::string caption, coordinates;
         bool enlarged=false, list=false, circle=false;
         std::vector<std::string> waypoint_lines, info_lines;
@@ -31,6 +35,18 @@ public:
         int size_setting=1, anchor=1, offset_x=0, offset_y=0;
         bool center_large=false;
     };
+    struct Panel_View : Minimap_Panel_Input::Display {
+        std::string title;
+        std::vector<std::string> lines;
+    };
+    struct Presentation {
+        std::optional<View> map;
+        std::optional<Panel_View> panel;
+        std::vector<Marker> labels;
+    };
+    [[nodiscard]] std::shared_ptr<const Presentation> capture_presentation(
+        glm::vec3 player, glm::vec3 front, const std::vector<Marker>& entities,
+        bool allowed, bool show_gameplay) const;
     bool enabled=true, radar=true, rotating=false, enlarged=false, list=false, circle=false, grid=false, world_labels=true;
     Mode mode=Mode::Auto;
     bool coordinates=true, biome_info=false, light_info=false, time_info=false, angles_info=false;
@@ -60,6 +76,9 @@ public:
     using GpuTile = std::function<bool(int,int,std::array<uint32_t,64>&)>;
     using GpuCaveTile = std::function<bool(int,int,int,std::array<uint32_t,64>&)>;
     void tick(const Chunk_Manager& world,glm::vec3 player,const GpuTile& gpu={},const GpuCaveTile& gpuCave={});
+    [[nodiscard]] uint32_t survey_pixel(int cell_x,int cell_z) const;
+    bool surface_scanning()const{return enabled&&initialized_&&!cave_;}
+    void warm_survey(const Chunk_Manager& world,glm::vec3 position,unsigned slot);
     void add_waypoint(glm::vec3 p,bool death=false);
     void remove_nearest(glm::vec3 p);
     bool add_named(glm::vec3 p,const std::string& name);

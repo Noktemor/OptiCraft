@@ -32,6 +32,15 @@ public:
             extent=std::max(extent,e.value/stride_+1u);
         return extent;
     }
+    // No compaction: never relocate a live GPU offset. Under pressure trim
+    // straight to the safe extent (plus the configured startup floor).
+    static uint32_t trimTarget(uint32_t capacity,uint32_t floor,uint32_t dense,
+                               uint32_t extent,bool pressure) noexcept {
+        if(!floor || capacity<=floor || extent>capacity || dense>extent)return capacity;
+        if(!pressure && dense>capacity/4u)return capacity;
+        const auto target=std::max({floor,extent,pressure?0u:capacity/2u});
+        return target<capacity && target<=capacity-capacity/4u?target:capacity;
+    }
     void shrink(uint32_t capacity){
         if(!capacity || capacity>capacity_ || capacity<usedExtent())
             throw std::logic_error("Invalid voxel page shrink");

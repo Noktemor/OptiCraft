@@ -126,10 +126,11 @@ bool Pig::take_drowning_damage(float amount) {
     return false;
 }
 
-bool Pig::take_damage(float amount, const glm::vec3& attacker_position) {
+bool Pig::take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission) {
     if (m_dying || amount <= 0.0f || m_invulnerable_timer > 0.0f) return false;
 
     amount*=m_effects.damage_factor();
+    if (m_health - amount <= 0.f && !admission()) return false;
     m_health -= amount;
     m_invulnerable_timer = Config::pig_invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
@@ -222,8 +223,9 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
 
     // Вода: свинья плавает (всплывает), воздух тратится, пока голова под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, Config::pig_height);
-    if (const int events = m_breath.tick(delta_time, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
+    if (const int events = m_breath.tick_resident(delta_time, wet.head_resident, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
         take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
+        if(m_dying)return;
     }
 
     // Гравитация — та же схема, что и у игрока (Player::update): скорость копится
@@ -239,12 +241,13 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
 
     // Горизонтальное движение: испуганная свинья бежит быстрее и не останавливается, обычная —
     // только в состоянии Walking; поверх всего накладывается затухающее отбрасывание.
-    const bool panicking = m_panic_timer > 0.0f;
+    const bool panicking = m_panic_timer > 0.0f && !m_lead_goal;
     glm::vec3 horizontal_velocity = m_knockback;
-    const bool seeking = m_seek_timer > 0.0f && !panicking;
+    const bool seeking = !panicking && (m_lead_goal?Animal_Lead::pull(position,*m_lead_goal):m_seek_timer>0.f);
     bool nav_jump = false;
-    if (nav && (panicking || seeking || state == Pig_State::Walking)) {
-        glm::vec3 goal = panicking ? m_panic_target : (seeking ? m_seek_target : m_wander_target);
+    const bool roaming = !m_lead_goal && state == Pig_State::Walking;
+    if (nav && (panicking || seeking || roaming)) {
+        glm::vec3 goal = panicking ? m_panic_target : (seeking ? m_lead_goal.value_or(m_seek_target) : m_wander_target);
         if (panicking && glm::length(glm::vec2(goal.x-position.x,goal.z-position.z))<2.5f) {
             m_panic_target = position + m_walk_direction * 10.0f;
             goal = m_panic_target;
@@ -262,7 +265,7 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
         m_navigation_agent.reset();
         if (panicking) horizontal_velocity += m_walk_direction * Config::pig_panic_speed;
         else if (seeking) horizontal_velocity += m_seek_dir * Config::pig_walk_speed * 1.8f;
-        else if (state == Pig_State::Walking) horizontal_velocity += m_walk_direction * Config::pig_walk_speed;
+        else if (roaming) horizontal_velocity += m_walk_direction * Config::pig_walk_speed;
     }
     m_knockback *= std::exp(-6.0f * delta_time);
     if (glm::length(m_knockback) < 0.05f) m_knockback = glm::vec3(0.0f);
@@ -287,7 +290,7 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     }
 
     // Убегая, свинья перепрыгивает уступ в один блок, а не упирается в него.
-    if ((panicking || seeking || state == Pig_State::Walking) && (blocked || nav_jump) && m_on_ground) {
+    if ((panicking || seeking || roaming) && (blocked || nav_jump) && m_on_ground) {
         m_vertical_velocity = 7.0f*m_effects.jump_factor();
         m_on_ground = false;
     }

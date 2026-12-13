@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OptiCraft VERSION 0.13.3)
+project(OptiCraft VERSION 0.14.0)
 
 option(OPTICRAFT_WORLDGEN_PARITY_AUDIT "Compare every GPU-generated chunk with CPU and count mismatches" OFF)
 # Release never contains the CPU oracle, even if a stale cache enables the option.
@@ -281,7 +281,9 @@ set(OPTICRAFT_TRACY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/tracy" CACHE PATH
 if(OPTICRAFT_TRACY AND EXISTS ${OPTICRAFT_TRACY_DIR}/public/TracyClient.cpp)
     target_sources(${PROJECT_NAME} PRIVATE ${OPTICRAFT_TRACY_DIR}/public/TracyClient.cpp)
     target_include_directories(${PROJECT_NAME} PRIVATE ${OPTICRAFT_TRACY_DIR}/public)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE TRACY_ENABLE)
+    # The continuous Tracy mode buffers every event while waiting for a viewer.
+    # Record on connection so running normally does not retain an idle trace.
+    target_compile_definitions(${PROJECT_NAME} PRIVATE TRACY_ENABLE TRACY_ON_DEMAND)
     message(STATUS "Tracy: клиент включён (${OPTICRAFT_TRACY_DIR})")
 elseif(OPTICRAFT_TRACY)
     message(WARNING "Tracy: external/tracy не найден — сборка без профайлера")
@@ -370,6 +372,9 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${CMAKE_CURRENT_SOURCE_DIR}/assets
         $<TARGET_FILE_DIR:${PROJECT_NAME}>/assets
+        # copy_directory does not prune an older build's obsolete source atlas.
+        COMMAND ${CMAKE_COMMAND} -E rm -rf
+        $<TARGET_FILE_DIR:${PROJECT_NAME}>/assets/texture/vanilla_plus_sources
         COMMENT "Копирование папки assets в директорию сборки"
 )
 
@@ -413,6 +418,7 @@ if(OPTICRAFT_VULKAN)
                 ${SRC_DIR}/rendering/vulkan/core/VulkanGameMirror.cpp
                 ${SRC_DIR}/rendering/vulkan/ui/VulkanUiPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/ui/VulkanVignettePipeline.cpp
+                ${SRC_DIR}/rendering/vulkan/ui/VulkanPostPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/ui/VulkanSkyPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/entities/VulkanItemPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/entities/VulkanEntityPipeline.cpp
@@ -450,10 +456,18 @@ if(OPTICRAFT_VULKAN)
                     voxel_misc.vert voxel_misc.frag
                     voxel_textured.vert voxel_textured.frag
                     minimap_surface.comp voxel_count.comp voxel_emit.comp voxel_finalize.comp
-                    voxel_publish.comp voxel_cull.comp voxel_misc_cull.comp voxel_hiz.comp voxel_alpha_sort.comp
-                    voxel_debug.vert voxel_debug.frag ui.vert ui.frag vignette.vert vignette.frag sky.frag item.vert item.frag entity.vert entity.frag)
+                    voxel_publish.comp voxel_cull.comp voxel_misc_cull.comp voxel_hiz_build.comp voxel_hiz.comp voxel_alpha_sort.comp
+                    voxel_debug.vert voxel_debug.frag ui.vert ui.frag vignette.vert vignette.frag post.frag sky.frag item.vert item.frag entity.vert entity.frag)
                 set(input "${OC_VK_SHADER_DIR}/${shader}")
                 set(output "${OC_VK_SPV_DIR}/${shader}.spv")
+                unset(appearance_dep)
+                if(shader MATCHES "^voxel_(textured|misc)[.](vert|frag)$")
+                    set(appearance_dep "${OC_VK_SHADER_DIR}/chunk_appearance.glsl")
+                endif()
+                unset(object_light_dep)
+                if(shader STREQUAL "entity.frag" OR shader STREQUAL "item.frag")
+                    set(object_light_dep "${OC_VK_SHADER_DIR}/object_light.glsl")
+                endif()
                 if(shader STREQUAL "worldgen_dimension.comp")
                     add_custom_command(OUTPUT "${output}"
                         COMMAND ${CMAKE_COMMAND} -E make_directory "${OC_VK_SPV_DIR}"
@@ -470,7 +484,9 @@ if(OPTICRAFT_VULKAN)
                             "${OC_VK_SHADER_DIR}/mesher_common.glsl"
                             "${OC_VK_SHADER_DIR}/voxel_misc_common.glsl"
                             "${OC_VK_SHADER_DIR}/dynamic_light.glsl"
+                            ${object_light_dep}
                             "${OC_VK_SHADER_DIR}/voxel_address.glsl"
+                            ${appearance_dep}
                         VERBATIM)
                 endif()
                 list(APPEND OC_VK_SPVS "${output}")
@@ -515,17 +531,151 @@ endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE OptiCraft_VulkanCore)
 
 include(CTest)
+# Regression assertions must not disappear in Release.
+function(opticraft_enable_test_assertions target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(${target} PRIVATE -UNDEBUG)
+    endif()
+endfunction()
+if(BUILD_TESTING)
+    add_executable(opticraft_expedition_journal_test tests/expedition_journal.cpp)
+    target_include_directories(opticraft_expedition_journal_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_expedition_journal_test)
+    add_test(NAME expedition_journal COMMAND opticraft_expedition_journal_test)
+    add_executable(opticraft_crypt_expeditions_test tests/crypt_expeditions.cpp src/world/structures/Dungeon_Layout.cpp)
+    target_include_directories(opticraft_crypt_expeditions_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_crypt_expeditions_test)
+    add_test(NAME crypt_expeditions COMMAND opticraft_crypt_expeditions_test)
+    add_executable(opticraft_color_workshop_test tests/color_workshop.cpp)
+    target_include_directories(opticraft_color_workshop_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_color_workshop_test)
+    add_test(NAME color_workshop COMMAND opticraft_color_workshop_test)
+    add_executable(opticraft_color_recipes_test tests/color_recipes.cpp src/world/crafting/Recipe.cpp
+        src/world/crafting/Smelting.cpp src/utils/text/Json.cpp src/utils/binary/Binary_Json.cpp)
+    target_include_directories(opticraft_color_recipes_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_color_recipes_test)
+    add_test(NAME color_recipes COMMAND opticraft_color_recipes_test WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    add_executable(opticraft_tamped_path_test tests/tamped_path.cpp src/world/blocks/Block_Shapes.cpp)
+    target_include_directories(opticraft_tamped_path_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_tamped_path_test)
+    add_test(NAME tamped_path COMMAND opticraft_tamped_path_test)
+
+    add_executable(opticraft_knight_visual_fit_test tests/knight_visual_fit.cpp)
+    target_include_directories(opticraft_knight_visual_fit_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_knight_visual_fit_test)
+    add_test(NAME knight_visual_fit COMMAND opticraft_knight_visual_fit_test)
+
+    add_executable(opticraft_fishing_line_test tests/fishing_line.cpp)
+    target_include_directories(opticraft_fishing_line_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_fishing_line_test)
+    add_test(NAME fishing_line COMMAND opticraft_fishing_line_test)
+    add_executable(opticraft_shield_offhand_test tests/shield_offhand.cpp src/entities/player/Inventory.cpp)
+    target_include_directories(opticraft_shield_offhand_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_shield_offhand_test)
+    add_test(NAME shield_offhand COMMAND opticraft_shield_offhand_test)
+    add_executable(opticraft_chicken_egg_test tests/chicken_egg.cpp)
+    target_include_directories(opticraft_chicken_egg_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_chicken_egg_test)
+    add_test(NAME chicken_egg COMMAND opticraft_chicken_egg_test)
+    add_executable(opticraft_rail_carts_test tests/rail_carts.cpp)
+    target_include_directories(opticraft_rail_carts_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_rail_carts_test)
+    add_test(NAME rail_carts COMMAND opticraft_rail_carts_test)
+    add_executable(opticraft_brew_batch_test tests/brew_batch.cpp src/world/blocks/Block_Entity.cpp
+        src/world/blocks/Block_Entity_Store.cpp src/entities/effects/Status_Effects.cpp
+        src/utils/text/Json.cpp src/utils/binary/Binary_Json.cpp)
+    target_include_directories(opticraft_brew_batch_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_brew_batch_test)
+    add_test(NAME brew_batch COMMAND opticraft_brew_batch_test)
+    add_executable(opticraft_cauldron_rain_test tests/cauldron_rain.cpp)
+    target_include_directories(opticraft_cauldron_rain_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_cauldron_rain_test)
+    add_test(NAME cauldron_rain COMMAND opticraft_cauldron_rain_test)
+    add_executable(opticraft_crested_whistler_test tests/crested_whistler.cpp)
+    target_include_directories(opticraft_crested_whistler_test PRIVATE src external/glad/include external/cgltf external/opensimplex)
+    opticraft_enable_test_assertions(opticraft_crested_whistler_test)
+    add_test(NAME crested_whistler COMMAND opticraft_crested_whistler_test)
+    add_executable(opticraft_airfoil_flight_test tests/airfoil_flight.cpp)
+    target_include_directories(opticraft_airfoil_flight_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_airfoil_flight_test)
+    add_test(NAME airfoil_flight COMMAND opticraft_airfoil_flight_test)
+    add_executable(opticraft_slime_landing_test tests/slime_landing.cpp)
+    target_include_directories(opticraft_slime_landing_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_slime_landing_test)
+    add_test(NAME slime_landing COMMAND opticraft_slime_landing_test)
+    add_executable(opticraft_amber_slide_test tests/amber_slide.cpp)
+    target_include_directories(opticraft_amber_slide_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_amber_slide_test)
+    add_test(NAME amber_slide COMMAND opticraft_amber_slide_test)
+    add_executable(opticraft_cobweb_test tests/cobweb.cpp src/world/structures/Mine_Layout.cpp)
+    target_include_directories(opticraft_cobweb_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_cobweb_test)
+    add_test(NAME cobweb COMMAND opticraft_cobweb_test)
+    add_executable(opticraft_survey_map_test tests/survey_map.cpp)
+    target_include_directories(opticraft_survey_map_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_survey_map_test)
+    add_test(NAME survey_map COMMAND opticraft_survey_map_test)
+    add_test(NAME compiled_assets COMMAND ${CMAKE_COMMAND}
+        -DASSET_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/assets
+        -DCHECK_ROOT=${CMAKE_CURRENT_BINARY_DIR}/asset_check
+        -DJSON2BIN=$<TARGET_FILE:json2bin>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_compiled_assets.cmake)
+    add_executable(opticraft_rift_coffer_test tests/rift_coffer.cpp src/entities/player/Inventory.cpp src/entities/effects/Status_Effects.cpp)
+    target_include_directories(opticraft_rift_coffer_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_rift_coffer_test)
+    add_test(NAME rift_coffer COMMAND opticraft_rift_coffer_test)
+    add_executable(opticraft_banner_test tests/heraldic_banners.cpp src/world/blocks/Block_Shapes.cpp)
+    target_include_directories(opticraft_banner_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_banner_test)
+    add_test(NAME heraldic_banners COMMAND opticraft_banner_test)
+    add_executable(opticraft_row_boats_test tests/row_boats.cpp)
+    target_include_directories(opticraft_row_boats_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_row_boats_test)
+    add_test(NAME row_boats COMMAND opticraft_row_boats_test)
+    add_executable(opticraft_armor_stands_test tests/armor_stands.cpp)
+    target_include_directories(opticraft_armor_stands_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_armor_stands_test)
+    add_test(NAME armor_stands COMMAND opticraft_armor_stands_test)
+    add_executable(opticraft_item_frames_test tests/item_frames.cpp)
+    target_include_directories(opticraft_item_frames_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_item_frames_test)
+    add_test(NAME item_frames COMMAND opticraft_item_frames_test)
+
+
+
+
+
+
+
+endif()
+if(BUILD_TESTING)
+    add_executable(opticraft_tick_queue_test tests/tick_queue.cpp src/core/game/Tick.cpp)
+    target_include_directories(opticraft_tick_queue_test PRIVATE src)
+    target_link_libraries(opticraft_tick_queue_test PRIVATE Threads::Threads)
+    opticraft_enable_test_assertions(opticraft_tick_queue_test)
+    add_test(NAME tick_queue COMMAND opticraft_tick_queue_test)
+    add_executable(opticraft_tick_latency_test tests/tick_latency.cpp src/core/game/Tick.cpp)
+    target_include_directories(opticraft_tick_latency_test PRIVATE src)
+    target_link_libraries(opticraft_tick_latency_test PRIVATE Threads::Threads)
+    opticraft_enable_test_assertions(opticraft_tick_latency_test)
+    add_test(NAME tick_latency COMMAND opticraft_tick_latency_test)
+endif()
 if(BUILD_TESTING)
     add_executable(opticraft_gpu_region_streaming_order_test tests/gpu_region_streaming_order.cpp)
     target_include_directories(opticraft_gpu_region_streaming_order_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_gpu_region_streaming_order_test)
     add_test(NAME gpu_region_streaming_order COMMAND opticraft_gpu_region_streaming_order_test)
     add_executable(opticraft_resumable_worldgen_budget_test tests/resumable_worldgen_budget.cpp)
     target_include_directories(opticraft_resumable_worldgen_budget_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_resumable_worldgen_budget_test)
     add_test(NAME resumable_worldgen_budget COMMAND opticraft_resumable_worldgen_budget_test)
 endif()
 if(BUILD_TESTING)
     add_executable(opticraft_square_chunk_window_test tests/square_chunk_window.cpp)
     target_include_directories(opticraft_square_chunk_window_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_square_chunk_window_test)
     add_test(NAME square_chunk_window COMMAND opticraft_square_chunk_window_test)
 endif()
 if(BUILD_TESTING)
@@ -534,12 +684,142 @@ if(BUILD_TESTING)
         src/rendering/vulkan/meshing/GpuMeshTransactions.cpp
         src/rendering/vulkan/streaming/GpuWorldCore.cpp)
     target_include_directories(opticraft_mesh_transactions_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_mesh_transactions_test)
     add_test(NAME mesh_transactions COMMAND opticraft_mesh_transactions_test)
+    add_executable(opticraft_gpu_mesh_queue_arena_safety_test
+        tests/gpu_mesh_queue_arena_safety.cpp
+        src/rendering/vulkan/meshing/GpuMeshTransactions.cpp
+        src/rendering/vulkan/streaming/GpuWorldCore.cpp)
+    target_include_directories(opticraft_gpu_mesh_queue_arena_safety_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_gpu_mesh_queue_arena_safety_test)
+    add_test(NAME gpu_mesh_queue_arena_safety COMMAND opticraft_gpu_mesh_queue_arena_safety_test)
+    add_executable(opticraft_gpu_mesh_transaction_oom_test
+        tests/gpu_mesh_transaction_oom.cpp
+        src/rendering/vulkan/meshing/GpuMeshTransactions.cpp
+        src/rendering/vulkan/streaming/GpuWorldCore.cpp)
+    target_include_directories(opticraft_gpu_mesh_transaction_oom_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_gpu_mesh_transaction_oom_test)
+    add_test(NAME gpu_mesh_transaction_oom COMMAND opticraft_gpu_mesh_transaction_oom_test)
 endif()
 if(BUILD_TESTING AND TARGET OptiCraft_VulkanBackend AND TARGET OptiCraft_Vulkan_Shaders)
     add_executable(opticraft_gpu_mesh_geometry_test tests/gpu_mesh_geometry.cpp)
     target_link_libraries(opticraft_gpu_mesh_geometry_test PRIVATE OptiCraft_VulkanBackend)
     add_dependencies(opticraft_gpu_mesh_geometry_test OptiCraft_Vulkan_Shaders)
+    opticraft_enable_test_assertions(opticraft_gpu_mesh_geometry_test)
     add_test(NAME gpu_mesh_geometry COMMAND opticraft_gpu_mesh_geometry_test "${OC_VK_SPV_DIR}")
     set_tests_properties(gpu_mesh_geometry PROPERTIES LABELS "hardware;vulkan" TIMEOUT 240)
+endif()
+if(BUILD_TESTING)
+    add_executable(opticraft_chunk_height_map_test tests/chunk_height_map.cpp)
+    target_include_directories(opticraft_chunk_height_map_test PRIVATE src)
+    add_test(NAME chunk_height_map COMMAND opticraft_chunk_height_map_test)
+endif()
+if(BUILD_TESTING)
+    add_executable(opticraft_worldgen_ore_simd_test
+        tests/worldgen_ore_simd.cpp external/opensimplex/OpenSimplex2S.c)
+    target_include_directories(opticraft_worldgen_ore_simd_test PRIVATE src external/opensimplex)
+    if(OPTICRAFT_NATIVE_ARCH AND NOT MSVC)
+        target_compile_options(opticraft_worldgen_ore_simd_test PRIVATE -march=native)
+    endif()
+    opticraft_enable_test_assertions(opticraft_worldgen_ore_simd_test)
+    add_test(NAME worldgen_ore_simd COMMAND opticraft_worldgen_ore_simd_test)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_rift_observatory_test tests/rift_observatory.cpp
+        external/opensimplex/OpenSimplex2S.c)
+    target_include_directories(opticraft_rift_observatory_test PRIVATE src external/opensimplex)
+    opticraft_enable_test_assertions(opticraft_rift_observatory_test)
+    add_test(NAME rift_observatory COMMAND opticraft_rift_observatory_test)
+endif()
+if(BUILD_TESTING AND TARGET OptiCraft_VulkanBackend AND TARGET OptiCraft_Vulkan_Shaders)
+    add_executable(opticraft_rift_observatory_vulkan_test tests/rift_observatory.cpp
+        external/opensimplex/OpenSimplex2S.c)
+    target_include_directories(opticraft_rift_observatory_vulkan_test PRIVATE external/opensimplex)
+    target_compile_definitions(opticraft_rift_observatory_vulkan_test PRIVATE RIFT_VULKAN_PARITY)
+    target_link_libraries(opticraft_rift_observatory_vulkan_test PRIVATE OptiCraft_VulkanBackend)
+    add_dependencies(opticraft_rift_observatory_vulkan_test OptiCraft_Vulkan_Shaders)
+    opticraft_enable_test_assertions(opticraft_rift_observatory_vulkan_test)
+    add_test(NAME rift_observatory_vulkan COMMAND opticraft_rift_observatory_vulkan_test "${OC_VK_SPV_DIR}")
+    set_tests_properties(rift_observatory_vulkan PROPERTIES LABELS "hardware;vulkan" TIMEOUT 120 SKIP_RETURN_CODE 77)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_record_player_test tests/record_player.cpp src/audio/WorldAudio.cpp)
+    target_include_directories(opticraft_record_player_test PRIVATE src)
+    target_link_libraries(opticraft_record_player_test PRIVATE ${CMAKE_DL_LIBS})
+    opticraft_enable_test_assertions(opticraft_record_player_test)
+    add_test(NAME record_player COMMAND opticraft_record_player_test)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_golem_assembly_test tests/golem_assembly.cpp)
+    target_include_directories(opticraft_golem_assembly_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_golem_assembly_test)
+    add_test(NAME golem_assembly COMMAND opticraft_golem_assembly_test)
+
+    add_executable(opticraft_carved_pumpkin_test tests/carved_pumpkin.cpp)
+    target_include_directories(opticraft_carved_pumpkin_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_carved_pumpkin_test)
+    add_test(NAME carved_pumpkin COMMAND opticraft_carved_pumpkin_test)
+
+    add_executable(opticraft_gourd_rules_test tests/gourd_rules.cpp)
+    target_include_directories(opticraft_gourd_rules_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_gourd_rules_test)
+    add_test(NAME gourd_rules COMMAND opticraft_gourd_rules_test)
+
+    add_executable(opticraft_cake_test tests/cake.cpp src/world/blocks/Block_Shapes.cpp)
+    target_include_directories(opticraft_cake_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_cake_test)
+    add_test(NAME cake COMMAND opticraft_cake_test)
+
+    add_executable(opticraft_liquid_bucket_test tests/liquid_bucket.cpp)
+    target_include_directories(opticraft_liquid_bucket_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_liquid_bucket_test)
+    add_test(NAME liquid_bucket COMMAND opticraft_liquid_bucket_test)
+
+    add_executable(opticraft_milk_use_test tests/milk_use.cpp)
+    target_include_directories(opticraft_milk_use_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_milk_use_test)
+    add_test(NAME milk_use COMMAND opticraft_milk_use_test)
+
+    add_executable(opticraft_golden_food_test tests/golden_food.cpp)
+    target_include_directories(opticraft_golden_food_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_golden_food_test)
+    add_test(NAME golden_food COMMAND opticraft_golden_food_test)
+
+    add_executable(opticraft_mob_name_tag_test tests/mob_name_tag.cpp)
+    target_include_directories(opticraft_mob_name_tag_test PRIVATE src external/glad/include external/cgltf external/opensimplex)
+    opticraft_enable_test_assertions(opticraft_mob_name_tag_test)
+    add_test(NAME mob_name_tag COMMAND opticraft_mob_name_tag_test)
+
+    add_executable(opticraft_sign_text_test tests/sign_text.cpp)
+    target_include_directories(opticraft_sign_text_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_sign_text_test)
+    add_test(NAME sign_text COMMAND opticraft_sign_text_test)
+
+    add_executable(opticraft_sponge_test tests/sponge.cpp)
+    target_include_directories(opticraft_sponge_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_sponge_test)
+    add_test(NAME sponge COMMAND opticraft_sponge_test)
+
+    add_executable(opticraft_chest_visual_test tests/chest_visual.cpp)
+    target_include_directories(opticraft_chest_visual_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_chest_visual_test)
+    add_test(NAME chest_visual COMMAND opticraft_chest_visual_test)
+
+    add_executable(opticraft_torch_mount_test tests/torch_mount.cpp src/world/blocks/Block_Shapes.cpp)
+    target_include_directories(opticraft_torch_mount_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_torch_mount_test)
+    add_test(NAME torch_mount COMMAND opticraft_torch_mount_test)
+
+    add_executable(opticraft_copper_wire_shape_test tests/copper_wire_shape.cpp src/world/blocks/Block_Shapes.cpp)
+    target_include_directories(opticraft_copper_wire_shape_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_copper_wire_shape_test)
+    add_test(NAME copper_wire_shape COMMAND opticraft_copper_wire_shape_test)
+
+    add_executable(opticraft_expedition_beacon_test tests/expedition_beacon.cpp)
+    target_include_directories(opticraft_expedition_beacon_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_expedition_beacon_test)
+    add_test(NAME expedition_beacon COMMAND opticraft_expedition_beacon_test)
 endif()

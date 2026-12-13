@@ -8,7 +8,10 @@
 #include <array>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <cstdint>
+#include <utility>
+#include <memory>
 #include "world/blocks/Block_Types.h"
 #include "utils/text/Utf8.h"
 
@@ -23,6 +26,9 @@ enum class Game_Mode : uint8_t {
 
 // Один слот со стаком одинаковых блоков (нужен только для Survival — в Creative счётчик
 // не нужен, доступ к блокам бесконечен).
+inline constexpr auto k_blank_survey_map=static_cast<Block_Types>(963);
+inline constexpr auto k_filled_survey_map=static_cast<Block_Types>(964);
+inline constexpr uint32_t k_max_survey_ref=0x7fff'ffffu;
 struct Item_Stack {
     Block_Types type = Block_Types::Air;
     int count = 0;
@@ -38,8 +44,15 @@ struct Item_Stack {
     int enchant_feather_falling = 0;
 
     std::string custom_name;
+    std::shared_ptr<const std::string> coffer; // immutable packed contents; null for empty coffer
+    uint32_t survey_id=0; // world-owned immutable map identity; zero on other items
     bool is_empty() const { return count <= 0 || type == Block_Types::Air; }
 };
+
+inline bool valid_survey_ref(const Item_Stack& s) noexcept{
+    if(s.type==k_filled_survey_map)return s.count==1&&s.survey_id>0&&s.survey_id<=k_max_survey_ref;
+    return s.survey_id==0;
+}
 
 inline std::string sanitize_item_name(const std::string& input) {
     std::string out; size_t n=0;
@@ -55,12 +68,20 @@ inline int effective_max_durability(const Item_Stack& stack) {
     return base + base * stack.enchant_durability / 2;
 }
 
-// Размер стака: инструменты (есть прочность) не стакаются, всё остальное — до 64.
+// Размер стака: инструменты и полное ведро не стакаются, пустое — до 16.
+inline constexpr auto k_life_charm_item=static_cast<Block_Types>(960);
 inline int max_stack_for(Block_Types type) {
-    return type == Block_Types::Enchanted_Book || get_block_props(type).max_durability > 0 ? 1 : 64;
+    if(type==k_life_charm_item||type==k_blank_survey_map||type==k_filled_survey_map)return 1;
+    if(type==Block_Types::Rift_Mist_Flask||(type>=Block_Types::Lingering_First&&type<=Block_Types::Lingering_Last))return 1;
+    if(type==Block_Types::Iron_Bucket)return 16;
+    if(type==Block_Types::Milk_Bucket||type==Block_Types::Water_Bucket||type==Block_Types::Lava_Bucket)return 1;
+    return type == Block_Types::Rift_Coffer || type == Block_Types::Enchanted_Book || type == Block_Types::Mob_Name_Tag || get_block_props(type).max_durability > 0 ? 1 : 64;
 }
 
+namespace World_Transaction { struct Inventory_Codec; }
+
 class Inventory {
+    friend struct World_Transaction::Inventory_Codec;
 public:
     Inventory();
 
@@ -119,15 +140,18 @@ public:
     // Стак "в руке" (на курсоре). Рисуется у курсора, пока панель открыта.
     Item_Stack get_carried_stack() const { return m_carried; }
     bool has_carried_stack() const { return !m_carried.is_empty(); }
-    // Позволяет внешнему коду (см. Container_Session) временно "одолжить" курсор
-    // инвентаря, чтобы прогнать клик по хотбару через click_panel_slot и получить
-    // тот же самый merge/swap, не дублируя его логику у контейнеров.
-    void set_carried_stack(Item_Stack stack) { m_carried = stack; m_carried_infinite = false; }
+    // Установка собственного курсора инвентаря. Курсор контейнера обрабатывается отдельно.
+    void set_carried_stack(Item_Stack stack) { m_carried = std::move(stack); m_carried_infinite = false; }
     // Сохранение содержимого в простой текст (хотбар, хранилище, выбранный слот) и обратно.
     std::string serialize() const;
     void deserialize(const std::string& text);
     // Возврат стака в инвентарь при закрытии панели, чтобы он не потерялся.
     void drop_carried_into_inventory();
+    // Остаток курсора контейнера хранится у игрока, даже когда инвентарь полон.
+    bool return_container_cursor(Item_Stack& source);
+    bool has_pending_container_return() const { return !m_pending_container_return.is_empty(); }
+    void retry_container_return();
+    void reveal_container_return();
 
     // --- Страницы Creative ---------------------------------------------------
     // Блоков в реестре больше, чем 27 верхних слотов, поэтому Creative-сетка
@@ -150,6 +174,7 @@ public:
     // Recipe_Registry (2x2 кладётся в левый верхний угол сетки 3x3).
     static constexpr size_t k_craft_size = 4;
     Item_Stack get_craft_slot(size_t index) const;
+    bool prepare_craft_grid(const std::array<Block_Types,k_craft_size>& types);
     Item_Stack peek_craft_output() const;
     void click_craft_slot(size_t index, bool right = false);
     void click_craft_output();
@@ -162,12 +187,25 @@ public:
     // Четыре слота: index 0 — шлем, 1 — нагрудник, 2 — поножи, 3 — ботинки (= Armor_Slot - 1).
     // Надеть можно только предмет нужного слота (см. blocks.json, "armor_slot").
     static constexpr size_t k_armor_count = k_armor_slot_count;
+    const Item_Stack& offhand() const noexcept {return m_offhand;}
+    void click_offhand(bool right);
+    void swap_offhand();
+    bool damage_offhand(int amount);
+    template<class Edit>
+    bool use_offhand_after_commit(Block_Types expected,Edit&& edit) {
+        if(expected==Block_Types::Air||m_offhand.type!=expected||m_offhand.is_empty())return false;
+        if(!std::forward<Edit>(edit)())return false;
+        if(m_mode==Game_Mode::Survival&&--m_offhand.count==0)m_offhand={};
+        return true;
+    }
     Item_Stack get_armor_slot(size_t index) const;
+    bool equip_armor_from(Item_Stack& source);
     void click_armor_slot(size_t index, bool right = false);
     // Очки защиты надетой брони (сумма по надетым деталям).
     int armor_points() const;
     // Износ брони от удара: каждая надетая деталь теряет amount прочности, сломанная пропадает.
     void damage_armor(int amount = 1);
+    void wear_airfoil(int amount);
 
     // Прямой доступ к реальному слоту панели (nullptr вне диапазона) — для контейнеров.
     Item_Stack* get_panel_slot_mutable(size_t index);
@@ -185,6 +223,10 @@ public:
     int try_add(Block_Types type, int amount);
     // То же для готового стака: сохраняет прочность инструмента.
     int try_add_stack(const Item_Stack& stack);
+    bool try_add_stack_exact(const Item_Stack& stack);
+    // Курсор контейнера остаётся единственным владельцем стака.
+    void click_external_cursor(size_t index, Item_Stack& cursor, bool right);
+    static void click_stacks(Item_Stack& slot, Item_Stack& cursor, bool right);
     // Предмет в активном слоте хотбара (Survival; в Creative — пустой).
     Item_Stack get_selected_stack() const;
     // Тратит прочность инструмента в активном слоте (Survival). true — инструмент сломался.
@@ -198,18 +240,91 @@ public:
     float xp_progress() const;
     int total_xp() const { return m_experience; }
     void add_xp(int amount);
-    bool spend_levels(int amount);
+    bool spend_levels(int amount) noexcept;
     int total_enchant_protection() const;
     // Списывает count штук из активного слота хотбара (Survival).
-    bool consume_selected(int count = 1);
+    bool consume_selected(int count = 1) noexcept;
+    // Held items only. Main hand has priority; no backpack/cursor lookup.
+    bool consume_held(Block_Types expected) noexcept {
+        if(m_mode!=Game_Mode::Survival||expected==Block_Types::Air)return false;
+        if(has_selected_resource(expected))return consume_selected();
+        if(m_offhand.type!=expected||m_offhand.is_empty())return false;
+        if(--m_offhand.count==0)m_offhand={};
+        return true;
+    }
+    bool has_selected_resource(Block_Types expected, int count = 1) const noexcept;
+    // Only for synchronous owner-thread edits with a strong commit contract:
+    // false/exception before the primary commit; true after it, even if secondary
+    // effects are deferred. The edit must not modify this inventory or reenter UI.
+    template<class Edit>
+    bool use_selected_after_commit(Block_Types expected, Edit&& edit) {
+        if (m_mode == Game_Mode::Creative) return std::forward<Edit>(edit)();
+        if (!has_selected_resource(expected)) return false;
+        auto& slot = m_hotbar[static_cast<size_t>(m_selected_index)];
+        if (!std::forward<Edit>(edit)()) return false;
+        // The selected stack is owned by this simulation thread throughout edit.
+        if (--slot.count == 0) slot = Item_Stack{};
+        return true;
+    }
+    template<class Edit>
+    bool place_selected_coffer(Edit&& edit) {
+        auto& slot=m_hotbar[static_cast<size_t>(m_selected_index)];
+        if(slot.type!=Block_Types::Rift_Coffer||slot.count!=1)return false;
+        if(!std::forward<Edit>(edit)(slot))return false;
+        // A filled creative item is still finite; never copy its contents.
+        if(m_mode!=Game_Mode::Creative||slot.coffer)slot={};
+        return true;
+    }
+    // Боеприпас из инвентаря, но оружие обязано оставаться в выбранном слоте.
+    // Публикация снаряда должна обладать строгой гарантией отказа до commit.
+    template<class Edit>
+    bool use_ammo_after_commit(Block_Types weapon, Block_Types ammo, Edit&& edit) {
+        if (!has_selected_resource(weapon) || ammo == Block_Types::Air || ammo == weapon) return false;
+        if (m_mode == Game_Mode::Creative) return std::forward<Edit>(edit)();
+        if (!has_resource(ammo)) return false;
+        if (!std::forward<Edit>(edit)()) return false;
+        remove_resource(ammo, 1);
+        return true;
+    }
+    template<class Accept,class Edit>
+    bool use_first_ammo_after_commit(Block_Types weapon,Block_Types fallback,Accept&& accept,Edit&& publish){
+        if(!has_selected_resource(weapon))return false;
+        Item_Stack* ammo=nullptr;
+        auto choose=[&](Item_Stack& slot){if(!ammo&&!slot.is_empty()&&accept(slot.type))ammo=&slot;};
+        choose(m_offhand);
+        for(auto& slot:m_hotbar)choose(slot);
+        for(auto& slot:m_storage)choose(slot);
+        if(!ammo&&m_mode!=Game_Mode::Creative)return false;
+        try{
+            Item_Stack shot=ammo?*ammo:Item_Stack{fallback,1};shot.count=1;
+            if(!publish(shot))return false;
+            if(ammo&&m_mode==Game_Mode::Survival&&--ammo->count==0)*ammo={};
+            return true;
+        }catch(const std::bad_alloc&){return false;}
+    }
     bool has_resource(Block_Types type, int amount = 1) const;
     bool remove_resource(Block_Types type, int amount = 1);
+    // Синхронный обмен обычных ресурсов: план всех 36 слотов, затем фиксация
+    // без копирования имён, палитры, курсоров или выделения памяти.
+    enum class Exchange_Result { Success, Invalid, Insufficient, Full, Rejected };
+    // Optional synchronous diagnostic hook, called before the no-throw commit.
+    // Empty snapshots report capture failure; diagnostics never veto gameplay.
+    using Exchange_Observer = void(*)(void*,std::string_view,std::string_view) noexcept;
+    // A world edit may veto a ready inventory plan. It runs synchronously on
+    // the owner before the no-throw inventory commit and must not change inventory.
+    using Exchange_Commit = bool(*)(void*) noexcept;
+    Exchange_Result exchange_resources(Block_Types cost, int cost_count,
+                                       Block_Types result, int result_count,
+                                       Exchange_Observer observer=nullptr, void* context=nullptr,bool selected_only=false,
+                                       Exchange_Commit world_edit=nullptr, void* world_context=nullptr);
+
 
 private:
     Game_Mode m_mode = Game_Mode::Creative;
     int m_experience = 0;
     int m_selected_index = 0; // Индекс активного слота хотбара
     Item_Stack m_carried;     // Стак на курсоре, пока открыта панель инвентаря
+    Item_Stack m_pending_container_return; // один сохраняемый остаток закрытого контейнера
     bool m_carried_infinite = false; // курсор взят из палитры Creative (бесконечный запас)
     size_t m_creative_page = 0;
     size_t m_creative_category = 0;
@@ -224,6 +339,7 @@ private:
     std::vector<Item_Stack> m_hotbar;   // k_hotbar_size
     std::vector<Item_Stack> m_storage;  // k_storage_size
     Item_Stack m_craft_grid[k_craft_size];       // сетка крафта 2x2 в окне инвентаря
+    Item_Stack m_offhand{};
     std::array<Item_Stack, k_armor_count> m_armor{}; // надетая броня (Survival)
 
     // Блок, который должен показываться в слоте панели index для Creative
@@ -235,8 +351,8 @@ private:
     static void left_click_stack(Item_Stack& slot, Item_Stack& carried);
     static void right_click_stack(Item_Stack& slot, Item_Stack& carried);
 
-    static void merge_into(std::vector<Item_Stack>& slots, Block_Types type, int& remaining);
-    static void fill_empty(std::vector<Item_Stack>& slots, Block_Types type, int& remaining, int damage = 0, const Item_Stack* full_stack = nullptr);
+    void return_stack_to_inventory(Item_Stack& stack);
+    int insert_stack(const Item_Stack& stack, bool exact);
     static void consume_from(std::vector<Item_Stack>& slots, Block_Types type, int& remaining);
 };
 

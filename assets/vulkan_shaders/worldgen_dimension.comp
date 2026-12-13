@@ -7,7 +7,7 @@ layout(std430,binding=0) readonly buffer Tables {uint data[];};
 layout(std430,binding=1) readonly buffer Levels {int levels[];};
 layout(std430,binding=2) buffer Output {uint blocks[];};
 layout(std430,binding=3) buffer Shapes {vec4 shapes[];};
-layout(push_constant) uniform Params {int origin_x,origin_z,min_y,max_y;uint count,mode,seed,phase;uint ids[20];};
+layout(push_constant) uniform Params {int origin_x,origin_z,min_y,max_y;uint count,mode,seed,phase;uint ids[23];};
 struct LatticeNode {vec4 delta;ivec4 offsets,next;};
 struct Lattice {vec4 delta;ivec4 offsets;};
 uint hd(int f,int k){return data[8+f*8+k];}
@@ -21,6 +21,12 @@ vec4 dimClimateGrad(int i){return load4(data[4]+uint(i)*4u);}
 Lattice dimLattice(int i){uint p=data[5]+uint(i)*8u;return Lattice(load4(p),ivec4(data[p+4],data[p+5],0,0));}
 // Shared CPU/GLSL kernel. Regenerate shader copies with tools/sync_worldgen_kernel.py.
 float open_simplex3(int field,vec3 p) {
+#ifdef __cplusplus
+    if(ridge_noise_){
+        const auto seed=uint32_t(permutation[0])|(uint32_t(permutation[1])<<11u);
+        return oc::noise::RidgeNoise{seed^0x1d116e29u}.noise3(p.x,p.y,p.z);
+    }
+#endif
     precise float xz = p.x + p.z;
     precise float s2 = xz * -0.211324865405187f;
     precise float yy = p.y * 0.577350269189626f;
@@ -56,6 +62,12 @@ float open_simplex3(int field,vec3 p) {
 
 // Canonical binary32 CPU/GLSL arithmetic. Generated shader copies must match.
 float noise2d(int field,float x,float z) {
+#ifdef __cplusplus
+    if(ridge_noise_){
+        const auto seed=uint32_t(permutation[field*2048])|(uint32_t(permutation[field*2048+1])<<11u);
+        return oc::noise::RidgeNoise{seed^(uint32_t(field)*0xb4b82e39u)}.noise2(x,z);
+    }
+#endif
     precise float s=0.366025403784439f*(x+z);
     precise float xs=x+s, ys=z+s;
     int xb=int(floor(xs)), yb=int(floor(ys));
@@ -81,7 +93,114 @@ float noise2d(int field,float x,float z) {
 
 float dimensionNoise3(int f,vec3 p){return open_simplex3(f,p);}
 float dimensionNoise2(int f,float x,float z){return noise2d(f==0?5:6,x,z);}
-#define WG_DIM_IDS uint ids[20]
+#define WG_DIM_IDS uint ids[23]
+// Returns a palette index plus one; zero leaves the natural voxel unchanged.
+uint dimensionRiftObservatory(int u,int v,int y){
+ if(y>82)return 0u;
+ int a=max(u,-u),b=max(v,-v),d=a+b;
+ // Broad stair approaches along one axis meet an octagonal foundation.
+ if(a>6){
+  int step=77-a;
+  if(b<=2&&y<=step)return y==step?22u:6u;
+  return 0u;
+ }
+ if(d>9)return 0u;
+ if(y<70)return 6u;
+ if(y==70)return d>=8?7u:22u;
+ // Stage and supply chest have air above them; the two entrances are opposite.
+ if(u==0&&v==3&&y==71)return 21u;
+ if(a==6||b==6||d==9){
+  if(b<=1&&a==6&&y<=75)return 0u;
+  bool pier=(a==6&&b==3)||(b==6&&a==3);
+  if(y<=73||(pier&&y<=77))return (pier||y==73)?7u:22u;
+ }
+ // An open, vertical meridian ring with a luminous keystone.
+ if(b<=1&&a<=5&&y>=74){
+  int h=y-77,absh=max(h,-h);
+  if(y==82&&a==0&&b==0)return 19u;
+  if((a==5&&absh<=2)||(absh==4&&a<=2)||(a+absh==7&&a>=3))return b==0?7u:22u;
+ }
+ if(y>=71&&y<=75&&a==5&&b<=1)return 22u;
+ if(y==72&&a==2&&b==5)return 19u;
+ return 0u;
+}
+// Low expedition refuge, with a pitched roof, open doorway and a workbench.
+uint dimensionRiftShelter(int u,int v,int y){
+ int a=max(u,-u),b=max(v,-v);
+ if(u< -6){
+  int tread=min(70,78-a);
+  if(b<=2&&y<=tread)return y==tread?22u:6u;
+  return 0u;
+ }
+ if(a>7||b>5||y>77)return 0u;
+ if(a<=6&&b<=4){
+  if(y<70)return 6u;
+  if(y==70)return 22u;
+  if(y==71&&u==3&&v==2)return 21u;
+  if(y==71&&u==4&&v==-2)return 23u;
+  if(y<=73&&a==4&&b==3)return y==73?19u:22u;
+  if(y<=74&&(a==6||b==4)){
+   if(u==-6&&b<=1)return 0u;
+   if(y==73&&(a==2||a==3)&&b==4)return 0u;
+   return a==6&&b==4?7u:6u;
+  }
+ }
+ int roof=77-b/2;
+ return y==roof?(a>=6||b==0?7u:22u):0u;
+}
+// Cut into the island, with two real stairways, mineral clusters and a cache below grade.
+uint dimensionRiftQuarry(int u,int v,int y){
+ int a=max(u,-u),b=max(v,-v);
+ if(a>10&&b<=1){
+  int step=80-a;
+  if(y<=step)return y==step?22u:6u;
+  return 0u;
+ }
+ if(a>10||b>6||a+b>13||y>72)return 0u;
+ bool stair=b<=1;
+ bool rim=a>=9||b==6||a+b>=12;
+ int tread=stair?min(70,max(63,61+a)):rim?70:63;
+ if(y<tread)return y>=59?6u:0u;
+ if(y==tread)return rim&&!stair?4u:22u;
+ if(u==0&&v==2&&y==64)return 21u;
+ if(y==64&&!stair&&((a==4&&b==4)||(a==6&&b==2)))return 19u;
+ if(y==65&&a==4&&b==4)return 19u;
+ if(rim&&!stair&&y==71&&(a+b)%2==0)return a==8?19u:4u;
+ return y<=70?31u:0u;
+}
+// Wind stair: an exposed ascending ridge to a high landing and luminous mast.
+uint dimensionRiftSpire(int u,int v,int y){
+ int b=max(v,-v);
+ if(u<8&&b<=1){
+  int tread=max(60,75+u);
+  if(y==tread)return 22u;
+  if(y==tread-1)return 4u;
+  if(y<tread&&(u<=-8||u%4==0))return 6u;
+  return 0u;
+ }
+ if(u<8||u>16||b>4||u+b>19)return 0u;
+ if(y==83)return 22u;
+ if(y==84&&u==11&&v==0)return 21u;
+ if(y==84&&(b==4||u+b==19||u==16))return 4u;
+ if(y<83&&((u==9&&b==2)||(u==13&&b<=1)))return y<70?6u:4u;
+ if(u==14&&b==0&&y>=84&&y<=94)return y==94?19u:7u;
+ if(u==14&&b<=2&&(y==89||y==93))return b==2?19u:22u;
+ return 0u;
+}
+// 0 leaves the natural voxel unchanged; 31 explicitly carves air.
+// Lower nine bits store the column; the high bits select the site type.
+uint dimensionRiftKind(uint code){return code==0u?0u:1u+(code>>9u);}
+uint dimensionRiftVoxel(uint code,int y){
+ if(code==0u||y<59||y>94)return 0u;
+ uint column=(code&511u)-1u;
+ int u=int(column%35u)-17,v=int(column/35u)-6;
+ uint kind=dimensionRiftKind(code);
+ if(kind==1u)return dimensionRiftObservatory(u,v,y);
+ if(kind==2u)return dimensionRiftShelter(u,v,y);
+ if(kind==3u)return dimensionRiftQuarry(u,v,y);
+ if(kind==4u)return dimensionRiftSpire(u,v,y);
+ return 0u;
+}
 // Shared CPU/GLSL dimension geometry. All world decisions use binary32.
 // Fixed FP32 operation sequence: GPU sqrt/div implementations may differ by
 // one ULP from CPU instructions. No platform intrinsic controls a world edge.
@@ -97,9 +216,13 @@ float dimensionSqrt(float value){
  return r;
 }
 int dimFloorDiv(int x,int d){int q=x/d;return q-int(x-q*d<0);}
-struct EndShape {float top,bottom;int pillar;uint island;};
+// Deterministic expedition sites on a fraction of large outer islands.
+uint dimensionRiftHash(uint v){
+ v^=v>>16u;v*=0x7feb352du;v^=v>>15u;v*=0x846ca68bu;return v^(v>>16u);
+}
+struct EndShape {float top,bottom;int pillar;uint island,rift;};
 EndShape dimensionEndShape(int x,int z,uint seed){
- EndShape shape;shape.top=0.0f;shape.bottom=0.0f;shape.pillar=-1;shape.island=0u;
+ EndShape shape;shape.top=0.0f;shape.bottom=0.0f;shape.pillar=-1;shape.island=0u;shape.rift=0u;
  for(int i=0;i<6;++i){int px=i==0?48:i==1||i==5?24:i==2||i==4?-24:-48;
   int pz=i==0||i==3?0:i<3?42:-42,dx=x-px,dz=z-pz;
   if(dx>=-3&&dx<=3&&dz>=-3&&dz<=3&&dx*dx+dz*dz<=9)shape.pillar=max(shape.pillar,84+(i%3)*6);
@@ -117,6 +240,17 @@ EndShape dimensionEndShape(int x,int z,uint seed){
    int ixDistance=x-ox,izDistance=z-oz,r=19+int(a%34u);
    // A point exactly on an integer circle is outside, on every device.
    if(ixDistance*ixDistance+izDistance*izDistance>=r*r)continue;
+   // Radius >= 27 guarantees that the whole 35x13 foundation lies on the island.
+   if(r>=27 && ixDistance>=-17 && ixDistance<=17 && izDistance>=-17 && izDistance<=17){
+    uint signal=dimensionRiftHash(h^0xb71216afu);
+    // Keep every existing observatory. Other slots add new, distinct sites.
+    uint slot=signal&15u;
+    uint kind=(signal&7u)==0u?1u:slot>=1u&&slot<=3u?slot+1u:0u;
+    if(kind!=0u && (ox>1020||ox< -1020||oz>1020||oz< -1020||ox*ox+oz*oz>1040400)){
+     int u=(signal&8u)!=0u?izDistance:ixDistance,v=(signal&8u)!=0u?ixDistance:izDistance;
+     if(v>=-6&&v<=6)shape.rift=(1u+uint(u+17)+35u*uint(v+6))|((kind-1u)<<9u);
+    }
+   }
    precise float dx=float(ixDistance),dz=float(izDistance),distance=dimensionSqrt(dx*dx+dz*dz);
    precise float f=1.0f-distance*dimensionReciprocal(float(r));radius=max(radius,f);
   }
@@ -127,6 +261,7 @@ EndShape dimensionEndShape(int x,int z,uint seed){
 }
 uint dimensionEndBlock(EndShape shape,int y,WG_DIM_IDS){
  if(y<24||y>112)return 0u;
+ uint site=dimensionRiftVoxel(shape.rift,y);if(site==31u)return 0u;if(site!=0u)return ids[site-1u];
  if(shape.pillar>=0&&y>=63&&y<=shape.pillar)return ids[6];
  return shape.island!=0u&&float(y)<=shape.top&&float(y)>=shape.bottom?ids[5]:0u;
 }
@@ -197,7 +332,7 @@ uint blockAt(int x,int y,int z){
       ?int(shapes[(z-origin_z)*32+x-origin_x].x):dimensionNetherBiome(x,z,seed);
    return dimensionNetherBlockWithBiome(x,y,z,seed,bio,ids);
  }
- if(mode==4u){vec4 c=shapes[(z-origin_z)*32+x-origin_x];EndShape shape;shape.top=c.x;shape.bottom=c.y;shape.pillar=int(c.z);shape.island=uint(c.w);return dimensionEndBlock(shape,y,ids);}
+ if(mode==4u){vec4 c=shapes[(z-origin_z)*32+x-origin_x];EndShape shape;shape.top=c.x;shape.bottom=c.y;shape.pillar=int(c.z);shape.island=uint(c.w)&1u;shape.rift=uint(c.w)>>1u;return dimensionEndBlock(shape,y,ids);}
  if(y==min_y)return ids[0];
  if(mode==1u){int bottom=int(data[1]);for(uint i=0u;i<data[0];++i){uint p=data[2]+i*2u;int top=bottom+int(data[p+1]);if(y>=bottom&&y<top)return data[p];bottom=top;}}
  return 0u;
@@ -207,7 +342,7 @@ void main(){uint i=gl_GlobalInvocationID.x;
   int x=origin_x+int(i%32u),z=origin_z+int(i/32u);
   if(mode==3u){shapes[i]=vec4(float(dimensionNetherBiome(x,z,seed)),0,0,0);return;}
   EndShape shape=dimensionEndShape(x,z,seed);
-  shapes[i]=vec4(shape.top,shape.bottom,float(shape.pillar),float(shape.island));return;
+  shapes[i]=vec4(shape.top,shape.bottom,float(shape.pillar),float(shape.island|(shape.rift<<1u)));return;
  }
  uint total=count*16384u;if(i>=total)return;uint v=i*2u,level=v/32768u;
  int y=levels[level]*32+int(v%32768u)/1024,z=origin_z+int(v/32u)%32,x=origin_x+int(v%32u);

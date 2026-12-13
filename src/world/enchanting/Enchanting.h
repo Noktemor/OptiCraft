@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <vector>
+#include <optional>
 #include "entities/player/Inventory.h"
 
 namespace Enchanting {
@@ -31,8 +31,8 @@ namespace Enchanting {
         }
     }
     inline bool supports(Kind kind, const Item_Stack& item) {
-        if (item.is_empty()) return false;
-        if (item.type == Block_Types::Book || item.type == Block_Types::Enchanted_Book) return item.count == 1;
+        if (item.is_empty() || item.count != 1 || static_cast<unsigned>(kind) > static_cast<unsigned>(Kind::Feather_Falling)) return false;
+        if (item.type == Block_Types::Book || item.type == Block_Types::Enchanted_Book) return true;
         const auto& p = get_block_props(item.type);
         if (p.max_durability <= 0) return false;
         switch (kind) {
@@ -78,10 +78,9 @@ namespace Enchanting {
         }
         return "?";
     }
-    inline bool apply(Item_Stack& item, Kind kind, int desired) {
-        if (!supports(kind,item)) return false;
-        const int lvl = std::clamp(desired, 1, maximum(kind));
-        if (level(item,kind) >= lvl) return false;
+    // Вызывается только после полной проверки предложения. Меняет скалярные поля,
+    // не копирует имя и не обращается к реестру предметов.
+    inline void commit_level(Item_Stack& item, Kind kind, int lvl) noexcept {
         if (item.type == Block_Types::Book) item.type = Block_Types::Enchanted_Book;
         switch (kind) {
             case Kind::Unbreaking: item.enchant_durability = lvl; break;
@@ -92,6 +91,12 @@ namespace Enchanting {
             case Kind::Looting: item.enchant_looting = lvl; break;
             case Kind::Feather_Falling: item.enchant_feather_falling = lvl; break;
         }
+    }
+    inline bool apply(Item_Stack& item, Kind kind, int desired) {
+        if (!supports(kind,item) || desired <= 0) return false;
+        const int lvl = std::min(desired, maximum(kind));
+        if (level(item,kind) >= lvl) return false;
+        commit_level(item,kind,lvl);
         return true;
     }
     struct Offer {
@@ -101,25 +106,27 @@ namespace Enchanting {
         int xp_cost = 0;
         int lapis_cost = 0;
         bool available = false;
+        bool operator==(const Offer&) const = default;
     };
     // Stable offers within the same session and item. Purchases reroll via session seed.
     inline std::array<Offer,3> offers(const Item_Stack& item, int table_tier, uint32_t seed) {
         std::array<Offer,3> out{};
         if (table_tier < 1 || table_tier > 4) return out;
         const Tier& t = tiers[static_cast<size_t>(table_tier-1)];
-        std::vector<Kind> choices;
+        std::array<Kind,7> choices{};
+        size_t count=0;
         for (int i=0;i<7;++i) {
             const Kind kind = static_cast<Kind>(i);
-            if (supports(kind,item) && level(item,kind)<std::min(maximum(kind),t.max_enchantment_level)) choices.push_back(kind);
+            if (supports(kind,item) && level(item,kind)<std::min(maximum(kind),t.max_enchantment_level)) choices[count++]=kind;
         }
-        if (choices.empty()) return out;
+        if (count==0) return out;
         uint32_t state = seed ^ (static_cast<uint32_t>(item.type)*2654435761u) ^
                          (static_cast<uint32_t>(item.damage)*40503u);
         if (!state) state=0x9e3779b9u;
         auto next = [&]() {state ^= state << 13;state ^= state >> 17;state ^= state << 5;return state;};
         for (int i=0;i<3;++i) {
             Offer& o=out[static_cast<size_t>(i)];
-            o.kind=choices[next()%choices.size()];
+            o.kind=choices[next()%count];
             o.required_level=t.required_xp[static_cast<size_t>(i)];
             o.xp_cost=i+1; o.lapis_cost=i+1;
             const int power=std::min(t.max_enchantment_level, std::max(1, t.max_enchantment_level - 2 + i + static_cast<int>(next()%2)));
@@ -127,17 +134,41 @@ namespace Enchanting {
             if (level(item,o.kind)>=o.level) o.level=std::min({maximum(o.kind),t.max_enchantment_level,level(item,o.kind)+1});
             o.available=level(item,o.kind)<o.level;
             // Prefer distinct enchantments when the item has several candidates.
-            for (int tries=0;tries<static_cast<int>(choices.size()) && choices.size()>static_cast<size_t>(i);++tries) {
+            for (int tries=0;tries<static_cast<int>(count) && count>static_cast<size_t>(i);++tries) {
                 bool duplicate=false;
                 for (int j=0;j<i;++j) if(out[static_cast<size_t>(j)].kind==o.kind) duplicate=true;
                 if (!duplicate) break;
-                o.kind=choices[next()%choices.size()];
+                o.kind=choices[next()%count];
                 o.level=std::min(maximum(o.kind),power);
                 if (level(item,o.kind)>=o.level) o.level=std::min({maximum(o.kind),t.max_enchantment_level,level(item,o.kind)+1});
                 o.available=level(item,o.kind)<o.level;
             }
         }
         return out;
+    }
+    inline bool affordable(const Offer& option, const Item_Stack& lapis, int player_level, bool creative) noexcept {
+        return option.available && (creative ||
+            (player_level >= option.required_level && player_level >= option.xp_cost &&
+             lapis.type == Block_Types::Lapis_Lazuli && lapis.count >= option.lapis_cost));
+    }
+
+    // Владелец симуляции: проверяем актуальное предложение и оплату, затем
+    // фиксируем только скалярные поля. Не вызываем UI, звук или аллокаторы после списания.
+    inline std::optional<Offer> purchase(Item_Stack& item, Item_Stack& lapis, Inventory& inventory,
+                                         int tier, uint32_t& seed, int index,
+                                         uint32_t expected_seed, const Offer& expected_offer) {
+        if (&item == &lapis || index < 0 || index >= 3 || seed != expected_seed) return std::nullopt;
+        const auto option = offers(item,tier,seed)[static_cast<size_t>(index)];
+        const bool creative = inventory.get_mode() == Game_Mode::Creative;
+        if (option != expected_offer || !affordable(option,lapis,inventory.xp_level(),creative)) return std::nullopt;
+        if (!creative) {
+            if (!inventory.spend_levels(option.xp_cost)) return std::nullopt;
+            lapis.count -= option.lapis_cost;
+            if (lapis.count == 0) lapis = Item_Stack{};
+        }
+        commit_level(item,option.kind,option.level);
+        seed = seed * 1664525u + 1013904223u;
+        return option;
     }
 }
 #endif

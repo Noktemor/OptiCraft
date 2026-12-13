@@ -2,8 +2,7 @@
 // Normal depth: 0 near, 1 far. Every pyramid cell stores MAX depth,
 // including uncovered pixels. Partial tiles at image edges only cover real pixels.
 layout(local_size_x=64) in;
-layout(binding=0) uniform sampler2D depthImage;
-layout(std430,binding=1) buffer Pyramid {float depths[];};
+layout(std430,binding=1) readonly buffer Pyramid {float depths[];};
 struct ChunkSlot {uvec4 source; ivec4 origin; ivec4 neighborA; ivec4 neighborB;};
 layout(std430,binding=2) readonly buffer Chunks {ChunkSlot slots[];};
 layout(std430,binding=3) readonly buffer Published {uvec4 draws[];};
@@ -16,27 +15,16 @@ layout(push_constant) uniform Params {
     mat4 vp;
     vec4 eye;
     uvec4 dims; // full width, height, live slots, compact
-    uvec4 op; // mode (0 base, 1 reduce, 2 cull), level, first invocation, unused
+    uvec4 op; // opaque (2) or misc (3), unused, first invocation, unused
 } pc;
 uvec2 baseSize(){return (pc.dims.xy+7u)/8u;}
-uvec2 levelSize(uint level){uvec2 s=baseSize();for(uint i=0u;i<level;++i)s=(s+1u)/2u;return s;}
-uint levelOffset(uint level){uvec2 s=baseSize();uint off=0u;for(uint i=0u;i<level;++i){off+=s.x*s.y;s=(s+1u)/2u;}return off;}
-float atLevel(uint level,uvec2 p){return depths[levelOffset(level)+p.y*levelSize(level).x+p.x];}
-void build(uint id){
-    uint level=pc.op.y;uvec2 s=levelSize(level);
-    if(id>=s.x*s.y)return;
-    uvec2 p=uvec2(id%s.x,id/s.x);float d=0.0;
-    if(level==0u){
-        uvec2 start=p*8u,end=min(start+8u,pc.dims.xy);
-        for(uint y=start.y;y<end.y;++y)for(uint x=start.x;x<end.x;++x)
-            d=max(d,texelFetch(depthImage,ivec2(x,y),0).r);
-    }else{
-        uvec2 prev=levelSize(level-1u),start=p*2u,end=min(start+2u,prev);
-        for(uint y=start.y;y<end.y;++y)for(uint x=start.x;x<end.x;++x)
-            d=max(d,atLevel(level-1u,uvec2(x,y)));
-    }
-    depths[levelOffset(level)+id]=d;
+uvec2 levelSize(uvec2 base,uint level){return ((base-1u)>>level)+1u;}
+uint levelOffset(uvec2 base,uint level){
+    uint off=0u;
+    for(uint i=0u;i<level;++i){uvec2 size=levelSize(base,i);off+=size.x*size.y;}
+    return off;
 }
+float atLevel(uint off,uint pitch,uvec2 p){return depths[off+p.y*pitch+p.x];}
 bool hidden(vec3 mn,vec3 mx){
     vec2 lo=vec2(1.0),hi=vec2(-1.0);float nearest=1.0;
     uint outside=63u;bool unsafe=false;
@@ -55,33 +43,44 @@ bool hidden(vec3 mn,vec3 mx){
     vec2 pixelLo=clamp(floor((lo*0.5+0.5)*extent)-1.0,vec2(0),extent-1.0);
     vec2 pixelHi=clamp(ceil((hi*0.5+0.5)*extent)+1.0,vec2(0),extent-1.0);
     uvec2 a=uvec2(pixelLo)/8u,b=uvec2(pixelHi)/8u;
-    uint level=0u;
-    while(any(greaterThan(b-a,uvec2(1u)))){a/=2u;b/=2u;++level;}
-    float farthest=0.0;
-    for(uint y=a.y;y<=b.y;++y)for(uint x=a.x;x<=b.x;++x)farthest=max(farthest,atLevel(level,uvec2(x,y)));
+    // For span d, floor(log2(d)) is the first possible level; at most
+    // one further shift is needed when the endpoints straddle a boundary.
+    uint span=max(b.x-a.x,b.y-a.y);
+    uint level=span>1u ? uint(findMSB(span)) : 0u;
+    a>>=level;b>>=level;
+    if(any(greaterThan(b-a,uvec2(1u)))){a>>=1u;b>>=1u;++level;}
+    uvec2 base=baseSize();
+    uint off=levelOffset(base,level),pitch=levelSize(base,level).x;
+    // The projection spans at most two cells in each axis. Repeated
+    // corners on a single row/column leave the maximum unchanged.
+    float farthest=max(max(atLevel(off,pitch,a),atLevel(off,pitch,uvec2(b.x,a.y))),
+                       max(atLevel(off,pitch,uvec2(a.x,b.y)),atLevel(off,pitch,b)));
     // Equality, sky (1.0) and nearly equal depths never occlude.
     return nearest>farthest+0.0001;
 }
 void main(){
     uint id=pc.op.z+gl_GlobalInvocationID.x;
-    if(pc.op.x<2u){build(id);return;}
-    if(pc.op.x==3u){
-        if(id>=pc.dims.z)return;
-        uvec4 raw=miscVisible[id];
-        if(raw.y==0u || raw.w>=uint(miscQuads.length())/2u)return;
-        uint slot=miscQuads[raw.w*2u].x;
-        if(slot>=uint(slots.length()))return;
-        vec3 mn=vec3(slots[slot].origin.xyz);
-        // Shapes can reach outside their nominal block (fences etc.).
-        if(hidden(mn-vec3(2.0),mn+vec3(34.0)))miscVisible[id].y=0u;
-        return;
-    }
     if(id>=pc.dims.z)return;
-    uint slot=indices[id];uvec4 raw=uvec4(0u);
-    if(slot<uint(slots.length())&&slot<uint(draws.length())){
-        raw=draws[slot];vec3 mn=vec3(slots[slot].origin.xyz);
-        if(raw.y!=0u && (all(lessThanEqual(abs(mn+vec3(16.0)-pc.eye.xyz),vec3(96.0)))||hidden(mn,mn+vec3(32.0))))raw.y=0u;
+    bool misc=pc.op.x==3u;
+    uint slot;
+    uvec4 raw=uvec4(0u);
+    if(misc){
+        raw=miscVisible[id];
+        if(raw.y==0u || raw.w>=uint(miscQuads.length())/2u)return;
+        slot=miscQuads[raw.w*2u].x;
+        if(slot>=uint(slots.length()))return;
+    }else{
+        slot=indices[id];
+        if(slot<uint(slots.length()) && slot<uint(draws.length()))raw=draws[slot];
     }
+    if(raw.y!=0u){
+        vec3 origin=vec3(slots[slot].origin.xyz);
+        bool nearOpaque=!misc && all(lessThanEqual(abs(origin+vec3(16.0)-pc.eye.xyz),vec3(96.0)));
+        // Misc shapes can reach outside their nominal block.
+        float pad=misc?2.0:0.0;
+        if(nearOpaque || hidden(origin-vec3(pad),origin+vec3(32.0+pad)))raw.y=0u;
+    }
+    if(misc){if(raw.y==0u)miscVisible[id].y=0u;return;}
     if(pc.dims.w!=0u){if(raw.y!=0u)visible[atomicAdd(drawCount,1u)]=raw;}
     else visible[id]=raw;
 }

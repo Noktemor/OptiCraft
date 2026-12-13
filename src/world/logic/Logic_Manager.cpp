@@ -1,11 +1,26 @@
+#include "world/transport/Detector_Rail.h"
 #include "utils/configs/Config_World.h"
 #include "utils/profiling/Profiler.h"
 #include "world/logic/Logic_Manager.h"
+#include "world/crafting/Farming_Rules.h"
+#include "world/logic/Cauldron_Logic.h"
+#include "world/logic/Copper_Button.h"
+#include "world/logic/Copper_Gates.h"
+#include "world/logic/Copper_Tripwire.h"
+#include "world/blocks/Record_Player.h"
+#include "world/logic/Copper_Resonator.h"
+#include "world/logic/Memory_Lantern.h"
+#include "world/logic/Signal_Target.h"
+#include "world/logic/Echo_Sensor.h"
+#include "world/logic/Copper_Assembler.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Entity.h"
 #include "world/logic/Copper_Meter.h"
 #include "world/logic/Copper_Automation.h"
 #include "world/logic/Copper_Wire_Topology.h"
+#include <bitset>
+#include <memory>
+#include <new>
 #include <algorithm>
 #include <limits>
 #include <queue>
@@ -13,11 +28,19 @@
 #include <string>
 #include <utility>
 
+static_assert(Config::chunk_size==Copper_Resident_Node_Index::k_chunk_edge);
+static_assert(Config::chunk_height==Copper_Resident_Node_Index::k_chunk_edge);
+
 namespace {
 
 // +X, -X, +Y, -Y, +Z, -Z — как грани в Block_Face.
 const glm::ivec3 kDirs[6] = {
     {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+};
+
+// Очерёдность соседей Java, не индексы граней и не порядок позиций в карте.
+constexpr glm::ivec3 k_neighbor_change_order[6]={
+    {-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}
 };
 
 Copper_Logic_Key key_of(glm::ivec3 p) { return {p.x, p.y, p.z}; }
@@ -44,21 +67,46 @@ bool wire_linked(glm::ivec3 a, uint8_t am, glm::ivec3 b, uint8_t bm, const Type&
 
 constexpr uint8_t kAttachMask = 0x07;     // грань крепления (индекс в kDirs)
 constexpr uint8_t kDelayMask = 0x0C;      // биты задержки повторителя
+constexpr uint8_t kRepeaterLocked = 0x40u; // only on repeaters, never part of the output direction
+constexpr int k_lamp_delay_ticks = 4;
+constexpr bool copper_repeater(Block_Types t){
+    return t==Block_Types::Repeater||t==Block_Types::Repeater_On;
+}
+constexpr bool copper_lamp(Block_Types t){
+    return t==Block_Types::Copper_Lamp||t==Block_Types::Copper_Lamp_On;
+}
+constexpr Block_Types direct_receiver_family(Block_Types t){
+    if(copper_lamp(t))return Block_Types::Copper_Lamp;
+    if(Memory_Lantern::is(t))return Block_Types::Memory_Lantern;
+    if(t==Block_Types::Copper_Resonator)return t;
+    return Block_Types::Air;
+}
+constexpr uint8_t k_detector_recheck_ticks=20;
 
 // Деревянные кнопки держат сигнал 30 тиков; каменные — 20.
 // Основано на поведении Java Edition. Остальные материалы с формой Button
 // считаются деревянными, кроме отдельной кнопки из булыжника (id 408).
 int button_duration(Block_Types type) {
-    if(type==Block_Types::Button || type==Block_Types::Button_Pressed ||
-       static_cast<unsigned>(type)==408u)return Logic_Manager::k_button_ticks;
-    return get_block_props(type).shape==Block_Shape::Button
-        ? Logic_Manager::k_wood_button_ticks : Logic_Manager::k_button_ticks;
+    return Copper_Button::wooden(type)?Logic_Manager::k_wood_button_ticks:Logic_Manager::k_button_ticks;
+}
+
+// The cell is a source even without a tracked active node or timer.
+bool active_source(Block_Types t) {
+    return t==Block_Types::Copper_Cell||t==Block_Types::Record_Player||t==Block_Types::Signal_Chest||Logic_Manager::is_node(t);
 }
 
 // Сигнал, который узел n выдаёт в соседнюю клетку c.
 int emit(Block_Types type, uint8_t meta, glm::ivec3 n, glm::ivec3 c) {
+    if(Pressure_Plate::is(type))return Pressure_Plate::stored(meta);
     switch (type) {
-        case Block_Types::Copper_Daylight: return meta&15u;
+        case Block_Types::Copper_Cell: case Block_Types::Detector_Rail_On: return 15;
+        case Block_Types::Record_Player:return (meta&Record_Player::playing_bit)?15:0;
+        case Block_Types::Signal_Chest:return (meta&Block_Meta::active_bit)?1:0;
+        case Block_Types::Echo_Sensor:return Echo_Sensor::output(meta);
+        case Block_Types::Tuned_Echo:
+            return c==n+facing_offset(meta)?0:Echo_Sensor::tuned_output(meta);
+        case Block_Types::Tension_Hook:return (meta&Copper_Tripwire::powered_bit)?15:0;
+        case Block_Types::Copper_Daylight: case Block_Types::Signal_Target: return meta&15u;
         case Block_Types::Lever_On:
         case Block_Types::Button_Pressed:
             return 15;
@@ -82,12 +130,16 @@ int emit(Block_Types type, uint8_t meta, glm::ivec3 n, glm::ivec3 c) {
 // partial blocks do not relay power. Mechanism casings are handled explicitly.
 bool conductor(Block_Types t) {
     const auto& p=get_block_props(t);
-    return Logic_Manager::is_support(t) && p.is_opaque && p.shape==Block_Shape::None;
+    return t!=Block_Types::Signal_Chest && !Memory_Lantern::is(t) && !Echo_Sensor::sensor(t) && Logic_Manager::is_support(t) && p.is_opaque && p.shape==Block_Shape::None;
 }
 int strong_emit(Block_Types t,uint8_t m,glm::ivec3 n,glm::ivec3 c) {
     const int value=emit(t,m,n,c);
     if (!value) return 0;
+    if (t==Block_Types::Copper_Cell)return 0; // Java 26.4: source output is direct, not strong relay.
+    if(t==Block_Types::Detector_Rail_On||t==Block_Types::Signal_Chest||Pressure_Plate::is(t))
+        return c==n+glm::ivec3(0,-1,0)?value:0;
     if (t==Block_Types::Signal_Clamp) return c==n+glm::ivec3(0,1,0)?value:0;
+    if(t==Block_Types::Tension_Hook)return c==n-Copper_Tripwire::direction(m)?value:0;
     if (t==Block_Types::Lever_On || t==Block_Types::Button_Pressed ||
         get_block_props(t).shape==Block_Shape::Button)
         return c==Logic_Manager::support_of(n,t,m)?value:0;
@@ -101,48 +153,68 @@ struct Sim {
     // Занятые перемещаемым грузом клетки ведут себя как moving_piston,
     // а не как блок, записанный в конечную позицию заранее.
     const std::set<Copper_Logic_Key>* moving_destinations=nullptr;
+    const std::map<Copper_Logic_Key,int>* wire_read_only=nullptr;
+    std::span<const glm::ivec3> signal_chests{};
+    const glm::ivec3* ignored_signal_source=nullptr;
     Block_Types type(glm::ivec3 p) const {
         if(moving_destinations && !moving_destinations->empty() &&
            moving_destinations->count(key_of(p)))return Block_Types::Air;
+        if(world.resident_type)return world.resident_type(p.x,p.y,p.z);
         return world.loaded(p.x,p.y,p.z)?world.type(p.x,p.y,p.z):Block_Types::Air;
     }
-    uint8_t meta(glm::ivec3 p) const {
+    uint8_t stored_meta(glm::ivec3 p) const {
         if(moving_destinations && !moving_destinations->empty() &&
            moving_destinations->count(key_of(p)))return 0;
+        if(world.resident_meta)return world.resident_meta(p.x,p.y,p.z);
         return world.loaded(p.x,p.y,p.z)?world.meta(p.x,p.y,p.z):0;
     }
-    int wire_level(glm::ivec3 p) const {
-        auto it=wire_power.find(key_of(p));return it==wire_power.end()?0:it->second;
+    uint8_t meta(glm::ivec3 p) const {
+        const auto m=stored_meta(p);
+        if(!signal_chests.empty()&&(!ignored_signal_source||p!=*ignored_signal_source)){
+            for(const auto& at:signal_chests)
+                if(at==p&&type(p)==Block_Types::Signal_Chest)
+                    return static_cast<uint8_t>(m|Block_Meta::active_bit);
+        }
+        return m;
     }
-    // Floor wire connects along its actual axis (cross if isolated, straight if
-    // one connection). Wall wiring retains the original OptiCraft extension.
+    int wire_level(glm::ivec3 p) const {
+        const auto& levels=wire_read_only?*wire_read_only:wire_power;
+        auto it=levels.find(key_of(p));return it==levels.end()?0:it->second;
+    }
+    bool floor_connection(glm::ivec3 n,glm::ivec3 v) const {
+        const auto q=n+v;const auto t=type(q);const auto qm=meta(q);
+        const auto read=[&](glm::ivec3 p){return type(p);};
+        bool connected=Logic_Manager::is_wire(t)&&wire_linked(n,0,q,qm,read);
+        // Single step above or below; wall/floor rules remain intact.
+        for(int dy:{1,-1}){
+            const auto candidate=q+glm::ivec3(0,dy,0);
+            if(Logic_Manager::is_wire(type(candidate))&&wire_linked(n,0,candidate,meta(candidate),read))
+                connected=true;
+        }
+        if(t==Block_Types::Repeater||t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter){
+            const auto out=facing_offset(qm);return v==out||v==-out;
+        }
+        if(t==Block_Types::Observer)return v==Copper_Automation::direction(qm);
+        return connected||Detector_Rail::detector(t)||Pressure_Plate::is(t)||t==Block_Types::Copper_Cell||
+            t==Block_Types::Lever||t==Block_Types::Lever_On||
+            t==Block_Types::Signal_Clamp||t==Block_Types::Signal_Clamp_Off||
+            t==Block_Types::Button||t==Block_Types::Button_Pressed||
+            t==Block_Types::Copper_Daylight||t==Block_Types::Signal_Target||t==Block_Types::Signal_Chest||Echo_Sensor::sensor(t)||get_block_props(t).shape==Block_Shape::Button;
+    }
+    // Isolated floor wire can be a powered dot or a powered cross. A dot
+    // still powers its support; only output across horizontal sides differs.
     bool wire_points(glm::ivec3 n,glm::ivec3 c) const {
-        const auto m=meta(n)&7u;const auto d=c-n;
+        const auto raw=meta(n);const auto m=raw&7u;const auto d=c-n;
         if(c==Logic_Manager::support_of(n,Block_Types::Copper_Wire,m))return true;
         if(m!=0u)return (m<=2u?d.x==0:d.z==0)||
             (Logic_Manager::is_wire(type(c))&&wire_linked(n,m,c,meta(c),[&](glm::ivec3 q){return type(q);}));
         if(d.y!=0)return false;
         bool x=false,z=false,point=false;
-        for(const auto& v:kDirs){
-            if(v.y)continue;
-            const auto q=n+v;const auto t=type(q);const auto qm=meta(q);
-            bool connected=Logic_Manager::is_wire(t)&&
-                wire_linked(n,m,q,qm,[&](glm::ivec3 v){return type(v);});
-            // Ступень вверх: провод лежит на соседнем полном блоке.
-            // Ступень вниз: соседний провод расположен на один блок ниже.
-            for(int dy : {1,-1}){
-                const auto candidate=q+glm::ivec3(0,dy,0);
-                if(Logic_Manager::is_wire(type(candidate)) &&
-                   wire_linked(n,m,candidate,meta(candidate),[&](glm::ivec3 v){return type(v);}))
-                    connected=true;
-            }
-            if(t==Block_Types::Repeater||t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter){
-                const auto out=facing_offset(qm);connected=(v==out||v==-out);
-            }else if(t==Block_Types::Observer)connected=(v==Copper_Automation::direction(qm));
-            else if(t==Block_Types::Lever||t==Block_Types::Lever_On||t==Block_Types::Signal_Clamp||t==Block_Types::Signal_Clamp_Off||t==Block_Types::Button||t==Block_Types::Button_Pressed||t==Block_Types::Copper_Daylight||get_block_props(t).shape==Block_Shape::Button)connected=true;
-            if(connected){x|=v.x!=0;z|=v.z!=0;point|=d==v;}
+        for(const auto& v:kDirs)if(!v.y&&floor_connection(n,v)){
+            x|=v.x!=0;z|=v.z!=0;point|=d==v;
         }
-        return (!x&&!z)||(x&&z?point:(d.x!=0&&x)||(d.z!=0&&z));
+        if(!x&&!z)return (raw&Copper_Wire_Topology::dot_bit)==0u;
+        return x&&z?point:(d.x!=0&&x)||(d.z!=0&&z);
     }
     int block_power(glm::ivec3 s,bool strong_only) const {
         int best=0;
@@ -150,23 +222,40 @@ struct Sim {
             const auto n=s+d;const auto t=type(n);
             if(Logic_Manager::is_wire(t)){
                 if(!strong_only&&wire_points(n,s))best=std::max(best,wire_level(n));
-            }else if(Logic_Manager::is_node(t))best=std::max(best,strong_emit(t,meta(n),n,s));
+            }else if(active_source(t))best=std::max(best,strong_emit(t,meta(n),n,s));
             if(best==15)break;
         }
         return best;
     }
     int source_power(glm::ivec3 s) const {return block_power(s,true);}
+    int wire_seed(glm::ivec3 p) const {
+        int seed=0;
+        for(const auto& d:kDirs){
+            const auto n=p+d;
+            const auto t=type(n);
+            if(t==Block_Types::Air||Logic_Manager::is_wire(t))continue;
+            if(active_source(t)){
+                seed=std::max(seed,emit(t,meta(n),n,p));
+                if(seed==15)return seed;
+            }
+            if(conductor(t)){
+                seed=std::max(seed,source_power(n));
+                if(seed==15)return seed;
+            }
+        }
+        return seed;
+    }
     int neighbor_power(glm::ivec3 n,glm::ivec3 c) const {
         const auto t=type(n);
         if(Logic_Manager::is_wire(t))return wire_points(n,c)?wire_level(n):0;
-        int signal=Logic_Manager::is_node(t)?emit(t,meta(n),n,c):0;
+        int signal=active_source(t)?emit(t,meta(n),n,c):0;
         // Пассивный полный блок отдаёт полученный сигнал механизмам, но
         // не передаёт его другому пассивному полному блоку. В противном
         // случае провод на соседней опоре через два каменных блока питает
         // опору своего факела, создавая ложное самопитание и мигание.
         // При этом настоящий вход факела (провод непосредственно на его
         // опоре) и сильное питание провода через source_power() сохраняются.
-        if(conductor(t)) {
+        if(signal<15&&conductor(t)) {
             const Block_Types receiver = type(c);
             if(!conductor(receiver) || Logic_Manager::is_node(receiver))
                 signal=std::max(signal,block_power(n,false));
@@ -189,6 +278,85 @@ struct Sim {
         return neighbor_power(back,p);
     }
 };
+template<class Echo_Event>
+uint8_t meter_next_meta(const Sim& sim,glm::ivec3 p,Echo_Event&& echo_event){
+    const auto& world=sim.world;
+    const auto meta=sim.meta(p);const auto out=facing_offset(meta);
+    const auto rear=p-out;const glm::ivec3 side{-out.z,0,out.x};
+    // Соседний контейнер (включая пустой) важнее электрического входа.
+    // Сквозь один полный блок читаем дальний, если задний вход не равен 15.
+    // Незагруженные и движущиеся клетки Sim возвращает как воздух.
+    const auto read_container=[&](glm::ivec3 q,Block_Types type)->std::optional<int>{
+        if(Memory_Lantern::is(type))return Memory_Lantern::analog(type);
+        if(type==Block_Types::Composter)return Farming_Rules::composter_level(sim.meta(q));
+        if(type==Cauldron_Logic::block)return Cauldron_Logic::analog(sim.meta(q));
+        if(Echo_Sensor::sensor(type)){
+            const auto m=sim.meta(q);
+            const bool playing=type==Block_Types::Echo_Sensor?Echo_Sensor::active_state(m):bool(m&Echo_Sensor::tuned_active);
+            return playing?echo_event(key_of(q),m):0;
+        }
+        if(Detector_Rail::detector(type))
+            return Detector_Rail::cargo(type,sim.meta(q));
+        return world.container_signal&&type!=Block_Types::Air
+            ? world.container_signal(q) : std::nullopt;
+    };
+    const auto rear_type=sim.type(rear);
+    int input=0;
+    if(const auto direct=read_container(rear,rear_type)){
+        input=std::clamp(*direct,0,15);
+    }else{
+        input=sim.repeater_input(rear,p);
+        if(input<15&&conductor(rear_type)){
+            const auto far=rear-out;
+            const auto far_type=sim.type(far);
+            if(const auto through=read_container(far,far_type)){
+                input=std::clamp(*through,0,15);
+            }else if(far_type==Block_Types::Air&&world.item_frame_signal&&
+                     world.loaded(far.x,far.y,far.z)&&
+                     (!sim.moving_destinations||!sim.moving_destinations->count(key_of(far)))){
+                if(const auto frame=world.item_frame_signal(rear,-out))
+                    input=std::clamp(*frame,0,8);
+            }
+        }
+    }
+    const auto side_input=[&](glm::ivec3 q){const auto t=sim.type(q);
+        if(t==Block_Types::Copper_Cell)return 15;
+        return Logic_Manager::is_wire(t)?sim.wire_level(q):
+        (t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter||t==Block_Types::Observer)?emit(t,sim.meta(q),q,p):0;};
+    const int flank=std::max(side_input(p+side),side_input(p-side));
+    return static_cast<uint8_t>((meta&15u)|(Copper_Meter::compare(input,flank,(meta&Copper_Meter::subtract_bit)!=0)<<4u));
+}
+bool repeater_locked_at(const Sim& sim,glm::ivec3 p,glm::ivec3 out) {
+    const glm::ivec3 side{-out.z,0,out.x};
+    for(const auto q:{p+side,p-side}){
+        const auto t=sim.type(q);
+        if((t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter)&&emit(t,sim.meta(q),q,p)>0)
+            return true;
+    }
+    return false;
+}
+
+
+bool capture_wire_source(Block_Types t,uint8_t meta){
+    return t==Block_Types::Copper_Cell||t==Block_Types::Lever_On||t==Block_Types::Button_Pressed||
+        ((meta&Block_Meta::active_bit)!=0&&(t==Block_Types::Signal_Chest||get_block_props(t).shape==Block_Shape::Button));
+}
+
+// Одна геометрия связей для основного расчёта и короткого фронта.
+template<bool Ordered,class Visitor>
+void visit_wire_neighbors(const Sim& sim,glm::ivec3 p,uint8_t meta,const Visitor& visit){
+    if constexpr(Ordered)for(const auto& d:k_neighbor_change_order)visit(p+d);
+    else for(const auto& d:kDirs)visit(p+d);
+    if((meta&7u)!=0u)return;
+    const glm::ivec3 up(0,1,0);
+    const bool open_above=!Copper_Wire_Topology::full_conductor(sim.type(p+up));
+    const bool floor_support=Copper_Wire_Topology::full_conductor(sim.type(p-up));
+    if(open_above||floor_support)for(const auto& d:Copper_Wire_Topology::cardinal){
+        const auto neighbor=sim.type(p+d);
+        if(open_above&&Copper_Wire_Topology::full_conductor(neighbor))visit(p+d+up);
+        if(floor_support&&!Copper_Wire_Topology::full_conductor(neighbor))visit(p+d-up);
+    }
+}
 
 }  // namespace
 
@@ -214,11 +382,18 @@ bool Logic_Manager::is_node(Block_Types type) {
         case Block_Types::Sticky_Piston:
         case Block_Types::Copper_Lamp:
         case Block_Types::Copper_Lamp_On:
-        case Block_Types::Copper_Dispenser: case Block_Types::Copper_Dropper: case Block_Types::Copper_Daylight:
+        case Block_Types::Memory_Lantern: case Block_Types::Memory_Lantern_On:
+        case Block_Types::Copper_Dispenser: case Block_Types::Copper_Dropper: case Block_Types::Copper_Assembler: case Block_Types::Copper_Daylight:
+        case Block_Types::Detector_Rail: case Block_Types::Detector_Rail_On:
+        case Block_Types::Powered_Rail: case Block_Types::Powered_Rail_On:
+        case Block_Types::Activator_Rail: case Block_Types::Activator_Rail_On:
         case Block_Types::Copper_Meter:
+        case Block_Types::Copper_Resonator: case Block_Types::Tension_Hook: case Block_Types::Signal_Target: case Block_Types::Echo_Sensor: case Block_Types::Tuned_Echo:
             return true;
-        default:
-            return get_block_props(type).shape == Block_Shape::Button;
+        default: {
+            const auto shape=get_block_props(type).shape;
+            return shape==Block_Shape::Button||shape==Block_Shape::PressurePlate;
+        }
     }
 }
 
@@ -229,6 +404,7 @@ bool Logic_Manager::is_interactable(Block_Types t) {
         case Block_Types::Repeater: case Block_Types::Repeater_On:
         case Block_Types::Copper_Daylight:
         case Block_Types::Copper_Meter:
+        case Block_Types::Copper_Resonator:
             return true;
         default: return get_block_props(t).shape == Block_Shape::Button;
     }
@@ -236,6 +412,7 @@ bool Logic_Manager::is_interactable(Block_Types t) {
 
 bool Logic_Manager::is_attached(Block_Types type) {
     switch (type) {
+        case Block_Types::Tension_Hook:
         case Block_Types::Lever:
         case Block_Types::Lever_On:
         case Block_Types::Button:
@@ -254,7 +431,7 @@ bool Logic_Manager::is_support(Block_Types type) {
     // Mechanism casings are solid supports, unlike wire / small source components.
     if (type == Block_Types::Piston || type == Block_Types::Sticky_Piston ||
         type == Block_Types::Copper_Lamp || type == Block_Types::Copper_Lamp_On ||
-        type == Block_Types::Observer) return true;
+        type == Block_Types::Observer || type==Block_Types::Signal_Target || Echo_Sensor::sensor(type) || Memory_Lantern::is(type)) return true;
     return !is_node(type) && get_block_props(type).is_solid;
 }
 
@@ -264,11 +441,16 @@ Block_Types Logic_Manager::item_of(Block_Types type) {
         case Block_Types::Button_Pressed:   return Block_Types::Button;
         case Block_Types::Signal_Clamp_Off: return Block_Types::Signal_Clamp;
         case Block_Types::Repeater_On:      return Block_Types::Repeater;
+        case Block_Types::Detector_Rail_On: return Block_Types::Detector_Rail;
+        case Block_Types::Powered_Rail_On: return Block_Types::Powered_Rail;
+        case Block_Types::Activator_Rail_On: return Block_Types::Activator_Rail;
+        case Block_Types::Memory_Lantern_On: return Block_Types::Memory_Lantern;
         default:                            return type;
     }
 }
 
 glm::ivec3 Logic_Manager::support_of(glm::ivec3 pos, Block_Types type, uint8_t meta) {
+    if(type==Block_Types::Tension_Hook)return pos-Copper_Tripwire::direction(meta);
     if (is_wire(type)) {
         switch (meta & 7u) {
             case 1: return pos + glm::ivec3(1,0,0);
@@ -286,8 +468,24 @@ glm::ivec3 Logic_Manager::support_of(glm::ivec3 pos, Block_Types type, uint8_t m
 
 bool Logic_Manager::placement(Block_Types type, const World_Access& world, glm::ivec3 place,
                               glm::ivec3 clicked, uint8_t repeater_facing, uint8_t& out_meta) {
+    if(type==Block_Types::Tension_Hook){
+        const auto offset=place-clicked;
+        if(offset.y||std::abs(offset.x)+std::abs(offset.z)!=1||
+           !is_support(world.type(clicked.x,clicked.y,clicked.z)))return false;
+        out_meta=static_cast<uint8_t>(offset.x?(offset.x>0?1:3):(offset.z>0?2:0));
+        return true;
+    }
     if(Copper_Automation::actuator(type)){out_meta=repeater_facing&7u;return true;}
     if(type==Block_Types::Copper_Daylight){out_meta=0;return true;}
+    if(type==Block_Types::Tuned_Echo){out_meta=(repeater_facing+2u)&Echo_Sensor::tuned_direction;return true;}
+    if(Pressure_Plate::is(type)){
+        if(clicked!=place+glm::ivec3(0,-1,0)||!is_support(world.type(clicked.x,clicked.y,clicked.z)))return false;
+        out_meta=0u;return true;
+    }
+    if(Detector_Rail::detector(type)||Powered_Rail::inductive(type)){
+        if(clicked!=place+glm::ivec3(0,-1,0)||!is_support(world.type(clicked.x,clicked.y,clicked.z)))return false;
+        out_meta=repeater_facing&1u;return true;
+    }
     if (type == Block_Types::Observer || type == Block_Types::Piston ||
         type == Block_Types::Sticky_Piston || type == Block_Types::Copper_Lamp) {
         out_meta = (type == Block_Types::Copper_Lamp) ? 0u :
@@ -328,7 +526,8 @@ bool Logic_Manager::placement(Block_Types type, const World_Access& world, glm::
 bool Logic_Manager::has_support_for(const World_Access& world, glm::ivec3 pos, Block_Types type, uint8_t meta) {
     // Only mounted components need a supporting neighbor. Full-cube mechanisms such
     // as pistons, observers and lamps must not break when the block below is removed.
-    if (!is_wire(type) && !is_attached(type) &&
+    if (!Pressure_Plate::is(type) && !Detector_Rail::detector(type) && !Powered_Rail::inductive(type) &&
+        !is_wire(type) && !is_attached(type) &&
         type != Block_Types::Repeater && type != Block_Types::Repeater_On && type != Block_Types::Copper_Meter) return true;
     const glm::ivec3 s = support_of(pos, type, meta);
     return is_support(world.type(s.x, s.y, s.z));
@@ -345,12 +544,162 @@ std::vector<glm::ivec3> Logic_Manager::nodes_without_support(const World_Access&
     return lost;
 }
 
+// Индексы таймеров — только производные данные. В файл записываются исходные
+// карты и их последовательности; формат OC_COPPER менять не требуется.
+void Logic_Manager::set_button_pulse(const Copper_Logic_Key& key,int duration) {
+    m_pulses[key]={duration,m_event_sequence++};
+    m_button_pulse_index.insert(key);
+}
+void Logic_Manager::clear_button_pulse(const Copper_Logic_Key& key) {
+    m_pulses.erase(key);
+    m_button_pulse_index.erase(key);
+}
+void Logic_Manager::schedule_actuator_tick(const Copper_Logic_Key& key,Block_Types type){
+    auto [it,inserted]=m_actuators.try_emplace(key,Actuator_Pending{type,Copper_Automation::delay});
+    if(!inserted)return;
+    try {m_actuator_tick_index.insert(key);}
+    catch(...) {m_actuators.erase(it);throw;}
+}
+void Logic_Manager::clear_actuator_tick(const Copper_Logic_Key& key){
+    m_actuators.erase(key);
+    m_actuator_tick_index.erase(key);
+}
+
+void Logic_Manager::set_observer_pulse(const Copper_Logic_Key& key,int duration) {
+    m_observer_pulse[key]={duration,m_event_sequence++};
+    m_observer_pulse_index.insert(key);
+}
+void Logic_Manager::clear_observer_pulse(const Copper_Logic_Key& key) {
+    m_observer_pulse.erase(key);
+    m_observer_pulse_index.erase(key);
+}
+
 // --- Действия игрока --------------------------------------------------------------------------
+
+bool Logic_Manager::hit_signal_target(const World_Access& world,glm::ivec3 p,uint8_t strength,bool arrow){
+    if(strength<1||strength>15||!world.loaded(p.x,p.y,p.z)||
+       world.type(p.x,p.y,p.z)!=Block_Types::Signal_Target)return false;
+    const auto k=key_of(p);
+    if(world.meta(p.x,p.y,p.z)&15u)return false;
+    track(p);
+    m_presence_recheck.insert_or_assign(k,arrow?Signal_Target::arrow_ticks:Signal_Target::other_ticks);
+    write_block(world,p,Block_Types::Signal_Target,strength);
+    return true;
+}
+
+void Logic_Manager::notify_impact_vibration(const World_Access& world,glm::vec3 origin){
+    queue_echo_vibration(world,origin,Echo_Sensor::impact_frequency);
+}
+
+void Logic_Manager::notify_step_vibration(const World_Access& world,glm::vec3 feet){
+    queue_echo_vibration(world,feet,Echo_Sensor::step_frequency);
+}
+
+void Logic_Manager::notify_landing_vibration(const World_Access& world,glm::vec3 feet){
+    queue_echo_vibration(world,feet,Echo_Sensor::land_frequency);
+}
+
+void Logic_Manager::emit_resonator_note(const World_Access& world,glm::ivec3 p,uint8_t meta){
+    if(world.play_resonator)world.play_resonator(p,Copper_Resonator::pitch(meta));
+    if(has_echo_sensors())try{
+        queue_echo_vibration(world,glm::vec3(p.x+.5f,p.y+.5f,p.z+.5f),Echo_Sensor::note_frequency);
+    }catch(const std::bad_alloc&){}
+}
+
+void Logic_Manager::notify_blast_vibration(const World_Access& world,glm::ivec3 p){
+    if(!has_echo_sensors())return;
+    queue_echo_vibration(world,glm::vec3(p.x+.5f,p.y+.5f,p.z+.5f),Echo_Sensor::blast_frequency);
+}
+
+void Logic_Manager::notify_gate_vibration(const World_Access& world,glm::ivec3 p,bool opened){
+    if(!has_echo_sensors())return;
+    queue_echo_vibration(world,glm::vec3(p.x+.5f,p.y+.5f,p.z+.5f),
+                         opened?Echo_Sensor::open_frequency:Echo_Sensor::close_frequency);
+}
+
+void Logic_Manager::notify_block_vibration(const World_Access& world,glm::ivec3 p,Block_Types material,bool placed){
+    using namespace Echo_Sensor;
+    if(wool(material))return;
+    queue_echo_vibration(world,glm::vec3(p.x+.5f,p.y+.5f,p.z+.5f),placed?place_frequency:break_frequency);
+}
+
+uint8_t Logic_Manager::echo_event(const Copper_Logic_Key& key,uint8_t meta) const{
+    const auto it=m_echo_extended_events.find(key);
+    return it!=m_echo_extended_events.end()?it->second:
+           (meta&Echo_Sensor::footstep_bit)?Echo_Sensor::step_frequency:Echo_Sensor::impact_frequency;
+}
+
+void Logic_Manager::queue_echo_vibration(const World_Access& world,glm::vec3 origin,uint8_t event,bool relay){
+    if(!std::isfinite(origin.x)||!std::isfinite(origin.y)||!std::isfinite(origin.z)||
+       std::abs(origin.x)>100000000.f||std::abs(origin.y)>100000000.f||std::abs(origin.z)>100000000.f)return;
+    using namespace Echo_Sensor;
+    if((event==step_frequency||event==land_frequency)&&!relay){
+        const int x=int(std::floor(origin.x)),z=int(std::floor(origin.z));
+        const int y=event==land_frequency?int(std::floor(origin.y+.001f))-1:int(std::floor(origin.y-.05f));
+        if(!world.loaded(x,y,z)||wool(world.type(x,y,z)))return;
+    }
+    const auto low=Copper_Resident_Node_Index::chunk_of({
+        int(std::floor(origin.x-tuned_radius)),int(std::floor(origin.y-tuned_radius)),int(std::floor(origin.z-tuned_radius))});
+    const auto high=Copper_Resident_Node_Index::chunk_of({
+        int(std::floor(origin.x+tuned_radius)),int(std::floor(origin.y+tuned_radius)),int(std::floor(origin.z+tuned_radius))});
+    std::vector<Copper_Logic_Key> candidates;
+    m_echo_index.gather([&](auto take){
+        for(int x=low[0];x<=high[0];++x)for(int y=low[1];y<=high[1];++y)for(int z=low[2];z<=high[2];++z)
+            take(Copper_Logic_Key{x,y,z});
+    },[&](const auto& k){
+        return world.loaded(k[0],k[1],k[2])&&sensor(world.type(k[0],k[1],k[2]));
+    },candidates);
+    const Sim powered{world,{},&m_piston_moving_destinations,&m_wire_power,active_signal_chests()};
+    for(const auto& k:candidates){
+        const auto p=pos_of(k);
+        const auto type=world.type(p.x,p.y,p.z);
+        const auto m=world.meta(p.x,p.y,p.z);
+        const bool tuned=type==Block_Types::Tuned_Echo;
+        if(tuned?m_presence_recheck.count(k)!=0:(m&phase_mask)!=0)continue;
+        const float reach=tuned?tuned_radius:radius;
+        const glm::vec3 center{p.x+.5f,p.y+.5f,p.z+.5f};
+        const glm::vec3 d{origin.x-center.x,origin.y-center.y,origin.z-center.z};
+        const float sq=d.x*d.x+d.y*d.y+d.z*d.z;
+        if(sq>reach*reach)continue;
+        if(tuned){
+            const auto input=p+facing_offset(m);
+            if(!world.loaded(input.x,input.y,input.z))continue;
+            const int channel=powered.neighbor_power(input,p);
+            if(channel&&channel!=event)continue;
+        }
+        if(!unblocked(origin,center,[&](glm::ivec3 q)->std::optional<Block_Types>{
+            if(!world.loaded(q.x,q.y,q.z))return {};
+            return world.type(q.x,q.y,q.z);
+        }))continue;
+        const float dist=std::sqrt(sq);
+        m_presence_recheck.insert_or_assign(k,delay(dist));
+        if(event!=impact_frequency&&event!=step_frequency)m_echo_extended_events.insert_or_assign(k,event);
+        else m_echo_extended_events.erase(k);
+        const auto bits=event==step_frequency?footstep_bit:0u;
+        const auto amp=relay?relay_level(dist,reach):level(dist,reach);
+        write_block(world,p,type,tuned?uint8_t((m&tuned_direction)|(amp<<2u)|bits):
+                                      uint8_t(pending|amp|bits));
+    }
+}
 
 bool Logic_Manager::interact(const World_Access& world, glm::ivec3 pos) {
     const Block_Types type = world.type(pos.x, pos.y, pos.z);
     const uint8_t meta = world.meta(pos.x, pos.y, pos.z);
     switch (type) {
+        case Block_Types::Copper_Wire: {
+            if((meta&7u)!=0u||!world.loaded(pos.x,pos.y,pos.z))return false;
+            const Sim topology{world,{}};
+            for(const auto& d:Copper_Wire_Topology::cardinal){
+                const auto neighbor=pos+d;
+                for(int dy:{-1,0,1})
+                    if(neighbor.y+dy>=Config::world_min_y&&neighbor.y+dy<=Config::world_max_y&&
+                       !world.loaded(neighbor.x,neighbor.y+dy,neighbor.z))return false;
+                if(topology.floor_connection(pos,d))return false;
+            }
+            write_block(world,pos,type,uint8_t(meta^Copper_Wire_Topology::dot_bit));
+            track(pos);
+            return true;
+        }
         case Block_Types::Lever:
             write_block(world, pos, Block_Types::Lever_On, meta);
             track(pos);
@@ -361,11 +710,20 @@ bool Logic_Manager::interact(const World_Access& world, glm::ivec3 pos) {
             return true;
         case Block_Types::Button:
             write_block(world, pos, Block_Types::Button_Pressed, meta);
-            m_pulses[key_of(pos)] = {button_duration(type),m_event_sequence++};
+            set_button_pulse(key_of(pos),button_duration(type));
             track(pos);
             return true;
         case Block_Types::Button_Pressed:
             return true;   // уже нажата — ничего не меняем
+        case Block_Types::Copper_Resonator:{
+            const uint8_t next=Copper_Resonator::tune(meta);
+            write_block(world,pos,type,next);
+            track(pos);
+            const auto above=pos+glm::ivec3(0,1,0);
+            if(world.loaded(above.x,above.y,above.z)&&world.type(above.x,above.y,above.z)==Block_Types::Air)
+                emit_resonator_note(world,pos,next);
+            return true;
+        }
         case Block_Types::Copper_Daylight:
             write_block(world,pos,type,static_cast<uint8_t>(meta^Copper_Automation::inverted));
             track(pos);return true;
@@ -384,7 +742,7 @@ bool Logic_Manager::interact(const World_Access& world, glm::ivec3 pos) {
             if (get_block_props(type).shape == Block_Shape::Button) {
                 if ((meta & Block_Meta::active_bit) != 0u) return true;
                 write_block(world, pos, type, static_cast<uint8_t>(meta | Block_Meta::active_bit));
-                m_pulses[key_of(pos)] = {button_duration(type),m_event_sequence++};
+                set_button_pulse(key_of(pos),button_duration(type));
                 track(pos);
                 return true;
             }
@@ -432,46 +790,1023 @@ std::vector<Logic_Manager::Powered_Wire> Logic_Manager::nearby_powered_wires(glm
 void Logic_Manager::notify_block_changed(glm::ivec3 pos) {
     // Внешний вызов без снимка остаётся доступен для загрузки старых миров
     // и событий, не связанных с непосредственной записью блока.
-    notify_block_changed(pos, Block_Types::Copper_Wire, 0);
+    notify_edited_block(pos,Block_Types::Copper_Wire,0,{},false);
 }
 
-void Logic_Manager::notify_block_changed(glm::ivec3 pos, Block_Types source_type, uint8_t source_meta) {
-    notify_change_internal(pos, source_type, source_meta, -1, 0);
+void Logic_Manager::notify_block_changed(glm::ivec3 pos, Block_Types t, uint8_t m) {
+    revise_direct_receiver(nullptr,pos,t,{});
+    notify_edited_block(pos,t,m,{});
+}
+
+void Logic_Manager::notify_block_changed(glm::ivec3 pos, Block_Types t, uint8_t m, const World_Access& world,
+                                         std::optional<Previous_Block> previous) {
+    revise_direct_receiver(&world,pos,t,previous);
+    notify_edited_block(pos,t,m,[&](glm::ivec3 target,Block_Types expected){
+        return capture_actuator_qc(world,target,expected);
+    },true,capture_wire_source(t,m)?&world:nullptr);
+    if(!m_internal_world_write&&(!m_mechanism_snapshots.empty()||!m_diode_nodes.empty())&&capture_wire_source(t,m))
+        capture_source_wire_edges(world,pos,t,m,previous);
+}
+
+bool Logic_Manager::capture_actuator_qc(const World_Access& world,glm::ivec3 p,Block_Types expected) const {
+    if(!world.loaded(p.x,p.y,p.z)||world.type(p.x,p.y,p.z)!=expected||
+       m_piston_moving_destinations.count(key_of(p)))return false;
+    // Берём только доказанный положительный QC. Уровни проводов между
+    // правками ещё не решены, поэтому старые значения не доказывают фронт.
+    const Sim edit{world,{},&m_piston_moving_destinations,nullptr,active_signal_chests()};
+    return edit.mechanism_power(p,0);
+}
+
+void Logic_Manager::capture_source_wire_edges(const World_Access& world,glm::ivec3 source,Block_Types t,uint8_t m,
+                                              std::optional<Previous_Block> previous){
+    const auto [old_type,old_meta]=previous.value_or(Previous_Block{Block_Types::Air,0});
+    const bool reconstruct_before=previous?!capture_wire_source(old_type,old_meta):t==Block_Types::Copper_Cell;
+    const Sim raw{world,{},&m_piston_moving_destinations,nullptr,active_signal_chests()};
+    if(raw.type(source)!=t)return;
+    // Только локальная волна от одного источника. Переход
+    // стоит единицу мощности, поэтому за пределы 15 клеток не идём.
+    // Уровни основного решателя не публикуем и не перечитываем.
+    struct Hop {glm::ivec3 p;uint8_t level;};
+    std::vector<Hop> frontier;
+    // Fifteen hops cannot leave the local 32³ index. For small walks
+    // scanning existing hops is cheaper than clearing or allocating a table.
+    struct Wave_Visits {
+        glm::ivec3 origin;
+        std::optional<std::bitset<32768>> seen;
+        std::optional<size_t> index(glm::ivec3 p) const {
+            const auto x=int64_t(p.x)-origin.x+16;
+            const auto y=int64_t(p.y)-origin.y+16;
+            const auto z=int64_t(p.z)-origin.z+16;
+            if(x<0||x>31||y<0||y>31||z<0||z>31)return std::nullopt;
+            return size_t(x+(z<<5)+(y<<10));
+        }
+        bool contains(glm::ivec3 p,const std::vector<Hop>& hops) const {
+            if(seen)if(const auto i=index(p))return (*seen)[*i];
+            return std::ranges::any_of(hops,[&](const Hop& cell){return cell.p==p;});
+        }
+        void push(glm::ivec3 p,uint8_t level,std::vector<Hop>& hops){
+            if(!seen&&hops.size()==16){
+                seen.emplace();
+                for(const auto& cell:hops)if(const auto i=index(cell.p))(*seen)[*i]=true;
+            }
+            if(seen)if(const auto i=index(p))(*seen)[*i]=true;
+            hops.push_back({p,level});
+        }
+    };
+    Wave_Visits visits{source,{}};
+    // Одна амплитуда источника на всех питаемых гранях, не обязательно 15.
+    const auto seed=[&](glm::ivec3 p,int level){
+        if(level>0&&is_wire(raw.type(p))&&m_nodes.count(key_of(p))&&!visits.contains(p,frontier))
+            visits.push(p,static_cast<uint8_t>(level),frontier);
+    };
+    for(const auto& d:k_neighbor_change_order){
+        const auto p=source+d;
+        seed(p,emit(t,m,source,p));
+    }
+    if(frontier.empty())return;
+
+    // The source edit does not mutate blocks while replaying a bounded wave.
+    // Cache repeated topology reads locally; never retain this across edits.
+    struct Probe { Copper_Logic_Key key; Block_Types type; uint8_t meta,flags,seed; };
+    std::array<Probe,512> probes;
+    std::bitset<512> occupied;
+    constexpr size_t large_count=2048;
+    std::unique_ptr<Probe[]> large;
+    std::bitset<large_count> large_occupied;
+    bool tried_large=false;
+    const auto probe_hash=[](int x,int y,int z){
+        return uint32_t(x)*73856093u^uint32_t(y)*19349663u^uint32_t(z)*83492791u;
+    };
+    const auto probe=[&](int x,int y,int z)->Probe&{
+        const uint32_t hash=probe_hash(x,y,z);
+        const Copper_Logic_Key key{x,y,z};
+        if(large){
+            const size_t slot=hash&(large_count-1);
+            auto& hit=large[slot];
+            if(!large_occupied.test(slot)||hit.key!=key){
+                large_occupied.set(slot);hit.key=key;hit.flags=0;
+            }
+            return hit;
+        }
+        const size_t slot=hash&(probes.size()-1);
+        auto& hit=probes[slot];
+        if(!occupied.test(slot)||hit.key!=key){occupied.set(slot);hit.key=key;hit.flags=0;}
+        return hit;
+    };
+    const auto densify_probes=[&]{
+        if(tried_large||frontier.size()<=128)return;
+        tried_large=true;
+        try{large=std::make_unique_for_overwrite<Probe[]>(large_count);}
+        catch(const std::bad_alloc&){return;} // Memoization is optional.
+        for(size_t i=0;i<probes.size();++i)if(occupied.test(i)){
+            const Probe& old=probes[i];
+            auto& fresh=probe(old.key[0],old.key[1],old.key[2]);
+            if(old.flags&4u)fresh.type=old.type;
+            if(old.flags&8u)fresh.meta=old.meta;
+            if(old.flags&16u)fresh.seed=old.seed;
+            fresh.flags=old.flags;
+        }
+    };
+    const auto present=[&](Probe& hit,int x,int y,int z){
+        if(!(hit.flags&1u))hit.flags|=world.loaded(x,y,z)?3u:1u;
+        return bool(hit.flags&2u);
+    };
+    World_Access reads;
+    reads.loaded=[&](int x,int y,int z){auto& hit=probe(x,y,z);return present(hit,x,y,z);};
+    reads.resident_type=[&](int x,int y,int z){
+        auto& hit=probe(x,y,z);
+        if(!(hit.flags&4u)){
+            hit.type=world.resident_type?world.resident_type(x,y,z):
+                present(hit,x,y,z)?world.type(x,y,z):Block_Types::Air;
+            hit.flags|=4u;
+        }
+        return hit.type;
+    };
+    reads.resident_meta=[&](int x,int y,int z){
+        auto& hit=probe(x,y,z);
+        if(!(hit.flags&8u)){
+            hit.meta=world.resident_meta?world.resident_meta(x,y,z):
+                present(hit,x,y,z)?world.meta(x,y,z):0;
+            hit.flags|=8u;
+        }
+        return hit.meta;
+    };
+    const Sim edit{reads,{},&m_piston_moving_destinations,nullptr,active_signal_chests()};
+    const auto type=[&](glm::ivec3 p){return edit.type(p);};
+    const auto wire=[&](glm::ivec3 p){return is_wire(type(p))&&m_nodes.count(key_of(p));};
+    std::optional<World_Access> without_source;
+    constexpr uint16_t unassigned=std::numeric_limits<uint16_t>::max();
+    constexpr size_t component_slots=4096;
+    struct Component_Slot {
+        Copper_Logic_Key key{};
+        uint16_t vertex=std::numeric_limits<uint16_t>::max();
+        uint8_t power=0;
+    };
+    std::vector<Component_Slot> component_index;
+    const auto component_slot=[&](const Copper_Logic_Key& k){
+        size_t slot=probe_hash(k[0],k[1],k[2])&(component_slots-1);
+        while(component_index[slot].vertex!=unassigned&&component_index[slot].key!=k)
+            slot=(slot+1)&(component_slots-1);
+        return slot;
+    };
+    bool component_attempted=false;
+    std::map<Copper_Logic_Key,bool> before_power_cache;
+    const auto known_off_before=[&](glm::ivec3 terminal,glm::ivec3 target){
+        // Перед вторым фронтом восстанавливаем состояние источника до
+        // правки и проверяем реальное питание. В частности, другой источник
+        // той же линии может удерживать сигнал на конечном проводе.
+        densify_probes();
+        if(!without_source){
+            without_source.emplace();
+            without_source->resident_type=[&](int x,int y,int z){
+                return glm::ivec3(x,y,z)==source?old_type:reads.resident_type(x,y,z);
+            };
+            without_source->resident_meta=[&](int x,int y,int z){
+                return glm::ivec3(x,y,z)==source?old_meta:reads.resident_meta(x,y,z);
+            };
+            without_source->loaded=reads.loaded;
+        }
+        const Sim before{*without_source,{},&m_piston_moving_destinations,nullptr,
+                             active_signal_chests(),&source};
+        const auto read=[&](glm::ivec3 p){return before.type(p);};
+        const auto missing=[&](glm::ivec3 p){
+            return p.y>=Config::world_min_y&&p.y<=Config::world_max_y&&!reads.loaded(p.x,p.y,p.z);
+        };
+        if(!before.wire_points(terminal,target)){
+            // Не принимаем незагруженную геометрию за отключённую ветвь.
+            for(const auto& d:kDirs)if(missing(terminal+d))return false;
+            return true;
+        }
+        const auto terminal_key=key_of(terminal);
+        if(const auto saved=before_power_cache.find(terminal_key);saved!=before_power_cache.end())return saved->second;
+        if(!component_index.empty()){
+            const auto& found=component_index[component_slot(terminal_key)];
+            if(found.vertex!=unassigned)return found.power==0;
+        }
+        const auto inspect=[&](glm::ivec3 q,int allowable_seed)->std::pair<int,bool>{
+            auto& cached=probe(q.x,q.y,q.z);
+            const int seed=(cached.flags&16u)?cached.seed:before.wire_seed(q);
+            // Nested reads can evict the direct-mapped entry. Reacquire
+            // the key before publishing a derived value.
+            auto& seeded=probe(q.x,q.y,q.z);
+            seeded.seed=static_cast<uint8_t>(seed);
+            seeded.flags|=16u;
+            if(seed>allowable_seed)return {seed,true};
+            bool complete;
+            if(seeded.flags&32u)complete=(seeded.flags&64u)!=0;
+            else{
+                complete=true;
+                for(const auto& d:kDirs){
+                    const auto n=q+d;
+                    if(missing(n)){complete=false;break;}
+                    if(conductor(read(n))){
+                        for(const auto& side:kDirs)if(missing(n+side)){complete=false;break;}
+                        if(!complete)break;
+                    }
+                }
+                auto& verified=probe(q.x,q.y,q.z);
+                verified.flags|=complete?96u:32u;
+            }
+            return {seed,complete};
+        };
+        // Solve a fully known component once. Inbound edges are the
+        // transpose of the backward reachability walk: propagation yields
+        // the exact maximum old seed minus edge distance at each terminal.
+        // Unknown boundaries keep the original per-terminal proof.
+        if(large&&!component_attempted){
+            component_attempted=true;
+            constexpr size_t component_limit=2048;
+            constexpr uint16_t no_edge=std::numeric_limits<uint16_t>::max();
+            struct Incoming { uint16_t from,next; };
+            struct Vertex {
+                glm::ivec3 pos;
+                uint8_t power;
+                uint16_t inbound=no_edge;
+            };
+            const auto component=[&]{
+                component_index.resize(component_slots);
+                component_index[component_slot(terminal_key)]={terminal_key,0,0};
+                std::vector<Vertex> verts{{terminal,0}};
+                std::vector<Incoming> edges;
+                verts.reserve(std::min(component_limit,frontier.size()*2));
+                edges.reserve(verts.capacity()*4);
+                std::array<std::vector<uint16_t>,16> power_fronts;
+                for(size_t i=0;i<verts.size();++i){
+                    const auto q=verts[i].pos;
+                    const auto [seed,complete]=inspect(q,15);
+                    if(!complete)return false;
+                    verts[i].power=static_cast<uint8_t>(seed);
+                    if(seed>0)power_fronts[seed].push_back(static_cast<uint16_t>(i));
+                    bool safe=true;
+                    const auto meta=before.meta(q);
+                    visit_wire_neighbors<false>(before,q,meta,[&](glm::ivec3 n){
+                        if(!safe)return;
+                        if(missing(n)){safe=false;return;}
+                        const auto k=key_of(n);
+                        if(!is_wire(read(n))||!m_nodes.count(k)||
+                           !wire_linked(q,meta,n,before.meta(n),read))return;
+                        auto& slot=component_index[component_slot(k)];
+                        if(slot.vertex==unassigned){
+                            if(verts.size()>=component_limit){safe=false;return;}
+                            slot={k,static_cast<uint16_t>(verts.size()),0};
+                            verts.push_back({n,0});
+                        }
+                        if(edges.size()==no_edge){safe=false;return;}
+                        auto& vertex=verts[slot.vertex];
+                        edges.push_back({static_cast<uint16_t>(i),vertex.inbound});
+                        vertex.inbound=static_cast<uint16_t>(edges.size()-1);
+                    });
+                    if(!safe)return false;
+                }
+                for(int power=15;power>1;--power){
+                    const auto next=static_cast<uint8_t>(power-1);
+                    for(const auto i:power_fronts[power]){
+                        if(verts[i].power!=power)continue;
+                        for(auto edge=verts[i].inbound;edge!=no_edge;edge=edges[edge].next){
+                            const auto n=edges[edge].from;
+                            if(verts[n].power<next){verts[n].power=next;power_fronts[next].push_back(n);}
+                        }
+                    }
+                }
+                for(auto& slot:component_index)
+                    if(slot.vertex!=unassigned)slot.power=verts[slot.vertex].power;
+                return true;
+            };
+            if(component())return component_index[component_slot(terminal_key)].power==0;
+            std::vector<Component_Slot>().swap(component_index);
+        }
+        const auto check=[&](){
+            Wave_Visits checked{terminal,{}};
+            std::vector<Hop> search{{terminal,15}};
+            for(size_t i=0;i<search.size();++i){
+                const auto [q,remaining]=search[i];
+                const auto [seed,complete]=inspect(q,15-remaining);
+                if(seed>15-remaining)return false;
+                if(!complete)return false;
+                if(remaining<=1)continue;
+                bool unknown=false;
+                const auto meta=before.meta(q);
+                visit_wire_neighbors<false>(before,q,meta,[&](glm::ivec3 n){
+                    if(missing(n)){unknown=true;return;}
+                    const auto k=key_of(n);
+                    if(checked.contains(n,search)||!is_wire(read(n))||!m_nodes.count(k)||
+                       !wire_linked(q,meta,n,before.meta(n),read))return;
+                    checked.push(n,static_cast<uint8_t>(remaining-1),search);
+                });
+                if(unknown)return false;
+            }
+            return true;
+        };
+        const bool off=check();
+        before_power_cache.emplace(terminal_key,off);
+        return off;
+    };
+    std::map<Copper_Logic_Key,bool> before_conductor_cache;
+    const auto conductor_off_before=[&](glm::ivec3 wire_pos,glm::ivec3 solid){
+        const auto key=key_of(solid);
+        if(const auto it=before_conductor_cache.find(key);it!=before_conductor_cache.end())return it->second;
+        bool quiet=known_off_before(wire_pos,solid);
+        if(quiet){
+            const Sim before{*without_source,{},&m_piston_moving_destinations,nullptr,
+                             active_signal_chests(),&source};
+            for(const auto& d:kDirs){
+                const auto q=solid+d;
+                if(q.y>=Config::world_min_y&&q.y<=Config::world_max_y&&!reads.loaded(q.x,q.y,q.z)){
+                    quiet=false;break;
+                }
+                const auto b=before.type(q);
+                if((is_wire(b)&&before.wire_points(q,solid)&&!known_off_before(q,solid))||
+                   (active_source(b)&&strong_emit(b,before.meta(q),q,solid)>0)){
+                    quiet=false;break;
+                }
+            }
+        }
+        before_conductor_cache.emplace(key,quiet);
+        return quiet;
+    };
+    struct Rise {
+        Copper_Logic_Key source,target;
+        uint8_t level;
+        bool repeater;
+    };
+    std::vector<Rise> rises;
+    std::set<std::pair<Copper_Logic_Key,Copper_Logic_Key>> relayed_devices;
+    std::set<Copper_Logic_Key> scheduled_receivers;
+    const auto capture_rear=[&](glm::ivec3 incoming,glm::ivec3 repeater,uint8_t level){
+        const auto key=key_of(repeater);
+        if(!m_diode_nodes.count(key)||type(repeater)!=Block_Types::Repeater||
+           scheduled_receivers.count(key))return;
+        const auto out=facing_offset(edit.meta(repeater));
+        if(repeater-out!=incoming||repeater_locked_at(edit,repeater,out))return;
+        scheduled_receivers.insert(key);
+        rises.push_back({key_of(incoming),key,level,true});
+    };
+    for(size_t i=0;i<frontier.size();++i){
+        const auto [p,level]=frontier[i];
+        const auto meta=edit.meta(p);
+        for(unsigned face=0;face<6;++face){
+            const auto target=p+k_neighbor_change_order[face];
+            const auto target_key=key_of(target);
+            const auto snapshot=m_mechanism_snapshots.find(target_key);
+            if(snapshot==m_mechanism_snapshots.end()){
+                if(!m_diode_nodes.empty()&&m_diode_nodes.count(target_key)&&type(target)==Block_Types::Repeater){
+                    if(edit.wire_points(p,target))capture_rear(p,target,level);
+                    continue;
+                }
+                const auto coupled=type(target);
+                if(!conductor(coupled)||active_source(coupled)||!edit.wire_points(p,target))continue;
+                // One passive conductor completes a sampled input; it never
+                // seeds the wire traversal or propagates into a second solid.
+                if(!m_diode_nodes.empty())for(const auto& horizontal:Copper_Wire_Topology::cardinal)
+                    capture_rear(target,target+horizontal,level);
+                if(!m_mechanism_snapshots.empty())for(unsigned d=0;d<6;++d){
+                    const auto device=target+k_neighbor_change_order[d];
+                    const auto device_key=key_of(device);
+                    const auto entry=m_mechanism_snapshots.find(device_key);
+                    if(entry==m_mechanism_snapshots.end())continue;
+                    const auto live=type(device);
+                    const auto remembered=entry->second.type;
+                    const bool responds=copper_lamp(remembered)?copper_lamp(live):
+                        Memory_Lantern::is(remembered)?Memory_Lantern::is(live):
+                        live==remembered&&Copper_Automation::actuator(live);
+                    if(!responds||!relayed_devices.emplace(target_key,device_key).second)continue;
+                    if(reconstruct_before&&Memory_Lantern::is(live)&&
+                       (entry->second.neighbors[d]>0||m_neighbor_wakes.count(device_key))&&
+                       conductor_off_before(p,target))
+                        record_neighbor_sample(target_key,device_key,0);
+                    rises.push_back({target_key,device_key,level,false});
+                }
+                continue;
+            }
+            const auto remembered=snapshot->second.type;
+            const auto live=type(target);
+            const bool receiver=copper_lamp(remembered)?copper_lamp(live):
+                Memory_Lantern::is(remembered)?Memory_Lantern::is(live):
+                live==remembered&&(Copper_Automation::actuator(live)||live==Block_Types::Copper_Resonator);
+            if(!receiver||!edit.wire_points(p,target))continue;
+            // В порядке NC направление от провода к приёмнику обратное
+            // индексу kDirs от приёмника к тому же проводу.
+            if(reconstruct_before&&(Memory_Lantern::is(live)||live==Block_Types::Copper_Resonator)&&
+               (snapshot->second.neighbors[face]>0||m_neighbor_wakes.count(key_of(target)))&&known_off_before(p,target))
+                record_neighbor_sample(key_of(p),target_key,0);
+            rises.push_back({key_of(p),target_key,level,false});
+        }
+        if(level<=1)continue;
+        visit_wire_neighbors<true>(edit,p,meta,[&](glm::ivec3 q){
+
+            if(visits.contains(q,frontier)||!wire(q)||!wire_linked(p,meta,q,edit.meta(q),type))return;
+            visits.push(q,static_cast<uint8_t>(level-1),frontier);
+        });
+    } 
+    // Reconstruct the previous physical input state on every proven-off face
+    // before publishing any new rise. Otherwise interleaving this wave's rise
+    // with another face's old fall masks a genuine global low between pulses.
+    for(const auto& edge:rises)
+        record_neighbor_sample(edge.source,edge.target,edge.level,false,edge.repeater);
+}
+
+void Logic_Manager::notify_edited_block(glm::ivec3 pos, Block_Types source_type, uint8_t source_meta,
+                                      const Qc_At_Edit& qc,bool known_type,const World_Access* edit_world) {
+    // Реальная правка публикует узел независимо от фонового поиска.
+    // Постоянные источники и уведомления без снимка не тикают сами.
+    if(!m_internal_world_write){
+        if(known_type&&is_node(source_type))register_node(key_of(pos));
+        if(known_type&&(copper_repeater(source_type)||source_type==Block_Types::Copper_Meter))
+            m_diode_nodes.insert(key_of(pos));
+        if(Echo_Sensor::sensor(source_type))m_echo_index.insert(key_of(pos));
+        if(source_type==Block_Types::Copper_Cell||source_type==Block_Types::Record_Player){
+            for(const auto& d:kDirs)m_direct_consumer_rechecks.insert(key_of(pos+d));
+        }else{
+            const auto shape=get_block_props(source_type).shape;
+            if(source_type==Block_Types::Dynamite||Copper_Gates::single(shape))m_direct_consumer_rechecks.insert(key_of(pos));
+            else if(shape==Block_Shape::Door)m_direct_consumer_rechecks.insert({pos.x,pos.y-((source_meta&8u)?1:0),pos.z});
+        }
+    }
+    notify_change_internal(pos, source_type, source_meta, -1, 0, qc, edit_world);
+}
+
+void Logic_Manager::park_repeater_tick(const Copper_Logic_Key& key){
+    const auto it=m_pending.find(key);
+    if(it==m_pending.end()||!copper_repeater(it->second.target))return;
+    m_parked_repeater_index.insert(key);
+    m_parked_repeater_ticks.insert(m_pending.extract(it));
+}
+
+void Logic_Manager::park_pre_tick_repeater_input(const World_Access& world,glm::ivec3 p,
+                                                    uint8_t before_meta){
+    const auto k=key_of(p);
+    if(m_parked_repeater_ticks.count(k)||m_pending.count(k)||!m_neighbor_wakes.count(k)||
+       !world.loaded(p.x,p.y,p.z)||m_piston_moving_destinations.count(k))return;
+    const auto rows=m_neighbor_delivery_chunks.find(Copper_Resident_Node_Index::chunk_of(k));
+    if(rows==m_neighbor_delivery_chunks.end())return;
+    const auto out=facing_offset(before_meta);
+    const auto rear=key_of(p-out);
+    const Neighbor_Delivery* input=nullptr;
+    for(const auto i:rows->second){
+        const auto& e=m_neighbor_deliveries[i];
+        if(!e.consumed&&e.target==k&&e.source==rear&&e.direct_sample>0){input=&e;break;}
+    }
+    if(!input)return;
+    const Sim edit{world,{},&m_piston_moving_destinations,nullptr,active_signal_chests()};
+    if(!input->repeater_front){
+        const glm::ivec3 side{-out.z,0,out.x};
+        for(const auto q:{p+side,p-side})if(!world.loaded(q.x,q.y,q.z))return;
+        if(repeater_locked_at(edit,p,out))return;
+    }
+    const auto forward=p+out;
+    const auto t=edit.type(forward);
+    const bool feeds=(copper_repeater(t)||t==Block_Types::Copper_Meter)&&facing_offset(edit.meta(forward))!=-out;
+    // The next step is the edit's own tick, not one tick after it.
+    // Reuse the ordered NC sequence after retiring the old receiver's rows.
+    const Pending timer{2*repeater_delay(before_meta)+1,Block_Types::Repeater_On,feeds?-3:-1,input->sequence};
+    m_parked_repeater_index.insert(k);
+    try{m_parked_repeater_ticks.emplace(k,timer);}
+    catch(...){m_parked_repeater_index.erase(k);throw;}
+    discard_neighbor_samples(k);
+}
+
+void Logic_Manager::park_meter_tick(const Copper_Logic_Key& k){
+    const auto due=m_meter_pending.find(k);
+    if(due==m_meter_pending.end())return;
+    m_parked_meter_index.insert(k);
+    m_parked_meter_ticks.insert(m_meter_pending.extract(due));
+}
+
+void Logic_Manager::queue_pre_tick_meter(const World_Access& world,glm::ivec3 p,glm::ivec3 out,
+                                         std::optional<uint64_t> earlier_sequence,int remaining){
+    const auto k=key_of(p);
+    if(m_parked_meter_ticks.count(k)||m_meter_pending.count(k))return;
+    const Sim sim{world,{},&m_piston_moving_destinations,&m_wire_power,active_signal_chests()};
+    const auto front=p+out;
+    const auto t=sim.type(front);
+    const bool feeds=(copper_repeater(t)||t==Block_Types::Copper_Meter)&&facing_offset(sim.meta(front))!=-out;
+    // До фазы диодов текущий шаг ещё уменьшит счётчик; после неё — нет.
+    const Pending timer{remaining,Block_Types::Copper_Meter,feeds?-1:0,earlier_sequence.value_or(m_event_sequence)};
+    m_parked_meter_index.insert(k);
+    try{m_parked_meter_ticks.emplace(k,timer);}
+    catch(...){m_parked_meter_index.erase(k);throw;}
+    if(!earlier_sequence)++m_event_sequence;
+}
+
+void Logic_Manager::open_signal_chest(const World_Access& world,std::optional<glm::ivec3> pos,
+                                      std::optional<glm::ivec3> partner){
+    const auto is_chest=[&](glm::ivec3 p){
+        return world.loaded(p.x,p.y,p.z)&&world.type(p.x,p.y,p.z)==Block_Types::Signal_Chest;
+    };
+    std::array<glm::ivec3,2> next{};
+    uint8_t count=0;
+    if(pos&&is_chest(*pos)){
+        next[count++]=*pos;
+        if(partner&&*partner!=*pos&&is_chest(*partner))next[count++]=*partner;
+    }
+    const auto before=m_signal_chests;
+    const auto before_count=m_signal_chest_count;
+    const auto had=[&](glm::ivec3 p){
+        return std::find(before.begin(),before.begin()+before_count,p)!=before.begin()+before_count;
+    };
+    const auto has=[&](glm::ivec3 p){
+        return std::find(next.begin(),next.begin()+count,p)!=next.begin()+count;
+    };
+    if(count==before_count&&std::all_of(next.begin(),next.begin()+count,had))return;
+    m_signal_chests=next;
+    m_signal_chest_count=count;
+    // Сертификат провода не отражает состояние открытого интерфейса.
+    m_wire_certificate.reset();
+    const auto signal=[&](glm::ivec3 p,bool powered){
+        if(!is_chest(p))return;
+        const auto raw=world.meta(p.x,p.y,p.z);
+        const auto on=static_cast<uint8_t>(raw|Block_Meta::active_bit);
+        const auto m=powered?on:raw;
+        for(const auto& d:kDirs)m_direct_consumer_rechecks.insert(key_of(p+d));
+        notify_change_internal(p,Block_Types::Signal_Chest,m,-1,0,
+            [&](glm::ivec3 target,Block_Types expected){return capture_actuator_qc(world,target,expected);},
+            &world,false); // Открытие не меняет видимое наблюдателю состояние блока.
+        if(!m_diode_nodes.empty()){
+            const glm::ivec3 support=p+glm::ivec3(0,-1,0);
+            const Sim edit{world,{},&m_piston_moving_destinations,&m_wire_power,active_signal_chests()};
+            if(conductor(edit.type(support)))for(const auto side:Copper_Wire_Topology::cardinal){
+                const auto receiver=support+side;
+                const auto key=key_of(receiver);
+                if(!m_diode_nodes.count(key)||!copper_repeater(edit.type(receiver)))continue;
+                const auto direction=facing_offset(edit.meta(receiver));
+                if(receiver-direction!=support)continue;
+                const int sample=edit.repeater_input(support,receiver);
+                const bool front=powered&&sample>0&&!repeater_locked_at(edit,receiver,direction);
+                // Передаём измеренный фронт с одной опоры, не изменение блока.
+                record_neighbor_sample(key_of(support),key,sample,false,front);
+            }
+        }
+        if(powered&&(!m_mechanism_snapshots.empty()||!m_diode_nodes.empty()))
+            capture_source_wire_edges(world,p,Block_Types::Signal_Chest,on,Previous_Block{Block_Types::Signal_Chest,raw});
+    };
+    for(uint8_t i=0;i<before_count;++i)if(!has(before[i]))signal(before[i],false);
+    for(uint8_t i=0;i<count;++i)if(!had(next[i]))signal(next[i],true);
+}
+
+void Logic_Manager::notify_chest_signal(const World_Access& world,glm::ivec3 chest){
+    queue_container_meters(world,chest,3,m_wire_power);
+}
+
+Logic_Manager::Tripwire_Cut_Batch Logic_Manager::find_tripwire_cut(const World_Access& world,glm::ivec3 cut,uint8_t previous_meta) const{
+    using namespace Copper_Tripwire;
+    Tripwire_Cut_Batch batch;
+    if(!(previous_meta&attached_bit))return batch;
+    const auto read=[&](glm::ivec3 p)->std::optional<Cell>{
+        if(!world.loaded(p.x,p.y,p.z))return std::nullopt;
+        if(p==cut)return Cell{Kind::Line,previous_meta};
+        const auto t=world.type(p.x,p.y,p.z);
+        return Cell{t==Block_Types::Tension_Hook?Kind::Hook:
+                    t==Block_Types::Tension_Thread?Kind::Line:Kind::Other,world.meta(p.x,p.y,p.z)};
+    };
+    const auto supported=[&](glm::ivec3 hook,uint8_t meta){
+        const auto s=hook-direction(meta);
+        return world.loaded(s.x,s.y,s.z)&&is_support(world.type(s.x,s.y,s.z));
+    };
+    for(const auto dir:{glm::ivec3(1,0,0),glm::ivec3(0,0,1)}){
+        if(!(previous_meta&(dir.x?1u:2u)))continue;
+        for(unsigned distance=1;distance<=max_string_cells;++distance){
+            const auto start=at(cut,dir,-int(distance));
+            const auto cell=read(start);
+            if(!cell||cell->kind==Kind::Other)break;
+            if(cell->kind==Kind::Line)continue;
+            if(direction(cell->meta)!=dir||!(cell->meta&attached_bit)||!supported(start,cell->meta))break;
+            const auto link=find(start,cell->meta,read);
+            if(link.state!=Match::Attached||link.string_cells<distance)break;
+            const auto far=read(link.far);
+            if(!far||!(far->meta&attached_bit)||!supported(link.far,far->meta))break;
+            batch.pulses[batch.count++]={key_of(start),uint8_t(cell->meta&facing_mask),m_logic_tick+sample_period};
+            batch.pulses[batch.count++]={key_of(link.far),uint8_t(far->meta&facing_mask),m_logic_tick+sample_period};
+            break;
+        }
+    }
+    return batch;
+}
+
+void Logic_Manager::publish_tripwire_cuts(std::span<const Tripwire_Cut_Pulse> cuts){
+    if(cuts.empty())return;
+    m_tripwire_cut_pulses.reserve(m_tripwire_cut_pulses.size()+cuts.size());
+    for(const auto& pulse:cuts){
+        const auto at=std::lower_bound(m_tripwire_cut_pulses.begin(),m_tripwire_cut_pulses.end(),pulse.hook,
+             [](const Tripwire_Cut_Pulse& p,const Copper_Logic_Key& k){return p.hook<k;});
+        if(at!=m_tripwire_cut_pulses.end()&&at->hook==pulse.hook)*at=pulse;
+        else m_tripwire_cut_pulses.insert(at,pulse);
+    }
+}
+
+void Logic_Manager::notify_tripwire_cut(const World_Access& world,glm::ivec3 cut,uint8_t previous_meta){
+    const auto found=find_tripwire_cut(world,cut,previous_meta);
+    publish_tripwire_cuts({found.pulses.data(),found.count});
+}
+
+void Logic_Manager::queue_container_meters(const World_Access& world,glm::ivec3 source,int remaining,
+                                       const std::map<Copper_Logic_Key,int>& wire_power){
+    if(!world.container_signal)return;
+    const Sim sim{world,{},&m_piston_moving_destinations,&wire_power,active_signal_chests()};
+    const auto source_type=sim.type(source);
+    if(!shared_chest_block(source_type)&&source_type!=Block_Types::Furnace&&source_type!=Block_Types::Alchemy_Station)return;
+    // Проверяем только четыре соседних направления, максимум один сплошной блок.
+    // Если сигнал вернётся к исходному до тика, первый срок не отменяется.
+    for(const auto dir:{glm::ivec3{1,0,0},glm::ivec3{-1,0,0},glm::ivec3{0,0,1},glm::ivec3{0,0,-1}}){
+        auto p=source+dir;
+        if(conductor(sim.type(p))&&sim.type(p)!=Block_Types::Copper_Meter)p+=dir;
+        if(sim.type(p)!=Block_Types::Copper_Meter)continue;
+        const auto meta=sim.meta(p);
+        if(facing_offset(meta)!=dir)continue;
+        const auto k=key_of(p);
+        if(m_parked_meter_ticks.count(k)||m_meter_pending.count(k))continue;
+        if(meter_next_meta(sim,p,[&](auto key,uint8_t m){return echo_event(key,m);})!=meta)
+            queue_pre_tick_meter(world,p,dir,std::nullopt,remaining);
+    }
+}
+
+void Logic_Manager::park_pre_tick_meter_input(const World_Access& world,glm::ivec3 p,uint8_t meta){
+    const auto k=key_of(p);
+    const bool woke=m_neighbor_wakes.count(k)!=0;
+    const bool analog=world.container_signal&&m_settled_meters.count(k);
+    if(m_parked_meter_ticks.count(k)||(!woke&&!analog)||
+       !world.loaded(p.x,p.y,p.z)||m_piston_moving_destinations.count(k))return;
+    const auto out=facing_offset(meta);
+    const auto back=p-out;
+    const Sim edit{world,{},&m_piston_moving_destinations,&m_wire_power,active_signal_chests()};
+    const glm::ivec3 side{-out.z,0,out.x};
+    for(const auto q:{p+side,p-side}){
+        if(!world.loaded(q.x,q.y,q.z)||edit.neighbor_power(q,p)>0)return;
+    }
+    std::optional<uint64_t> earlier_direct;
+    if(woke&&edit.type(back)==Block_Types::Copper_Cell&&Copper_Meter::output(meta)!=15){
+        const auto rows=m_neighbor_delivery_chunks.find(Copper_Resident_Node_Index::chunk_of(k));
+        if(rows!=m_neighbor_delivery_chunks.end())for(size_t i:rows->second){
+            const auto& event=m_neighbor_deliveries[i];
+            if(event.consumed||event.target!=k||event.source!=key_of(back)||event.direct_sample!=15)continue;
+            earlier_direct=event.sequence;
+            break;
+        }
+    }
+    if(!earlier_direct){
+        if(!analog)return;
+        const auto type=edit.type(back);
+        if(type==Block_Types::Air)return;
+        auto current=world.container_signal(back);
+        if(!current&&conductor(type)&&edit.repeater_input(back,p)<15){
+            const auto far=back-out;
+            if(edit.type(far)!=Block_Types::Air)current=world.container_signal(far);
+        }
+        // Only a comparator that was sampled in sync is evidence of a new
+        // inventory input, rather than a meter just placed at a held source.
+        if(!current||std::clamp(*current,0,15)==Copper_Meter::output(meta))return;
+    }
+    queue_pre_tick_meter(world,p,out,earlier_direct);
+    discard_neighbor_samples(k);
+}
+
+void Logic_Manager::revise_direct_receiver(const World_Access* world,glm::ivec3 p,Block_Types t,
+                                          std::optional<Previous_Block> previous){
+    if(m_internal_world_write)return;
+    if(t!=Block_Types::Signal_Chest)for(uint8_t i=0;i<m_signal_chest_count;++i)
+        if(p==m_signal_chests[i]){
+            m_signal_chests[i]=m_signal_chests[--m_signal_chest_count];
+            m_wire_certificate.reset();
+            break;
+        }
+    if(previous&&previous->first==Block_Types::Copper_Meter&&t!=Block_Types::Copper_Meter){
+        park_meter_tick(key_of(p));
+        if(world)park_pre_tick_meter_input(*world,p,previous->second);
+        m_settled_meters.erase(key_of(p));
+    }else if(t==Block_Types::Copper_Meter&&previous&&previous->first!=t)
+        m_settled_meters.erase(key_of(p));
+    if(previous&&copper_repeater(previous->first)&&!copper_repeater(t)){
+        park_repeater_tick(key_of(p));
+        if(world&&previous->first==Block_Types::Repeater)
+            park_pre_tick_repeater_input(*world,p,previous->second);
+    }
+    const auto after=direct_receiver_family(t);
+    const auto before=previous?direct_receiver_family(previous->first):Block_Types::Air;
+    if(t!=Block_Types::Copper_Dropper&&previous&&before==Block_Types::Air&&after==Block_Types::Air)return;
+    const auto key=key_of(p);
+    const auto found=m_mechanism_snapshots.find(key);
+    const auto found_type=found==m_mechanism_snapshots.end()?Block_Types::Air:found->second.type;
+    const auto stored=direct_receiver_family(found_type);
+    const bool prime_dropper=t==Block_Types::Copper_Dropper&&world&&
+        (found==m_mechanism_snapshots.end()||found->second.type!=t||(previous&&previous->first!=t));
+    if(!prime_dropper&&after==stored&&(!previous||before==after))return;
+    const bool replacing_with_receiver=previous&&after!=Block_Types::Air&&before!=after;
+    if(stored!=Block_Types::Air||(before!=Block_Types::Air&&before!=after)||
+       (replacing_with_receiver&&m_neighbor_wakes.count(key))){
+        // Ряд доставки относится к старому блоку в клетке. Убираем его
+        // сразу, чтобы последующая установка в том же тике не приняла фронт.
+        discard_neighbor_samples(key);
+        if(stored!=Block_Types::Air)m_mechanism_snapshots.erase(key);
+        if(stored==Block_Types::Copper_Lamp||before==Block_Types::Copper_Lamp){
+            const auto deadline=m_pending.find(key);
+            if(deadline!=m_pending.end()&&deadline->second.target==Block_Types::Copper_Lamp)m_pending.erase(deadline);
+        }
+    }
+    if(prime_dropper&&world->loaded(p.x,p.y,p.z)){
+        // В отличие от лампы, выбрасыватель не принимает уже удерживаемый
+        // сигнал за фронт установки. Создаём снимок, но не назначаем действие.
+        // Ранее назначенный тик того же типа по этой клетке не отменяется.
+        const Sim edit{*world,{},&m_piston_moving_destinations,&m_wire_power,active_signal_chests()};
+        Mechanism_Snapshot snapshot;
+        snapshot.type=t;snapshot.facing=edit.meta(p)&7u;snapshot.actuator_faces=64;
+        for(size_t i=0;i<6;++i){
+            const auto q=p+kDirs[i];
+            const auto level=edit.neighbor_power(q,p);
+            snapshot.direct=std::max(snapshot.direct,level);
+            if(level>0)snapshot.actuator_faces|=static_cast<uint8_t>(1u<<i);
+            if(world->loaded(q.x,q.y,q.z))
+                snapshot.neighbors[i]=(uint64_t(1)<<63)|(uint64_t(edit.type(q))<<16)|
+                    (uint64_t(edit.meta(q))<<8)|uint64_t(edit.wire_level(q));
+        }
+        if(Copper_Automation::actuator(found_type)&&found_type!=t)
+            discard_neighbor_samples(key);
+        m_mechanism_snapshots.insert_or_assign(key,snapshot);
+        return;
+    }
+    if(after==Block_Types::Air||!world||!world->loaded(p.x,p.y,p.z))return;
+    // Сразу создаём адрес приёмника, не ожидая первого опроса.
+    // Первая положительная выборка тоже проходит через журнал, а не
+    // зажигает блок во время callback. Не используем старый уровень провода.
+    Mechanism_Snapshot snap;
+    snap.type=after;
+    m_mechanism_snapshots.insert_or_assign(key,snap);
+    const Sim edit{*world,{},&m_piston_moving_destinations,nullptr,active_signal_chests()};
+    for(const auto& d:k_neighbor_change_order){
+        const auto source=p+d;
+        const auto level=edit.neighbor_power(source,p);
+        if(level>0)record_neighbor_sample(key_of(source),key,level);
+    }
+}
+
+void Logic_Manager::discard_neighbor_samples(const Copper_Logic_Key& key){
+    const auto rows=m_neighbor_delivery_chunks.find(Copper_Resident_Node_Index::chunk_of(key));
+    if(rows!=m_neighbor_delivery_chunks.end())for(const auto i:rows->second)
+        if(m_neighbor_deliveries[i].target==key)mark_neighbor_delivery_consumed(i);
+    // Все строки уже сняты. Не оставляем отложенную очистку, которая
+    // заблокировала бы сохранение между правкой и тиком.
+    m_neighbor_wakes.erase(key);
+    m_neighbor_wake_order.erase(key);
+    m_neighbor_cleanup_targets.erase(key);
+}
+ 
+void Logic_Manager::record_neighbor_sample(const Copper_Logic_Key& source,const Copper_Logic_Key& key,int value,bool qc,bool repeater_front){
+    // Prepare allocating index nodes before appending the delivery. A failed
+    // direction can be retried without duplicating an already delivered row.
+    decltype(m_neighbor_wakes) wakes;
+    decltype(m_neighbor_wake_order) order;
+    const uint64_t seq=m_event_sequence;
+    if(!m_neighbor_wakes.count(key))wakes.insert(key);
+    if(!m_neighbor_wake_order.count(key))order.emplace(key,seq);
+    append_neighbor_delivery({source,key,seq,static_cast<int8_t>(value),qc,repeater_front});
+    ++m_event_sequence;
+    m_neighbor_wakes.merge(wakes);
+    m_neighbor_wake_order.merge(order);
+}
+
+void Logic_Manager::append_neighbor_delivery(Neighbor_Delivery delivery) {
+    const auto chunk=Copper_Resident_Node_Index::chunk_of(delivery.target);
+    const size_t index=m_neighbor_deliveries.size();
+    m_neighbor_deliveries.push_back(std::move(delivery));
+    try {m_neighbor_delivery_chunks[chunk].push_back(index);}
+    catch(...) {m_neighbor_deliveries.pop_back();throw;}
+}
+
+void Logic_Manager::clear_neighbor_wake(const Copper_Logic_Key& key) {
+    // Reserve the cleanup record before removing the live wake.
+    if(m_neighbor_wake_order.count(key))m_neighbor_cleanup_targets.insert(key);
+    m_neighbor_wakes.erase(key);
+    m_neighbor_wake_order.erase(key);
+}
+
+void Logic_Manager::rebuild_neighbor_delivery_index() {
+    m_neighbor_delivery_chunks.clear();
+    for(size_t i=0;i<m_neighbor_deliveries.size();++i)
+        if(!m_neighbor_deliveries[i].consumed)
+            m_neighbor_delivery_chunks[Copper_Resident_Node_Index::chunk_of(
+                m_neighbor_deliveries[i].target)].push_back(i);
+}
+
+void Logic_Manager::mark_neighbor_delivery_consumed(size_t index) {
+    auto& row=m_neighbor_deliveries[index];
+    if(row.consumed)return;
+    row.consumed=true;
+    ++m_neighbor_delivery_tombstones;
+    if(m_nc_compaction_active && row.compacted_position!=std::numeric_limits<size_t>::max()){
+        // This row was already copied into the next generation. The original
+        // can still be consumed later, before the generation is published.
+        auto& copy=m_nc_compaction_entries[row.compacted_position];
+        if(!copy.consumed){copy.consumed=true;++m_nc_compaction_tombstones;}
+    }
+}
+
+void Logic_Manager::advance_neighbor_compaction() {
+    // Free at most 64 retired chunk-index nodes per tick. Destruction of a
+    // huge old std::map must not become a second O(world) frame spike.
+    for(size_t i=0;i<64&&!m_nc_retired_chunks.empty();++i)
+        m_nc_retired_chunks.erase(m_nc_retired_chunks.begin());
+    if(!m_nc_compaction_active){
+        if(m_neighbor_delivery_tombstones<=1024 ||
+           m_neighbor_delivery_tombstones<m_neighbor_deliveries.size()/2)return;
+        // The scratch vector is retained and reused, avoiding a fresh large
+        // allocation on the next compaction cycle.
+        m_nc_compaction_entries.clear();
+        m_nc_compaction_chunks.clear();
+        m_nc_compaction_cursor=0;
+        m_nc_compaction_tombstones=0;
+        m_nc_compaction_active=true;
+    }
+    constexpr size_t k_max_rows_per_tick=512;
+    size_t visits=0;
+    while(visits++<k_max_rows_per_tick &&
+          m_nc_compaction_cursor<m_neighbor_deliveries.size()){
+        const size_t original_index=m_nc_compaction_cursor;
+        ++m_nc_compaction_scanned_last_step;
+        auto& row=m_neighbor_deliveries[original_index];
+        if(row.consumed){++m_nc_compaction_cursor;continue;}
+        const size_t staged_index=m_nc_compaction_entries.size();
+        m_nc_compaction_entries.push_back(row);
+        m_nc_compaction_entries.back().compacted_position=std::numeric_limits<size_t>::max();
+        const auto chunk=Copper_Resident_Node_Index::chunk_of(row.target);
+        try {m_nc_compaction_chunks[chunk].push_back(staged_index);}
+        catch(...) {m_nc_compaction_entries.pop_back();throw;}
+        row.compacted_position=staged_index;
+        ++m_nc_compaction_cursor;
+    }
+    if(m_nc_compaction_cursor!=m_neighbor_deliveries.size())return;
+    // Commit only at the end of a complete tick: neither piston block events
+    // nor diode delivery iterators can hold physical journal indices now.
+    m_neighbor_deliveries.swap(m_nc_compaction_entries);
+    m_neighbor_delivery_chunks.swap(m_nc_compaction_chunks);
+    m_neighbor_delivery_tombstones=m_nc_compaction_tombstones;
+    m_nc_compaction_active=false;
+    // Keep the retired index alive and reclaim it gradually. There can only
+    // be one retired map, so don't begin a second compaction until it drains.
+    m_nc_retired_chunks.swap(m_nc_compaction_chunks);
+}
+
+void Logic_Manager::compact_consumed_deliveries() {
+    // Logical consumption happens this tick; persistence must never contain
+    // deliveries which have already reached an active mechanism.
+    // For isolated edits, keep the old direct path: one small recipient must
+    // not allocate an additional per-chunk batch index just to mark one NC.
+    if(m_neighbor_cleanup_targets.size()<8){
+        for(const auto& target:m_neighbor_cleanup_targets){
+            const auto chunk=Copper_Resident_Node_Index::chunk_of(target);
+            const auto by_chunk=m_neighbor_delivery_chunks.find(chunk);
+            if(by_chunk==m_neighbor_delivery_chunks.end())continue;
+            const auto first=m_neighbor_wake_order.find(target);
+            for(size_t i:by_chunk->second){
+                ++m_nc_cleanup_scanned_last_step;
+                const auto& e=m_neighbor_deliveries[i];
+                if(e.consumed||e.target!=target)continue;
+                if(first==m_neighbor_wake_order.end()||e.sequence<first->second)
+                    mark_neighbor_delivery_consumed(i);
+            }
+        }
+        m_neighbor_cleanup_targets.clear();
+    }else{
+        // Group recipients by chunk before scanning the NC journal. Multiple
+        // recipients in the same resident chunk used to rescan the SAME indexed
+        // vector once per recipient (O(recipients * deliveries)). This becomes
+        // quadratic for dense repeater/observer arrays. Each journal offset is
+        // now visited at most once per chunk; the sorted recipient list preserves
+        // exact per-target cancellation semantics and the original FIFO sequence.
+        std::map<Copper_Logic_Key,std::vector<Copper_Logic_Key>> cleanup_by_chunk;
+        for(const auto& target:m_neighbor_cleanup_targets)
+            cleanup_by_chunk[Copper_Resident_Node_Index::chunk_of(target)].push_back(target);
+        for(const auto& [chunk,recipients]:cleanup_by_chunk) {
+            const auto by_chunk=m_neighbor_delivery_chunks.find(chunk);
+            if(by_chunk==m_neighbor_delivery_chunks.end())continue;
+            // Recipients are sorted because m_neighbor_cleanup_targets is a set.
+            for(size_t i:by_chunk->second) {
+                ++m_nc_cleanup_scanned_last_step;
+                const auto& e=m_neighbor_deliveries[i];
+                if(e.consumed||!std::binary_search(recipients.begin(),recipients.end(),e.target))continue;
+                const auto first=m_neighbor_wake_order.find(e.target);
+                if(first==m_neighbor_wake_order.end()||e.sequence<first->second)
+                    mark_neighbor_delivery_consumed(i);
+            }
+        }
+        m_neighbor_cleanup_targets.clear();
+    }
+    // Never abandon an earlier retired generation while it is still needed.
+    // The worst-case work of a complete vector/map rewrite is spread across
+    // many ticks, without changing the order of live journal entries.
+    if(!m_nc_retired_chunks.empty()&&!m_nc_compaction_active){
+        for(size_t i=0;i<64&&!m_nc_retired_chunks.empty();++i)
+            m_nc_retired_chunks.erase(m_nc_retired_chunks.begin());
+        return;
+    }
+    advance_neighbor_compaction();
 }
 
 void Logic_Manager::notify_change_internal(glm::ivec3 pos, Block_Types source_type, uint8_t source_meta,
-                                           int wire_level, uint8_t wire_connections) {
+                                           int wire_level, uint8_t wire_connections,
+                                           const Qc_At_Edit& qc,const World_Access* edit_world,bool observe) {
     if(m_internal_world_write ||
        (m_mechanism_snapshots.empty()&&m_observed_state.empty()&&m_diode_nodes.empty()))return;
+    for(unsigned direction=0;direction<6;++direction)
+        notify_change_direction(pos,source_type,source_meta,wire_level,wire_connections,direction,qc,edit_world,observe);
+}
+
+void Logic_Manager::notify_change_direction(glm::ivec3 pos, Block_Types source_type,
+        uint8_t source_meta,int wire_level,uint8_t wire_connections,unsigned direction,const Qc_At_Edit& qc,const World_Access* edit_world,bool observe) {
     const auto source=key_of(pos);
-    // Стандартный обход NC в Java: запад, восток, вниз, вверх, север, юг.
-    // Для проводов порядок переориентируется отдельно; это не его замена.
-    constexpr glm::ivec3 nc_order[6]={
-        {-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}
-    };
-    for(unsigned direction=0;direction<6;++direction){
-        const auto& d=nc_order[direction];
-        const auto key=key_of(pos+d);
-        if(m_mechanism_snapshots.count(key)||m_diode_nodes.count(key)){
-            // Прямой выход источника можно зафиксировать без расчёта сети.
-            // У проводов и проводящих опор здесь необходим отдельный снимок сети.
-            int sample=-1;
-            if(is_wire(source_type) && wire_level>=0)
-                sample=(wire_connections&(1u<<direction))?wire_level:0;
-            else if(!is_wire(source_type)&&!conductor(source_type))
-                sample=emit(source_type,source_meta,pos,pos+d);
-            const uint64_t seq=m_event_sequence++;
-            m_neighbor_deliveries.push_back({source,key,seq,static_cast<int8_t>(sample)});
-            if(m_neighbor_wakes.insert(key).second)
-                m_neighbor_wake_order.emplace(key,seq);
+    const auto& d=k_neighbor_change_order[direction];
+    const auto key=key_of(pos+d);
+    decltype(m_observer_wakes) observers;
+    const auto observer=m_observed_state.find(key);
+    if(observe&&observer!=m_observed_state.end()&&observer->second.watched==source&&
+       !m_observer_wakes.count(key))observers.insert(key);
+    const auto mechanism=m_mechanism_snapshots.find(key);
+    if(mechanism!=m_mechanism_snapshots.end()||m_diode_nodes.count(key)){
+        int sample=-1;
+        if(is_wire(source_type) && wire_level>=0)
+            sample=(wire_connections&(1u<<direction))?wire_level:0;
+        else if(!is_wire(source_type)&&(!conductor(source_type)||source_type==Block_Types::Copper_Cell||source_type==Block_Types::Record_Player||source_type==Block_Types::Signal_Target||Echo_Sensor::sensor(source_type)))
+            sample=emit(source_type,source_meta,pos,pos+d);
+        const bool captured_qc=qc&&mechanism!=m_mechanism_snapshots.end()&&
+            Copper_Automation::actuator(mechanism->second.type)&&qc(pos+d,mechanism->second.type);
+        bool repeater_front=false;
+        if(sample>0&&edit_world&&m_diode_nodes.count(key)){
+            const auto target=pos+d;
+            const Sim edit{*edit_world,{},&m_piston_moving_destinations,nullptr,active_signal_chests()};
+            if(edit.type(target)==Block_Types::Repeater){
+                const auto out=facing_offset(edit.meta(target));
+                if(target-out==pos){
+                    if(repeater_locked_at(edit,target,out))sample=0;
+                    else repeater_front=true;
+                }
+            }
         }
-        const auto observer=m_observed_state.find(key);
-        if(observer!=m_observed_state.end()&&observer->second.watched==source)m_observer_wakes.insert(key);
+        record_neighbor_sample(source,key,sample,captured_qc,repeater_front);
+    }
+    m_observer_wakes.merge(observers);
+}
+
+bool Logic_Manager::resume_piston_effects() noexcept {
+    if(!m_piston_effects)return true;
+    auto& j=*m_piston_effects;
+    try {
+        while(j.edit<j.edits.size()){
+            const auto& e=j.edits[j.edit];
+            while(j.direction<6){
+                notify_change_direction(e.pos,e.type,e.meta,-1,0,static_cast<unsigned>(j.direction));
+                ++j.direction;
+            }
+            j.direction=0;++j.edit;
+        }
+        while(j.relocation<j.relocated_sources.size()){
+            const auto src=j.relocated_sources[j.relocation];
+            const auto dst=src+j.motion;
+            for(const auto& p:{src,dst}){
+                const auto k=key_of(p);m_relocated.insert(k);
+                clear_neighbor_wake(k);
+                m_diode_nodes.erase(k);
+                m_pending.erase(k);m_presence_recheck.erase(k);clear_button_pulse(k);m_observed_state.erase(k);m_observer_wakes.erase(k);
+                clear_observer_pulse(k);clear_actuator_tick(k);m_meter_pending.erase(k);m_settled_meters.erase(k);
+                m_mechanism_snapshots.erase(k);m_retry_pistons.erase(k);m_short_retractions.erase(k);
+            }
+            m_retrack.push_back(dst);
+            ++j.relocation;
+        }
+        m_piston_effects.reset();return true;
+    }catch(const std::bad_alloc&){return false;}
+}
+
+bool Logic_Manager::flush_piston_effects() noexcept {
+    if(!resume_piston_effects())return false;
+    try {
+        for(const auto& p:m_retrack)track(p);
+        if(!m_neighbor_cleanup_targets.empty())compact_consumed_deliveries();
+        m_retrack.clear();return true;
+    }catch(const std::bad_alloc&){return false;}
+}
+
+void Logic_Manager::register_node(const Copper_Logic_Key& key) {
+    if(m_nodes.insert(key).second){
+        try {m_resident_node_index.insert(key);}
+        catch(...) {m_nodes.erase(key);throw;}
+        ++m_node_registration_generation;
+    }
+}
+
+void Logic_Manager::gather_resident_nodes(const World_Access& world,
+                                          std::vector<Copper_Logic_Key>& result) const {
+    if(world.for_each_loaded_chunk){
+        m_resident_node_index.gather(
+            [&](const auto& visit) {
+                world.for_each_loaded_chunk([&](glm::ivec3 chunk){visit(key_of(chunk));});
+            },
+            [&](const Copper_Logic_Key& key){return world.loaded(key[0],key[1],key[2]);},result);
+    }else{
+        result.clear();
+        for(const auto& key:m_nodes)
+            if(world.loaded(key[0],key[1],key[2]))result.push_back(key);
     }
 }
 
 void Logic_Manager::track(glm::ivec3 pos) {
-    m_nodes.insert(key_of(pos));
+    register_node(key_of(pos));
 }
 
 void Logic_Manager::discover(const World_Access& world, glm::ivec3 center, int radius) {
@@ -485,15 +1820,20 @@ void Logic_Manager::discover_slice(const World_Access& world, glm::ivec3 center,
                 if (!world.loaded(x, y, z)) continue;
                 const Block_Types t = world.type(x, y, z);
                 if(t==Block_Types::Hopper && world.ensure_hopper)world.ensure_hopper({x,y,z});
+                if(t==Cauldron_Logic::block&&world.observe_cauldron)world.observe_cauldron({x,y,z});
+                const auto shape=get_block_props(t).shape;
+                if(t==Block_Types::Dynamite||Copper_Gates::single(shape))m_direct_consumer_rechecks.insert({x,y,z});
+                else if(shape==Block_Shape::Door)
+                    m_direct_consumer_rechecks.insert({x,y-((world.meta(x,y,z)&8u)?1:0),z});
                 if (!is_node(t)) continue;
                 const Copper_Logic_Key k{x, y, z};
-                m_nodes.insert(k);
+                register_node(k);
                 // Кнопка, сохранённая нажатой: таймер заново, иначе она залипнет навсегда.
                 if ((t == Block_Types::Button_Pressed ||
                      (get_block_props(t).shape == Block_Shape::Button &&
                       (world.meta(x,y,z) & Block_Meta::active_bit) != 0u)) &&
                     m_pulses.find(k) == m_pulses.end()) {
-                    m_pulses[k] = {button_duration(t),m_event_sequence++};
+                    set_button_pulse(k,button_duration(t));
                 }
             }
         }
@@ -577,11 +1917,19 @@ std::set<Copper_Logic_Key> Logic_Manager::advance_piston_motions(const World_Acc
                (world.meta(front.x,front.y,front.z)&7u)==(meta&7u))
                 finishing_loaded_extensions.insert(it->first);
         }
-        // Наблюдатель замечает новую окружающую позицию при завершении
-        // перемещения, но не производит электрический выход в полёте.
-        for(size_t i=0;i+1<state.sources.size();++i)
-            if(state.sources[i].type==Block_Types::Observer)
-                m_just_landed_observers.insert(key_of(state.sources[i].pos+state.direction));
+        // Неактивный наблюдатель замечает новое место по окончании хода.
+        // Активный теряет старый импульс в пути и не запускает новый от
+        // самого перемещения. Здесь важен meta источника, а не очищенный meta
+        // конечного блока: он сохраняется вместе с незавершённым ходом.
+        for(size_t i=0;i+1<state.sources.size();++i){
+            const auto& source=state.sources[i];
+            if(source.type==Block_Types::Observer&&!(source.meta&Block_Meta::active_bit))
+                m_just_landed_observers.insert(key_of(source.pos+state.direction));
+            if(source.type==Block_Types::Copper_Cell)
+                for(const auto& d:kDirs)m_direct_consumer_rechecks.insert(key_of(source.pos+state.direction+d));
+            else if(source.type==Block_Types::Dynamite)
+                m_direct_consumer_rechecks.insert(key_of(source.pos+state.direction));
+        }
         release(state);
         it=m_piston_motions.erase(it);
     }
@@ -593,6 +1941,7 @@ std::set<Copper_Logic_Key> Logic_Manager::advance_piston_motions(const World_Acc
 bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
                                Block_Types type, uint8_t meta, bool extend, bool& busy, bool drop_load) {
     busy=false;
+    if(m_piston_effects){busy=true;return false;}
     const auto dir=Copper_Automation::direction(meta);
     const auto front=pos+dir;
     auto loaded=[&](glm::ivec3 p){return world.loaded(p.x,p.y,p.z);};
@@ -609,29 +1958,39 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
     // Explicit fragile Copper Logic components. Other block classes retain
     // their existing behavior until their individual destruction rules exist.
     auto fragile=[](Block_Types t){
-        return is_wire(t)||is_attached(t)||t==Block_Types::Repeater||
+        return t==Block_Types::Torch||t==Block_Types::Tension_Thread||Pressure_Plate::is(t)||is_wire(t)||is_attached(t)||t==Block_Types::Repeater||
                t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter;
     };
     auto movable=[&](Block_Types t,uint8_t m){
         const auto& p=get_block_props(t);
+        const bool rail=Detector_Rail::track(t);
         if(t==Block_Types::Air||t==Block_Types::Obsidian||t==Block_Types::Piston_Head||
            t==Block_Types::Nether_Portal||t==Block_Types::End_Portal||t==Block_Types::End_Portal_Frame||
-           t==Block_Types::End_Portal_Frame_Filled||p.unbreakable()||!p.is_solid||p.state==Block_State::Liquid||
+           t==Block_Types::End_Portal_Frame_Filled||p.unbreakable()||(!rail&&!p.is_solid)||p.state==Block_State::Liquid||
            p.shape==Block_Shape::Door||p.shape==Block_Shape::Bed||
            block_entity_type_for(t)!=Block_Entity_Type::None)return false;
         if(t==Block_Types::Piston||t==Block_Types::Sticky_Piston)return !(m&Block_Meta::active_bit);
-        return !is_node(t)||t==Block_Types::Observer||t==Block_Types::Copper_Lamp||t==Block_Types::Copper_Lamp_On;
+        return rail||!is_node(t)||t==Block_Types::Observer||t==Block_Types::Copper_Resonator||
+               t==Block_Types::Copper_Lamp||t==Block_Types::Copper_Lamp_On||
+               t==Block_Types::Signal_Target||Memory_Lantern::is(t);
     };
-    auto add=[&](glm::ivec3 p,bool adhesive){
+    const auto sticky_material=[](Block_Types t){
+        return t==Block_Types::Slime_Block||t==Block_Types::Amber_Resin;
+    };
+    auto add=[&](glm::ivec3 p,bool adhesive,Block_Types parent=Block_Types::Air){
         if(p==pos)return adhesive;
         if(!loaded(p))return false;
+        const auto t=read(p);
+        // По прямой материалы могут толкать друг друга. Граница двух
+        // разных липких материалов не расширяет груз через боковую грань.
+        if(adhesive&&sticky_material(t)&&t!=parent)return true;
         if(reserved(p)){
             // An adhesive neighbor only matters if it actually contains a
             // movable block; the translation path always needs exclusive access.
-            if(!adhesive||movable(read(p),metadata(p))){busy=true;return false;}
+            if(!adhesive||movable(t,metadata(p))){busy=true;return false;}
         }
         if(!extend&&p==front)return true; // own head will be removed
-        const auto t=read(p); if(t==Block_Types::Air)return true;
+        if(t==Block_Types::Air)return true;
         const auto m=metadata(p);
         // Immovable neighbors do not stick to slime. An immovable block in the
         // actual translation path, however, prevents the entire movement.
@@ -657,7 +2016,7 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
     for(size_t i=0;possible&&i<count;++i){
         const auto p=load[i].pos;
         possible=add(p+motion,false);
-        if(load[i].type==Block_Types::Slime_Block){
+        if(sticky_material(load[i].type)){
             // Порядок поиска липких соседей соответствует обходу ветвей
             // поршня в Java: -Y, +Y, -Z, +Z, -X, +X. Для уведомлений
             // об успешном толчке список перемещений обходится обратно.
@@ -665,7 +2024,7 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
                 {0,-1,0}, {0,1,0}, {0,0,-1},
                 {0,0,1}, {-1,0,0}, {1,0,0}
             };
-            for(const auto& d:slime_scan)if(possible)possible=add(p+d,true);
+            for(const auto& d:slime_scan)if(possible)possible=add(p+d,true,load[i].type);
         }
     }
     if(busy)return false;
@@ -680,8 +2039,91 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
     for(const auto& e:destroyed)put(e.pos,Block_Types::Air,0);
     for(size_t i=0;i<count;++i)put(load[i].pos,Block_Types::Air,0);
     put(front,extend?Block_Types::Piston_Head:Block_Types::Air,extend?uint8_t(meta&7u):0u);
-    for(size_t i=0;i<count;++i)put(load[i].pos+motion,load[i].type,load[i].meta);
+    for(size_t i=0;i<count;++i){
+        const auto& source=load[i];
+        // В атомарной конечной записи уже нет старого импульса. Иначе он
+        // просачивается в соседние NC сразу и на один тик после приземления.
+        const uint8_t landed_meta=source.type==Block_Types::Observer
+            ? uint8_t(source.meta&~Block_Meta::active_bit)
+            : source.type==Block_Types::Signal_Target ? uint8_t(source.meta&~15u) : source.meta;
+        put(source.pos+motion,source.type,landed_meta);
+    }
     put(pos,type,extend?uint8_t(meta|Block_Meta::active_bit):uint8_t(meta&~Block_Meta::active_bit));
+    std::array<bool,12> stay{};
+    stay.fill(true);
+    for(size_t i=0;i<count;++i){
+        if(!Detector_Rail::track(load[i].type))continue;
+        const auto destination=load[i].pos+motion;
+        const auto below=destination+glm::ivec3(0,-1,0);
+        const auto support=std::find_if(edits.begin(),edits.end(),[&](const auto& e){return e.pos==below;});
+        Block_Types final_support=Block_Types::Air;
+        if(support!=edits.end())final_support=support->type;
+        else if(below.y>=Config::world_min_y&&below.y<=Config::world_max_y){
+            if(!loaded(below)||reserved(below)){busy=true;return false;}
+            final_support=read(below);
+        }
+        // Check the final transaction, including a platform that moves with
+        // the track. Unsupported track drops once with the same batch.
+        if(!is_support(final_support)){
+            stay[i]=false;
+            destroyed.push_back({destination,load[i].type,load[i].meta});
+            put(destination,Block_Types::Air,0);
+        }
+    }
+    std::vector<Tripwire_Cut_Pulse> piston_cuts;
+    try{
+        using namespace Copper_Tripwire;
+        const auto final_at=[&](glm::ivec3 q)->std::pair<Block_Types,uint8_t>{
+            const auto e=std::find_if(edits.begin(),edits.end(),[&](const auto& e){return e.pos==q;});
+            return e!=edits.end()?std::pair{e->type,e->meta}:std::pair{read(q),metadata(q)};
+        };
+        const auto supports_hook=[](Block_Types type){
+            return type!=Block_Types::Piston_Head&&is_support(type);
+        };
+        // Сдвинутая опора не считается перерезанной нитью. Сам крюк
+        // выпадает в той же транзакции, не посылая сигнал дальней стороне.
+        const size_t original_edits=edits.size();
+        for(size_t i=0;i<original_edits;++i){
+            const auto e=edits[i];
+            if(supports_hook(e.type)||!supports_hook(read(e.pos)))continue;
+            for(const auto& d:kDirs){
+                const auto hp=e.pos+d;
+                if(!loaded(hp)||read(hp)!=Block_Types::Tension_Hook)continue;
+                const auto [kind,hm]=final_at(hp);
+                if(kind!=Block_Types::Tension_Hook||hp-Copper_Tripwire::direction(hm)!=e.pos)continue;
+                put(hp,Block_Types::Air,0);
+                destroyed.push_back({hp,kind,hm});
+            }
+        }
+        const auto valid_hook=[&](const auto& cut){
+            const auto hp=pos_of(cut.hook);
+            const auto [kind,hm]=final_at(hp);
+            return kind==Block_Types::Tension_Hook&&(hm&facing_mask)==cut.facing&&
+                   supports_hook(final_at(hp-Copper_Tripwire::direction(hm)).first);
+        };
+        for(const auto& e:destroyed){
+            if(e.type!=Block_Types::Tension_Thread)continue;
+            const auto cut=find_tripwire_cut(world,e.pos,e.meta);
+            for(size_t i=0;i<cut.count;i+=2){
+                auto first=cut.pulses[i],last=cut.pulses[i+1];
+                if(!valid_hook(first)||!valid_hook(last))continue;
+                // Метаданные крюков уже видны в этом тике после толчка.
+                --first.last_tick;--last.last_tick;
+                for(const auto& pulse:{first,last}){
+                    const auto hp=pos_of(pulse.hook);
+                    put(hp,Block_Types::Tension_Hook,hook_state(final_at(hp).second,true,true));
+                    for(const auto& d:kDirs){
+                        const auto lp=hp+d;
+                        if(!loaded(lp))continue;
+                        const auto [kind,lm]=final_at(lp);
+                        if(kind==Block_Types::Copper_Lamp)put(lp,Block_Types::Copper_Lamp_On,lm);
+                    }
+                    piston_cuts.push_back(pulse);
+                }
+            }
+        }
+        if(!piston_cuts.empty())m_tripwire_cut_pulses.reserve(m_tripwire_cut_pulses.size()+piston_cuts.size());
+    }catch(const std::bad_alloc&){busy=true;return false;}
     for(const auto& e:edits)if(reserved(e.pos)){busy=true;return false;}
     // При толчке сначала публикуем изменения дальних клеток прямой цепочки,
     // затем ближних. При втягивании порядок обратный. Основание всегда
@@ -702,68 +2144,144 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
         if(b.pos==pos)return true;
         return extend?depth(a)>depth(b):depth(a)<depth(b);
     });
+    std::function<void()> commit_rail_carts;
+    bool rail_rider_staged=false;
+    if(world.piston_rail_carts){
+        std::array<glm::ivec3,12> rails{};
+        size_t moved_rails=0;
+        for(size_t i=0;i<count;++i)if(stay[i]&&Detector_Rail::track(load[i].type))
+            rails[moved_rails++]=load[i].pos;
+        if(moved_rails&&!world.piston_rail_carts(edits,{rails.data(),moved_rails},motion,rail_rider_staged,commit_rail_carts)){
+            busy=true;return false;
+        }
+    }
+    std::function<void()> commit_drops;
+    // Reserve the item vector before entity staging captures its element pointers.
+    if(world.prepare_piston_drops&&!destroyed.empty()&&
+       !world.prepare_piston_drops(destroyed,commit_drops)){busy=true;return false;}
     std::function<void()> commit_entities;
     if(world.piston_entities){
         std::vector<Piston_Entities::Moving_Cell> moving;moving.reserve(count+1);
-        for(size_t i=0;i<count;++i)moving.push_back({load[i].pos,load[i].type==Block_Types::Slime_Block});
+        for(size_t i=0;i<count;++i)if(stay[i]&&!Detector_Rail::track(load[i].type))
+            moving.push_back({load[i].pos,load[i].type==Block_Types::Slime_Block,
+                              load[i].type==Block_Types::Amber_Resin});
         if(extend)moving.push_back({pos,false}); // head extends from base into front
-        if(!moving.empty()&&!world.piston_entities(edits,moving,motion,commit_entities))return false;
+        if(!moving.empty()&&!world.piston_entities(edits,moving,motion,rail_rider_staged,commit_entities))return false;
     } else if(world.piston_clearance&&!world.piston_clearance(edits,motion))return false;
     // Перемещение блока — событие даже при совпадении конечного типа и meta
     // со старым блоком (например, линия из одинакового камня). Одиночный writer
     // раньше пропускал такие NC, а пакетный путь — нет. Сначала записываем все
     // клетки с подавлением обратного callback, затем одинаково публикуем
     // обновления переноса для обоих путей. Другие обновления мира не затрагиваем.
-    const bool previous=m_internal_world_write;
-    m_internal_world_write=true;
+    // Allocate motion bookkeeping before the world commits. Transfer nodes into
+    // the live indices without allocation only after the writer accepts the batch.
+    decltype(m_piston_motions) staged_motion;
+    decltype(m_piston_reserved) staged_reserved;
+    decltype(m_piston_moving_destinations) staged_destinations;
+    Piston_Effects effects;
     try {
-        if(world.write_batch)world.write_batch(edits);
-        else for(const auto& e:edits)world.write(e.pos.x,e.pos.y,e.pos.z,e.type,e.meta);
-    }catch(...){m_internal_world_write=previous;throw;}
-    m_internal_world_write=previous;
-    for(const auto& e:edits){
-        m_changed.push_back(e.pos);
-        notify_block_changed(e.pos,e.type,e.meta);
-    }
-    if(commit_entities)commit_entities();
-    if(world.piston_drop)for(const auto& e:destroyed)world.piston_drop(e);
-    Piston_Motion_State state{motion,extend,k_piston_motion_ticks,{}, {}};
-    state.sources.assign(load.begin(),load.begin()+count);
-    // The head originates in the base on extension and in the front cell on retraction.
-    state.sources.push_back({extend?pos:front,Block_Types::Piston_Head,uint8_t(meta&7u)});
-    state.reserved.reserve(edits.size());
-    for(const auto& e:edits){
-        const auto k=key_of(e.pos);
-        state.reserved.push_back(k);m_piston_reserved.insert(k);
-    }
-    // Груз остаётся электрически неактивным до завершения движения,
-    // даже если Chunk_Manager уже хранит его по конечным координатам.
-    for(size_t i=0;i<count;++i)
-        m_piston_moving_destinations.insert(key_of(load[i].pos+motion));
-    m_piston_motions.emplace(key_of(pos),std::move(state));
-    // Relocated logic nodes must not execute twice inside this same tick. Clear
-    // positional timer state before re-registering them for the following tick.
-    for(size_t i=0;i<count;++i){
-        if(!is_node(load[i].type))continue;
-        const auto dst=load[i].pos+motion;
-        for(const auto& p:{load[i].pos,dst}){
-            const auto k=key_of(p);m_relocated.insert(k);
-            m_diode_nodes.erase(k);
-            m_pending.erase(k);m_pulses.erase(k);m_observed_state.erase(k);m_observer_wakes.erase(k);
-            m_observer_pulse.erase(k);m_actuators.erase(k);m_meter_pending.erase(k);
-            m_mechanism_snapshots.erase(k);m_retry_pistons.erase(k);m_short_retractions.erase(k);m_neighbor_wakes.erase(k);m_neighbor_wake_order.erase(k);
+        effects.edits=edits;
+        effects.motion=motion;
+        for(size_t i=0;i<count;++i)if(is_node(load[i].type))effects.relocated_sources.push_back(load[i].pos);
+        m_retrack.reserve(m_retrack.size()+effects.relocated_sources.size());
+        const size_t needed=m_changed.size()+edits.size();
+        if (needed>m_changed.capacity())
+            m_changed.reserve(std::max(needed,m_changed.capacity()+m_changed.capacity()/2));
+        Piston_Motion_State state{motion,extend,k_piston_motion_ticks,{}, {}};
+        for(size_t i=0;i<count;++i)if(stay[i])state.sources.push_back(load[i]);
+        state.sources.push_back({extend?pos:front,Block_Types::Piston_Head,uint8_t(meta&7u)});
+        state.reserved.reserve(edits.size());
+        for (const auto& e:edits) {
+            const auto k=key_of(e.pos);
+            state.reserved.push_back(k); staged_reserved.insert(k);
         }
-        m_retrack.push_back(dst);
+        for(size_t i=0;i<count;++i)if(stay[i])staged_destinations.insert(key_of(load[i].pos+motion));
+        staged_motion.emplace(key_of(pos),std::move(state));
+    } catch (const std::bad_alloc&) { busy=true; return false; }
+    const bool previous=m_internal_world_write;
+    bool accepted=true;
+    if (world.write_batch) {
+        // The transactional writer suppresses only its own piston NC. It may
+        // also resume an earlier furniture journal, whose NC must be delivered.
+        accepted=world.write_batch(edits);
+    } else {
+        // Legacy single-cell adapter for isolated/custom worlds only.
+        m_internal_world_write=true;
+        try {
+            for(const auto& e:edits)world.write(e.pos.x,e.pos.y,e.pos.z,e.type,e.meta);
+        }catch(...){m_internal_world_write=previous;throw;}
+        m_internal_world_write=previous;
     }
+    if (!accepted) { busy=true; return false; }
+    m_piston_motions.merge(staged_motion);
+    m_piston_reserved.merge(staged_reserved);
+    m_piston_moving_destinations.merge(staged_destinations);
+    publish_tripwire_cuts(piston_cuts);
+    m_piston_effects.emplace(std::move(effects));
+    for(const auto& e:edits)m_changed.push_back(e.pos);
+    // These commits hold live entity pointers and therefore must run in this
+    // call, before any recoverable allocating NC work. Game callbacks are
+    // prepared to be non-allocating. Legacy adapters retain their old contract.
+    if(commit_entities)commit_entities();
+    if(commit_rail_carts)commit_rail_carts();
+    if(commit_drops)commit_drops();
+    else if(world.piston_drop)for(const auto& e:destroyed)world.piston_drop(e);
+    (void)resume_piston_effects();
     return true;
 }
 
 // The snapshot contains only CPU simulation state. Wire levels and render caches
 // are derived from the resident blocks again, not trusted from the file.
 void Logic_Manager::save(std::ostream& out) const {
+    if(m_piston_effects||!m_retrack.empty()||!m_neighbor_cleanup_targets.empty()){
+        out.setstate(std::ios::failbit);return;
+    }
     auto key=[&](const Copper_Logic_Key& k){out<<k[0]<<' '<<k[1]<<' '<<k[2];};
     auto prefix=[&](char tag,const Copper_Logic_Key& k){out<<tag<<' ';key(k);};
-    out<<"OC_COPPER 8 "<<m_event_sequence<<' '<<m_daylight_phase<<' '<<m_logic_tick<<'\n';
+    // The old representation remains byte-identical without a lamp timer.
+    const bool has_lamp=std::ranges::any_of(m_pending,[](const auto& entry){
+        return entry.second.target==Block_Types::Copper_Lamp;
+    });
+    const bool has_long_presence=std::ranges::any_of(m_presence_recheck,[](const auto& entry){
+        return entry.second>k_detector_recheck_ticks;
+    });
+    const bool has_tuned_timer=std::ranges::any_of(m_presence_recheck,[](const auto& entry){
+        return Echo_Sensor::tuned_timer_valid(entry.second);
+    });
+    const bool has_landing_event=std::ranges::any_of(m_echo_extended_events,[](const auto& entry){
+        return entry.second==Echo_Sensor::land_frequency;
+    });
+    const bool has_gate_event=std::ranges::any_of(m_echo_extended_events,[](const auto& entry){
+        return entry.second==Echo_Sensor::open_frequency||entry.second==Echo_Sensor::close_frequency;
+    });
+    const bool has_blast_event=std::ranges::any_of(m_echo_extended_events,[](const auto& entry){
+        return entry.second==Echo_Sensor::blast_frequency;
+    });
+    const bool has_resonator_snapshot=std::ranges::any_of(m_mechanism_snapshots,[](const auto& entry){
+        return entry.second.type==Block_Types::Copper_Resonator;
+    });
+    const bool has_actuator_faces=std::ranges::any_of(m_mechanism_snapshots,[](const auto& entry){
+        return entry.second.actuator_faces!=0;
+    });
+    const bool has_actuator_qc=std::ranges::any_of(m_neighbor_deliveries,[](const auto& e){
+        return !e.consumed&&e.actuator_qc;
+    });
+    const bool has_lamp_snapshot=std::ranges::any_of(m_mechanism_snapshots,[](const auto& entry){
+        return copper_lamp(entry.second.type);
+    });
+    const bool has_unoccupied_actuator_key=std::ranges::any_of(m_actuators,[&](const auto& entry){
+        return !m_nodes.count(entry.first);
+    });
+    const bool has_pre_tick_repeater=std::ranges::any_of(m_parked_repeater_ticks,
+        [](const auto& entry){return entry.second.remaining>8;});
+    const bool has_repeater_front=std::ranges::any_of(m_neighbor_deliveries,
+        [](const auto& e){return !e.consumed&&e.repeater_front;});
+    const auto active_cut=[&](const auto& p){return p.last_tick>m_logic_tick&&m_nodes.contains(p.hook);};
+    const int version=std::ranges::any_of(m_tripwire_cut_pulses,active_cut)?26:
+        !m_parked_meter_ticks.empty()?25:has_repeater_front?24:has_pre_tick_repeater?23:!m_parked_repeater_ticks.empty()?22:has_unoccupied_actuator_key?21:has_lamp_snapshot?20:has_actuator_qc?19:has_actuator_faces?18:has_resonator_snapshot?17:
+        has_blast_event?16:has_gate_event?15:has_landing_event?14:!m_echo_extended_events.empty()?13:
+        has_tuned_timer?12:has_long_presence?11:!m_presence_recheck.empty()?10:has_lamp?9:8;
+    out<<"OC_COPPER "<<version<<' '<<m_event_sequence<<' '<<m_daylight_phase<<' '<<m_logic_tick<<'\n';
     for(const auto& k:m_nodes){prefix('N',k);out<<'\n';}
     // Индекс спящих и выгруженных диодов нужен для повторных NC после загрузки.
     for(const auto& k:m_diode_nodes){prefix('I',k);out<<'\n';}
@@ -771,7 +2289,9 @@ void Logic_Manager::save(std::ostream& out) const {
     // Эти значения не подменяют решение сети: оно всегда выполняется из блоков.
     for(const auto& [k,level]:m_wire_power)if(level>0){prefix('L',k);out<<' '<<level<<'\n';}
     auto pending=[&](char tag,const auto& map){for(const auto& [k,e]:map){prefix(tag,k);out<<' '<<e.remaining<<' '<<unsigned(e.target)<<' '<<e.priority<<' '<<e.sequence<<'\n';}};
-    pending('D',m_pending);pending('M',m_meter_pending);
+    pending('D',m_pending);pending('M',m_meter_pending);pending('J',m_parked_repeater_ticks);pending('K',m_parked_meter_ticks);
+    for(const auto& [k,left]:m_presence_recheck){prefix('Y',k);out<<' '<<unsigned(left)<<'\n';}
+    for(const auto& [k,kind]:m_echo_extended_events){prefix('Z',k);out<<' '<<unsigned(kind)<<'\n';}
     // Сохраняем порядок назначения кнопок: одинаковые сроки исполняются FIFO.
     for(const auto& [k,pulse]:m_pulses){prefix('B',k);out<<' '<<pulse.remaining<<' '<<pulse.sequence<<'\n';}
     // Наблюдатель участвует в общей очереди scheduled ticks с приоритетом 0.
@@ -782,7 +2302,12 @@ void Logic_Manager::save(std::ostream& out) const {
     auto keys=[&](char tag,const auto& set){for(const auto& k:set){prefix(tag,k);out<<'\n';}};
     keys('C',m_powered_doors);
     for(const auto& k:m_neighbor_wakes){prefix('W',k);out<<' '<<m_neighbor_wake_order.at(k)<<'\n';}
-    for(const auto& e:m_neighbor_deliveries){prefix('E',e.target);out<<' ';key(e.source);out<<' '<<e.sequence<<' '<<int(e.direct_sample)<<'\n';}
+    for(const auto& e:m_neighbor_deliveries)if(!e.consumed){
+        prefix('E',e.target);out<<' ';key(e.source);out<<' '<<e.sequence<<' '<<int(e.direct_sample);
+        if(version>=19)out<<' '<<int(e.actuator_qc);
+        if(version>=24)out<<' '<<int(e.repeater_front);
+        out<<'\n';
+    }
     for(const auto& [k,ticks]:m_torch_off_history){
         prefix('T',k);
         const auto it=m_torch_burn_until.find(k);
@@ -796,10 +2321,16 @@ void Logic_Manager::save(std::ostream& out) const {
     for(const auto& [k,e]:m_observed_state){prefix('Q',k);out<<' ';key(e.watched);out<<' '<<e.value<<'\n';}
     for(const auto& [k,e]:m_mechanism_snapshots){prefix('S',k);out<<' '<<unsigned(e.type)<<' '<<unsigned(e.facing)<<' '<<e.direct;
         for(auto n:e.neighbors)out<<' '<<n;
+        if(version>=18&&Copper_Automation::actuator(e.type))
+            out<<' '<<unsigned(e.actuator_faces);
         out<<'\n';}
     for(const auto& [k,e]:m_piston_motions){prefix('P',k);out<<' ';key(key_of(e.direction));out<<' '<<int(e.extending)<<' '<<e.remaining<<' '<<e.sources.size();
         for(const auto& b:e.sources){out<<' ';key(key_of(b.pos));out<<' '<<unsigned(b.type)<<' '<<unsigned(b.meta);}
         out<<' '<<e.reserved.size();for(const auto& c:e.reserved){out<<' ';key(c);}out<<'\n';}
+    for(const auto& p:m_tripwire_cut_pulses)if(active_cut(p)){
+        prefix('U',p.hook);
+        out<<' '<<unsigned(p.facing)<<' '<<p.last_tick-m_logic_tick<<'\n';
+    }
     out<<"END\n";
 }
 
@@ -810,7 +2341,7 @@ bool Logic_Manager::load(std::istream& in) {
     if(!std::getline(in,line))return false;
     std::istringstream header(line);
     if(!(header>>magic>>version>>next.m_event_sequence>>next.m_daylight_phase)||magic!="OC_COPPER"||
-       (version<1||version>8)||next.m_event_sequence>std::numeric_limits<uint64_t>::max()/2)return false;
+       (version<1||version>26)||next.m_event_sequence>std::numeric_limits<uint64_t>::max()/2)return false;
     if(version>=4 && !(header>>next.m_logic_tick))return false;
     if(next.m_logic_tick>std::numeric_limits<uint64_t>::max()-1000||!done(header))return false;
     auto read_key=[](std::istringstream& s,Copper_Logic_Key& k){
@@ -828,9 +2359,17 @@ bool Logic_Manager::load(std::istream& in) {
         if(line.size()>8192)return false; // individual record bound, not a world/device limit
         std::istringstream s(line);char tag;Copper_Logic_Key k;
         if(!(s>>tag)||!read_key(s,k))return false;
-        if(tag!='N'&&tag!='C'&&!next.m_nodes.count(k))return false;
+        if(tag!='N'&&tag!='C'&&!(version>=21&&tag=='A')&&!(version>=22&&tag=='J')&&!(version>=25&&tag=='K')&&!next.m_nodes.count(k))return false;
         switch(tag){
         case 'N': if(!next.m_nodes.insert(k).second)return false;break;
+        case 'U':{
+            unsigned facing=0,left=0;
+            if(version<26||!(s>>facing>>left)||facing>Copper_Tripwire::facing_mask||
+               left<1||left>Copper_Tripwire::sample_period||
+               (!next.m_tripwire_cut_pulses.empty()&&!(next.m_tripwire_cut_pulses.back().hook<k)))return false;
+            next.m_tripwire_cut_pulses.push_back({k,uint8_t(facing),next.m_logic_tick+left});
+            break;
+        }
         case 'I': if(version<6||!next.m_diode_nodes.insert(k).second)return false;break;
         case 'L': {
             int level=0;
@@ -838,14 +2377,39 @@ bool Logic_Manager::load(std::istream& in) {
                !next.m_wire_power.emplace(k,level).second)return false;
             break;
         }
-        case 'D':case 'M':{
+        case 'Y':{
+            unsigned left=0;
+            if(version<10||!(s>>left)||left<1||
+               (left>(version>=11?Echo_Sensor::active_ticks:k_detector_recheck_ticks)&&
+                !(version>=12&&Echo_Sensor::tuned_timer_valid(left)))||
+               !next.m_presence_recheck.emplace(k,uint8_t(left)).second)return false;
+            break;
+        }
+        case 'Z':{
+            unsigned category=0;
+            if(version<13||!(s>>category)||
+               (category!=Echo_Sensor::break_frequency&&category!=Echo_Sensor::place_frequency&&
+                !(version>=14&&category==Echo_Sensor::land_frequency)&&
+                !(version>=15&&(category==Echo_Sensor::open_frequency||category==Echo_Sensor::close_frequency))&&
+                !(version>=16&&category==Echo_Sensor::blast_frequency))||
+               !next.m_presence_recheck.count(k)||!next.m_echo_extended_events.emplace(k,uint8_t(category)).second)return false;
+            break;}
+        case 'K':{
+            Pending e;
+            if(version<25||!(s>>e.remaining)||!read_type(s,e.target)||!(s>>e.priority>>e.sequence)||
+               e.target!=Block_Types::Copper_Meter||e.remaining<1||e.remaining>3||
+               e.priority< -1||e.priority>0||e.sequence>=next.m_event_sequence||
+               !sequences.insert(e.sequence).second||!next.m_parked_meter_ticks.emplace(k,e).second)return false;
+            break;}
+        case 'D':case 'M':case 'J':{
             Pending e;if(!(s>>e.remaining)||!read_type(s,e.target)||!(s>>e.priority>>e.sequence))return false;
             const bool repeater=e.target==Block_Types::Repeater||e.target==Block_Types::Repeater_On;
             const bool clamp=e.target==Block_Types::Signal_Clamp||e.target==Block_Types::Signal_Clamp_Off;
-            if(e.remaining<1||e.remaining>(tag=='M'||clamp?2:8)||e.priority< -3||e.priority>0||
-               (tag=='M'?e.target!=Block_Types::Copper_Meter:!repeater&&!clamp)||
+            const bool lamp=e.target==Block_Types::Copper_Lamp;
+            if((tag=='J'&&(version<22||!repeater))||e.remaining<1||e.remaining>(tag=='M'||clamp?2:lamp?k_lamp_delay_ticks:tag=='J'&&version>=23?9:8)||e.priority< -3||e.priority>0||
+               (tag=='M'?e.target!=Block_Types::Copper_Meter:!repeater&&!clamp&&!(version>=9&&lamp&&e.priority==0))||
                e.sequence>=next.m_event_sequence||!sequences.insert(e.sequence).second)return false;
-            auto& map=tag=='M'?next.m_meter_pending:next.m_pending;if(!map.emplace(k,e).second)return false;break;}
+            auto& map=tag=='J'?next.m_parked_repeater_ticks:tag=='M'?next.m_meter_pending:next.m_pending;if(!map.emplace(k,e).second)return false;break;}
         case 'B':{
             Button_Pulse pulse{};
             if(!(s>>pulse.remaining)||pulse.remaining<1||
@@ -889,6 +2453,15 @@ bool Logic_Manager::load(std::istream& in) {
             if(!read_key(s,e.source)||!(s>>e.sequence)||e.sequence>=next.m_event_sequence)return false;
             if(version>=5){int value=0;if(!(s>>value)||value < -1||value>15)return false;
                 e.direct_sample=static_cast<int8_t>(value);}
+            if(version>=19){
+                int qc=0;if(!(s>>qc)||qc<0||qc>1)return false;
+                e.actuator_qc=qc!=0;
+            }
+            if(version>=24){
+                int front=0;if(!(s>>front)||front<0||front>1||
+                    (front&&(e.actuator_qc||e.direct_sample<=0||!next.m_diode_nodes.count(k))))return false;
+                e.repeater_front=front!=0;
+            }
             int64_t distance=0;
             for(int i=0;i<3;++i)distance+=std::abs(int64_t(e.source[i])-k[i]);
             if(distance!=1)return false;
@@ -924,8 +2497,20 @@ bool Logic_Manager::load(std::istream& in) {
             if(!adjacent||!next.m_observed_state.emplace(k,e).second)return false;
             break;}
         case 'S':{Mechanism_Snapshot e;unsigned facing;
-            if(!read_type(s,e.type)||!(s>>facing>>e.direct)||(!piston(e.type)&&!Copper_Automation::actuator(e.type))||facing>7||e.direct<0||e.direct>15)return false;
+            if(!read_type(s,e.type)||!(s>>facing>>e.direct)||
+               (!piston(e.type)&&!Copper_Automation::actuator(e.type)&&!Memory_Lantern::is(e.type)&&
+                !(version>=17&&e.type==Block_Types::Copper_Resonator)&&
+                !(version>=20&&e.type==Block_Types::Copper_Lamp))||
+               facing>7||e.direct<0||e.direct>15)return false;
             e.facing=static_cast<uint8_t>(facing);for(auto& n:e.neighbors)if(!(s>>n))return false;
+            if((Memory_Lantern::is(e.type)||e.type==Block_Types::Copper_Resonator||copper_lamp(e.type))&&(facing!=0||
+                 *std::max_element(e.neighbors.begin(),e.neighbors.end())!=unsigned(e.direct)))return false;
+            if(version>=18&&Copper_Automation::actuator(e.type)){
+                unsigned faces=0;
+                if(!(s>>faces)||faces>127||(faces!=0&&
+                   (!(faces&64u)||bool(faces&63u)!=(e.direct>0))))return false;
+                e.actuator_faces=static_cast<uint8_t>(faces);
+            }
             if(!next.m_mechanism_snapshots.emplace(k,e).second)return false;
             break;}
         case 'P':{Piston_Motion_State e{};Copper_Logic_Key dir;int extending;unsigned count;
@@ -971,11 +2556,32 @@ bool Logic_Manager::load(std::istream& in) {
     }
     while(std::getline(in,line))if(line.find_first_not_of(" \t\r")!=std::string::npos)return false;
     if(in.bad())return false;
+    next.m_resident_node_index.rebuild(next.m_nodes);
+    next.rebuild_neighbor_delivery_index();
+    for(const auto& [key,_]:next.m_pulses)next.m_button_pulse_index.insert(key);
+    for(const auto& [key,_]:next.m_observer_pulse)next.m_observer_pulse_index.insert(key);
+    for(const auto& [key,_]:next.m_actuators)next.m_actuator_tick_index.insert(key);
+    for(const auto& [key,_]:next.m_parked_repeater_ticks){
+        const auto active=next.m_pending.find(key);
+        if(active!=next.m_pending.end()&&copper_repeater(active->second.target))return false;
+        next.m_parked_repeater_index.insert(key);
+    }
+    for(const auto& [key,_]:next.m_parked_meter_ticks){
+        if(next.m_meter_pending.count(key))return false;
+        next.m_parked_meter_index.insert(key);
+    }
     *this=std::move(next);return true;
 }
 
 void Logic_Manager::step(const World_Access& world) {
+    // A committed movement must finish its NC journal before a new copper tick.
+    if(!flush_piston_effects())return;
+    m_nc_compaction_scanned_last_step=0;
+    m_nc_cleanup_scanned_last_step=0;
+    m_wire_solves_last_step=0;
     ++m_logic_tick;
+    if(!m_tripwire_cut_pulses.empty())
+        std::erase_if(m_tripwire_cut_pulses,[&](const auto& pulse){return pulse.last_tick<m_logic_tick;});
     // Окно выгорания — 60 игровых тиков; забываем старые выключения.
     for(auto it=m_torch_off_history.begin();it!=m_torch_off_history.end();){
         auto& ticks=it->second;
@@ -989,44 +2595,280 @@ void Logic_Manager::step(const World_Access& world) {
     }
     const auto finishing_loaded_extensions=advance_piston_motions(world);
     m_relocated.clear();m_retrack.clear();
-    Sim sim{world, std::move(m_wire_power), &m_piston_moving_destinations};
+    Sim sim{world, std::move(m_wire_power), &m_piston_moving_destinations,nullptr,active_signal_chests()};
+    // При исключении не публикуем сертификат для перемещённой локальной карты.
+    auto wire_certificate=std::move(m_wire_certificate);
+    m_wire_certificate.reset();
+    // Snapshot of resident nodes for this tick. Reuses the same coordinate
+    // order as m_nodes, so scheduled ticks, NC and piston order are unchanged.
+    std::vector<Copper_Logic_Key> resident_nodes;
+    gather_resident_nodes(world,resident_nodes);
+    const auto node_generation_at_snapshot=m_node_registration_generation;
+    std::vector<Copper_Logic_Key> rail_induction;
+    std::vector<Pressure_Plate::Probe> pressure_probes;
+    std::vector<Copper_Logic_Key> tension_hooks,memory_lanterns,resonators,lamps;
+    bool saw_observer=false,saw_daylight=false,saw_actuator=false,saw_diode=false;
+    std::map<Copper_Logic_Key,uint8_t> echo_relays;
+    const auto schedule_echo_relays=[&](glm::ivec3 p,uint8_t event){
+        for(const auto& d:kDirs){
+            const auto q=p+d;
+            if(sim.type(q)==Block_Types::Echo_Crystal)echo_relays.try_emplace(key_of(q),event);
+        }
+    };
 
     // 1. Забыть узлы, которых больше нет (сломаны), и их таймеры. Непрогруженные — не трогаем.
-    for (auto it = m_nodes.begin(); it != m_nodes.end();) {
+    for (const auto& key : resident_nodes) {
+        auto it=m_nodes.find(key);
+        if(it==m_nodes.end())continue;
         const glm::ivec3 p = pos_of(*it);
         // Retain BUD/observer snapshots and wakes while their owner is not resident.
-        if (!world.loaded(p.x, p.y, p.z)) { ++it; continue; }
+        if (!world.loaded(p.x, p.y, p.z)) continue;
         const auto t=world.type(p.x,p.y,p.z);
+        saw_observer|=t==Block_Types::Observer;
+        saw_daylight|=t==Block_Types::Copper_Daylight;
+        saw_actuator|=Copper_Automation::actuator(t);
+        saw_diode|=t==Block_Types::Copper_Meter||t==Block_Types::Repeater||t==Block_Types::Repeater_On||
+            t==Block_Types::Signal_Clamp||t==Block_Types::Signal_Clamp_Off;
+        if(Powered_Rail::inductive(t)&&!m_piston_moving_destinations.count(key))rail_induction.push_back(key);
+        if(!m_piston_moving_destinations.count(key)){
+            if(Memory_Lantern::is(t))memory_lanterns.push_back(key);
+            else if(t==Block_Types::Copper_Resonator)resonators.push_back(key);
+            else if(copper_lamp(t))lamps.push_back(key);
+        }
+        if(!Echo_Sensor::sensor(t)&&has_echo_sensors())m_echo_index.erase(key);
+        if(!m_echo_extended_events.empty()&&(!Echo_Sensor::sensor(t)||!m_presence_recheck.count(key)))
+            m_echo_extended_events.erase(key);
+        if(t==Block_Types::Tuned_Echo){
+            using namespace Echo_Sensor;
+            m_echo_index.insert(key);
+            const uint8_t m=world.meta(p.x,p.y,p.z);
+            auto timer=m_presence_recheck.find(key);
+            if(timer==m_presence_recheck.end()){
+                if(m&~tuned_direction)write_block(world,p,t,m&tuned_direction);
+            }else{
+                const auto stage=timer->second;
+                const bool valid=(stage<=16&&(m&tuned_power)&&!(m&tuned_active))||
+                                 (tuned_timer_valid(stage)&&bool(m&tuned_active)==(stage<tuned_rest_base));
+                if(!valid){m_presence_recheck.erase(timer);m_echo_extended_events.erase(key);write_block(world,p,t,m&tuned_direction);}
+                else if(--timer->second==0){
+                    timer->second=tuned_active_base+tuned_active_ticks;
+                    write_block(world,p,t,uint8_t(m|tuned_active));
+                    schedule_echo_relays(p,echo_event(key,m));
+                }else if(timer->second==tuned_active_base){
+                    timer->second=tuned_rest_base+rest_ticks;
+                    m_echo_extended_events.erase(key);
+                    write_block(world,p,t,m&tuned_direction);
+                }else if(timer->second==tuned_rest_base)m_presence_recheck.erase(timer);
+            }
+        }else if(t==Block_Types::Echo_Sensor){
+            m_echo_index.insert(key);
+            const uint8_t m=world.meta(p.x,p.y,p.z);
+            const auto found=m_presence_recheck.find(key);
+            if(!(m&Echo_Sensor::phase_mask)||found==m_presence_recheck.end()){
+                if(found!=m_presence_recheck.end())m_presence_recheck.erase(found);
+                m_echo_extended_events.erase(key);
+                if(m)write_block(world,p,t,0);
+            }else if(--found->second==0){
+                const auto phase=m&Echo_Sensor::phase_mask;
+                if(phase==Echo_Sensor::pending){
+                    found->second=Echo_Sensor::active_ticks;
+                    write_block(world,p,t,uint8_t(Echo_Sensor::active|(m&(15u|Echo_Sensor::footstep_bit))));
+                    schedule_echo_relays(p,echo_event(key,m));
+                }else if(phase==Echo_Sensor::active){
+                    found->second=Echo_Sensor::rest_ticks;
+                    m_echo_extended_events.erase(key);
+                    write_block(world,p,t,Echo_Sensor::rest);
+                }else{
+                    m_presence_recheck.erase(found);
+                    write_block(world,p,t,0);
+                }
+            }
+        }else if(t==Block_Types::Signal_Target){
+            const auto found=m_presence_recheck.find(key);
+            if(found==m_presence_recheck.end()||!(world.meta(p.x,p.y,p.z)&15u)||--found->second==0){
+                if(found!=m_presence_recheck.end())m_presence_recheck.erase(found);
+                if(world.meta(p.x,p.y,p.z)&15u)write_block(world,p,t,0);
+            }
+        }else if(Detector_Rail::detector(t)&&!m_piston_moving_destinations.count(key)){
+            // The detector closes immediately. An active contact is sampled
+            // again after 20 ticks; moving/unloaded cart cells cannot be read.
+            auto timer=m_presence_recheck.find(key);
+            if(t==Block_Types::Detector_Rail&&timer!=m_presence_recheck.end()){
+                m_presence_recheck.erase(timer);timer=m_presence_recheck.end();
+            }
+            if(timer==m_presence_recheck.end()||--timer->second==0){
+                const auto cargo=world.detector_cart_signal?world.detector_cart_signal(p):std::nullopt;
+                if(cargo)m_presence_recheck[key]=k_detector_recheck_ticks;
+                else m_presence_recheck.erase(key);
+                const auto next=cargo?Block_Types::Detector_Rail_On:Block_Types::Detector_Rail;
+                const auto previous=world.meta(p.x,p.y,p.z);
+                const auto sampled=Detector_Rail::with_cargo(previous,unsigned(std::clamp(cargo.value_or(0),0,15)));
+                if(t!=next||previous!=sampled)write_block(world,p,next,sampled);
+            }
+        }else if(Pressure_Plate::is(t)&&!m_piston_moving_destinations.count(key)){
+            auto timer=m_presence_recheck.find(key);
+            if(!Pressure_Plate::stored(world.meta(p.x,p.y,p.z))&&timer!=m_presence_recheck.end()){
+                m_presence_recheck.erase(timer);timer=m_presence_recheck.end();
+            }
+            if(timer==m_presence_recheck.end()||--timer->second==0)
+                pressure_probes.push_back({p,Pressure_Plate::kind(t)});
+        }else if(t==Block_Types::Tension_Hook&&!m_piston_moving_destinations.count(key)){
+            tension_hooks.push_back(key);
+        }else if(!Detector_Rail::detector(t)&&!Pressure_Plate::is(t))m_presence_recheck.erase(key);
+        if(t!=Block_Types::Copper_Meter){
+            if(!m_meter_pending.empty())park_meter_tick(key);
+            if(!m_settled_meters.empty())m_settled_meters.erase(key);
+        }
         if (!is_node(t)) {
+            park_repeater_tick(*it);
             m_pending.erase(*it);
             m_diode_nodes.erase(*it);
             m_torch_off_history.erase(*it);m_torch_burn_until.erase(*it);
-            m_pulses.erase(*it);
+            clear_button_pulse(*it);
             m_observed_state.erase(*it);m_observer_wakes.erase(*it);
-            m_observer_pulse.erase(*it);
-            m_actuators.erase(*it);
-            m_meter_pending.erase(*it);
-            m_mechanism_snapshots.erase(*it);m_retry_pistons.erase(*it);m_short_retractions.erase(*it);m_neighbor_wakes.erase(*it);m_neighbor_wake_order.erase(*it);
-            it = m_nodes.erase(it);
+            clear_observer_pulse(*it);
+            m_mechanism_snapshots.erase(*it);m_retry_pistons.erase(*it);m_short_retractions.erase(*it);clear_neighbor_wake(*it);
+            m_resident_node_index.erase(*it);
+            m_nodes.erase(it);
         } else {
             if(t!=Block_Types::Signal_Clamp && t!=Block_Types::Signal_Clamp_Off){
                 m_torch_off_history.erase(*it);m_torch_burn_until.erase(*it);
             }
-            if(t!=Block_Types::Observer){m_observed_state.erase(*it);m_observer_wakes.erase(*it);m_observer_pulse.erase(*it);}
+            if(t!=Block_Types::Observer){m_observed_state.erase(*it);m_observer_wakes.erase(*it);clear_observer_pulse(*it);}
             if(t!=Block_Types::Piston&&t!=Block_Types::Sticky_Piston&&!Copper_Automation::actuator(t)&&
                t!=Block_Types::Repeater&&t!=Block_Types::Repeater_On&&
-               t!=Block_Types::Copper_Meter&&t!=Block_Types::Signal_Clamp&&t!=Block_Types::Signal_Clamp_Off){
-                m_mechanism_snapshots.erase(*it);m_retry_pistons.erase(*it);m_short_retractions.erase(*it);m_neighbor_wakes.erase(*it);m_neighbor_wake_order.erase(*it);
+               t!=Block_Types::Copper_Meter&&t!=Block_Types::Signal_Clamp&&t!=Block_Types::Signal_Clamp_Off&&
+               t!=Block_Types::Copper_Resonator&&!Memory_Lantern::is(t)&&!copper_lamp(t)){
+                m_mechanism_snapshots.erase(*it);m_retry_pistons.erase(*it);m_short_retractions.erase(*it);clear_neighbor_wake(*it);
             }
-            ++it;
         }
     }
+
+    // Публикуем резонанс после обхода таймеров, чтобы соседний датчик не
+    // тратил первый тик задержки сразу из-за сортировки координат.
+    for(const auto& [k,event]:echo_relays){
+        const auto p=pos_of(k);
+        queue_echo_vibration(world,glm::vec3(p.x+.5f,p.y+.5f,p.z+.5f),event,true);
+    }
+
+    struct Tension_Sample {Copper_Logic_Key start;glm::ivec3 end;unsigned count;};
+    std::vector<Tension_Sample> tension_samples;
+    if(!tension_hooks.empty()){
+        using namespace Copper_Tripwire;
+        const auto read=[&](glm::ivec3 p)->std::optional<Cell>{
+            if(!world.loaded(p.x,p.y,p.z))return std::nullopt;
+            const auto t=sim.type(p);
+            return Cell{t==Block_Types::Tension_Hook?Kind::Hook:
+                        t==Block_Types::Tension_Thread?Kind::Line:Kind::Other,sim.meta(p)};
+        };
+        const auto change_thread=[&](glm::ivec3 q,unsigned axis,bool attach){
+            if(sim.type(q)!=Block_Types::Tension_Thread)return false;
+            const uint8_t meta=sim.meta(q);
+            const auto mask=uint8_t(attach?(meta|axis)&3u:(meta&~axis)&3u);
+            const auto next=uint8_t((meta&~(attached_bit|3u))|mask|(mask?attached_bit:0u));
+            if(next!=meta)write_block(world,q,Block_Types::Tension_Thread,next);
+            return true;
+        };
+        for(const auto& k:tension_hooks){
+            const auto p=pos_of(k);const auto meta=sim.meta(p);
+            if(!m_tripwire_cut_pulses.empty()){
+                const auto it=std::lower_bound(m_tripwire_cut_pulses.begin(),m_tripwire_cut_pulses.end(),k,
+                    [](const Tripwire_Cut_Pulse& pulse,const Copper_Logic_Key& key){return pulse.hook<key;});
+                if(it!=m_tripwire_cut_pulses.end()&&it->hook==k&&(meta&facing_mask)==it->facing){
+                    const auto boost=hook_state(meta,true,true);
+                    if(boost!=meta)write_block(world,p,Block_Types::Tension_Hook,boost);
+                    continue;
+                }
+            }
+            const auto link=find(p,meta,read);
+            if(link.state==Match::Unloaded)continue;
+            const auto step=direction(meta);
+            const unsigned axis=step.x?1u:2u;
+            if(link.state==Match::Broken){
+                m_presence_recheck.erase(k);
+                if(meta&attached_bit){
+                    write_block(world,p,Block_Types::Tension_Hook,hook_state(meta,false,false));
+                    for(unsigned j=1;j<=max_string_cells;++j)
+                        if(!change_thread(Copper_Tripwire::at(p,step,int(j)),axis,false))break;
+                }
+                continue;
+            }
+            if(!(k<key_of(link.far)))continue; // одна проверка на связь
+            const uint8_t distant=sim.meta(link.far);
+            const bool was_powered=(meta&powered_bit)!=0u;
+            const auto first=hook_state(meta,true,was_powered),last=hook_state(distant,true,was_powered);
+            if(first!=meta)write_block(world,p,Block_Types::Tension_Hook,first);
+            if(last!=distant)write_block(world,link.far,Block_Types::Tension_Hook,last);
+            const auto timer=m_presence_recheck.find(k);
+            const bool sample=timer==m_presence_recheck.end()||--timer->second==0;
+            if(sample)tension_samples.push_back({k,link.far,link.string_cells});
+            for(unsigned j=1;j<=link.string_cells;++j){
+                const auto q=Copper_Tripwire::at(p,step,int(j));
+                if(!(meta&attached_bit)||!(distant&attached_bit))change_thread(q,axis,true);
+                if(sample)pressure_probes.push_back({q,Pressure_Plate::Kind::Everything,true});
+            }
+        }
+        if(!tension_samples.empty()){
+            std::sort(pressure_probes.begin(),pressure_probes.end(),[](const auto& a,const auto& b){
+                return key_of(a.cell)<key_of(b.cell);});
+            const auto same=[](const auto& a,const auto& b){return a.cell==b.cell;};
+            pressure_probes.erase(std::unique(pressure_probes.begin(),pressure_probes.end(),same),pressure_probes.end());
+        }
+    }
+
+    if(!pressure_probes.empty()){
+        std::vector<uint8_t> samples(pressure_probes.size());
+        if(world.pressure_signals)world.pressure_signals(pressure_probes,samples);
+        for(size_t i=0;i<pressure_probes.size();++i){
+            const auto& probe=pressure_probes[i];
+            const auto p=probe.cell;
+            const auto type=sim.type(p);
+            if(!Pressure_Plate::is(type))continue;
+            const auto old=sim.meta(p);
+            const auto meta=Pressure_Plate::apply(old,samples[i]);
+            const auto k=key_of(p);
+            if(samples[i])m_presence_recheck[k]=uint8_t(Pressure_Plate::interval(probe.kind));
+            else m_presence_recheck.erase(k);
+            if(old!=meta)write_block(world,p,type,meta);
+        }
+        for(const auto& scan:tension_samples){
+            const auto start=pos_of(scan.start);
+            const auto step=Copper_Tripwire::direction(sim.meta(start));
+            bool signal=false;
+            for(unsigned i=1;i<=scan.count&&!signal;++i){
+                const auto q=Copper_Tripwire::at(start,step,int(i));
+                const auto it=std::lower_bound(pressure_probes.begin(),pressure_probes.end(),key_of(q),
+                    [](const auto& probe,const auto& k){return key_of(probe.cell)<k;});
+                signal=it!=pressure_probes.end()&&it->cell==q&&samples[size_t(it-pressure_probes.begin())]!=0;
+            }
+            if(signal)m_presence_recheck[scan.start]=Copper_Tripwire::sample_period;
+            else m_presence_recheck.erase(scan.start);
+            for(const auto p:{start,scan.end}){
+                const auto old=sim.meta(p);
+                const auto meta=Copper_Tripwire::hook_state(old,true,signal);
+                if(old!=meta)write_block(world,p,Block_Types::Tension_Hook,meta);
+            }
+        }
+    }
+    // Discard removed non-nodes before the remaining simulation phases.
+    std::erase_if(resident_nodes,[&](const auto& key){return !m_nodes.contains(key);});
 
     // 2. Сигнал проводов по состоянию на начало тика: от источников, затем на −1 по проводам.
     // Signal attenuation is bounded to 15. Propagate high-to-low with 16 buckets
     // rather than repeatedly sweeping every wire until no changes remain.
     std::vector<std::pair<Copper_Logic_Key,uint8_t>> previous_levels;
     auto solve_wires=[&]{
+    const bool can_verify=world.wire_world_scope&&world.wire_resident_version&&world.wire_chunk_version&&
+        m_piston_motions.empty()&&m_piston_moving_destinations.empty()&&!m_piston_effects&&
+        m_node_registration_generation==node_generation_at_snapshot;
+    const uint64_t resident_version=can_verify?world.wire_resident_version():0;
+    const bool same_scope=can_verify&&wire_certificate&&wire_certificate->scope==world.wire_world_scope&&
+        wire_certificate->residents==resident_version&&wire_certificate->node_generation==node_generation_at_snapshot;
+    if(same_scope&&std::ranges::all_of(wire_certificate->chunks,[&](const auto& entry){
+           return world.wire_chunk_version(pos_of(entry.first))==entry.second;
+       }))return;
+    if(!same_scope)wire_certificate.reset();
+    ++m_wire_solves_last_step;
     previous_levels.clear();
     const bool watch_wire_levels=!m_mechanism_snapshots.empty()||
                                  !m_diode_nodes.empty()||!m_observed_state.empty();
@@ -1042,18 +2884,10 @@ void Logic_Manager::step(const World_Access& world) {
     std::array<std::vector<Copper_Logic_Key>,16> wire_front_order;
     auto propagate_wires=[&]<bool Track>(){
     std::array<std::vector<glm::ivec3>,16> power_buckets;
-    for (const Copper_Logic_Key& k : m_nodes) {
+    for (const Copper_Logic_Key& k : resident_nodes) {
         const glm::ivec3 p = pos_of(k);
         if (!world.loaded(p.x, p.y, p.z) || !is_wire(world.type(p.x, p.y, p.z))) continue;
-        int seed = 0;
-        for (const glm::ivec3& d : kDirs) {
-            const glm::ivec3 n = p + d;
-            const Block_Types t = sim.type(n);
-            if (is_node(t) && !is_wire(t)) {
-                seed = std::max(seed, emit(t, sim.meta(n), n, p));
-            }
-            if (conductor(t)) seed = std::max(seed, sim.source_power(n));
-        }
+        const int seed=sim.wire_seed(p);
         sim.wire_power[k] = seed;
         if (seed > 1 || (Track && seed == 1)) power_buckets[seed].push_back(p);
     }
@@ -1065,34 +2899,23 @@ void Logic_Manager::step(const World_Access& world) {
             else ++it;
         }
     }
-    // Порядок распространения фронта остаётся прежним (грани Block_Face).
-    // В отличие от NC-уведомлений этот порядок не объявляется эталоном Java.
+    // При одинаковой мощности соседние ветви будят устройства в порядке NC.
+    // Тихий проход по-прежнему использует индексы граней: ему нужен только уровень.
     for (int level=15;level>=(Track?1:2);--level) {
         for (const glm::ivec3& p : power_buckets[level]) {
             const auto source_it=sim.wire_power.find(key_of(p));
             if (source_it==sim.wire_power.end() || source_it->second!=level) continue;
             if constexpr (Track)wire_front_order[level].push_back(key_of(p));
             if(level==1)continue; // Сигнал нулевой мощности дальше не передаётся.
+            const auto meta=sim.meta(p);
             auto spread=[&](glm::ivec3 n){
                 auto it=sim.wire_power.find(key_of(n));
                 if(it==sim.wire_power.end() || it->second>=level-1) return;
-                if(!wire_linked(p,sim.meta(p),n,sim.meta(n),[&](glm::ivec3 q){return sim.type(q);})) return;
+                if(!wire_linked(p,meta,n,sim.meta(n),[&](glm::ivec3 q){return sim.type(q);})) return;
                 it->second=level-1;
                 if(level>2 || Track)power_buckets[level-1].push_back(n);
             };
-            for(const auto& d:kDirs)spread(p+d);
-            // Диагональные чтения нужны только при наличии полноценной опоры.
-            // Ступень вверх не проверяем под перекрытием, вниз — без нижней опоры.
-            if((sim.meta(p)&7u)==0u){
-                const glm::ivec3 up(0,1,0);
-                const bool open_above=!Copper_Wire_Topology::full_conductor(sim.type(p+up));
-                const bool floor_support=Copper_Wire_Topology::full_conductor(sim.type(p-up));
-                if(open_above||floor_support)for(const auto& d:Copper_Wire_Topology::cardinal){
-                    const auto neighbor=sim.type(p+d);
-                    if(open_above&&Copper_Wire_Topology::full_conductor(neighbor))spread(p+d+up);
-                    if(floor_support&&!Copper_Wire_Topology::full_conductor(neighbor))spread(p+d-up);
-                }
-            }
+            visit_wire_neighbors<Track>(sim,p,meta,spread);
         }
     }
     };
@@ -1139,9 +2962,6 @@ void Logic_Manager::step(const World_Access& world) {
             if(new_level>old_level)rising_by_key.push_back(transition);
             else falling_by_strength[old_level].push_back(transition);
         }
-        constexpr glm::ivec3 nc_directions[6]={
-            {-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}
-        };
         auto deliver_wire_change=[&](const Wire_Transition& transition){
             const auto p=pos_of(transition.key);
             // При выгрузке источника не создаём виртуальный фронт.
@@ -1149,7 +2969,7 @@ void Logic_Manager::step(const World_Access& world) {
             if(!world.loaded(p.x,p.y,p.z))return;
             uint8_t connections=0;
             for(unsigned i=0;i<6;++i)
-                if(sim.wire_points(p,p+nc_directions[i]))connections|=static_cast<uint8_t>(1u<<i);
+                if(sim.wire_points(p,p+k_neighbor_change_order[i]))connections|=static_cast<uint8_t>(1u<<i);
             notify_change_internal(p,Block_Types::Copper_Wire,sim.meta(p),transition.new_level,connections);
             // Обычная Java рассылает NC вокруг провода, затем вокруг каждой
             // из шести соседних позиций. Промежуточной клетке НЕ обязательно
@@ -1157,10 +2977,10 @@ void Logic_Manager::step(const World_Access& world) {
             // Шесть первых NC уже поставлены в очередь выше. Здесь добавляем
             // следующие 36 позиций в порядке W, E, D, U, N, S для обоих циклов.
             // Повторы между направлениями оставляем отдельными событиями.
-            for(const auto& direction:nc_directions){
+            for(const auto& direction:k_neighbor_change_order){
                 const auto center=p+direction;
                 const auto source=key_of(center);
-                for(const auto& side:nc_directions){
+                for(const auto& side:k_neighbor_change_order){
                     const auto target=key_of(center+side);
                     // Не создаём десятки записей для воздуха: сохраняем только
                     // подписанные механизмы, включая временно выгруженные.
@@ -1170,7 +2990,7 @@ void Logic_Manager::step(const World_Access& world) {
                     // проводящей опоры — её мощность, для диода — его выход.
                     const int power=sim.neighbor_power(center,center+side);
                     const uint64_t sequence=m_event_sequence++;
-                    m_neighbor_deliveries.push_back({source,target,sequence,static_cast<int8_t>(power)});
+                    append_neighbor_delivery({source,target,sequence,static_cast<int8_t>(power)});
                     if(m_neighbor_wakes.insert(target).second)
                         m_neighbor_wake_order.emplace(target,sequence);
                 }
@@ -1240,7 +3060,7 @@ void Logic_Manager::step(const World_Access& world) {
                 if(!wire_linked(p,sim.meta(p),n,sim.meta(n),[&](glm::ivec3 q){return sim.type(q);}))return;
                 falling_front_order[next_strength].push_back(candidate);
             };
-            for(const auto& d:kDirs)follow(p+d);
+            for(const auto& d:k_neighbor_change_order)follow(p+d);
             if((sim.meta(p)&7u)==0u){
                 const glm::ivec3 up(0,1,0);
                 const bool open_above=!Copper_Wire_Topology::full_conductor(sim.type(p+up));
@@ -1274,9 +3094,122 @@ void Logic_Manager::step(const World_Access& world) {
         for(size_t i=0;i<rising_by_key.size();++i)
             if(!rising_delivered[i])deliver_wire_change(rising_by_key[i]);
     }
-
+    if(can_verify&&world.wire_resident_version()==resident_version&&
+       m_node_registration_generation==node_generation_at_snapshot){
+        if(!same_scope){
+            std::set<Copper_Logic_Key> dependencies,registered_chunks;
+            // Любая зарегистрированная клетка может стать проводом. Его
+            // сильный источник и опоры ступеней лежат не дальше двух блоков.
+            for(const auto& k:resident_nodes)registered_chunks.insert(Copper_Resident_Node_Index::chunk_of(k));
+            for(const auto& c:registered_chunks)
+                for(int dx=-1;dx<=1;++dx)for(int dy=-1;dy<=1;++dy)for(int dz=-1;dz<=1;++dz)
+                    dependencies.insert({c[0]+dx,c[1]+dy,c[2]+dz});
+            auto& saved=wire_certificate.emplace();
+            saved.scope=world.wire_world_scope;
+            saved.residents=resident_version;
+            saved.node_generation=node_generation_at_snapshot;
+            saved.chunks.reserve(dependencies.size());
+            for(const auto& k:dependencies)saved.chunks.emplace_back(k,0);
+        }
+        for(auto& [k,version]:wire_certificate->chunks)version=world.wire_chunk_version(pos_of(k));
+    }else wire_certificate.reset();
     };
-    solve_wires();
+    const auto apply_lantern_signal=[&](glm::ivec3 p,Block_Types t,bool powered){
+        const auto m=sim.meta(p);
+        const auto next=Memory_Lantern::sample(t,m,powered);
+        if(next.type!=t||next.meta!=m)write_block(world,p,next.type,next.meta);
+    };
+    const auto apply_resonator_signal=[&](glm::ivec3 p,bool powered){
+        const auto old=sim.meta(p);
+        if(powered==bool(old&Copper_Resonator::latched))return;
+        const auto next=static_cast<uint8_t>(powered?(old|Copper_Resonator::latched):(old&~Copper_Resonator::latched));
+        write_block(world,p,Block_Types::Copper_Resonator,next);
+        const auto above=p+glm::ivec3(0,1,0);
+        if(powered&&world.loaded(above.x,above.y,above.z)&&sim.type(above)==Block_Types::Air)
+            emit_resonator_note(world,p,next);
+    };
+    // Воспроизводим прямые фронты из общего NC-журнала. Шесть входов
+    // агрегируются до применения спада: один отпущенный источник
+    // не сбрасывает устройство, пока второй удерживает питание.
+    if((!memory_lanterns.empty()||!resonators.empty())&&!m_neighbor_wakes.empty()){
+        std::set<Copper_Logic_Key> direct_chunks;
+        for(const auto* devices:{&memory_lanterns,&resonators})
+            for(const auto& k:*devices)if(m_neighbor_wakes.count(k))
+                direct_chunks.insert(Copper_Resident_Node_Index::chunk_of(k));
+        for(const auto& c:direct_chunks){
+            const auto journal=m_neighbor_delivery_chunks.find(c);
+            if(journal==m_neighbor_delivery_chunks.end())continue;
+            const auto stop=journal->second.size();
+            for(size_t j=0;j<stop;++j){
+                const auto delivery=m_neighbor_deliveries[journal->second[j]];
+                if(delivery.consumed||delivery.direct_sample<0)continue;
+                const bool lantern=std::binary_search(memory_lanterns.begin(),memory_lanterns.end(),delivery.target);
+                const bool note=!lantern&&std::binary_search(resonators.begin(),resonators.end(),delivery.target);
+                if(!lantern&&!note)continue;
+                auto snapshot=m_mechanism_snapshots.find(delivery.target);
+                if(snapshot==m_mechanism_snapshots.end())continue;
+                const auto p=pos_of(delivery.target);const auto t=sim.type(p);
+                if(lantern?(!Memory_Lantern::is(snapshot->second.type)||!Memory_Lantern::is(t)):
+                           (snapshot->second.type!=Block_Types::Copper_Resonator||t!=Block_Types::Copper_Resonator))continue;
+                for(size_t face=0;face<6;++face)if(key_of(p+kDirs[face])==delivery.source){
+                    auto& state=snapshot->second;
+                    state.neighbors[face]=static_cast<unsigned>(delivery.direct_sample);
+                    state.direct=int(*std::max_element(state.neighbors.begin(),state.neighbors.end()));
+                    if(lantern)apply_lantern_signal(p,t,state.direct>0);
+                    else apply_resonator_signal(p,state.direct>0);
+                    break;
+                }
+            }
+        }
+    }
+    const auto power_snapshot=[&](glm::ivec3 p,Block_Types t){
+        Mechanism_Snapshot snapshot;
+        snapshot.type=t;
+        for(size_t face=0;face<6;++face){
+            const auto power=sim.neighbor_power(p+kDirs[face],p);
+            snapshot.neighbors[face]=static_cast<unsigned>(power);
+            snapshot.direct=std::max(snapshot.direct,power);
+        }
+        return snapshot;
+    };
+    const auto refresh_lantern=[&](glm::ivec3 p){
+        const auto t=sim.type(p);
+        if(!Memory_Lantern::is(t))return;
+        const auto k=key_of(p);
+        const auto snapshot=power_snapshot(p,Block_Types::Memory_Lantern);
+        const bool powered=snapshot.direct>0;
+        clear_neighbor_wake(k);
+        if(!powered&&(sim.meta(p)&Memory_Lantern::input_bit)){
+            // Выгрузка источника не равна заднему фронту. Не сбрасываем
+            // защёлку, если прямой сосед или вход его проводника неизвестен.
+            const auto unknown=[&](glm::ivec3 q){
+                return q.y>=Config::world_min_y&&q.y<=Config::world_max_y&&!world.loaded(q.x,q.y,q.z);
+            };
+            for(const auto& d:kDirs){
+                const auto q=p+d;
+                if(unknown(q))return;
+                if(conductor(sim.type(q)))for(const auto& side:kDirs)if(unknown(q+side))return;
+            }
+        }
+        m_mechanism_snapshots.insert_or_assign(k,snapshot);
+        apply_lantern_signal(p,t,powered);
+    };
+    const auto solve_and_refresh_lanterns=[&]{
+        solve_wires();
+        for(const auto& k:memory_lanterns)refresh_lantern(pos_of(k));
+    };
+    const auto refresh_lanterns_near=[&](glm::ivec3 p){
+        if(memory_lanterns.empty())return;
+        // Приёмник читает прямой вход и сигнал через одну опору.
+        for(int x=-2;x<=2;++x)for(int y=-2;y<=2;++y)for(int z=-2;z<=2;++z){
+            const int radius=std::abs(x)+std::abs(y)+std::abs(z);
+            if(radius<1||radius>2)continue;
+            const auto q=p+glm::ivec3(x,y,z);
+            if(std::binary_search(memory_lanterns.begin(),memory_lanterns.end(),key_of(q)))
+                refresh_lantern(q);
+        }
+    };
+    solve_and_refresh_lanterns();
 
     // Быстрая локальная проверка: полный пересчёт нужен только тогда,
     // когда переключившийся источник может влиять на отслеживаемый провод.
@@ -1291,29 +3224,41 @@ void Logic_Manager::step(const World_Access& world) {
     // Датчики освещённости обновляются раз в 20 игровых тиков. Каждый
     // изменённый выход является отдельным событием: решаем сеть до записи
     // следующего датчика, сохраняя промежуточные NC при 15 -> 0 -> 15.
+    // Пустая фаза пропускается только на подтверждённо неизменившемся
+    // мире. Если после классификации была правка, публикация чанка или
+    // движение поршня, сохраняем прежний полный обход.
+    const auto unchanged_classification=[&]{
+        return m_wire_solves_last_step==0&&wire_certificate&&
+            world.wire_world_scope&&world.wire_resident_version&&world.wire_chunk_version&&
+            wire_certificate->scope==world.wire_world_scope&&
+            wire_certificate->residents==world.wire_resident_version()&&
+            node_generation_at_snapshot==m_node_registration_generation&&
+            m_piston_motions.empty()&&m_piston_moving_destinations.empty()&&!m_piston_effects&&
+            std::ranges::all_of(wire_certificate->chunks,[&](const auto& entry){
+                return world.wire_chunk_version(pos_of(entry.first))==entry.second;
+            });
+    };
     const bool sample_daylight=(m_daylight_phase++%20u)==0u;
-    if(sample_daylight&&world.daylight_signal)for(const auto& k:m_nodes){
+    if(sample_daylight&&world.daylight_signal&&(saw_daylight||!unchanged_classification()))
+        for(const auto& k:resident_nodes){
         const auto p=pos_of(k);if(sim.type(p)!=Block_Types::Copper_Daylight)continue;
         const auto meta=sim.meta(p);
         const auto next=static_cast<uint8_t>((meta&Copper_Automation::inverted)|
             std::clamp(world.daylight_signal(p,(meta&Copper_Automation::inverted)!=0),0,15));
         if(next==meta)continue;
         write_block(world,p,Block_Types::Copper_Daylight,next);
-        if(near_wire(p,2))solve_wires();
+        if(near_wire(p,2))solve_and_refresh_lanterns();
+        else refresh_lanterns_near(p);
     }
     const auto before_scheduled_outputs=m_changed.size();
     // Timers are advanced once. Due diode/meter events are ordered by the
     // priority captured at scheduling and then by insertion sequence. Re-read
     // inputs at execution: an earlier event may invalidate a later one.
-    auto meter_next=[&](glm::ivec3 p){
-        const auto meta=sim.meta(p);const auto out=facing_offset(meta);
-        const auto rear=p-out;const glm::ivec3 side{-out.z,0,out.x};
-        const auto container=world.container_signal?world.container_signal(rear):std::nullopt;
-        const int input=container?std::clamp(*container,0,15):sim.repeater_input(rear,p);
-        const auto side_input=[&](glm::ivec3 q){const auto t=sim.type(q);return is_wire(t)?sim.wire_level(q):
-            (t==Block_Types::Repeater_On||t==Block_Types::Copper_Meter||t==Block_Types::Observer)?emit(t,sim.meta(q),q,p):0;};
-        const int flank=std::max(side_input(p+side),side_input(p-side));
-        return static_cast<uint8_t>((meta&15u)|(Copper_Meter::compare(input,flank,(meta&Copper_Meter::subtract_bit)!=0)<<4u));
+    const auto meter_next=[&](glm::ivec3 p){
+        return meter_next_meta(sim,p,[&](auto key,uint8_t m){return echo_event(key,m);});
+    };
+    const auto repeater_locked=[&](glm::ivec3 p,glm::ivec3 out){
+        return repeater_locked_at(sim,p,out);
     };
     struct Diode_Intent { Block_Types desired; int delay; bool locked; };
     auto diode_intent=[&](glm::ivec3 p,Block_Types t,uint8_t meta)->std::optional<Diode_Intent>{
@@ -1325,14 +3270,11 @@ void Logic_Manager::step(const World_Access& world) {
             const bool on=!burned && sim.full_power(support_of(p,t,meta))==0;
             return Diode_Intent{on?Block_Types::Signal_Clamp:Block_Types::Signal_Clamp_Off,k_clamp_delay_ticks,false};
         }
+        if(t==Block_Types::Copper_Lamp_On)
+            return Diode_Intent{sim.full_power(p)>0?t:Block_Types::Copper_Lamp,k_lamp_delay_ticks,false};
         if(t!=Block_Types::Repeater&&t!=Block_Types::Repeater_On)return std::nullopt;
         const auto out=facing_offset(meta);
-        for(const auto& d:kDirs){
-            if(d==out||d==-out||d.y!=0)continue;
-            const auto q=p+d;const auto qt=sim.type(q);
-            if((qt==Block_Types::Repeater_On||qt==Block_Types::Copper_Meter)&&emit(qt,sim.meta(q),q,p)>0)
-                return Diode_Intent{t,2*repeater_delay(meta),true};
-        }
+        if(repeater_locked(p,out))return Diode_Intent{t,2*repeater_delay(meta),true};
         return Diode_Intent{sim.repeater_input(p-out,p)>0?Block_Types::Repeater_On:Block_Types::Repeater,2*repeater_delay(meta),false};
     };
     auto is_repeater=[](Block_Types t){return t==Block_Types::Repeater||t==Block_Types::Repeater_On;};
@@ -1351,10 +3293,117 @@ void Logic_Manager::step(const World_Access& world) {
     };
     auto schedule_if_needed=[&](glm::ivec3 p){
         const auto t=sim.type(p);const auto meta=sim.meta(p);
-        if(t==Block_Types::Copper_Meter){if(meter_next(p)!=meta)schedule(p,t,t,2);return;}
+        if(t==Block_Types::Copper_Meter){
+            if(meter_next(p)!=meta){m_settled_meters.erase(key_of(p));schedule(p,t,t,2);}
+            else m_settled_meters.insert(key_of(p));
+            return;
+        }
+        if(t==Block_Types::Signal_Clamp_Off){
+            const auto burn=m_torch_burn_until.find(key_of(p));
+            if(burn!=m_torch_burn_until.end()&&burn->second>m_logic_tick){
+                const auto remaining=burn->second-m_logic_tick;
+                // The 160-tick recovery is itself a scheduled reevaluation,
+                // not 160 ticks plus a fresh normal torch delay. At the
+                // deadline the usual input check still decides whether to light.
+                if(remaining<=k_clamp_delay_ticks)
+                    schedule(p,t,Block_Types::Signal_Clamp,int(remaining));
+                return;
+            }
+        }
         const auto intent=diode_intent(p,t,meta);
         if(intent&&!intent->locked&&intent->desired!=t)schedule(p,t,intent->desired,intent->delay);
     };
+    // Фронты лампы из NC видны до исполнения очереди тиков. Новый
+    // таймер спада ставится только после прохода старых таймеров.
+    std::vector<Copper_Logic_Key> new_lamp_deadlines;
+    std::set<Copper_Logic_Key> seen_lamp_falls;
+    const auto replay_lamp_inputs=[&]{
+        if(lamps.empty()||m_neighbor_wake_order.empty())return;
+        const uint64_t stop_sequence=m_event_sequence;
+        std::set<Copper_Logic_Key> lamp_chunks;
+        for(const auto& k:lamps)if(m_neighbor_wakes.count(k))
+            lamp_chunks.insert(Copper_Resident_Node_Index::chunk_of(k));
+        for(const auto& c:lamp_chunks){
+            const auto journal=m_neighbor_delivery_chunks.find(c);
+            if(journal==m_neighbor_delivery_chunks.end())continue;
+            const auto stop=journal->second.size();
+            for(size_t j=0;j<stop;++j){
+                const auto event=m_neighbor_deliveries[journal->second[j]];
+                if(event.consumed||event.sequence>=stop_sequence||event.direct_sample<0||
+                   !std::binary_search(lamps.begin(),lamps.end(),event.target))continue;
+                const auto wake=m_neighbor_wake_order.find(event.target);
+                if(wake==m_neighbor_wake_order.end()||event.sequence<wake->second)continue;
+                auto previous=m_mechanism_snapshots.find(event.target);
+                if(previous==m_mechanism_snapshots.end()||!copper_lamp(previous->second.type)||
+                   m_relocated.count(event.target))continue;
+                const auto p=pos_of(event.target);
+                const auto t=sim.type(p);
+                if(!copper_lamp(t))continue;
+                auto& state=previous->second;
+                for(size_t i=0;i<6;++i)if(key_of(p+kDirs[i])==event.source){
+                    state.neighbors[i]=static_cast<unsigned>(event.direct_sample);
+                    state.direct=int(*std::max_element(state.neighbors.begin(),state.neighbors.end()));
+                    if(state.direct>0&&t==Block_Types::Copper_Lamp)
+                        write_block(world,p,Block_Types::Copper_Lamp_On,sim.meta(p));
+                    else if(state.direct==0&&t==Block_Types::Copper_Lamp_On&&
+                            !m_pending.count(event.target)&&seen_lamp_falls.insert(event.target).second)
+                        new_lamp_deadlines.push_back(event.target);
+                    break;
+                }
+            }
+        }
+        for(const auto& k:lamps){
+            const auto wake=m_neighbor_wake_order.find(k);
+            if(wake!=m_neighbor_wake_order.end()&&wake->second<stop_sequence)clear_neighbor_wake(k);
+        }
+    };
+    // Прямой обход только резидентных таймеров. При малом числе записей
+    // оставляем простой отсортированный обход карты: так нет лишних аллокаций
+    // и перечисления загруженных чанков для обычных маленьких схем.
+    auto resident_timers=[&](const auto& timers,const Copper_Resident_Node_Index& index){
+        std::vector<Copper_Logic_Key> keys;
+        if(world.for_each_loaded_chunk && timers.size()>64){
+            index.gather(
+                [&](const auto& visit){world.for_each_loaded_chunk(
+                    [&](glm::ivec3 chunk){visit(key_of(chunk));});},
+                [&](const Copper_Logic_Key& k){return world.loaded(k[0],k[1],k[2]);},
+                keys);
+        }else{
+            for(const auto& [k,pulse]:timers)
+                if(world.loaded(k[0],k[1],k[2]))keys.push_back(k);
+        }
+        return keys;
+    };
+    if(!m_parked_repeater_ticks.empty())
+        for(const auto& k:resident_timers(m_parked_repeater_ticks,m_parked_repeater_index)){
+            const auto it=m_parked_repeater_ticks.find(k);
+            const auto p=pos_of(k);
+            if(copper_repeater(sim.type(p))){
+                // Resume before diode timers advance this tick. A previous
+                // timer for a different block cannot own the returning diode.
+                register_node(k);
+                m_pending.erase(k);
+                m_pending.insert(m_parked_repeater_ticks.extract(it));
+            }else if(--it->second.remaining==0)m_parked_repeater_ticks.erase(it);
+            else continue;
+            m_parked_repeater_index.erase(k);
+        }
+    if(!m_parked_meter_ticks.empty())
+        for(const auto& k:resident_timers(m_parked_meter_ticks,m_parked_meter_index)){
+            const auto it=m_parked_meter_ticks.find(k);
+            if(sim.type(pos_of(k))==Block_Types::Copper_Meter){
+                register_node(k);
+                const auto resident=std::lower_bound(resident_nodes.begin(),resident_nodes.end(),k);
+                if(resident==resident_nodes.end()||*resident!=k)resident_nodes.insert(resident,k);
+                m_meter_pending.erase(k);
+                // A pre-tick record may still start at three.
+                // The ordinary M format still stores a two-tick deadline.
+                m_meter_pending.insert(m_parked_meter_ticks.extract(it));
+            }else if(--it->second.remaining==0)m_parked_meter_ticks.erase(it);
+            else continue;
+            m_parked_meter_index.erase(k);
+        }
+    replay_lamp_inputs();
     struct Due { Copper_Logic_Key key; Pending event; bool meter; };
     std::vector<Due> due;
     std::vector<Copper_Logic_Key> diodes;
@@ -1362,26 +3411,37 @@ void Logic_Manager::step(const World_Access& world) {
     // scheduled-tick sequence must follow incoming NC notifications instead.
     // Индекс выгруженного диода нельзя забывать: изменения соседнего провода
     // продолжают поступать, пока сам приёмник ещё не загружен.
-    for(const auto& k:m_nodes){
+    const bool skip_diode_scan=!saw_diode&&m_pending.empty()&&m_meter_pending.empty()&&
+        (m_diode_nodes.empty()||resident_nodes.empty())&&unchanged_classification();
+    if(!skip_diode_scan)for(const auto& k:resident_nodes){
         const auto p=pos_of(k);
         if(!world.loaded(p.x,p.y,p.z))continue;
         const auto t=sim.type(p);
-        if(t!=Block_Types::Copper_Meter)m_meter_pending.erase(k);
-        if(!is_repeater(t)&&!is_clamp(t))m_pending.erase(k);
+        if(!is_repeater(t))park_repeater_tick(k);
+        const bool lamp=t==Block_Types::Copper_Lamp_On;
+        if(!is_repeater(t)&&!is_clamp(t)&&!lamp)m_pending.erase(k);
         if(t==Block_Types::Copper_Meter||is_repeater(t)||is_clamp(t)){
             diodes.push_back(k);
             m_diode_nodes.insert(k);
-        }else m_diode_nodes.erase(k);
+        }else{
+            m_diode_nodes.erase(k);
+            // A lamp timer is a normal priority-zero event, but the lamp
+            // is not a diode: it does not capture electrical input fronts.
+            if(lamp&&m_pending.count(k))diodes.push_back(k);
+        }
     }
     // Avoid re-sorting every diode if only a few received NC updates.
     // Cost is O(D + W log W), not O(D log D), where W is the number of
     // notified diodes. Quiet ticks retain the original linear scan.
     if(!m_neighbor_wake_order.empty()){
         std::vector<std::pair<uint64_t,Copper_Logic_Key>> first;
-        for(const auto& [k,sequence]:m_neighbor_wake_order)
-            if(m_diode_nodes.count(k)&&m_neighbor_wakes.count(k)&&
-               world.loaded(k[0],k[1],k[2]))
-                first.emplace_back(sequence,k);
+        // Диоды уже отсортированы и проверены на резидентность. Перебор
+        // глобальной карты W заставлял каждый тик сканировать все спящие NC.
+        for(const auto& k:diodes){
+            const auto wake=m_neighbor_wake_order.find(k);
+            if(wake!=m_neighbor_wake_order.end()&&m_neighbor_wakes.count(k))
+                first.emplace_back(wake->second,k);
+        }
         if(!first.empty()){
             std::sort(first.begin(),first.end());
             std::vector<Copper_Logic_Key> ordered;
@@ -1400,13 +3460,32 @@ void Logic_Manager::step(const World_Access& world) {
         if(!world.loaded(p.x,p.y,p.z)||sim.type(p)!=Block_Types::Repeater)return false;
         if(delivery.source!=key_of(p-facing_offset(sim.meta(p))))return false;
         const auto intent=diode_intent(p,Block_Types::Repeater,sim.meta(p));
-        if(!intent||intent->locked)return false;
+        if(!intent||(intent->locked&&!delivery.repeater_front))return false;
         schedule(p,Block_Types::Repeater,Block_Types::Repeater_On,intent->delay);
         return true;
     };
     std::set<Copper_Logic_Key> scheduled_from_nc;
-    for(const auto& delivery:m_neighbor_deliveries)
-        if(schedule_captured_front(delivery))scheduled_from_nc.insert(delivery.target);
+    if(world.for_each_loaded_chunk && m_neighbor_deliveries.size()>128) {
+        // A dormant notification is not scheduled until its target is resident.
+        // Preserve the original global sequence order even when the chunk
+        // enumeration is unordered or repeats a chunk.
+        std::vector<size_t> ready;
+        world.for_each_loaded_chunk([&](glm::ivec3 c){
+            const auto it=m_neighbor_delivery_chunks.find(key_of(c));
+            if(it==m_neighbor_delivery_chunks.end())return;
+            for(size_t i:it->second)
+                if(!m_neighbor_deliveries[i].consumed &&
+                   m_neighbor_deliveries[i].direct_sample>0)ready.push_back(i);
+        });
+        std::sort(ready.begin(),ready.end());
+        ready.erase(std::unique(ready.begin(),ready.end()),ready.end());
+        for(size_t i:ready){
+            const auto& e=m_neighbor_deliveries[i];
+            if(schedule_captured_front(e))scheduled_from_nc.insert(e.target);
+        }
+    }else for(const auto& delivery:m_neighbor_deliveries)
+        if(!delivery.consumed && schedule_captured_front(delivery))
+            scheduled_from_nc.insert(delivery.target);
     for(const auto& k:diodes){
         const auto p=pos_of(k);const auto t=sim.type(p);
         const bool meter=t==Block_Types::Copper_Meter;
@@ -1414,7 +3493,8 @@ void Logic_Manager::step(const World_Access& world) {
         auto it=timers.find(k);
         if(it!=timers.end()){
             const auto target=it->second.target;
-            if(!meter&&((is_repeater(t)&&!is_repeater(target))||(is_clamp(t)&&!is_clamp(target)))){
+            if(!meter&&((is_repeater(t)&&!is_repeater(target))||(is_clamp(t)&&!is_clamp(target))||
+                         (t==Block_Types::Copper_Lamp_On&&target!=Block_Types::Copper_Lamp))){
                 timers.erase(it);schedule_if_needed(p);
             }else if(scheduled_from_nc.count(k)){
                 // Только что назначенный тик не уменьшается в том же проходе.
@@ -1422,8 +3502,7 @@ void Logic_Manager::step(const World_Access& world) {
         }else schedule_if_needed(p);
         // A diode consumes this NC in its scheduling phase. BUD/actuator
         // wakes remain for their later mechanism phase in the same tick.
-        m_neighbor_wakes.erase(k);
-        m_neighbor_wake_order.erase(k);
+        clear_neighbor_wake(k);
     }
     struct Button_Release {
         glm::ivec3 pos;
@@ -1433,22 +3512,28 @@ void Logic_Manager::step(const World_Access& world) {
     };
     std::vector<Button_Release> releases;
     // Фиксируем все запланированные отпускания до исполнения любого
-    // события. Каждая кнопка получает один тик таймера за игровой шаг.
-    for(auto it=m_pulses.begin();it!=m_pulses.end();){
-        const glm::ivec3 p=pos_of(it->first);
-        if(!world.loaded(p.x,p.y,p.z)){++it;continue;}
+    // события; активные ключи идут в том же порядке std::map, что и раньше.
+    for(const auto& k:resident_timers(m_pulses,m_button_pulse_index)){
+        auto it=m_pulses.find(k);
+        if(it==m_pulses.end())continue;
+        const glm::ivec3 p=pos_of(k);
         const Block_Types t=sim.type(p);
         const uint8_t meta=sim.meta(p);
         const bool basic=t==Block_Types::Button_Pressed;
         const bool variant=get_block_props(t).shape==Block_Shape::Button&&
                            (meta&Block_Meta::active_bit)!=0u;
-        if(!basic&&!variant){it=m_pulses.erase(it);continue;}
-        if(--it->second.remaining<=0){
+        if(!basic&&!variant){clear_button_pulse(k);continue;}
+        if(it->second.remaining>1){--it->second.remaining;continue;}
+        if(Copper_Button::wooden(t)&&world.button_has_arrow&&world.button_has_arrow(p)){
+            // Сохранение порядка: повторная проверка занимает новое место
+            // в общей очереди назначенных событий.
+            set_button_pulse(k,k_wood_button_ticks);
+        }else{
             releases.push_back({p,basic?Block_Types::Button:t,
                                 basic?meta:static_cast<uint8_t>(meta&~Block_Meta::active_bit),
                                 it->second.sequence});
-            it=m_pulses.erase(it);
-        }else ++it;
+            clear_button_pulse(k);
+        }
     }
     struct Observer_Transition {
         glm::ivec3 pos;
@@ -1456,17 +3541,18 @@ void Logic_Manager::step(const World_Access& world) {
         uint64_t sequence;
     };
     std::vector<Observer_Transition> observer_due;
-    // Продвигаем таймеры только загруженных наблюдателей. Завершённые
-    // переходы исполняются вместе с кнопками и диодами по общему FIFO.
-    for(auto it=m_observer_pulse.begin();it!=m_observer_pulse.end();){
-        const auto p=pos_of(it->first);
-        if(!world.loaded(p.x,p.y,p.z)){++it;continue;}
-        if(sim.type(p)!=Block_Types::Observer){it=m_observer_pulse.erase(it);continue;}
+    // Аналогично: не тратим время на сотни тысяч наблюдателей в выгруженных
+    // областях. Очередность назначенных тиков остаётся по sequence.
+    for(const auto& k:resident_timers(m_observer_pulse,m_observer_pulse_index)){
+        auto it=m_observer_pulse.find(k);
+        if(it==m_observer_pulse.end())continue;
+        const auto p=pos_of(k);
+        if(sim.type(p)!=Block_Types::Observer){clear_observer_pulse(k);continue;}
         if(--it->second.remaining<=0){
             observer_due.push_back({p,(sim.meta(p)&Block_Meta::active_bit)==0u,
                                     it->second.sequence});
-            it=m_observer_pulse.erase(it);
-        }else ++it;
+            clear_observer_pulse(k);
+        }
     }
     enum class Scheduled_Kind : uint8_t { Diode, Button, Observer };
     struct Scheduled_Output {
@@ -1503,7 +3589,7 @@ void Logic_Manager::step(const World_Access& world) {
         // Каждый назначенный тик видит все изменения предыдущего.
         // Иначе переключение диода и следующего наблюдателя может
         // схлопнуться в единственный конечный уровень проводной сети.
-        if(wires_dirty){solve_wires();wires_dirty=false;}
+        if(wires_dirty){solve_and_refresh_lanterns();wires_dirty=false;}
         if(scheduled_event.kind==Scheduled_Kind::Observer){
             const auto& edge=observer_due[scheduled_event.index];
             const auto meta=sim.meta(edge.pos);
@@ -1514,11 +3600,12 @@ void Logic_Manager::step(const World_Access& world) {
             // соседним диодам и проводам до следующего scheduled tick.
             if(next!=meta){
                 write_block(world,edge.pos,Block_Types::Observer,next);
-                if(near_wire(edge.pos,2)){solve_wires();wires_dirty=false;}
+                if(near_wire(edge.pos,2)){solve_and_refresh_lanterns();wires_dirty=false;}
+                else refresh_lanterns_near(edge.pos);
             }
             if(edge.rise){
                 // Спад через два игровых тика отсчитывается от включения.
-                m_observer_pulse[key_of(edge.pos)]={2,m_event_sequence++};
+                set_observer_pulse(key_of(edge.pos),2);
             }
             continue;
         }
@@ -1529,8 +3616,8 @@ void Logic_Manager::step(const World_Access& world) {
             // следующий компаратор, если они срабатывают в одном тике.
             write_block(world,release.pos,release.target,release.meta);
             if(near_wire(release.pos,2)){
-                solve_wires();wires_dirty=false;
-            }
+                solve_and_refresh_lanterns();wires_dirty=false;
+            }else refresh_lanterns_near(release.pos);
             continue;
         }
         const auto& d=due[scheduled_event.index];
@@ -1560,19 +3647,193 @@ void Logic_Manager::step(const World_Access& world) {
                 write_block(world,p,intent->desired,meta);changed=true;
             }
         }
-        if(changed&&near_wire(p,2))wires_dirty=true;
+        if(changed&&t!=Block_Types::Copper_Lamp_On){
+            if(near_wire(p,2))wires_dirty=true;
+            else refresh_lanterns_near(p);
+        }
     }
-    if(wires_dirty)solve_wires();
+    if(wires_dirty)solve_and_refresh_lanterns();
+    if(!rail_induction.empty()){
+        // Multi-source traversal: each reachable loaded rail enters the
+        // queue once, never exceeding the allowed distance from a supply.
+        constexpr glm::ivec3 up{0,1,0};
+        constexpr uint8_t inactive=255u;
+        std::vector<uint8_t> distance(rail_induction.size(),inactive);
+        std::vector<size_t> queue;
+        queue.reserve(rail_induction.size());
+        for(size_t i=0;i<rail_induction.size();++i)
+            if(sim.full_power(pos_of(rail_induction[i]))>0){distance[i]=0;queue.push_back(i);}
+        const auto adjacent=[&](glm::ivec3 p,glm::ivec3 dir,unsigned axis)->std::optional<glm::ivec3>{
+            const bool activator=Activator_Rail::is(sim.type(p));
+            for(int dy:{0,1,-1}){
+                const auto q=p+dir+glm::ivec3(0,dy,0);
+                const auto t=sim.type(q);
+                if(!Powered_Rail::inductive(t)||Activator_Rail::is(t)!=activator||
+                   Powered_Rail::axis(sim.meta(q))!=axis)continue;
+                if(dy&&get_block_props(sim.type((dy>0?p:q)+up)).is_solid)continue;
+                return q;
+            }
+            return std::nullopt;
+        };
+        for(size_t head=0;head<queue.size();++head){
+            const auto i=queue[head];
+            if(distance[i]>=Powered_Rail::max_hops)continue;
+            const auto p=pos_of(rail_induction[i]);
+            const auto axis=Powered_Rail::axis(sim.meta(p));
+            const glm::ivec3 dir=axis?glm::ivec3(1,0,0):glm::ivec3(0,0,1);
+            for(const auto d:{dir,-dir}){
+                const auto q=adjacent(p,d,axis);
+                if(!q||adjacent(*q,-d,axis)!=p)continue; // do not bridge overlapping tracks
+                const auto k=key_of(*q);
+                const auto it=std::lower_bound(rail_induction.begin(),rail_induction.end(),k);
+                if(it==rail_induction.end()||*it!=k)continue;
+                const auto j=static_cast<size_t>(it-rail_induction.begin());
+                if(distance[j]==inactive){distance[j]=distance[i]+1;queue.push_back(j);}
+            }
+        }
+        for(size_t i=0;i<rail_induction.size();++i){
+            const auto p=pos_of(rail_induction[i]);
+            const auto before=sim.type(p);
+            if(!Powered_Rail::inductive(before))continue;
+            const auto t=Powered_Rail::with_power(before,distance[i]!=inactive);
+            if(t!=before)write_block(world,p,t,sim.meta(p));
+        }
+    }
+    // Repeater locking is part of the block state, even when its output
+    // does not change. Publish after due diode transitions and before the
+    // observer snapshots, so a side lock/unlock is visible without a fake pulse.
+    for(const auto& k:diodes){
+        const auto p=pos_of(k);const auto t=sim.type(p);
+        if(!is_repeater(t))continue;
+        const auto meta=sim.meta(p);
+        const auto next=uint8_t((meta&~kRepeaterLocked)|
+            (repeater_locked(p,facing_offset(meta))?kRepeaterLocked:0u));
+        if(next!=meta)write_block(world,p,t,next);
+    }
+    // Include consumers next to a conductive block, not just next to a wire.
+    std::set<Copper_Logic_Key> tnt_candidates;
+    std::set<Copper_Logic_Key> door_candidates=m_powered_doors;
+    auto consumer=[&](glm::ivec3 p,Block_Types t){
+        if(t==Block_Types::Air||is_wire(t))return;
+        if(t==Block_Types::Dynamite)tnt_candidates.insert(key_of(p));
+        const auto shape=get_block_props(t).shape;
+        if(shape==Block_Shape::Door)door_candidates.insert(key_of(p-glm::ivec3(0,(sim.meta(p)&8u)?1:0,0)));
+        else if(Copper_Gates::single(shape))door_candidates.insert(key_of(p));
+    };
+    for(const auto& k:m_direct_consumer_rechecks){
+        const auto p=pos_of(k);
+        if(world.loaded(p.x,p.y,p.z))consumer(p,sim.type(p));
+    }
+    m_direct_consumer_rechecks.clear();
+    for (const Copper_Logic_Key& k : resident_nodes) {
+        const glm::ivec3 p = pos_of(k);
+        if (!world.loaded(p.x, p.y, p.z)) continue;
+        for (const glm::ivec3& d : kDirs) {
+            const glm::ivec3 c = p + d;
+            const auto t=sim.type(c);
+            if(t==Block_Types::Air||is_wire(t))continue;
+            consumer(c,t);
+            if(conductor(t)&&sim.block_power(c,false)>0)
+                for(const auto& v:kDirs)consumer(c+v,sim.type(c+v));
+        }
+    }
+    for(const auto& k:door_candidates){
+        const auto p=pos_of(k);
+        if(!world.loaded(p.x,p.y,p.z))continue;
+        const auto t=sim.type(p);
+        if(!Copper_Gates::single(get_block_props(t).shape))continue;
+        const bool powered=sim.full_power(p)>0;
+        const auto meta=sim.meta(p);
+        const auto next=Copper_Gates::update(meta,powered);
+        if(powered)m_powered_doors.insert(k);
+        if(next!=meta){
+            write_block(world,p,t,next);
+            if(((next^meta)&Copper_Gates::open_bit)&&world.meta(p.x,p.y,p.z)==next)
+                try{notify_gate_vibration(world,p,(next&Copper_Gates::open_bit)!=0);}catch(const std::bad_alloc&){}
+        }
+        // Если снятие питания не записалось, повторим даже без источника.
+        if(!powered&&world.meta(p.x,p.y,p.z)==next)m_powered_doors.erase(k);
+    }
+    const auto update_door_pair=[&](const Copper_Logic_Key& key) {
+        const glm::ivec3 bottom=pos_of(key);
+        const glm::ivec3 upper=bottom+glm::ivec3(0,1,0);
+        if (!world.loaded(bottom.x,bottom.y,bottom.z)) return;
+        const Block_Types t=world.type(bottom.x,bottom.y,bottom.z);
+        const auto shape=get_block_props(t).shape;
+        if(Copper_Gates::single(shape))return;
+        if(!world.loaded(upper.x,upper.y,upper.z))return;
+        if (shape!=Block_Shape::Door || world.type(upper.x,upper.y,upper.z)!=t) {
+            m_powered_doors.erase(key);
+            return;
+        }
+        const uint8_t lower_meta=world.meta(bottom.x,bottom.y,bottom.z);
+        const uint8_t upper_meta=world.meta(upper.x,upper.y,upper.z);
+        if ((lower_meta&8u)!=0u || (upper_meta&8u)==0u) return;
+        const bool powered=sim.full_power(bottom)>0 || sim.full_power(upper)>0;
+        const bool tracked=m_powered_doors.count(key)!=0u;
+        // Старые снимки хранят защёлку только в наборе C. Переписываем
+        // положение полотна исключительно на электрическом фронте.
+        const bool was_powered=tracked||bool((lower_meta|upper_meta)&Copper_Gates::power_bit);
+        const uint8_t power_bit=powered?Copper_Gates::power_bit:0u;
+        const auto next=[&](uint8_t meta) {
+            if(powered==was_powered)
+                return uint8_t((meta&~Copper_Gates::power_bit)|power_bit);
+            constexpr auto mask=Copper_Gates::open_bit|Copper_Gates::power_bit;
+            return uint8_t((meta&~mask)|(powered?mask:0u));
+        };
+        const auto lower_next=next(lower_meta),upper_next=next(upper_meta);
+        const bool lower_changed=lower_meta!=lower_next;
+        const bool upper_changed=upper_meta!=upper_next;
+        if (!lower_changed && !upper_changed) {
+            if (powered) m_powered_doors.insert(key);
+            else m_powered_doors.erase(key);
+            return;
+        }
+        // Never fall back to two independent writes, even in a custom world.
+        if (!world.write_pair) return;
+        bool inserted=false;
+        try {
+            // Reserve bookkeeping before primary writes; no allocations for
+            // the changed list or latch are needed after a successful commit.
+            const size_t needed=m_changed.size()+size_t(lower_changed)+size_t(upper_changed);
+            if (needed>m_changed.capacity())
+                m_changed.reserve(std::max(needed,m_changed.capacity()+m_changed.capacity()/2));
+            if (powered && !tracked) inserted=m_powered_doors.insert(key).second;
+            // Do not suppress the world's change listener here: the pair
+            // journal owns NC delivery, including retries after this tick.
+            if (!world.write_pair(bottom,upper,t,lower_next,upper_next)) {
+                if (inserted) m_powered_doors.erase(key);
+                return;
+            }
+        } catch (const std::bad_alloc&) {
+            if (inserted) m_powered_doors.erase(key);
+            return;
+        }
+        if (!powered) m_powered_doors.erase(key);
+        if (lower_changed) m_changed.push_back(bottom);
+        if (upper_changed) m_changed.push_back(upper);
+        if((lower_meta^lower_next)&Copper_Gates::open_bit)
+            try{notify_gate_vibration(world,bottom,(lower_next&Copper_Gates::open_bit)!=0);}catch(const std::bad_alloc&){}
+    };
+    for(const auto& k:door_candidates)update_door_pair(k);
     bool output_changed=m_changed.size()!=before_scheduled_outputs;
     // Наблюдатель обнаруживает изменение после исполнения текущих тиков.
     // Запланированный здесь фронт не исполняется до следующего игрового тика;
     // пока импульс ожидает или активен, дубли не добавляются.
-    for(const auto& k:m_nodes){
+    if(saw_observer||!unchanged_classification())for(const auto& k:resident_nodes){
         const auto p=pos_of(k);if(sim.type(p)!=Block_Types::Observer)continue;
         const auto m=sim.meta(p);const auto look=p+Copper_Automation::direction(m);
         if(!world.loaded(look.x,look.y,look.z))continue;
         const auto watched=sim.type(look);
-        const uint32_t observed=(static_cast<uint32_t>(watched)<<8u)|sim.meta(look)|
+        uint8_t observed_meta=sim.stored_meta(look);
+        if(watched==Block_Types::Hopper){
+            // Как у Java, enabled входит в наблюдаемое состояние воронки.
+            // Вычисляем только для наблюдаемой воронки: кулдаун и обычный
+            // проход по остальным воронкам не требуют новых запросов питания.
+            observed_meta=static_cast<uint8_t>((observed_meta&~Block_Meta::active_bit)|
+                (sim.full_power(look)>0?Block_Meta::active_bit:0u));
+        }
+        const uint32_t observed=(static_cast<uint32_t>(watched)<<8u)|observed_meta|
             (is_wire(watched)?static_cast<uint32_t>(sim.wire_level(look))<<24u:0u);
         const Observer_Snapshot next{key_of(look),observed};
         auto [it,inserted]=m_observed_state.try_emplace(k,next);
@@ -1583,11 +3844,17 @@ void Logic_Manager::step(const World_Access& world) {
         if((m&Block_Meta::active_bit) && !m_observer_pulse.count(k)){
             // Восстановление мира с включённым наблюдателем, но без его
             // таймера: выход не должен навсегда застрять на мощности 15.
-            m_observer_pulse.emplace(k,Observer_Pulse{1,m_event_sequence++});
+            set_observer_pulse(k,1);
         }else if((modified || m_just_landed_observers.count(k)) &&
                   !(m&Block_Meta::active_bit) && !m_observer_pulse.count(k)){
-            m_observer_pulse.emplace(k,Observer_Pulse{2,m_event_sequence++});
+            set_observer_pulse(k,2);
         }
+    }
+    replay_lamp_inputs();
+    for(const auto& k:new_lamp_deadlines){
+        const auto p=pos_of(k);
+        if(sim.type(p)==Block_Types::Copper_Lamp_On&&!m_relocated.count(k))
+            schedule(p,Block_Types::Copper_Lamp_On,Block_Types::Copper_Lamp,k_lamp_delay_ticks);
     }
     // Sample actual immediate neighbor state, not the virtual QC cell's power.
     // A QC-only transition does not wake an already registered mechanism until
@@ -1597,9 +3864,17 @@ void Logic_Manager::step(const World_Access& world) {
     // still require a full event scheduler.
     auto mechanism_snapshot = [&](glm::ivec3 p, Block_Types t, uint8_t meta, glm::ivec3 excluded) {
         Mechanism_Snapshot snap;
-        snap.type=t;snap.facing=meta&7u;snap.direct=sim.full_power(p,excluded);
+        const bool actuator=Copper_Automation::actuator(t);
+        snap.type=t;snap.facing=meta&7u;
+        if(actuator)snap.actuator_faces=64;
+        else snap.direct=sim.full_power(p,excluded);
         for(size_t i=0;i<6;++i){
             const auto n=p+kDirs[i];
+            if(actuator){
+                const auto power=sim.neighbor_power(n,p);
+                if(power>0)snap.actuator_faces|=static_cast<uint8_t>(1u<<i);
+                snap.direct=std::max(snap.direct,power);
+            }
             if(!world.loaded(n.x,n.y,n.z))continue;
             const auto nt=sim.type(n);
             snap.neighbors[i]=(uint64_t(1)<<63)|(uint64_t(nt)<<16)|
@@ -1611,7 +3886,7 @@ void Logic_Manager::step(const World_Access& world) {
         const auto k=key_of(p);
         auto [it,inserted]=m_mechanism_snapshots.try_emplace(k,snap);
         const bool notified=m_neighbor_wakes.erase(k)!=0;
-        if(notified)m_neighbor_wake_order.erase(k);
+        if(notified && m_neighbor_wake_order.erase(k))m_neighbor_cleanup_targets.insert(k);
         const bool changed=notified||inserted||!(it->second==snap);
         it->second=snap;
         return changed;
@@ -1621,58 +3896,143 @@ void Logic_Manager::step(const World_Access& world) {
     // updates reached the devices. Idle ticks require no sorting/allocation.
     auto for_each_mechanism_in_wake_order=[&](auto&& fn){
         if(m_neighbor_wake_order.empty()){
-            for(const auto& k:m_nodes)fn(k);
+            for(const auto& k:resident_nodes)fn(k);
             return;
         }
         std::vector<std::pair<uint64_t,Copper_Logic_Key>> first;
         first.reserve(m_neighbor_wake_order.size());
-        for(const auto& [k,sequence]:m_neighbor_wake_order)
-            if(m_nodes.count(k)&&m_neighbor_wakes.count(k))first.emplace_back(sequence,k);
+        // Только потенциально исполняемые узлы. Порядок доставок NC
+        // восстанавливается сортировкой по исходному sequence, не по координатам.
+        for(const auto& k:resident_nodes){
+            const auto wake=m_neighbor_wake_order.find(k);
+            if(wake!=m_neighbor_wake_order.end()&&m_nodes.count(k)&&m_neighbor_wakes.count(k))
+                first.emplace_back(wake->second,k);
+        }
+        // Редкий случай: callback из обработки механизмов зарегистрировал
+        // новый узел после снимка резидентности. Исходный алгоритм мог
+        // обработать его NC в этом же тике; сохраняем такое поведение.
+        // На обычных тиках сканировать всю карту спящих W не требуется.
+        if(m_node_registration_generation!=node_generation_at_snapshot){
+            for(const auto& [k,seq]:m_neighbor_wake_order)
+                if(m_nodes.count(k)&&m_neighbor_wakes.count(k)&&
+                   !std::binary_search(resident_nodes.begin(),resident_nodes.end(),k))
+                    first.emplace_back(seq,k);
+        }
         std::sort(first.begin(),first.end());
         std::set<Copper_Logic_Key> prioritized;
         for(const auto& [sequence,k]:first){prioritized.insert(k);fn(k);}
-        for(const auto& k:m_nodes)if(!prioritized.count(k))fn(k);
+        for(const auto& k:resident_nodes)if(!prioritized.count(k))fn(k);
     };
+    // Короткий прямой импульс может закончиться до чтения мира. Журнал
+    // восстанавливает только известные входы, не подменяя снимок для QC.
+    struct Actuator_Edges {
+        uint8_t faces=0;
+        bool latched=false, preserve_qc_latch=false, rose=false, unknown=false;
+    };
+    std::map<Copper_Logic_Key,Actuator_Edges> actuator_edges;
+    const bool skip_actuators=!saw_actuator&&m_actuators.empty()&&unchanged_classification();
+    if(!skip_actuators&&!m_neighbor_wake_order.empty()){
+        std::set<Copper_Logic_Key> actuator_chunks;
+        for(const auto& k:resident_nodes){
+            if(!m_neighbor_wakes.count(k))continue;
+            const auto previous=m_mechanism_snapshots.find(k);
+            if(previous==m_mechanism_snapshots.end()||!previous->second.actuator_faces)continue;
+            const auto p=pos_of(k);
+            if(!world.loaded(p.x,p.y,p.z)||sim.type(p)!=previous->second.type||
+               (sim.meta(p)&7u)!=previous->second.facing||m_relocated.count(k))continue;
+            const auto faces=static_cast<uint8_t>(previous->second.actuator_faces&63u);
+            const bool latched=(sim.meta(p)&Copper_Automation::latched)!=0;
+            // Не сбрасываем QC-защёлку от постороннего прямого спада.
+            const bool preserve=latched&&(faces==0||sim.mechanism_power(p,0));
+            actuator_edges.emplace(k,Actuator_Edges{faces,latched,preserve});
+            actuator_chunks.insert(Copper_Resident_Node_Index::chunk_of(k));
+        }
+        for(const auto& chunk:actuator_chunks){
+            const auto journal=m_neighbor_delivery_chunks.find(chunk);
+            if(journal==m_neighbor_delivery_chunks.end())continue;
+            for(size_t index:journal->second){
+                const auto& delivery=m_neighbor_deliveries[index];
+                if(delivery.consumed)continue;
+                const auto it=actuator_edges.find(delivery.target);
+                if(it==actuator_edges.end())continue;
+                auto& e=it->second;
+                if(e.rose)continue;
+                if(delivery.actuator_qc){
+                    if(!e.latched)e.rose=true;
+                    e.latched=true;
+                    e.preserve_qc_latch=true;
+                }
+                if(e.rose||e.unknown)continue;
+                // Следующие образцы не восстанавливают неизвестное состояние
+                // проводника в момент доставки. Используем обычный опрос.
+                if(delivery.direct_sample<0){e.unknown=true;continue;}
+                const auto p=pos_of(delivery.target);
+                for(size_t i=0;i<6;++i)if(key_of(p+kDirs[i])==delivery.source){
+                    const auto bit=static_cast<uint8_t>(1u<<i);
+                    if(delivery.direct_sample>0)e.faces|=bit;
+                    else e.faces&=static_cast<uint8_t>(~bit);
+                    if(e.faces&&!e.latched){e.latched=true;e.rose=true;}
+                    else if(!e.faces&&!e.preserve_qc_latch)e.latched=false;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Срок относится к клетке, даже если в загруженном чанке временно
+    // нет устройства. Не исполняем событие в воздухе: по сроку удаляем
+    // его, а до срока оно может дождаться устройства прежнего типа.
+    if(!m_actuators.empty())for(const auto& k:resident_timers(m_actuators,m_actuator_tick_index)){
+        auto pending=m_actuators.find(k);
+        if(pending==m_actuators.end()||Copper_Automation::actuator(sim.type(pos_of(k))))continue;
+        if(pending->second.remaining>1)--pending->second.remaining;
+        else clear_actuator_tick(k);
+    }
     // Device edge detection occurs after scheduled output transitions.
-    for_each_mechanism_in_wake_order([&](const auto& k){
+    if(!skip_actuators)for_each_mechanism_in_wake_order([&](const auto& k){
         const auto p=pos_of(k);if(!world.loaded(p.x,p.y,p.z))return;
         const auto t=sim.type(p);const auto meta=sim.meta(p);
-        if(!Copper_Automation::actuator(t)){m_actuators.erase(k);return;}
+        if(!Copper_Automation::actuator(t))return;
         auto pending=m_actuators.find(k);
         const bool waiting=pending!=m_actuators.end();
+        const bool already_queued=waiting&&pending->second.type==t;
         if(waiting){
-            if(pending->second.type!=t)m_actuators.erase(pending);
-            else if(--pending->second.remaining<=0){if(world.fire_actuator)world.fire_actuator(p,t,meta);m_actuators.erase(pending);}
+            if(!already_queued)clear_actuator_tick(k);
+            else if(pending->second.remaining>1)--pending->second.remaining;
+            else {
+                // Keep the persisted timer in its valid [1, delay] range.
+                // A retry must never replay a completed publication.
+                Actuator_Result result{false};
+                try { result=world.fire_actuator?world.fire_actuator(p,t,meta):Actuator_Result{true}; }
+                catch(const std::bad_alloc&) { }
+                if(result.finished){
+                    clear_actuator_tick(k);
+                    // Успешно опубликованное перемещение нельзя повторять,
+                    // даже если постановка нового аналогового срока не удалась.
+                    for(const auto& pos:{result.container,result.paired_container})if(pos){
+                        try { queue_container_meters(world,*pos,2,sim.wire_power); }
+                        catch(const std::bad_alloc&) { } // Обычный опрос остаётся запасным путём.
+                    }
+                }
+            }
         }
         const auto snap=mechanism_snapshot(p,t,meta,{0,0,0});
         if(!wake_mechanism(p,snap))return;
         const bool powered=sim.mechanism_power(p,snap.direct);
         const bool latched=(meta&Copper_Automation::latched)!=0;
-        if(powered&&!latched){
-            m_actuators.try_emplace(k,Actuator_Pending{t,Copper_Automation::delay});
-            write_block(world,p,t,static_cast<uint8_t>(meta|Copper_Automation::latched));
-        }else if(!powered&&latched)write_block(world,p,t,static_cast<uint8_t>(meta&~Copper_Automation::latched));
+        const auto early=actuator_edges.find(k);
+        if((!already_queued&&early!=actuator_edges.end()&&early->second.rose)||(powered&&!latched))
+            schedule_actuator_tick(k,t);
+        if(powered!=latched)
+            write_block(world,p,t,static_cast<uint8_t>(powered?
+                (meta|Copper_Automation::latched):(meta&~Copper_Automation::latched)));
     });
-    if(world.update_hoppers)world.update_hoppers([&](glm::ivec3 p){return sim.full_power(p)>0;});
+    if(world.update_hoppers)world.update_hoppers(
+        [&](glm::ivec3 p){return sim.full_power(p)>0;},
+        // Перенос происходит после обработки диодов. Срок наступит через 2 тика
+        // после самого переноса, а не через 2 тика после следующего опроса.
+        [&](glm::ivec3 chest){queue_container_meters(world,chest,2,sim.wire_power);});
 
-    // Include consumers next to a conductive block, not just next to a wire.
-    std::set<Copper_Logic_Key> tnt_candidates;
-    std::set<Copper_Logic_Key> door_candidates=m_powered_doors;
-    auto consumer=[&](glm::ivec3 p){
-        const auto t=sim.type(p);
-        if(t==Block_Types::Dynamite)tnt_candidates.insert(key_of(p));
-        if(get_block_props(t).shape==Block_Shape::Door)door_candidates.insert({p.x,p.y-((sim.meta(p)&8u)?1:0),p.z});
-    };
-    for (const Copper_Logic_Key& k : m_nodes) {
-        const glm::ivec3 p = pos_of(k);
-        if (!world.loaded(p.x, p.y, p.z)) continue;
-        for (const glm::ivec3& d : kDirs) {
-            const glm::ivec3 c = p + d;
-            consumer(c);
-            if(conductor(sim.type(c))&&sim.block_power(c,false)>0)
-                for(const auto& v:kDirs)consumer(c+v);
-        }
-    }
     for(const auto& k:tnt_candidates)if(sim.full_power(pos_of(k))>0)m_triggered.push_back(pos_of(k));
 
     bool piston_topology_changed=false;
@@ -1701,9 +4061,22 @@ void Logic_Manager::step(const World_Access& world) {
             // В этой фазе не меняем мир, чтобы остальные устройства
             // закончили текущие обновления до начала движения поршней.
             queue_piston(k);
-        } else if (t==Block_Types::Copper_Lamp || t==Block_Types::Copper_Lamp_On) {
-            const Block_Types target=sim.full_power(p)>0 ? Block_Types::Copper_Lamp_On : Block_Types::Copper_Lamp;
-            if (t!=target) write_block(world,p,target,m);
+        } else if(t==Block_Types::Copper_Resonator) {
+            const auto snapshot=power_snapshot(p,t);
+            const bool powered=snapshot.direct>0;
+            // Pending direct samples for this receiver were already replayed.
+            clear_neighbor_wake(k);
+            m_mechanism_snapshots.insert_or_assign(k,snapshot);
+            apply_resonator_signal(p,powered);
+        } else if (copper_lamp(t)) {
+            const auto snapshot=power_snapshot(p,Block_Types::Copper_Lamp);
+            m_mechanism_snapshots.insert_or_assign(k,snapshot);
+            const bool powered=snapshot.direct>0;
+            if(powered&&t==Block_Types::Copper_Lamp)write_block(world,p,Block_Types::Copper_Lamp_On,m);
+            else if(!powered&&t==Block_Types::Copper_Lamp_On)
+                schedule(p,t,Block_Types::Copper_Lamp,k_lamp_delay_ticks);
+            // An already queued deadline remains even after power returns;
+            // execution rechecks the current supply before turning off.
         }
     });
     // Отдельная FIFO-фаза поршней. Каждый поршень перечитывает состояние
@@ -1750,10 +4123,16 @@ void Logic_Manager::step(const World_Access& world) {
                     bool busy=false;
                     if(piston_set(world,p,t,m,powered,busy,drop_load)){
                         piston_topology_changed=true;
+                        if(m_piston_effects){
+                            // Primary movement already committed. Do not run a
+                            // later cascade on a partially delivered journal.
+                            m_wire_power=std::move(sim.wire_power);
+                            return;
+                        }
                         m_retry_pistons.erase(k);m_short_retractions.erase(k);
                         // Do not wake ourselves on our own head placement/removal.
                         m_mechanism_snapshots[k]=mechanism_snapshot(p,t,sim.meta(p),dir);
-                        m_neighbor_wakes.erase(k);m_neighbor_wake_order.erase(k);
+                        clear_neighbor_wake(k);
                     }else if(busy||snap.direct>0||active)m_retry_pistons.insert(k);
                     else m_retry_pistons.erase(k);
                 }else m_retry_pistons.erase(k);
@@ -1762,10 +4141,14 @@ void Logic_Manager::step(const World_Access& world) {
         // основания. Проверяем все реально изменённые клетки, а не только
         // область поршня, и публикуем уровни проводов до следующего event.
         bool wire_affected=false;
+        const auto changed_after_piston=m_changed.size();
         for(size_t changed_index=changed_before_piston;
-            changed_index<m_changed.size()&&!wire_affected;++changed_index)
+            changed_index<changed_after_piston&&!wire_affected;++changed_index)
             wire_affected=near_wire(m_changed[changed_index],2);
-        if(wire_affected)solve_wires();
+        if(wire_affected)solve_and_refresh_lanterns();
+        else if(!memory_lanterns.empty())
+            for(size_t i=changed_before_piston;i<changed_after_piston;++i)
+                refresh_lanterns_near(m_changed[i]);
         // Доставки из этой фазы нельзя терять при последующем NC-проходе.
         for(size_t delivery_index=next_piston_delivery;
             delivery_index<m_neighbor_deliveries.size();++delivery_index){
@@ -1779,34 +4162,23 @@ void Logic_Manager::step(const World_Access& world) {
         }
         next_piston_delivery=m_neighbor_deliveries.size();
     }
-    for (const Copper_Logic_Key& key : door_candidates) {
-        const glm::ivec3 bottom=pos_of(key);
-        const glm::ivec3 upper=bottom+glm::ivec3(0,1,0);
-        if (!world.loaded(bottom.x,bottom.y,bottom.z) || !world.loaded(upper.x,upper.y,upper.z)) continue;
-        const Block_Types t=world.type(bottom.x,bottom.y,bottom.z);
-        if (get_block_props(t).shape!=Block_Shape::Door || world.type(upper.x,upper.y,upper.z)!=t) {
-            m_powered_doors.erase(key);
-            continue;
-        }
-        const uint8_t lower_meta=world.meta(bottom.x,bottom.y,bottom.z);
-        const uint8_t upper_meta=world.meta(upper.x,upper.y,upper.z);
-        if ((lower_meta&8u)!=0u || (upper_meta&8u)==0u) continue;
-        const bool powered=sim.full_power(bottom)>0 || sim.full_power(upper)>0;
-        const bool was_powered=m_powered_doors.count(key)!=0u;
-        if (powered) m_powered_doors.insert(key);
-        else m_powered_doors.erase(key);
-        // Leave manually opened unpowered doors unchanged. Power drop closes powered doors.
-        if (!powered && !was_powered) continue;
-        const uint8_t open_bit=powered ? 4u : 0u;
-        if ((lower_meta&4u)!=open_bit)
-            write_block(world,bottom,t,static_cast<uint8_t>((lower_meta&~4u)|open_bit));
-        if ((upper_meta&4u)!=open_bit)
-            write_block(world,upper,t,static_cast<uint8_t>((upper_meta&~4u)|open_bit));
+    if(piston_topology_changed)for(const auto& k:door_candidates)update_door_pair(k);
+    if(!m_retrack.empty()){
+        for(const auto& p:m_retrack)track(p);
+        // New relocated nodes must participate in the last wire solve.
+        gather_resident_nodes(world,resident_nodes);
     }
-    for(const auto& p:m_retrack)track(p);
     // Only actual piston movement can change wire topology here. Lamps and
     // doors are consumers, so do not re-solve the entire network for them.
-    if(piston_topology_changed){solve_wires();output_changed=true;}
+    // Each piston event already solves the wire network immediately when its
+    // block edits can influence a resident wire. A second unconditional solve
+    // at the end of the phase repeats the entire network without any new
+    // electrical state. Relocated logic nodes are the exception: they are
+    // re-registered just above and must participate in a final solve.
+    if(piston_topology_changed){
+        if(!m_retrack.empty())solve_wires();
+        output_changed=true;
+    }
     // Выходы, изменённые в ходе этого тика, уже создали упорядоченные NC.
     // Назначаем следующие тики по порядку их доставки, а не по X/Y/Z:
     // иначе второй уровень каскада меняет очередность конфликтующих устройств.
@@ -1823,8 +4195,7 @@ void Logic_Manager::step(const World_Access& world) {
         scheduled_late.insert(k);
         // Доставка диоду уже состоялась в текущем тике. Для выгруженных
         // механизмов журнал и индекс пробуждения остаются нетронутыми.
-        m_neighbor_wakes.erase(k);
-        m_neighbor_wake_order.erase(k);
+        clear_neighbor_wake(k);
     }
     if(output_changed)for(const auto& k:diodes){
         // Запасной проход нужен для изменения питания без прямого NC
@@ -1835,29 +4206,25 @@ void Logic_Manager::step(const World_Access& world) {
     // Transfer ownership of the solved map, not a per-frame copy. Display
     // reflects the most recent solve, not an independent propagation pass.
     m_wire_power=std::move(sim.wire_power);
+    m_wire_certificate=std::move(wire_certificate);
     // Удаляем именно доставленные события. Созданные во время выполнения
     // следующей стадии и оставшиеся для выгруженных чанков сохраняются.
-    std::erase_if(m_neighbor_deliveries,[this](const Neighbor_Delivery& e){
-        // Приёмник мог обработать NC, а затем получить новый NC до конца тика.
-        // Индекс W в таком случае содержит порядковый номер уже новой доставки.
-        // Удаляем старые события отдельно: иначе сохранение смешает два периода
-        // ожидания и перестанет проходить проверку первого номера доставки.
-        const auto first=m_neighbor_wake_order.find(e.target);
-        return first==m_neighbor_wake_order.end() || e.sequence<first->second;
-    });
+    compact_consumed_deliveries();
+    m_retrack.clear();
 }
 
 // --- Запись и доступ к миру -------------------------------------------------------------------
 
 void Logic_Manager::write_block(const World_Access& world, glm::ivec3 pos, Block_Types type, uint8_t meta) {
-    const bool changed=world.type(pos.x,pos.y,pos.z)!=type||world.meta(pos.x,pos.y,pos.z)!=meta;
+    const Previous_Block old_block{world.type(pos.x,pos.y,pos.z),world.meta(pos.x,pos.y,pos.z)};
+    const bool changed=old_block.first!=type||old_block.second!=meta;
     // Двойное NC при синхронном callback Chunk_Manager недопустимо.
     const bool previous=m_internal_world_write;
     m_internal_world_write=true;
     try { world.write(pos.x, pos.y, pos.z, type, meta); }
     catch(...) { m_internal_world_write=previous; throw; }
     m_internal_world_write=previous;
-    if(changed)notify_block_changed(pos,type,meta);
+    if(changed)notify_block_changed(pos,type,meta,world,old_block);
     m_changed.push_back(pos);
 }
 
@@ -1874,7 +4241,7 @@ std::vector<glm::ivec3> Logic_Manager::take_triggered() {
 }
 
 Logic_Manager::World_Access make_chunk_world(Chunk_Manager& chunks) {
-    return Logic_Manager::World_Access{
+    Logic_Manager::World_Access result{
         [&chunks](int x, int y, int z) { return chunks.get_block_world(x, y, z); },
         [&chunks](int x, int y, int z) { return chunks.get_block_meta_world(x, y, z); },
         [&chunks](int x, int y, int z, Block_Types t, uint8_t m) { chunks.set_block_world(x, y, z, t, m); },
@@ -1887,13 +4254,57 @@ Logic_Manager::World_Access make_chunk_world(Chunk_Manager& chunks) {
             if(!chunks.is_chunk_loaded(c.x,c.y,c.z))return std::nullopt;
             auto* e=chunks.get_block_entity(p.x,p.y,p.z);
             if(!e||block_entity_type_for(chunks.get_block_world(p.x,p.y,p.z))!=e->type)return std::nullopt;
-            if(e->type!=Block_Entity_Type::Chest&&e->type!=Block_Entity_Type::Hopper&&e->type!=Block_Entity_Type::Furnace&&e->type!=Block_Entity_Type::Copper_Dispenser&&e->type!=Block_Entity_Type::Copper_Dropper)return std::nullopt;
+            if(e->type==Block_Entity_Type::Record_Player)return Record_Player::comparator_output(*e);
+            if(e->type==Block_Entity_Type::Copper_Assembler)return Copper_Assembler::analog(*e);
+            if(e->type==Block_Entity_Type::Infusion_Station)return Copper_Meter::infusion_fullness(*e);
+            if(e->type!=Block_Entity_Type::Chest&&e->type!=Block_Entity_Type::Signal_Chest&&e->type!=Block_Entity_Type::Hopper&&e->type!=Block_Entity_Type::Furnace&&e->type!=Block_Entity_Type::Copper_Dispenser&&e->type!=Block_Entity_Type::Copper_Dropper)return std::nullopt;
             const Block_Entity* pair=nullptr;
-            if(e->type==Block_Entity_Type::Chest&&e->has_pair()){
+            if(shared_chest_entity(e->type)&&e->has_pair()){
                 const auto q=p+glm::ivec3(e->paired_dx,0,e->paired_dz);const auto qc=chunks.get_chunk_coords_for_world(q.x,q.y,q.z);
-                if(chunks.is_chunk_loaded(qc.x,qc.y,qc.z)){auto* a=chunks.get_block_entity(q.x,q.y,q.z);if(a&&a->type==e->type&&a->paired_dx==-e->paired_dx&&a->paired_dz==-e->paired_dz&&chunks.get_block_world(q.x,q.y,q.z)==Block_Types::Chest)pair=a;}
+                if(chunks.is_chunk_loaded(qc.x,qc.y,qc.z)){auto* a=chunks.get_block_entity(q.x,q.y,q.z);if(a&&a->type==e->type&&a->paired_dx==-e->paired_dx&&a->paired_dz==-e->paired_dz&&block_entity_type_for(chunks.get_block_world(q.x,q.y,q.z))==e->type)pair=a;}
                 else return std::nullopt;
             }
             return Copper_Meter::fullness(*e,pair);
-        },[&chunks](const std::function<bool(glm::ivec3)>& powered){chunks.update_hoppers(powered);}};
+        },[&chunks](const std::function<bool(glm::ivec3)>& powered,
+                    const std::function<void(glm::ivec3)>& chest_changed){
+            chunks.update_hoppers(powered,{},{},chest_changed);
+        }};
+    result.for_each_loaded_chunk=[&chunks](const std::function<void(glm::ivec3)>& visitor){
+        chunks.for_each_loaded_chunk_position(visitor);
+    };
+    result.write_pair=[&chunks](glm::ivec3 a,glm::ivec3 b,Block_Types t,uint8_t ma,uint8_t mb){
+        return chunks.set_block_pair_world(a,b,t,ma,mb);
+    };
+    return result;
+}
+
+void Logic_Manager::notify_block_changed(glm::ivec3 pos, Block_Types t, uint8_t m, Chunk_Manager& chunks,
+                                         std::optional<Previous_Block> previous) {
+    // Формируем функции чтения только для реально отслеживаемой схемы.
+    std::optional<World_Access> edit;
+    const auto read_at_edit=[&]()->const World_Access&{
+        if(!edit){
+            edit.emplace();
+            edit->type=[&](int x,int y,int z){return chunks.get_block_world(x,y,z);};
+            edit->meta=[&](int x,int y,int z){return chunks.get_block_meta_world(x,y,z);};
+            edit->loaded=[&](int x,int y,int z){
+                if(y<Config::world_min_y||y>Config::world_max_y)return false;
+                const auto c=chunks.get_chunk_coords_for_world(x,y,z);
+                return chunks.is_chunk_loaded(c.x,c.y,c.z);
+            };
+            if(previous&&previous->first==Block_Types::Copper_Meter&&t!=Block_Types::Copper_Meter)
+                edit->container_signal=make_chunk_world(chunks).container_signal;
+        }
+        return *edit;
+    };
+    revise_direct_receiver(!m_internal_world_write&&
+                           (direct_receiver_family(t)!=Block_Types::Air||t==Block_Types::Copper_Dropper||
+                            (previous&&((previous->first==Block_Types::Repeater&&!copper_repeater(t))||
+                                        (previous->first==Block_Types::Copper_Meter&&t!=Block_Types::Copper_Meter))))?
+                           &read_at_edit():nullptr,pos,t,previous);
+    notify_edited_block(pos,t,m,[&](glm::ivec3 target,Block_Types expected){
+        return capture_actuator_qc(read_at_edit(),target,expected);
+    },true,(!m_internal_world_write&&!m_diode_nodes.empty()&&capture_wire_source(t,m))?&read_at_edit():nullptr);
+    if(!m_internal_world_write&&(!m_mechanism_snapshots.empty()||!m_diode_nodes.empty())&&capture_wire_source(t,m))
+        capture_source_wire_edges(read_at_edit(),pos,t,m,previous);
 }

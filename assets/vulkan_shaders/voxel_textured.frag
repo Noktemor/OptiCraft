@@ -3,6 +3,7 @@
 #define SCENE_LIGHT_SET 2
 #include "dynamic_light.glsl"
 #include "voxel_address.glsl"
+#include "chunk_appearance.glsl"
 layout(early_fragment_tests) in;
 layout(set=1,binding=0) uniform sampler2D atlas;
 layout(location=0) in vec2 vTileUv;
@@ -168,7 +169,10 @@ void smoothFaceLight(float range,inout vec2 light,out float ao){
 }
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
+layout(location=8) flat in float appearance;
 void main(){
+    if(appearance<1.0 && (appearance<=0.0 ||
+       chunkAppearanceHash(floor(worldPosition-vNormal*.001))>appearance))discard;
     // Explicit gradients avoid the implicit-derivative discontinuity at tile
     // repeats; mipmaps were built independently per atlas tile.
     vec3 eyeDelta=worldPosition-camera.eyeAmbient.xyz;

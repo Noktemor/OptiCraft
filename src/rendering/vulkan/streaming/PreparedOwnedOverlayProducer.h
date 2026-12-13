@@ -17,7 +17,7 @@ public:
     enum class Poll { Idle, Pending, Published, Rejected, Failed };
     PreparedOwnedOverlayProducer(Chunk_Manager& manager,VulkanChunkStreamGpu& stream,
                                 VulkanMaterialWorldgen& backend)
-        :manager_(manager),stream_(stream),backend_(backend){}
+        :manager_(manager),claimView_(manager.gpu_claim_read_view()),stream_(stream),backend_(backend){}
     PreparedOwnedOverlayProducer(const PreparedOwnedOverlayProducer&)=delete;
     PreparedOwnedOverlayProducer& operator=(const PreparedOwnedOverlayProducer&)=delete;
     ~PreparedOwnedOverlayProducer(){cancel();}
@@ -29,9 +29,9 @@ public:
     bool start(const Chunk_Manager::Gpu_Generation_Request& request,const Gpu_Overlay_Work& work,
                std::vector<uint32_t> light,uint64_t priority=0) {
         if(job_)return false;
-        if(!manager_.gpu_chunk_claim_current(request.position,request.claim))return false;
+        if(!claimView_->current(request.position.x,request.position.y,request.position.z,request.claim,request.generation))return false;
         if(light.size()!=1 && light.size()!=Gpu_Overlay_Work::meta_words){
-            manager_.cancel_gpu_chunk_claim(request.position,request.claim);return false;
+            manager_.defer_gpu_chunk_claim_cancel(request.position,request.claim,request.generation);return false;
         }
         job_.emplace(Job{request,std::move(light),priority,false,nullptr,{},{}});
         try {
@@ -49,13 +49,13 @@ public:
                          const Gpu_Base_Region& region,Gpu_Overlay_Work work,
                          std::vector<uint32_t> light,uint64_t priority=0) {
         if(job_)return false;
-        if(!manager_.gpu_chunk_claim_current(request.position,request.claim))return false;
+        if(!claimView_->current(request.position.x,request.position.y,request.position.z,request.claim,request.generation))return false;
         if(manager_.world_generator()!=&generator || generator.get_dimension_id()!=request.dimension ||
            (certificateWorld_ && certificateWorld_!=&generator) ||
            region.data.size()!=Gpu_Base_Region::words(1) || work.level!=0 ||
            !work.valid_certified_snapshot_input() ||
            (light.size()!=1 && light.size()!=Gpu_Overlay_Work::meta_words)) {
-            manager_.cancel_gpu_chunk_claim(request.position,request.claim);return false;
+            manager_.defer_gpu_chunk_claim_cancel(request.position,request.claim,request.generation);return false;
         }
         job_.emplace(Job{request,std::move(light),priority,false,&generator,std::move(work),{}});
         // Even a failed initialization can have cached generator-specific data.
@@ -72,11 +72,11 @@ public:
                         Gpu_Owned_Worldgen_Input&& input,std::vector<uint32_t> light,
                         uint64_t priority=0) {
         if(job_)return false;
-        if(!manager_.gpu_chunk_claim_current(request.position,request.claim))return false;
+        if(!claimView_->current(request.position.x,request.position.y,request.position.z,request.claim,request.generation))return false;
         const auto* generator=manager_.world_generator();
         if(!generator || !generator->owned_gpu_identity_current(input.identity_) ||
            input.x_!=request.position.x || input.y_!=request.position.y || input.z_!=request.position.z) {
-            manager_.cancel_gpu_chunk_claim(request.position,request.claim);return false;
+            manager_.defer_gpu_chunk_claim_cancel(request.position,request.claim,request.generation);return false;
         }
         if(!start_certified(request,*generator,input.columns_,input.region_,std::move(input.overlay_),
                             std::move(light),priority))return false;
@@ -97,7 +97,7 @@ public:
     void cancel() {
         if(!job_ || job_->canceled)return;
         job_->canceled=true;
-        manager_.cancel_gpu_chunk_claim(job_->request.position,job_->request.claim);
+        manager_.defer_gpu_chunk_claim_cancel(job_->request.position,job_->request.claim,job_->request.generation);
     }
     // Output is written only on Published. Caller must retain the returned
     // owned token through promotion or authorized discard and retirement.
@@ -116,7 +116,7 @@ public:
             // matching new claim at the same coordinate is NOT the old claim.
             if(job_->canceled || manager_.world_generator()!=job_->world ||
                (job_->identity && !job_->world->owned_gpu_identity_current(*job_->identity)) ||
-               !manager_.gpu_chunk_claim_current(req.position,req.claim)) {
+               !claimView_->current(req.position.x,req.position.y,req.position.z,req.claim,req.generation)) {
                 cancel();job_.reset();return Poll::Rejected;
             }
             if(certificates.size()!=1 || !certificates[0].ticket || certificates[0].level!=0 ||
@@ -143,8 +143,8 @@ public:
         const auto& req=job.request;
         if(job.canceled || (job.world && manager_.world_generator()!=job.world) ||
            (job.identity && !job.world->owned_gpu_identity_current(*job.identity)) ||
-           !manager_.gpu_chunk_claim_current(req.position,req.claim)) {
-            manager_.cancel_gpu_chunk_claim(req.position,req.claim);return Poll::Rejected;
+           !claimView_->current(req.position.x,req.position.y,req.position.z,req.claim,req.generation)) {
+            manager_.defer_gpu_chunk_claim_cancel(req.position,req.claim,req.generation);return Poll::Rejected;
         }
         LiveChunkPacket packet;
         packet.position={static_cast<int32_t>(req.dimension),req.position.x,req.position.y,req.position.z};
@@ -161,10 +161,10 @@ public:
             auto owned=submitClaimedGpuChunk(manager_,stream_,req.claim,std::move(packet));
             if(owned){output=std::move(owned);return Poll::Published;}
         } catch(...) {
-            manager_.cancel_gpu_chunk_claim(req.position,req.claim);
+            manager_.defer_gpu_chunk_claim_cancel(req.position,req.claim,req.generation);
             throw;
         }
-        manager_.cancel_gpu_chunk_claim(req.position,req.claim);
+        manager_.defer_gpu_chunk_claim_cancel(req.position,req.claim,req.generation);
         return Poll::Rejected;
     }
 private:
@@ -179,6 +179,7 @@ private:
         bool gpuLighting=false;
     };
     Chunk_Manager& manager_;
+    std::shared_ptr<const OptiCraft::Gpu_Claim_Read_View> claimView_;
     VulkanChunkStreamGpu& stream_;
     VulkanMaterialWorldgen& backend_;
     std::optional<Job> job_;

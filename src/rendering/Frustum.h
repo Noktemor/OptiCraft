@@ -30,6 +30,18 @@ public:
 
     const std::array<glm::vec4, 6>& planes() const { return m_planes; }
 
+    // One conservative bound for both the world owner's priority hint and
+    // the graphics owner's final visibility decision. Convert before multiply
+    // to avoid signed overflow for distant chunk coordinates.
+    bool intersects_chunk(const glm::ivec3& key, int size, int height) const {
+        constexpr float padding = 0.12f;
+        const glm::vec3 origin(float(key.x) * float(size),
+                               float(key.y) * float(height),
+                               float(key.z) * float(size));
+        return intersects_aabb(origin - glm::vec3(padding),
+            origin + glm::vec3(float(size), float(height), float(size)) + glm::vec3(padding));
+    }
+
     bool intersects_aabb(const glm::vec3& min, const glm::vec3& max) const {
         for (const glm::vec4& plane : m_planes) {
             const glm::vec3 positive(

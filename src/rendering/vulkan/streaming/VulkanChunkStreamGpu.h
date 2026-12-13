@@ -70,6 +70,7 @@ public:
     };
     enum class OwnershipState {Queued,Resident,Promoting,Retiring};
     std::optional<OwnershipToken> submitOwnedGpuSnapshot(LiveChunkPacket&& packet);
+    std::optional<OwnershipToken> submitOwnedDiskSnapshot(LiveChunkPacket&& packet);
     std::optional<OwnershipState> ownershipState(OwnershipToken token) const;
     // Committed uniform block page only; dense/unknown pages never certify occlusion.
     bool uniformSkyOccluder(ChunkKey key,std::span<const uint32_t> skyBits) const;
@@ -93,7 +94,8 @@ public:
     // Record one batched transfer into the frame's primary command buffer.
     // Returns dirty slot IDs to enqueue for GPU count/emit meshing. No work
     // submitted when inputs are unchanged. Returns frame-local data by value.
-    StreamBatch record(VkCommandBuffer primary, uint32_t frameSlot, bool allowUploads=true);
+    StreamBatch record(VkCommandBuffer primary, uint32_t frameSlot, bool allowUploads=true, const DeviceMemoryUsage* optionalBudget=nullptr, uint32_t uploadLimit=UINT32_MAX, bool nearbyFirst=false);
+    uint32_t uploadCapacity() const noexcept {return config_.uploadsPerFrame;}
     bool currentStreamBatch(const StreamBatch& batch) const noexcept {
         return planner_ && lightFrameCmd_ && batch.streamOwner==this &&
                batch.streamRecordSerial==lightFrameSerial_;
@@ -125,12 +127,18 @@ public:
     // Commit runs on the owner thread, synchronously. Callback may validate the
     // snapshot, but must not re-enter ownership-changing APIs. False retains
     // the reservation and authority for retry/cancel. Success schedules retirement.
+    // Check the fenced source before publishing immutable block/meta to the CPU owner.
+    bool ownedPromotionCurrent(PromotionToken token,const ResidentReadback& snapshot) const;
+    // The exact token stays exclusive until CPU publication is acknowledged.
+    bool finishOwnedPromotion(PromotionToken token,uint64_t cpuInstance=0);
+    void abandonPromotionReplacement(OwnershipToken token);
     bool commitOwnedPromotion(PromotionToken token,const ResidentReadback& snapshot,
                               const std::function<bool()>& commitCpu);
     // Geometry owner updates these before the next record, after allocating the
     // corresponding persistent GPU ranges. They MUST match the current generation.
     void setOpaqueFaceRange(uint32_t slot, uint32_t generation, uint32_t base, uint32_t capacity);
     void setMiscQuadRange(uint32_t slot, uint32_t generation, uint32_t base, uint32_t capacity);
+    void recordFirstAppearance(VkCommandBuffer cmd,uint32_t slot,uint32_t generation,float sceneTime);
     void shutdown() noexcept; // must be called after all GPU submissions complete
 
     VkBuffer blocks() const noexcept { return blockWords_.buffer(); }
@@ -167,6 +175,7 @@ private:
         uint64_t instance=0;
         PromotionToken promotion;
         bool retiring=false;
+        uint64_t replacementInstance=0;
     };
     // This lock serializes admission with ordinary producer submissions, not
     // CPU-world generation. All ownership transitions and record() are owner-thread.
@@ -207,8 +216,8 @@ private:
     struct RangeCopies {
         std::vector<VkBufferCopy> blocks, meta, light, opaque, misc, live;
     };
-    bool growChannel(size_t kind,uint32_t needed,uint32_t frameSlot);
-    void tryShrinkChannels(uint32_t frameSlot,bool idle);
+    bool growChannel(size_t kind,uint32_t needed,uint32_t frameSlot,const DeviceMemoryUsage* optionalBudget);
+    void tryShrinkChannels(uint32_t frameSlot,bool idle,bool quiescent,const DeviceMemoryUsage* budget);
     VkPhysicalDevice physical_=VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     Config config_{};
@@ -219,6 +228,8 @@ private:
     std::array<StagingFrame,kFrameSlots> staging_;
     std::array<std::vector<std::shared_ptr<OverlaySnapshot>>,kFrameSlots> overlayLeases_;
     std::vector<FaceRange> opaqueFaces_, miscFaces_;
+    // Encoded once per draw residency, between mesh validation and draw publication.
+    std::vector<uint32_t> appearance_;
     std::vector<std::array<RepeatedChannel,3>> repeated_;
     std::vector<SkyRoofPalette> skyRoofs_;
     std::array<VoxelChannelPages,3> pages_;

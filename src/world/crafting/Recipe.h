@@ -4,7 +4,7 @@
 // Поддерживает два вида рецептов, как в Minecraft:
 //   - "shapeless" — важен только набор и количество ингредиентов, не расположение;
 //   - "shaped" — важна форма узора (проверяется по ограничивающему прямоугольнику
-//     непустых ячеек, без поворотов/отражений — этого достаточно для зачатков).
+//     непустых ячеек, включая отражение по горизонтали (без поворотов)).
 // Выход рецепта ничего не делает сам по себе — совпадение просто говорит вызывающему
 // коду (Container_Session), какой блок и в каком количестве выдать, если игрок кликнет
 // по слоту результата.
@@ -14,6 +14,7 @@
 
 #include <array>
 #include <string>
+#include <span>
 #include <vector>
 #include "world/blocks/Block_Types.h"
 #include "entities/player/Inventory.h" // Item_Stack
@@ -28,6 +29,7 @@ struct Recipe {
     // и подходит любой блок из m_tags[shaped_tags[i]].
     std::array<Block_Types, 9> shaped_grid{};
     std::array<int, 9> shaped_tags{-1, -1, -1, -1, -1, -1, -1, -1, -1};
+    bool allow_mirrored=false;
     int shaped_width = 0;
     int shaped_height = 0;
 
@@ -46,6 +48,15 @@ public:
 
     // grid — ровно 9 элементов, верстачная сетка 3x3 по строкам (см. Block_Entity_Slots::crafting_table).
     // nullptr, если ни один рецепт не подошёл.
+    std::span<const Recipe> entries() const noexcept {return m_recipes;}
+    std::span<const Block_Types> tag_members(int index) const {
+        if(index<0||static_cast<std::size_t>(index)>=m_tags.size())return {};
+        return m_tags[static_cast<std::size_t>(index)];
+    }
+    std::string_view tag_name(int index) const {
+        if(index<0||static_cast<std::size_t>(index)>=m_tag_names.size())return {};
+        return m_tag_names[static_cast<std::size_t>(index)];
+    }
     const Recipe* match(const std::array<Item_Stack, 9>& grid) const;
 
 private:
@@ -60,6 +71,7 @@ private:
     std::vector<Recipe> m_recipes;
     // Теги из recipe.json ("tags": {"planks": ["Oak Planks", ...]}); в ключах рецептов пишутся как "#planks".
     std::vector<std::vector<Block_Types>> m_tags;
+    std::vector<std::string> m_tag_names;
 };
 
 #endif //OPTICRAFT_RECIPE_H

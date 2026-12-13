@@ -63,7 +63,11 @@ void Tick_Clock::reset() {
 // --- Tick_Scheduler ---------------------------------------------------------------------
 
 void Tick_Scheduler::add(const std::string& name, Tick_Phase phase, int order, System_Fn fn) {
-    m_systems.push_back(Entry{name, phase, order, std::move(fn)});
+    // Systems are registered by the owner outside a tick. Mutation here can
+    // reallocate the vector while an executing callback still lives in it.
+    if (m_running) throw std::logic_error("Cannot register a system during a tick");
+    if (!fn) throw std::invalid_argument("Missing tick system callback");
+    m_systems.push_back(Entry{name, phase, order, std::move(fn), Timing{name}});
     m_dirty = true;
 }
 
@@ -77,6 +81,13 @@ void Tick_Scheduler::sort_if_needed() {
 }
 
 int Tick_Scheduler::run_frame(double frame_dt) {
+    // A nested frame would corrupt the active tick and event delivery order.
+    // This guard is for single-owner reentrancy, NOT concurrent cross-thread calls.
+    if (m_running) throw std::logic_error("Tick_Scheduler::run_frame is reentrant");
+    if (has_carried_events()) {
+        defer_frame_for_event_delivery(frame_dt);
+        return 0;
+    }
     sort_if_needed();
     const int ticks = m_clock.advance(frame_dt, m_speed);
     const auto start = std::chrono::steady_clock::now();
@@ -85,7 +96,9 @@ int Tick_Scheduler::run_frame(double frame_dt) {
     while (completed < ticks) {
         run_one_tick();
         ++completed;
-        if (m_reset_requested) { m_reset_requested = false; reset = true; break; }
+        if (m_reset_requested) { m_reset_requested = false; reset = true; m_stop_after_tick=false; break; }
+        if (m_stop_after_tick) { m_stop_after_tick=false; break; }
+        if (m_carry_ready) break;
         // Catch-up is opportunistic; a tick itself is never interrupted halfway.
         if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(45)) break;
     }
@@ -93,26 +106,110 @@ int Tick_Scheduler::run_frame(double frame_dt) {
     return completed;
 }
 
-void Tick_Scheduler::run_one_tick() {
-    m_running = true;
-    m_events.begin_tick(m_total_ticks + 1);
-    m_events.flush();
-    Tick_Phase phase = Tick_Phase::Input;
-    for (auto& system : m_systems) {
-        if (m_reset_requested) break;
-        if (system.phase != phase) {
-            m_events.flush();
-            phase = system.phase;
-            if (m_reset_requested) break;
-        }
-        system.fn(Tick::SECONDS);
+void Tick_Scheduler::defer_frame_for_event_delivery(double frame_dt) {
+    if (m_running) throw std::logic_error("Cannot defer a running tick");
+    // No new producers while the previous tick still owes deliveries.
+    // Retain fixed-step debt, and use only one extra slice in this frame.
+    m_clock.return_unexecuted(m_clock.advance(frame_dt,m_speed));
+    service_ready_events();
+}
+
+bool Tick_Scheduler::service_ready_events() {
+    if (m_running) throw std::logic_error("Cannot resume event delivery from a tick callback");
+    if (!m_events.has_ready()) {m_carry_ready=false;return true;}
+    m_running=true;
+    m_resuming_events=true;
+    try {
+        m_events.renew_delivery_budget();
+        flush_events();
+    } catch (...) {
+        m_running=false;
+        m_resuming_events=false;
+        m_carry_ready=false;
+        m_reset_requested=false;
+        m_stop_after_tick=false;
+        m_events.clear();
+        m_clock.reset();
+        throw;
     }
-    if (!m_reset_requested) m_events.flush();
-    ++m_total_ticks;
+    m_running=false;
+    m_resuming_events=false;
+    m_reset_requested=false;
+    m_stop_after_tick=false;
+    m_carry_ready=m_events.has_ready();
+    return !m_carry_ready;
+}
+
+void Tick_Scheduler::record_time(Timing& timing, std::chrono::steady_clock::time_point start) {
+    const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
+    ++timing.calls;
+    timing.total_ms += elapsed;
+    timing.max_ms = std::max(timing.max_ms, elapsed);
+}
+
+std::vector<Tick_Scheduler::Timing> Tick_Scheduler::take_timings() {
+    std::vector<Timing> result;
+    if (!m_timing_enabled) return result;
+    const auto take = [&](Timing& value) {
+        if (value.calls) result.push_back(value);
+        value.calls=0; value.total_ms=0; value.max_ms=0;
+    };
+    for(auto& system:m_systems) take(system.timing);
+    take(m_event_timing); take(m_tick_timing);
+    std::stable_sort(result.begin(),result.end(),[](const Timing& a,const Timing& b){return a.max_ms>b.max_ms;});
+    return result;
+}
+
+void Tick_Scheduler::flush_events() {
+    if (!m_timing_enabled) { m_events.flush(); return; }
+    const auto start=std::chrono::steady_clock::now();
+    m_events.flush();
+    record_time(m_event_timing,start);
+}
+
+void Tick_Scheduler::run_one_tick() {
+    const auto tick_start=m_timing_enabled?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+    m_running = true;
+    try {
+        m_events.begin_tick(m_total_ticks + 1);
+        flush_events();
+        Tick_Phase phase = Tick_Phase::Input;
+        for (auto& system : m_systems) {
+            if (m_reset_requested) break;
+            if (system.phase != phase) {
+                flush_events();
+                phase = system.phase;
+                if (m_reset_requested) break;
+            }
+            if (m_timing_enabled) {
+                const auto start=std::chrono::steady_clock::now();
+                system.fn(Tick::SECONDS);
+                record_time(system.timing,start);
+            } else system.fn(Tick::SECONDS);
+        }
+        if (!m_reset_requested) flush_events();
+        ++m_total_ticks;
+        m_carry_ready=m_events.has_ready();
+    } catch (...) {
+        // A worker-pool callback or event handler can now propagate an exception.
+        // Never expose a permanently 'running' scheduler or stale partial event
+        // batch to a caller that catches it. This does NOT roll back mutations
+        // already performed by other systems during the interrupted tick.
+        m_running = false;
+        m_reset_requested = false;
+        m_stop_after_tick = false;
+        m_carry_ready = false;
+        m_events.clear();
+        m_clock.reset();
+        throw;
+    }
     m_running = false;
+    if (m_timing_enabled) record_time(m_tick_timing,tick_start);
 }
 
 void Tick_Scheduler::reset() {
+    m_stop_after_tick=false;
+    m_carry_ready=false;
     m_clock.reset();
     m_events.clear();
     if (m_running) m_reset_requested = true;

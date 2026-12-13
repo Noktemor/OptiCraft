@@ -50,7 +50,7 @@ public:
     void selectVoxelFrame(uint32_t frameSlot);
     // Called AFTER stream.record(primary,frameSlot); includes changed neighbors.
     // Count/Emit/Publish are all recorded before GPU culling/drawing.
-    uint32_t record(VkCommandBuffer primary, uint32_t frameSlot, const StreamBatch& changed);
+    uint32_t record(VkCommandBuffer primary, uint32_t frameSlot, const StreamBatch& changed,float sceneTime=0.f);
     bool mayDispatch(const StreamBatch& changed) const noexcept;
     bool lastDispatchWasCount() const noexcept {return lastDispatchWasCount_;}
     void setWorkBudget(uint32_t budget) noexcept {jobs_->setWorkBudget(budget);}

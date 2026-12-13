@@ -30,6 +30,26 @@ inline DeviceMemoryUsage withDriverBudget(DeviceMemoryUsage current,const Device
     }
     return current;
 }
+// Optional allocation gate. Use the actual selected heap and full Vulkan
+// memory requirements (not the requested buffer size). The ledger calls this
+// while holding its admission mutex, so concurrent reservations are counted.
+inline bool permitsOptionalHeapGrowth(const DeviceMemoryUsage& sample,uint32_t heap,
+                                      uint64_t tracked,uint64_t bytes,bool reclaim=false) noexcept {
+    if(heap>=std::min<uint32_t>(sample.count,16))return true; // no estimate, retain hard ledger cap
+    const auto& h=sample.heaps[heap];
+    const auto growth=tracked>h.tracked?tracked-h.tracked:0;
+    const auto estimated=growth>UINT64_MAX-h.used?UINT64_MAX:h.used+growth;
+    const auto used=std::max(tracked,estimated);
+    // Reclamation may use the reserve temporarily, but never exceed the
+    // sampled hard budget while both source and destination are alive.
+    const auto limit=reclaim?h.budget:h.budget-h.budget/8;
+    return used<=limit && bytes<=limit-used;
+}
+inline bool heapUnderPressure(const DeviceMemoryUsage& sample,uint32_t heap) noexcept {
+    if(heap>=std::min<uint32_t>(sample.count,16))return false;
+    const auto& h=sample.heaps[heap];
+    return h.budget && std::max(h.used,h.tracked)>=h.budget-h.budget/8;
+}
 // Admission only: no eviction of visible chunks or cancellation of work in flight.
 // Pending bytes are charged conservatively against each active heap because future
 // buffer requirements may select different memory types. The physical-heap fallback

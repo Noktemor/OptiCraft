@@ -23,7 +23,7 @@ struct OwnedPersistenceJob {
         for(auto id:grid.palette())if(id!=Block_ID(Block_Types::Air)&&!registry.is_known(id))return false;
         for(size_t i=0;i<n;++i){const auto v=uint8_t(m[m.size()==1?0:i/4]>>((i&3u)*8u));if(v)grid.set_meta_by_index(uint32_t(i),v);}
         const auto k=job.snapshot.source.key;
-        return job.region->write({k.x,k.y,k.z},grid);
+        return job.region->write_if_changed({k.x,k.y,k.z},grid);
     }
 };
 // Owner thread, after stream.record + light publication, before render pass.
@@ -34,21 +34,26 @@ struct OwnedPersistenceJob {
 class OwnedChunkPersistence {
     using Stream=VulkanChunkStreamGpu;
     using Worker=BoundedPersistenceWorker<OwnedPersistenceJob,Stream::kFrameSlots>;
-    enum class Phase {Reading,CancelOnly,Writing,Retry,Retiring,Written};
+    using RegionRequest=Chunk_Manager::Gpu_Persistence_Region_Request;
+    static_assert(RegionRequest::capacity==Stream::kFrameSlots);
+    enum class Phase {Reading,AwaitRegion,CancelOnly,Writing,Retry,Retiring,Written};
     struct Attempt {
         ClaimedGpuChunk chunk;Stream::PromotionToken token;
-        std::shared_ptr<Region_File> region;
         Phase phase=Phase::Reading;
+        RegionRequest::Handle regionRequest;
+        std::optional<Stream::ResidentReadback> snapshot;
         std::shared_ptr<const OwnedPersistenceJob> job{};
         unsigned retry=0;
     };
 public:
-    struct Result {bool accepted=false,recorded=false,blocked=false;unsigned saved=0,failed=0;
+    struct Result {bool accepted=false,recorded=false,blocked=false;unsigned saved=0,failed=0,retiredDurable=0;
         std::array<std::optional<ClaimedGpuChunk>,Stream::kFrameSlots> released{};};
     OwnedChunkPersistence(Chunk_Manager& manager,Stream& stream):manager_(manager),stream_(stream),worker_(&OwnedPersistenceJob::write){}
     size_t activeCount() const noexcept {size_t n=0;for(auto& a:attempts_)n+=bool(a);return n;}
     // Candidate span is filtered by the residency policy. Only finalized sources
     // should be supplied. No discard based on unverified procedural parity.
+    // Durable immutable sources need no readback; runtime retains the exact
+    // claim until stream.record() acknowledges retirement.
     Result pump(VkCommandBuffer cmd,uint32_t slot,const StreamBatch& batch,
                 std::span<const ClaimedGpuChunk> candidates,bool admit=true){
         Result out;
@@ -70,8 +75,25 @@ public:
                 if(!claimedChunkCurrent(manager_,a->chunk)||!stream_.residentReadbackQuiescent(*snap)){
                     a->phase=Phase::CancelOnly;if(stream_.cancelOwnedPromotion(a->token))a.reset();else out.blocked=true;continue;
                 }
-                try {a->job=std::make_shared<OwnedPersistenceJob>(OwnedPersistenceJob{a->region,std::move(*snap)});}
+                const auto k=a->chunk.owner().key;
+                a->regionRequest=manager_.request_gpu_chunk_persistence_region(
+                    claimedPosition(a->chunk),static_cast<Dimension_Id>(k.dimension),a->chunk.claim());
+                if(!a->regionRequest){
+                    a->phase=Phase::CancelOnly;if(stream_.cancelOwnedPromotion(a->token))a.reset();else out.blocked=true;continue;
+                }
+                a->snapshot.emplace(std::move(*snap));
+                a->phase=Phase::AwaitRegion;
+            }
+            if(a->phase==Phase::AwaitRegion){
+                if(a->regionRequest.status()==RegionRequest::Status::Pending)continue;
+                auto region=a->regionRequest.region();
+                if(!region || !claimedChunkCurrent(manager_,a->chunk) ||
+                    !stream_.residentReadbackQuiescent(*a->snapshot)){
+                    a->phase=Phase::CancelOnly;if(stream_.cancelOwnedPromotion(a->token))a.reset();else out.blocked=true;continue;
+                }
+                try {a->job=std::make_shared<OwnedPersistenceJob>(OwnedPersistenceJob{std::move(region),std::move(*a->snapshot)});}
                 catch(...) {a->phase=Phase::CancelOnly;if(stream_.cancelOwnedPromotion(a->token))a.reset();else out.blocked=true;continue;}
+                a->snapshot.reset();a->regionRequest={};
                 a->phase=Phase::Retry;
             }
             if(a->phase==Phase::Writing){
@@ -98,17 +120,40 @@ public:
             const auto& c=candidates[(cursor_+i)%candidates.size()];const auto k=c.owner().key;
             if(c.owner().owner!=&stream_||k.dimension<0||k.dimension>UINT16_MAX||!claimedChunkCurrent(manager_,c)||
                 stream_.ownershipState(c.owner())!=Stream::OwnershipState::Resident)continue;
-            auto region=manager_.gpu_chunk_persistence_region(claimedPosition(c),static_cast<Dimension_Id>(k.dimension),c.claim());
-            if(!region)continue;
+            if(c.recoverySnapshotDurable()){
+                // The original exact block/meta snapshot was committed before
+                // admission. Light/mesh updates do not modify that payload.
+                // Do not release the claim here: stream retirement is asynchronous.
+                if(discardClaimedGpuChunk(manager_,stream_,c)){
+                    ++out.retiredDurable;cursor_=(cursor_+i+1)%candidates.size();return out;
+                }
+                continue; // retry the exact durable owner, never a foreign token
+            }
             // Claim and CPU promotion tickets share the manager's serial domain.
             // No CPU reservation is needed for an out-of-window save.
             auto token=stream_.beginOwnedPromotion(c.owner(),c.claim());if(!token)continue;
-            attempts_[slot].emplace(Attempt{c,*token,std::move(region)});
+            attempts_[slot].emplace(Attempt{c,*token});
             if(stream_.recordOwnedReadback(cmd,slot,*token)){cursor_=(cursor_+i+1)%candidates.size();out.recorded=true;return out;}
             auto& a=attempts_[slot];a->phase=Phase::CancelOnly;
             if(stream_.cancelOwnedPromotion(*token))a.reset();else out.blocked=true;
             break;
         }cursor_=(cursor_+count)%candidates.size();return out;
+    }
+    // Called by the graphics owner at an explicit world checkpoint, before
+    // CPU/region flush. Current Game loop serializes update and render, so no
+    // new frame can submit a write between this barrier and checkpoint copy.
+    // Unaccepted procedural readbacks are not disk transactions yet.
+    bool flushAcceptedWrites(){
+        bool ok=true;
+        for(size_t i=0;i<attempts_.size();++i){
+            auto& a=attempts_[i];if(!a)continue;
+            if(a->phase!=Phase::Writing&&a->phase!=Phase::Retry)continue;
+            if(worker_.settle(i,a->job,[&]{return a->job &&
+                claimedChunkCurrent(manager_,a->chunk) &&
+                stream_.ownedPromotionCurrent(a->token,a->job->snapshot); })){a->phase=Phase::Written;a->retry=0;}
+            else {a->phase=Phase::Retry;a->retry=30;ok=false;}
+        }
+        return ok;
     }
 private:
     Chunk_Manager& manager_;Stream& stream_;Worker worker_;

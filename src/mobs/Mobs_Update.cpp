@@ -1,3 +1,7 @@
+#include "mobs/Bird_Perch.h"
+#include "entities/player/Milk_Use.h"
+#include "mobs/Portal_Transfer.h"
+#include "mobs/Environmental_Death.h"
 #include "entities/effects/Environment_Damage.h"
 #include "mobs/Effect_Particles.h"
 #include "mobs/Effect_Perception.h"
@@ -18,6 +22,7 @@
 #include "mobs/Mob_Voxel_Vision.h"
 #include "mobs/Fauna_Spawn_Rules.h"
 #include "mobs/Carrier_Save.h"
+#include "mobs/Carrier_Death.h"
 #include "mobs/Pet_Save.h"
 #include "mobs/Owned_Animal_Save.h"
 
@@ -27,6 +32,8 @@
 #include <random>
 
 #include "utils/logging/Logger.h"
+#include "utils/text/Localization.h"
+#include <cstdlib>
 #include "world/chunks/Chunk_Manager.h"
 #include "rendering/Shader.h"
 #include "world/generation/World_Generator.h"
@@ -40,15 +47,67 @@
 namespace {
 using Wild_Mob_Save::Record;
 using Wild_Mob_Save::Group;
-static_assert(unsigned(Hostile_Kind::Count)==Wild_Mob_Save::hostile_kind_count && unsigned(Aquatic::Kind::Count)==13,"Update wild mob save schema for new species");
+static_assert(unsigned(Hostile_Kind::Count)==Wild_Mob_Save::hostile_kind_count && unsigned(Aquatic::Kind::Count)==Wild_Mob_Save::fauna_kind_count,"Update wild mob save schema for new species");
+static_assert(unsigned(Hostile_Kind::Slime)==Wild_Mob_Save::slime_kind_id);
 std::optional<Block_Types> aquatic_block(const Chunk_Manager&,int,int,int);
 bool aquatic_fits(const Chunk_Manager&,glm::vec3,const Aquatic::Stats&);
-template<class T> Record common_wild(const T& m,Group g){Record r;r.group=g;r.position=m.get_position();r.hp=m.get_health();r.effects=m.effects().serialize();return r;}
-Record wild_record(const Pig& m){auto r=common_wild(m,Group::Pig);r.yaw=m.wild_yaw();r.breeding=m.breeding();return r;}
-Record wild_record(const Passive_Animal& m){auto r=common_wild(m,Group::Passive);r.kind=unsigned(m.kind());r.yaw=m.wild_yaw();r.breeding=m.breeding();r.wool=m.has_wool();r.wool_timer=m.wool_time();r.egg_timer=m.egg_time();return r;}
+bool publish_slime_split(std::vector<std::unique_ptr<Hostile_Mob>>& hostiles,unsigned parent_tier,glm::vec3 origin,glm::vec3 player_position,Chunk_Manager& chunks){
+    if(parent_tier<1||parent_tier>2)return false;
+        const unsigned tier=parent_tier-1;
+        const auto delta=origin-player_position;
+        if(glm::dot(delta,delta)>144.f*144.f||!aquatic_block(chunks,int(std::floor(origin.x)),int(std::floor(origin.y)),int(std::floor(origin.z))))return false;
+        // collides_at() also rejects unpublished cells. Distinguish that
+        // temporary case from a genuinely blocked child before committing.
+        const auto& st=hostile_stats(Hostile_Kind::Slime,tier);
+        auto resident=[&](glm::vec3 p){
+            constexpr float eps=.001f;
+            const float w=st.width*.5f;
+            const glm::ivec3 lo(glm::floor(p+glm::vec3(-w+eps,eps,-w+eps)));
+            const glm::ivec3 hi(glm::floor(p+glm::vec3(w-eps,st.height-eps,w-eps)));
+            for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
+                if(y<Config::world_min_y||y>Config::world_max_y)continue;
+                if(!aquatic_block(chunks,x,y,z))return false;
+            }
+            return true;
+        };
+        if(!resident(origin)||!resident(origin+glm::vec3(-.35f,0,0))||!resident(origin+glm::vec3(.35f,0,0)))return false;
+        return Environmental_Death::publish_split(hostiles,Hostile_Extras::child_count(parent_tier),[&](unsigned i)->std::unique_ptr<Hostile_Mob>{
+            auto child=std::make_unique<Hostile_Mob>(Hostile_Kind::Slime,"Slime offspring",origin+glm::vec3(i?.35f:-.35f,0,0),tier);
+            if(!child->fits_at(child->get_position(),chunks)){
+                child=std::make_unique<Hostile_Mob>(Hostile_Kind::Slime,"Slime offspring",origin,tier);
+                if(!child->fits_at(origin,chunks))return {};
+            }
+            if(!child->load_model())throw Environmental_Death::Retry_Split{};
+            child->alert(player_position);return child;
+        });
+}
+template<class T> Record common_wild(const T& m,Group g){Record r;r.group=g;r.position=m.get_position();r.hp=m.get_health();r.effects=m.effects().serialize();r.custom_name=m.custom_name;return r;}
+void append_hostile_armor(const Hostile_Mob& mob,std::vector<Item_Stack>& loot) {
+    if(const auto* gear=mob.equipment())
+        gear->for_each_recoverable_armor([&](const auto& item){loot.push_back(item);});
+}
+// The writer and prepared publication belong to the simulation thread, never
+// to the parallel hostile update. A rejected drop leaves the mob alive.
+template<class Apply>
+bool with_hostile_armor(Hostile_Mob& mob,Dropped_Item_Manager& drops,Apply&& apply) {
+    if(!mob.has_recoverable_armor())return apply(Death_Admission{});
+    std::function<void()> publish;
+    auto admit=[&] {
+        try {
+            std::vector<Item_Stack> loot;
+            append_hostile_armor(mob,loot);
+            return drops.prepare_mob_rewards(mob.get_position(),loot,0,publish);
+        } catch(const std::bad_alloc&) {return false;}
+    };
+    const bool died=apply(Death_Admission::from(admit));
+    if(died&&publish)publish();
+    return died;
+}
+Record wild_record(const Pig& m){auto r=common_wild(m,Group::Pig);r.yaw=m.wild_yaw();r.breeding=m.breeding();r.leash=m.leash;return r;}
+Record wild_record(const Passive_Animal& m){auto r=common_wild(m,Group::Passive);r.kind=unsigned(m.kind());r.yaw=m.wild_yaw();r.breeding=m.breeding();r.wool=m.has_wool();r.wool_timer=m.wool_time();r.egg_timer=m.egg_time();r.leash=m.leash;return r;}
 Record wild_record(const Horse& m){auto r=common_wild(m,Group::Horse);r.yaw=m.get_yaw_degrees();r.breeding=m.breeding();r.last_food=unsigned(m.get_last_food());r.parent_a=unsigned(m.get_parent_food_a());r.parent_b=unsigned(m.get_parent_food_b());return r;}
 Record wild_record(const Hostile_Mob& m){auto r=common_wild(m,Group::Hostile);r.kind=unsigned(m.kind());r.tier=m.slime_tier();r.yaw=m.wild_yaw();
-    if (const Mob_Equipment* eq = m.equipment()) for (std::size_t i=0;i<r.equip.size();++i) r.equip[i]=unsigned(eq->slots[i].type);
+    if (const Mob_Equipment* eq = m.equipment()) Wild_Mob_Save::capture_equipment(r,*eq);
     return r;}
 Record wild_record(const Aquatic::Creature& m){auto r=common_wild(m,Group::Fauna);r.kind=unsigned(m.kind);r.yaw=m.yaw;r.pet=m.pet;r.trusted=m.trusted;return r;}
 }
@@ -156,7 +215,10 @@ namespace {
                   return std::nullopt;
               }
               if (!biome_allows(group, *biome)) return std::nullopt; }
-            return glm::vec3(x, static_cast<float>(y) + height_above_ground, z);
+            const glm::vec3 position(x, static_cast<float>(y) + height_above_ground, z);
+            // Не создавать животных там, где они сразу уснут из-за высоты игрока.
+            if (group != Spawn_Group::Hostile && std::abs(position.y - center.y) > 96.f) return std::nullopt;
+            return position;
         }
         return std::nullopt;
     }
@@ -282,7 +344,7 @@ void Mobs_Update::reset_timers() {
 void Mobs_Update::set_hostiles_enabled(bool enabled) {
     m_hostiles_enabled = enabled;
     if (!enabled) {
-        m_sleeping_wild.remove_if([](const Record& r){return r.group==Group::Hostile;});
+        m_sleeping_wild.remove_if([](const Record& r){return Wild_Mob_Save::hostile_record(r);});
         m_hostiles.clear();
         m_target_hostile = nullptr;
         if (m_target_kind == Target_Kind::Hostile) m_target_kind = Target_Kind::None;
@@ -295,7 +357,7 @@ std::vector<std::unique_ptr<Passive_Animal>>& Mobs_Update::passive_list(Passive_
 
 // --- Тики ------------------------------------------------------------------------------------
 
-Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chunk_Manager& chunks) {
+Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chunk_Manager& chunks, Dropped_Item_Manager& drops) {
     Mob_Result result;
     m_spawn_radius = std::clamp(player.spawn_radius,1.f,96.f); // local wild simulation, independent of visual distance
     m_difficulty = player.difficulty;
@@ -312,17 +374,32 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
     m_target_pig = nullptr; m_target_passive = nullptr;
     m_target_horse = nullptr; m_target_hostile = nullptr;
     const auto prune = [&](auto& list) {
-        std::erase_if(list,[&](const auto& mob){if(!far(mob))return false;if(!mob->is_dying())m_sleeping_wild.add(wild_record(*mob));return true;});
+        std::erase_if(list,[&](const auto& mob){if(!far(mob)||(mob->is_dying()&&mob->leash))return false;if(!mob->is_dying())m_sleeping_wild.add(wild_record(*mob));return true;});
     };
-    prune(m_pigs); prune(m_cows); prune(m_sheep); prune(m_chickens); prune(m_hostiles);
+    prune(m_pigs); prune(m_cows); prune(m_sheep); prune(m_chickens);
+    // Pending slime offspring must not disappear on ordinary streaming eviction.
+    std::erase_if(m_hostiles,[&](const auto& mob){
+        if(!far(mob))return false;
+        if(mob->splits_on_death()){
+            if(!mob->is_removable())return false;
+            auto r=Wild_Mob_Save::pending_split(mob->get_position(),mob->slime_tier());
+            if(!Wild_Mob_Save::valid(r))return false;
+            try {m_sleeping_wild.add(std::move(r));} catch(const std::bad_alloc&){return false;}
+            return true;
+        }
+        // Do not unwind erase_if after moving previously accepted owners.
+        try {if(!mob->is_dying())m_sleeping_wild.add(wild_record(*mob));}
+        catch(const std::bad_alloc&){return false;}
+        return true;
+    });
     { OC_ZONE("Mobs tick::navigation snapshots"); m_navigation.tick(chunks,player.position); }
     m_horses.erase(std::remove_if(m_horses.begin(), m_horses.end(),
         [&](const auto& horse) { if(horse.get()==m_ridden_horse||horse->is_tamed()||!far(horse))return false; if(!horse->is_dying())m_sleeping_wild.add(wild_record(*horse));return true; }), m_horses.end());
     m_target_aquatic=nullptr;
     if(m_wild_restore_grace)--m_wild_restore_grace;
     { OC_ZONE("Mobs tick::wake wild"); wake_wild(player,chunks); }
-    { OC_ZONE("Mobs tick::aquatic"); update_aquatic(dt,player,chunks,result); }
-    { OC_ZONE("Mobs tick::hostiles"); update_hostiles(dt, player, chunks, result); }
+    { OC_ZONE("Mobs tick::aquatic"); update_aquatic(dt,player,chunks,result,drops); }
+    { OC_ZONE("Mobs tick::hostiles"); update_hostiles(dt,player,chunks,drops,result); }
     if (!m_knights.empty()) {
         OC_ZONE("Mobs tick::knights");
         Knight_Player_View knight_view;
@@ -373,6 +450,24 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
                        }),
                        m_bosses.end());
     }
+    const auto update_leads=[&](auto& list){for(auto& mob:list){
+        if(!mob->leash)continue;
+        using Mode=Animal_Lead::Mode;
+        const auto p=mob->get_position();
+        glm::vec3 goal=player.position;
+        bool broken=mob->is_dying()||(mob->leash.mode==Mode::Held&&!player.alive);
+        if(!broken&&mob->leash.mode==Mode::Fence){
+            const auto a=mob->leash.anchor;
+            const auto type=aquatic_block(chunks,a.x,a.y,a.z);
+            if(!type){mob->lead_goal(p);continue;}
+            broken=get_block_props(*type).shape!=Block_Shape::Fence;
+            goal=Animal_Lead::post(a)-glm::vec3(0,.7f,0);
+        }
+        if(broken||Animal_Lead::snapped(p,goal)){
+            if(release_lead(mob->leash,p,drops))mob->lead_goal({});
+        }else mob->lead_goal(goal);
+    }};
+    update_leads(m_pigs);update_leads(m_cows);update_leads(m_sheep);update_leads(m_chickens);
     m_pig_respawn_cooldown = std::max(0.0f, m_pig_respawn_cooldown - dt);
     { OC_ZONE("Mobs tick::spawn pigs"); if(player.overworld&&!m_wild_restore_grace)spawn_missing_pigs(player.position, chunks); }
     { OC_ZONE("Mobs tick::update pigs");
@@ -389,8 +484,11 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
         }
 }
 
-    for(auto& chicken:m_chickens) if(chicken->take_egg_ready()) {
-        result.cargo_drops.emplace_back(chicken->get_position(),Item_Stack{Block_Types::Egg,1});
+    for(auto& chicken:m_chickens) if(chicken->egg_ready()) {
+        std::function<void()> publish;
+        if (!drops.prepare_mob_drop(chicken->get_position(),Item_Stack{Block_Types::Egg,1},publish)) continue;
+        publish();
+        chicken->commit_egg();
         result.sound(Audio::Sound::Chicken,chicken->get_position(),.6f,1);
     }
     { OC_ZONE("Mobs tick::herds"); update_herds(dt); }
@@ -398,13 +496,13 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
 
     // Убитые животные исчезают, когда доиграна анимация падения (мясо выпало ещё в момент удара).
     m_pigs.erase(std::remove_if(m_pigs.begin(), m_pigs.end(),
-                     [](const std::unique_ptr<Pig>& pig) { return pig->is_removable(); }),
+                     [](const std::unique_ptr<Pig>& pig) { return pig->is_removable()&&!pig->leash; }),
                  m_pigs.end());
 
     for (Passive_Kind kind : {Passive_Kind::Cow, Passive_Kind::Sheep, Passive_Kind::Chicken}) {
         auto& list = passive_list(kind);
         list.erase(std::remove_if(list.begin(), list.end(),
-        [](const std::unique_ptr<Passive_Animal>& animal) { return animal->is_removable(); }),
+        [](const std::unique_ptr<Passive_Animal>& animal) { return animal->is_removable()&&!animal->leash; }),
         list.end());
     }
     return result;
@@ -412,7 +510,7 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
 
 // --- Враги -----------------------------------------------------------------------------------
 
-void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk_Manager& chunks, Mob_Result& result) {
+void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk_Manager& chunks,Dropped_Item_Manager& drops,Mob_Result& result) {
     OC_ZONE("Mobs::update_hostiles");
     const auto* worldgen=chunks.world_generator();
     const bool nether=worldgen && worldgen->get_dimension_id()==Dimension_Id::Nether;
@@ -597,8 +695,16 @@ void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk
         contexts[i] = context;
     }
     Tick::parallel_for(m_hostiles.size(), 8, [&](std::size_t i) {
-        results[i] = m_hostiles[i]->update(dt, chunks, contexts[i], &m_navigation);
+        if(!m_hostiles[i]->has_recoverable_armor())
+            results[i] = m_hostiles[i]->update(dt,chunks,contexts[i],&m_navigation);
     });
+    for(std::size_t i=0;i<m_hostiles.size();++i){
+        auto& mob=*m_hostiles[i];
+        if(mob.has_recoverable_armor())with_hostile_armor(mob,drops,[&](Death_Admission admission){
+            results[i]=mob.update(dt,chunks,contexts[i],&m_navigation,admission);
+            return mob.is_dying();
+        });
+    }
     for (std::size_t i=0; i<m_hostiles.size(); ++i) {
         auto& hostile = *m_hostiles[i];
         auto* prey = spider_prey[i];
@@ -611,7 +717,7 @@ void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk
             result.hostile_explosion=glm::ivec3(glm::floor(hostile.get_position()));hostile.kill();
             m_hostile_respawn_cooldown[index_of(hostile.kind())]=Config::hostile_respawn_delay;
         }
-        result.add_player_hit(r.player_damage);
+        result.add_player_hit(r.player_damage,hostile.get_position());
         if(r.player_damage>0||r.hit_horse)result.sound(Audio::Sound::Hit,hostile.get_position(),.7f,2);
         if (r.hit_horse && prey && !prey->is_dying()) {
             const glm::vec3 pos = prey->get_position();
@@ -623,24 +729,15 @@ void Mobs_Update::update_hostiles(float dt, const Mob_Player_View& player, Chunk
         }
     }
 
-    // Commit offspring only after parallel updates finish.
-    std::vector<std::unique_ptr<Hostile_Mob>> children;
-    for(const auto& parent:m_hostiles){
+    // Per-parent transaction: reserve publication before removing the dead owner.
+    const auto parents=m_hostiles.size();
+    for(std::size_t j=0;j<parents;++j){
+        auto* parent=m_hostiles[j].get(); // stable even if vector reallocates
         if(!parent->is_removable()||!parent->splits_on_death())continue;
-        const unsigned tier=parent->slime_tier()-1;const auto origin=parent->get_position();
-        for(unsigned i=0;i<Hostile_Extras::child_count(parent->slime_tier());++i){
-            auto child=std::make_unique<Hostile_Mob>(Hostile_Kind::Slime,"Slime offspring",origin+glm::vec3(i?.35f:-.35f,0,0),tier);
-            if(!child->fits_at(child->get_position(),chunks)){
-                child=std::make_unique<Hostile_Mob>(Hostile_Kind::Slime,"Slime offspring",origin,tier);
-                if(!child->fits_at(origin,chunks))continue;
-            }
-            if(child->load_model()){child->alert(player.position);children.push_back(std::move(child));}
-        }
+        const bool committed=publish_slime_split(m_hostiles,parent->slime_tier(),parent->get_position(),player.position,chunks);
+        if(committed)parent->finish_split();
     }
-    m_hostiles.erase(std::remove_if(m_hostiles.begin(), m_hostiles.end(),
-                         [](const std::unique_ptr<Hostile_Mob>& hostile) { return hostile->is_removable(); }),
-                     m_hostiles.end());
-    for(auto& child:children)m_hostiles.push_back(std::move(child));
+    std::erase_if(m_hostiles,[](const auto& hostile){return hostile->is_removable()&&!hostile->splits_on_death();});
 }
 
 // --- По кадрам: лошади и езда (КОМПРОМИСС) ---------------------------------------------------
@@ -747,13 +844,15 @@ Mob_Result Mobs_Update::update_frame(float dt, const Mob_Player_View& player, co
         }
         horse->update(dt, chunks, horse_context, horse.get() == m_ridden_horse ? ride : no_input, &m_navigation);
         const Horse_Attack_Result hit = horse->consume_attack();
-        if (hit.hit && prey && !prey->is_dying() && has_line_of_sight(chunks,horse->get_position()+glm::vec3(0,1,0),prey->get_eye()) && prey->take_damage(hit.damage, horse->get_position())) {
+        if (!horse->is_dying() && hit.hit && prey && !prey->is_dying() && has_line_of_sight(chunks,horse->get_position()+glm::vec3(0,1,0),prey->get_eye()) && prey->take_damage(hit.damage, horse->get_position())) {
             m_hostile_respawn_cooldown[index_of(Hostile_Kind::Spider)] = Config::hostile_respawn_delay;
         }
     }
 
     if (m_ridden_horse) {
-        if (m_ridden_horse->consume_throw_request()) {
+        if (m_ridden_horse->is_dying()) {
+            result = dismount(false, current, blocked);
+        } else if (m_ridden_horse->consume_throw_request()) {
             // Дикая лошадь сбросила всадника.
             result = dismount(true, current, blocked);
         } else {
@@ -1033,7 +1132,11 @@ std::vector<std::string> Mobs_Update::debug_target_lines() const {
                 lines.push_back("HP: "+format_float("%.1f",m_target_aquatic->health));
                 if(m_target_aquatic->pet.tamed)lines.push_back(m_target_aquatic->pet.sitting?"Pet: stay":"Pet: follow");
                 if(m_target_aquatic->pet.baby)lines.push_back("Age: juvenile");
-                lines.push_back(m_target_aquatic->panic>0 ? "State: fleeing" : Aquatic::get(m_target_aquatic->kind).habitat==Aquatic::Habitat::Air?"State: flying":Aquatic::get(m_target_aquatic->kind).habitat==Aquatic::Habitat::Land?"State: walking":"State: swimming");
+                const auto habitat=Aquatic::get(m_target_aquatic->kind).habitat;
+                lines.push_back(m_target_aquatic->panic>0?"State: fleeing":
+                    habitat==Aquatic::Habitat::Water?"State: swimming":
+                    habitat==Aquatic::Habitat::Land?"State: walking":
+                    m_target_aquatic->pet.sitting?"State: waiting":"State: flying");
             }
             break;
         case Target_Kind::None:
@@ -1134,7 +1237,103 @@ float Mobs_Update::aim(const glm::vec3& eye, const glm::vec3& look_dir,float rea
             m_target_aquatic=a.get();
         }
     }
+    m_target_distance=best;
     return best;
+}
+
+std::optional<Mob_Name_Tag::Label> Mobs_Update::target_name_label() const {
+    const auto land=[this](const auto* mob)->std::optional<Mob_Name_Tag::Label> {
+        if(!mob||mob->is_dying()||mob->custom_name.empty())return {};
+        glm::vec3 lo,hi;
+        mob->compute_hitbox(lo,hi);
+        return Mob_Name_Tag::Label{{mob->get_position().x,hi.y+.18f,mob->get_position().z},mob->custom_name,m_target_distance};
+    };
+    switch(m_target_kind){
+    case Target_Kind::Pig:return land(m_target_pig);
+    case Target_Kind::Passive:return land(m_target_passive);
+    case Target_Kind::Horse:return land(m_target_horse);
+    case Target_Kind::Hostile:return land(m_target_hostile);
+    case Target_Kind::Aquatic:
+        if(m_target_aquatic&&!m_target_aquatic->is_dying()&&!m_target_aquatic->custom_name.empty()){
+            const auto& m=*m_target_aquatic;
+            const float height=Aquatic::get(m.kind).height*(m.pet.baby?.6f:1.f);
+            return Mob_Name_Tag::Label{m.position+glm::vec3(0,height+.18f,0),m.custom_name,m_target_distance};
+        }
+        break;
+    default:break;
+    }
+    return {};
+}
+
+bool Mobs_Update::release_lead(Animal_Lead::State& s,glm::vec3 pos,Dropped_Item_Manager& drops){
+    try{
+        std::function<void()> commit;
+        if(!Animal_Lead::release(s,[&]{return drops.prepare_mob_drop(pos,{Animal_Lead::item,1},commit);}))return false;
+        if(commit)commit();
+        return true;
+    }catch(const std::bad_alloc&){return false;}
+}
+
+bool Mobs_Update::has_held_leads()const {
+    const auto held=[](const auto& list){return std::any_of(list.begin(),list.end(),[](const auto& a){
+        return a->leash.mode==Animal_Lead::Mode::Held&&!a->is_dying();
+    });};
+    return held(m_pigs)||held(m_cows)||held(m_sheep)||held(m_chickens);
+}
+
+bool Mobs_Update::use_lead_post(glm::ivec3 cell){
+    const auto post=Animal_Lead::post(cell);
+    bool changed=false;
+    const auto take=[&](const auto& list){for(const auto& a:list){
+        if(a->is_dying()||a->leash.mode!=Animal_Lead::Mode::Held)continue;
+        if(Animal_Lead::snapped(a->get_position(),post))continue;
+        a->leash.mode=Animal_Lead::Mode::Fence;a->leash.anchor=cell;
+        changed=true;
+    }};
+    take(m_pigs);take(m_cows);take(m_sheep);take(m_chickens);
+    return changed;
+}
+
+void Mobs_Update::append_leads(glm::vec3 player,glm::vec3 look,Chunk_Manager& chunks,std::vector<Animal_Lead::Visual>& out) const{
+    const glm::vec3 flat{look.x,0,look.z};
+    const auto forward=glm::dot(flat,flat)>.001f?glm::normalize(flat):glm::vec3(0,0,-1);
+    const auto hand=player+glm::vec3(0,.76f,0)+forward*.32f+glm::cross(forward,glm::vec3(0,1,0))*.39f;
+    const auto push=[&](const auto& list){for(const auto& a:list)if(a->leash&&!a->is_dying()){
+        const auto p=a->get_position();const auto d=p-player;
+        if(glm::dot(d,d)>36.f*36.f)continue;
+        const auto q=glm::ivec3(glm::floor(p+glm::vec3(0,.65f,0)));
+        const auto anchor=a->leash.mode==Animal_Lead::Mode::Held?hand:Animal_Lead::post(a->leash.anchor);
+        out.push_back({p+glm::vec3(0,.6f,0),anchor,float(chunks.get_packed_light_world(q.x,q.y,q.z))});
+    }};
+    push(m_pigs);push(m_cows);push(m_sheep);push(m_chickens);
+}
+
+Mobs_Update::Shear_Result Mobs_Update::shear_at_dispenser(glm::ivec3 cell,Item_Stack& tool,Dropped_Item_Manager& drops) {
+    const int limit=effective_max_durability(tool);
+    if(tool.type!=Block_Types::Shears||tool.is_empty()||limit<=0||tool.damage>=limit)return Shear_Result::No_Target;
+    const glm::vec3 low(cell);
+    const glm::vec3 high=low+glm::vec3(1.f);
+    for(const auto& sheep:m_sheep){
+        if(sheep->is_dying()||sheep->is_baby()||!sheep->has_wool())continue;
+        const auto p=sheep->get_position();
+        if(glm::any(glm::greaterThan(glm::abs(p-(low+glm::vec3(.5f))),glm::vec3(2.f))))continue;
+        glm::vec3 lo,hi;
+        sheep->compute_hitbox(lo,hi);
+        if(glm::any(glm::lessThanEqual(hi,low))||glm::any(glm::greaterThanEqual(lo,high)))continue;
+        try{
+            static std::mt19937 wool_rng(std::random_device{}());
+            auto rng=wool_rng;
+            const int amount=std::uniform_int_distribution<int>(1,3)(rng);
+            std::function<void()> publish;
+            if(!drops.prepare_mob_drop(p,Item_Stack{Block_Types::White_Wool,amount},publish)||!publish)return Shear_Result::Retry;
+            if(!sheep->shear())continue;
+            publish();
+            wool_rng=rng;
+            if(++tool.damage>=limit)tool={};
+            return Shear_Result::Applied;
+        }catch(const std::bad_alloc&){return Shear_Result::Retry;}
+    }
+    return Shear_Result::No_Target;
 }
 
 Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_Manager& drops) {
@@ -1144,83 +1343,171 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
     if (!input.block_targets_entity || m_target_kind == Target_Kind::None) return result;
     const bool survival = input.survival;
 
-    // --- Кормление (ПКМ едой, которую животное ест) ----------------------------------------
+    // ПКМ: изменение моба и списание принадлежат одному владельцу симуляции.
+    // Чат/аудио не участвуют в принятии транзакции.
     if (input.right_click) {
-        if(input.player.alive&&m_target_aquatic && !m_target_aquatic->is_dying()){
+        if (!input.player.alive || (survival && (!input.inventory ||
+            input.inventory->get_selected_block()!=input.held_block ||
+            (input.held_block!=Block_Types::Air && !input.inventory->has_selected_resource(input.held_block))))) {
+            result.cancel_block_actions=true;
+            return result;
+        }
+        const auto use_item=[&](auto&& edit) {
+            try {
+                if (!survival) return edit();
+                return input.inventory && input.inventory->use_selected_after_commit(input.held_block,edit);
+            } catch(const std::bad_alloc&) { return false; }
+        };
+        const auto feedback=[&](auto&& make_text) noexcept {
+            try { if(input.chat) input.chat(make_text()); } catch(...) { /* игровое состояние уже принято */ }
+        };
+        if(input.held_block==Animal_Lead::item||input.held_block==Block_Types::Air){
+            const auto apply=[&](auto* mob){
+                if(!mob||mob->is_dying())return false;
+                if(mob->leash){
+                    if(release_lead(mob->leash,mob->get_position(),drops)){
+                        mob->lead_goal({});
+                        result.sound(Audio::Sound::Cloth,mob->get_position(),.6f,2);
+                        feedback([]{return tr("lead.removed");});
+                        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Lead] Released");
+                    }
+                    return true;
+                }
+                if(input.held_block!=Animal_Lead::item)return false;
+                if(use_item([&]{mob->leash={Animal_Lead::Mode::Held,survival,{}};return true;})){
+                    result.sound(Audio::Sound::Cloth,mob->get_position(),.6f,2);
+                    feedback([]{return tr("lead.attached");});
+                    if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Lead] Attached");
+                }
+                return true;
+            };
+            if((m_target_kind==Target_Kind::Pig&&apply(m_target_pig))||(m_target_kind==Target_Kind::Passive&&apply(m_target_passive))){
+                result.cancel_block_actions=true;return result;
+            }
+        }
+        if(input.held_block==Block_Types::Iron_Bucket && m_target_passive &&
+           Milk_Use::can_milk(m_target_passive->kind()==Passive_Kind::Cow,
+                              !m_target_passive->is_baby(),!m_target_passive->is_dying())) {
+            result.cancel_block_actions=true;
+            if(input.inventory&&Milk_Use::fill_bucket(*input.inventory))
+                result.sound(Audio::Sound::Splash,m_target_passive->get_position(),.5f,2);
+            return result;
+        }
+        if(input.held_block==Block_Types::Mob_Name_Tag){
+            result.cancel_block_actions=true;
+            std::string* name=nullptr;
+            glm::vec3 pos{};
+            const auto select=[&](auto* mob){
+                if(mob&&!mob->is_dying()){name=&mob->custom_name;pos=mob->get_position();}
+            };
+            switch(m_target_kind){
+            case Target_Kind::Pig:select(m_target_pig);break;
+            case Target_Kind::Passive:select(m_target_passive);break;
+            case Target_Kind::Horse:select(m_target_horse);break;
+            case Target_Kind::Hostile:select(m_target_hostile);break;
+            case Target_Kind::Aquatic:select(m_target_aquatic);break;
+            default:break; // bosses use their fixed encounter titles
+            }
+            // Apply the selected physical stack, not just a matching item ID.
+            const auto apply=[&]{
+                return Mob_Name_Tag::apply(name,input.held_stack,use_item);
+            };
+            try {
+                if(apply()) result.sound(Audio::Sound::Click,pos,.65f,2);
+            } catch(const std::bad_alloc&) {}
+            return result;
+        }
+        if(m_target_aquatic && !m_target_aquatic->is_dying()){
             auto& a=*m_target_aquatic;auto& pet=a.pet;
             const bool tameable=Aquatic::tamable(a.kind);
             // Оцелот может доверять игроку, но не превращается в домашнего кота.
-            if(a.kind==Aquatic::Kind::Ocelot&&!a.trusted&&input.held_block==Block_Types::Raw_Fish&&
-               (!survival||!input.held_stack.is_empty())){
-                result.cancel_block_actions=true;result.consume_held_item=survival;
-                if(!survival||std::uniform_int_distribution<int>(0,2)(m_aquatic_rng)==0){
-                    a.trusted=true;a.owned=true;a.panic=0;a.think=0;
-                    if(input.chat)input.chat("Ocelot now trusts you");
-                }else if(input.chat)input.chat("Ocelot is still wary");
-                result.sound(Audio::Sound::Cat,a.position,.85f,2);return result;
+            if(a.kind==Aquatic::Kind::Ocelot&&!a.trusted&&input.held_block==Block_Types::Raw_Fish){
+                result.cancel_block_actions=true;
+                if(use_item([&]{
+                    if(!survival||std::uniform_int_distribution<int>(0,2)(m_aquatic_rng)==0){
+                        a.trusted=true;a.owned=true;a.panic=0;a.think=0;
+                    } return true; // неудачная попытка тоже расходует корм
+                })) {
+                    feedback([&]{return a.trusted?"Ocelot now trusts you":"Ocelot is still wary";});
+                    result.sound(Audio::Sound::Cat,a.position,.85f,2);
+                } return result;
             }
-            const bool food=!survival||!input.held_stack.is_empty();
-            const auto action=Pets::action(tameable,food&&Aquatic::tame_food(a.kind,input.held_block),food&&Aquatic::breed_food(a.kind,input.held_block),pet,a.health<Aquatic::get(a.kind).hp);
-            const auto cue=a.kind==Aquatic::Kind::Dog?Audio::Sound::Dog:a.kind==Aquatic::Kind::Cat?Audio::Sound::Cat:Audio::Sound::Eat;
+            const auto action=Pets::action(tameable,Aquatic::tame_food(a.kind,input.held_block),Aquatic::breed_food(a.kind,input.held_block),pet,a.health<Aquatic::get(a.kind).hp);
+            const auto cue=a.kind==Aquatic::Kind::Dog?Audio::Sound::Dog:a.kind==Aquatic::Kind::Cat?Audio::Sound::Cat:
+                           a.kind==Aquatic::Kind::CrestedWhistler?Audio::Sound::Bird:Audio::Sound::Eat;
             if(action!=Pets::Feed::None){
                 result.cancel_block_actions=true;
-                if(action==Pets::Feed::Tame){
-                    result.consume_held_item=survival;
-                    if(!survival||std::uniform_int_distribution<int>(0,2)(m_aquatic_rng)==0){pet.tamed=true;a.owned=true;a.panic=0;a.think=0;if(input.chat)input.chat("Pet tamed! Right click with empty hand: sit/follow");}
-                    else if(input.chat)input.chat("Not tamed yet");
-                }else{
-                    result.consume_held_item=survival;
-                    if(action==Pets::Feed::Heal)a.health=std::min(Aquatic::get(a.kind).hp,a.health+4.f);
-                    else {pet.love=Pets::love_ticks;if(input.chat)input.chat("Ready to breed");}
-                }
-                result.sound(cue,a.position,.85f,2);return result;
+                if(use_item([&]{
+                    if(action==Pets::Feed::Tame){
+                        if(!survival||std::uniform_int_distribution<int>(0,2)(m_aquatic_rng)==0){pet.tamed=true;a.owned=true;a.panic=0;a.think=0;}
+                    }else if(action==Pets::Feed::Heal)a.health=std::min(Aquatic::get(a.kind).hp,a.health+4.f);
+                    else pet.love=Pets::love_ticks;
+                    return true;
+                })){
+                    if(action==Pets::Feed::Tame)feedback([&]{return pet.tamed?"Pet tamed! Right click with empty hand: sit/follow":"Not tamed yet";});
+                    else if(action==Pets::Feed::Breed)feedback([]{return "Ready to breed";});
+                    result.sound(cue,a.position,.85f,2);
+                } return result;
             }
-            if(pet.tamed&&input.held_block==Block_Types::Air){pet.sitting=!pet.sitting;a.velocity=a.desired=glm::vec3(0);a.think=0;result.cancel_block_actions=true;result.sound(cue,a.position);if(input.chat)input.chat(pet.sitting?"Pet: stay":"Pet: follow");return result;}
+            if(pet.tamed&&input.held_block==Block_Types::Air){pet.sitting=!pet.sitting;a.velocity=a.desired=glm::vec3(0);a.think=0;result.cancel_block_actions=true;result.sound(cue,a.position);feedback([&]{return pet.sitting?"Pet: stay":"Pet: follow";});return result;}
             if((tameable&&Aquatic::tame_food(a.kind,input.held_block))||Aquatic::breed_food(a.kind,input.held_block)){result.cancel_block_actions=true;return result;}
         }
-        if(m_target_aquatic && m_target_aquatic->kind==Aquatic::Kind::SlimeJellyfish){
+        if(m_target_aquatic && !m_target_aquatic->is_dying() && m_target_aquatic->kind==Aquatic::Kind::SlimeJellyfish){
             auto& a=*m_target_aquatic;
             result.cancel_block_actions=true;
-            if(input.held_block==Block_Types::Chest && (!survival||!input.held_stack.is_empty())){
-                if(!a.cargo)a.cargo=std::make_shared<Block_Entity>();
-                if(Aquatic::attach_chest(*a.cargo)){a.owned=true;result.consume_held_item=survival;result.sound(Audio::Sound::Chest,a.position);}
-                if(input.chat)input.chat("Cargo chests: "+std::to_string(a.cargo->slots.size()/27)+" / 3");
-            }else if(!is_riding() && input.player.alive && (!input.blocked||!input.blocked(a.seat()))){
+            if(input.held_block==Block_Types::Chest){
+                if(use_item([&]{
+                    auto cargo=a.cargo ? a.cargo : std::make_shared<Block_Entity>();
+                    if(!Aquatic::attach_chest(*cargo))return false;
+                    a.cargo=std::move(cargo);a.owned=true;return true;
+                }))result.sound(Audio::Sound::Chest,a.position);
+                feedback([&]{return "Cargo chests: "+std::to_string(a.cargo?a.cargo->slots.size()/27:0)+" / 3";});
+            }else if(!is_riding() && (!input.blocked||!input.blocked(a.seat()))){
                 m_ridden_slime=&a;a.owned=true;m_last_seat_position=a.seat();m_dismount_requested=false;
                 result.set_riding=true;result.riding=true;result.set_player_position=true;result.player_position=a.seat();
             }
             return result;
         }
-        // Shears work on grown, unsheared sheep, without dealing damage.
-        if (m_target_passive && m_target_passive->kind() == Passive_Kind::Sheep &&
-            input.held_block == Block_Types::Shears && m_target_passive->shear()) {
-            static std::mt19937 wool_rng(std::random_device{}());
-            const int amount = std::uniform_int_distribution<int>(1, 3)(wool_rng);
-            drops.spawn_from_mob(m_target_passive->get_position(), Item_Stack{Block_Types::White_Wool, amount});
-            result.damage_held_tool = survival;
-            result.cancel_block_actions = true;
-            if (input.chat) input.chat("Sheep sheared: +" + std::to_string(amount) + " white wool");
+        // Стрижка: сначала готовим дроп, затем меняем овцу и публикуем шерсть.
+        if (m_target_passive && m_target_passive->kind() == Passive_Kind::Sheep && input.held_block == Block_Types::Shears) {
+            result.cancel_block_actions=true;
+            auto& sheep=*m_target_passive;
+            if(sheep.is_dying()||sheep.is_baby()||!sheep.has_wool())return result;
+            try {
+                if(survival){
+                    const auto tool=input.inventory->get_selected_stack();
+                    const int max=effective_max_durability(tool);
+                    if(max<=0 || tool.damage>=max)return result;
+                }
+                static std::mt19937 wool_rng(std::random_device{}());
+                auto rng=wool_rng;
+                const int amount=std::uniform_int_distribution<int>(1,3)(rng);
+                std::function<void()> publish;
+                if(!drops.prepare_mob_drop(sheep.get_position(),Item_Stack{Block_Types::White_Wool,amount},publish)||!sheep.shear())return result;
+                publish();wool_rng=rng;
+                if(survival && input.inventory->damage_selected_tool(1))result.sound(Audio::Sound::ToolBreak,input.player.position,.8f,3);
+                feedback([&]{return "Sheep sheared: +"+std::to_string(amount)+" white wool";});
+            }catch(const std::bad_alloc&) { /* подготовка дропа/визуального состояния отказала */ }
             return result;
         }
         bool fed = false;
-        if (m_target_pig && Pig::accepts_food(input.held_block) && m_target_pig->breeding().can_be_fed()) {
-            m_target_pig->breeding().start_love();
-            fed = true;
-        } else if (m_target_passive && m_target_passive->accepts_food(input.held_block) &&
-            m_target_passive->breeding().can_be_fed()) {
-            m_target_passive->breeding().start_love();
-            fed = true;
-        } else if (m_target_horse && Horse::accepts_food(input.held_block) && m_target_horse->feed(input.held_block)) {
-            fed = true;
-            if (input.chat) input.chat(std::string("Horse ate: ") + get_block_props(input.held_block).name);
+        if (m_target_pig && !m_target_pig->is_dying() && Pig::accepts_food(input.held_block) && m_target_pig->breeding().can_be_fed()) {
+            result.cancel_block_actions=true;
+            fed=use_item([&]{m_target_pig->breeding().start_love();return true;});
+        } else if (m_target_passive && !m_target_passive->is_dying() && m_target_passive->accepts_food(input.held_block) && m_target_passive->breeding().can_be_fed()) {
+            result.cancel_block_actions=true;
+            fed=use_item([&]{m_target_passive->breeding().start_love();return true;});
+        } else if (m_target_horse && !m_target_horse->is_dying() && Horse::accepts_food(input.held_block)) {
+            if(m_target_horse->breeding().can_be_fed()){
+                result.cancel_block_actions=true;
+                fed=use_item([&]{return m_target_horse->feed(input.held_block);});
+                if(fed)feedback([&]{return std::string("Horse ate: ")+get_block_props(input.held_block).name;});
+                return result;
+            }
         }
-
-        if (fed) {
-            result.consume_held_item = survival;
-            result.cancel_block_actions = true;
-        } else if (m_target_horse && !is_riding() && !m_target_horse->is_baby()) {
-            // Не еда — садимся верхом (жеребёнка оседлать нельзя).
-            result = mount(*m_target_horse, input.player);
+        if (fed || result.cancel_block_actions) return result;
+        if(m_target_horse && !m_target_horse->is_dying() && !is_riding() && !m_target_horse->is_baby()) {
+            result=mount(*m_target_horse,input.player);
         }
     }
 
@@ -1247,83 +1534,102 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
         damage *= mob_hit_zone_damage_multiplier(m_target_hit_zone);
 
         static std::mt19937 s_drop_rng(std::random_device{}());
-        const auto roll = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(s_drop_rng); };
-
-        // XP is awarded once per death, never on damage and never for /killall.
-        auto reward_xp=[&](const glm::vec3& at, int low, int high) {
-            if (survival) drops.spawn_experience(at, roll(low,high));
-        };
         bool hit = false;
         float health_before = 0.0f;
         glm::vec3 attacked_position(0.0f);
+        // Admission is invoked only for effective lethal damage, after armor and shields.
+        const auto strike = [&](auto&& damage_target, auto&& build_reward,bool repay_in_creative=false) {
+            std::function<void()> publish;
+            bool rejected = false;
+            auto admit = [&]() {
+                if(!survival&&!repay_in_creative)return true;
+                try {
+                    auto rng = s_drop_rng;
+                    const auto roll = [&](int lo,int hi) { return std::uniform_int_distribution<int>(lo,hi)(rng); };
+                    std::vector<Item_Stack> loot;
+                    int xp = 0;
+                    build_reward(roll,loot,xp);
+                    if (drops.prepare_mob_rewards(attacked_position,loot,xp,publish)) {
+                        s_drop_rng = rng;
+                        return true;
+                    }
+                } catch (const std::bad_alloc&) {}
+                rejected = true;
+                return false;
+            };
+            const bool killed = damage_target(Death_Admission::from(admit));
+            if (killed && publish) publish();
+            if (rejected) hit = false;
+            return killed;
+        };
+        const int looting = std::clamp(input.held_stack.enchant_looting,0,3);
         if (m_target_aquatic) {
             auto& a=*m_target_aquatic;
             hit=true; health_before=a.health; attacked_position=a.position;
-            if(a.take_damage((survival||input.projectile_damage>0.f)?damage:1000.f,input.player.position)) {
-                reward_xp(a.position,1,3); m_aquatic_spawn_ticks=100;
-                if(survival&&a.kind==Aquatic::Kind::Fish) drops.spawn_from_mob(a.position,Item_Stack{Block_Types::Raw_Fish,1});
-            }
+            if (strike([&](Death_Admission gate){return a.take_damage((survival||input.projectile_damage>0.f)?damage:1000.f,input.player.position,gate);},
+                [&](auto roll,auto& loot,int& xp){
+                xp=roll(1,3);
+                if(survival&&a.kind==Aquatic::Kind::Fish) loot.push_back(Item_Stack{Block_Types::Raw_Fish,1});
+                })) {m_aquatic_spawn_ticks=100;}
         } else if (m_target_pig) {
             health_before = m_target_pig->get_health();
             attacked_position = m_target_pig->get_position();
             const float d = (survival||input.projectile_damage>0.f) ? damage : Config::pig_max_health * 100.0f;
             hit = true;
-            if (m_target_pig->take_damage(d, input.player.position)) {
-                reward_xp(m_target_pig->get_position(),1,3);
-                m_pig_respawn_cooldown = Config::pig_respawn_delay;
+            if (strike([&](Death_Admission gate){return m_target_pig->take_damage(d, input.player.position,gate);},
+                [&](auto roll,auto& loot,int& xp){
+                xp=roll(1,3);
                 if (survival) {
-                    drops.spawn_from_mob(m_target_pig->get_position(),
-                        Item_Stack{Block_Types::Raw_Porkchop, roll(Config::pig_drop_min, Config::pig_drop_max + input.held_stack.enchant_looting)});
+                    loot.push_back(Item_Stack{Block_Types::Raw_Porkchop, roll(Config::pig_drop_min, Config::pig_drop_max + looting)});
                 }
-            }
+                })) {m_pig_respawn_cooldown = Config::pig_respawn_delay;}
         } else if (m_target_passive) {
             health_before = m_target_passive->get_health();
             attacked_position = m_target_passive->get_position();
             const Passive_Stats& st = m_target_passive->stats();
             const float d = (survival||input.projectile_damage>0.f) ? damage : st.max_health * 100.0f;
             hit = true;
-            if (m_target_passive->take_damage(d, input.player.position)) {
-                reward_xp(m_target_passive->get_position(),1,3);
-                m_passive_respawn_cooldown[index_of(m_target_passive->kind())] = st.respawn_delay;
+            if (strike([&](Death_Admission gate){return m_target_passive->take_damage(d, input.player.position,gate);},
+                [&](auto roll,auto& loot,int& xp){
+                xp=roll(1,3);
                 if (survival && st.drop_item != Block_Types::Air &&
                     (m_target_passive->kind() != Passive_Kind::Sheep || m_target_passive->has_wool())) {
-                    drops.spawn_from_mob(m_target_passive->get_position(),
-                        Item_Stack{st.drop_item, roll(st.drop_min, st.drop_max + input.held_stack.enchant_looting)});
+                    loot.push_back(Item_Stack{st.drop_item, roll(st.drop_min, st.drop_max + looting)});
                 }
                 if (survival && m_target_passive->kind() == Passive_Kind::Chicken)
-                    drops.spawn_from_mob(m_target_passive->get_position(),Item_Stack{Block_Types::Feather,roll(1,2)});
+                    loot.push_back(Item_Stack{Block_Types::Feather,roll(1,2)});
                 if (survival && m_target_passive->kind() == Passive_Kind::Cow) {
-                    drops.spawn_from_mob(m_target_passive->get_position(),
-                        Item_Stack{Block_Types::Leather, roll(Config::cow_leather_min, Config::cow_leather_max)});
+                    loot.push_back(Item_Stack{Block_Types::Leather, roll(Config::cow_leather_min, Config::cow_leather_max)});
                 }
-            }
+                })) {m_passive_respawn_cooldown[index_of(m_target_passive->kind())] = st.respawn_delay;}
         } else if (m_target_horse) {
             health_before = m_target_horse->get_health();
             attacked_position = m_target_horse->get_position();
             const float d = (survival||input.projectile_damage>0.f) ? damage : Config::horse_max_health * 100.0f;
             hit = true;
-            if (m_target_horse->take_damage(d, input.player.position)) {
-                reward_xp(m_target_horse->get_position(),1,3);
-                m_horse_respawn_cooldown = Config::horse_respawn_delay;
+            if (strike([&](Death_Admission gate){return m_target_horse->take_damage(d, input.player.position,gate);},
+                [&](auto roll,auto& loot,int& xp){
+                xp=roll(1,3);
                 if (survival) {
-                    drops.spawn_from_mob(m_target_horse->get_position(),
-                        Item_Stack{Block_Types::Raw_Horse_Meat, roll(Config::horse_drop_min, Config::horse_drop_max + input.held_stack.enchant_looting)});
-                    drops.spawn_from_mob(m_target_horse->get_position(),
-                        Item_Stack{Block_Types::Leather, roll(Config::horse_leather_min, Config::horse_leather_max)});
+                    loot.push_back(Item_Stack{Block_Types::Raw_Horse_Meat, roll(Config::horse_drop_min, Config::horse_drop_max + looting)});
+                    loot.push_back(Item_Stack{Block_Types::Leather, roll(Config::horse_leather_min, Config::horse_leather_max)});
                 }
-            }
+                })) {m_horse_respawn_cooldown = Config::horse_respawn_delay;}
         } else if (m_target_hostile) {
             health_before = m_target_hostile->get_health();
             attacked_position = m_target_hostile->get_position();
             const Hostile_Stats& st = m_target_hostile->stats();
             const float d = (survival||input.projectile_damage>0.f) ? damage : st.max_health * 100.0f;
             hit = true;
-            if (m_target_hostile->take_damage(d, input.player.position)) {
-                reward_xp(m_target_hostile->get_position(),4,7);
+            if (strike([&](Death_Admission gate){return m_target_hostile->take_damage(d, input.player.position,gate);},
+                [&](auto roll,auto& loot,int& xp){
+                append_hostile_armor(*m_target_hostile,loot);
+                if(!survival)return;
+                xp=roll(4,7);
                 if (survival && m_target_hostile->kind()==Hostile_Kind::Skeleton)
-                    drops.spawn_from_mob(m_target_hostile->get_position(),Item_Stack{Block_Types::Bone,roll(1,2+input.held_stack.enchant_looting)});
+                    loot.push_back(Item_Stack{Block_Types::Bone,roll(1,2+looting)});
                 if (survival && m_target_hostile->kind()==Hostile_Kind::Zombie && roll(1,20)==1)
-                    drops.spawn_from_mob(m_target_hostile->get_position(),Item_Stack{Block_Types::Potato,1});
+                    loot.push_back(Item_Stack{Block_Types::Potato,1});
                 if(survival){Block_Types item=Block_Types::Air;switch(m_target_hostile->kind()){
                     case Hostile_Kind::SporeCrawler:item=Block_Types::Gunpowder;break;
                     case Hostile_Kind::RiftScarab:item=Block_Types::Rift_Crystal;break;
@@ -1335,24 +1641,24 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
                     case Hostile_Kind::EchoWailer:item=Block_Types::Nether_Fossil;break;
                     case Hostile_Kind::BasaltHopper:item=Block_Types::Blackglass;break;
                     default:break;}
-                    if(item!=Block_Types::Air){const int count=roll(0,2+input.held_stack.enchant_looting);if(count>0)drops.spawn_from_mob(m_target_hostile->get_position(),Item_Stack{item,count});}}
-                m_hostile_respawn_cooldown[index_of(m_target_hostile->kind())] = Config::hostile_respawn_delay;
-            }
+                    if(item!=Block_Types::Air){const int count=roll(0,2+looting);if(count>0)loot.push_back(Item_Stack{item,count});}}
+                },m_target_hostile->has_recoverable_armor())) {m_hostile_respawn_cooldown[index_of(m_target_hostile->kind())] = Config::hostile_respawn_delay;}
         } else if (m_target_boss) {
             health_before = m_target_boss->get_health();
             attacked_position = m_target_boss->get_position();
             // В креативе босс умирает от одного удара: иначе его нельзя проверить без выживания.
             const float d = (survival||input.projectile_damage>0.f) ? damage : boss_stats(m_target_boss->kind()).max_health * 100.0f;
             hit = true;
-            if (m_target_boss->take_damage(d, input.player.position, m_target_boss_part))
-                reward_xp(m_target_boss->get_position(),30,50);
+            strike([&](Death_Admission gate){return m_target_boss->take_damage(d, input.player.position, m_target_boss_part,gate);},
+                [](auto roll,auto&,int& xp){xp=roll(30,50);});
         } else if (m_target_knight) {
             health_before = m_target_knight->get_health();
             attacked_position = m_target_knight->get_position();
             const float d = (survival||input.projectile_damage>0.f) ? damage : Knight_Ai::MAX_HEALTH * 100.0f;
             hit = true;
-            if (m_target_knight->take_damage(d, input.player.position)) reward_xp(m_target_knight->get_position(),30,50);
-            m_target_knight->observe_player_hit(input.player.position);
+            strike([&](Death_Admission gate){return m_target_knight->take_damage(d, input.player.position,gate);},
+                [](auto roll,auto&,int& xp){xp=roll(30,50);});
+            if(hit&&!m_target_knight->is_dying())try {m_target_knight->observe_player_hit(input.player.position);}catch(const std::bad_alloc&){}
         }
         if (hit) {
             float health_after = health_before;
@@ -1366,7 +1672,17 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
             else if (m_target_knight) { health_after = m_target_knight->get_health(); killed = m_target_knight->is_dying(); }
             // Ignore swings blocked by temporary invulnerability.
             if (health_after < health_before){
-                notify_peaceful_mobs(attacked_position, input.player.position, killed);
+                if(!killed&&input.projectile_effect){
+                    auto* effects=m_target_aquatic?&m_target_aquatic->effects():
+                        m_target_pig?&m_target_pig->effects():m_target_passive?&m_target_passive->effects():
+                        m_target_horse?&m_target_horse->effects():m_target_hostile?&m_target_hostile->effects():
+                        m_target_boss?&m_target_boss->effects():m_target_knight?&m_target_knight->effects():nullptr;
+                    if(effects)try{
+                        const auto& p=*input.projectile_effect;effects->apply(p.effect,p.duration,p.amplifier);
+                    }catch(const std::bad_alloc&){}
+                }
+                try { notify_peaceful_mobs(attacked_position, input.player.position, killed); }
+                catch(const std::bad_alloc&) { /* reward and hit already committed */ }
                 result.sound(killed?Audio::Sound::Death:Audio::Sound::Hit,attacked_position,.85f,3);
             }else if(m_target_boss)result.sound(Audio::Sound::Metal,attacked_position,.65f,2);
         }
@@ -1385,7 +1701,7 @@ bool Mobs_Update::summon_boss(Boss_Kind kind, const glm::vec3& around, Chunk_Man
         // У игрока позиция ног обычно находится выше поверхности на высоту его
         // собственного спавна/коллизии. Нельзя использовать её как floor_y арены:
         // иначе рыцарь мог зависнуть на этой высоте или появиться внутри склона.
-        // Ищем реальную площадку рядом с игроком и оставляем рыцарю 4 блока высоты.
+        // Ищем реальную площадку и проверяем весь объём семиблочного рыцаря.
         static std::mt19937 knight_spawn_rng(std::random_device{}());
         bool found_spawn = false;
         std::uniform_real_distribution<float> angle_dist(0.0f, 6.2831853f);
@@ -1401,47 +1717,35 @@ bool Mobs_Update::summon_boss(Boss_Kind kind, const glm::vec3& around, Chunk_Man
             const int bottom = std::max(Config::world_min_y, static_cast<int>(std::floor(around.y)) - 24);
 
             for (int y = top; y >= bottom; --y) {
-                const auto chunk = chunks.get_chunk_coords_for_world(bx, y, bz);
-            const auto head_chunk = chunks.get_chunk_coords_for_world(bx, y + 2, bz);
-            if (!chunks.is_chunk_loaded(chunk.x, chunk.y, chunk.z) ||
-                !chunks.is_chunk_loaded(head_chunk.x, head_chunk.y, head_chunk.z)) continue;
-            const Block_Types ground = chunks.get_block_world(bx, y, bz);
-                if (!get_block_props(ground).is_solid) continue;
-
-                bool clear_column = true;
-                // Включаем небольшой запас над головой: BODY_HEIGHT рыцаря > 3 блока.
-                for (int dy = 1; dy <= 4; ++dy) {
-                    const Block_Properties& above = get_block_props(chunks.get_block_world(bx, y + dy, bz));
-                    if (above.is_solid || above.state == Block_State::Liquid) {
-                        clear_column = false;
-                        break;
-                    }
-                }
-                if (!clear_column) continue;
-
-                // Проверяем четыре угла широкой коллизии, чтобы не заспавнить его
-                // наполовину в стене/скале.
-                const int offsets[4][2] = {
-                    {-1, -1}, {-1, 1}, {1, -1}, {1, 1}
-                };
-                for (const auto& offset : offsets) {
-                    for (int dy = 1; dy <= 4; ++dy) {
-                        const Block_Properties& edge = get_block_props(chunks.get_block_world(
-                            bx + offset[0], y + dy, bz + offset[1]));
-                        if (edge.is_solid || edge.state == Block_State::Liquid) {
-                            clear_column = false;
-                            break;
-                        }
-                    }
-                    if (!clear_column) break;
-                }
-                if (!clear_column) continue;
+                const auto ground_chunk = chunks.get_chunk_coords_for_world(bx, y, bz);
+                if (!chunks.is_chunk_loaded(ground_chunk.x, ground_chunk.y, ground_chunk.z)) continue;
+                if (!get_block_props(chunks.get_block_world(bx,y,bz)).is_solid) continue;
 
                 const glm::vec3 candidate(x, static_cast<float>(y + 1), z);
+                const int x0=int(std::floor(x-Knight_Ai::BODY_HALF_X));
+                const int x1=int(std::floor(x+Knight_Ai::BODY_HALF_X));
+                const int z0=int(std::floor(z-Knight_Ai::BODY_HALF_Z));
+                const int z1=int(std::floor(z+Knight_Ai::BODY_HALF_Z));
+                const int y1=y+int(std::ceil(Knight_Ai::BODY_HEIGHT));
+                if(y1>Config::world_max_y)continue;
+                bool clear_volume=true;
+                for(int dy=y+1;dy<=y1 && clear_volume;++dy)
+                    for(int dz=z0;dz<=z1 && clear_volume;++dz)
+                        for(int dx=x0;dx<=x1;++dx){
+                            const auto cell=chunks.get_chunk_coords_for_world(dx,dy,dz);
+                            if(!chunks.is_chunk_loaded(cell.x,cell.y,cell.z)){
+                                clear_volume=false;
+                                break;
+                            }
+                            const auto& prop=get_block_props(chunks.get_block_world(dx,dy,dz));
+                            if(prop.is_solid || prop.state==Block_State::Liquid){clear_volume=false;break;}
+                        }
+                if(!clear_volume)continue;
+
                 // /boss призывает рыцаря для немедленного боя: выбираем не только
                 // свободную площадку, но и точку с чистой линией обзора к игроку.
                 // Сам ИИ всё равно перепроверяет видимость каждый тик и каждый удар.
-                const glm::vec3 knight_eye = candidate + glm::vec3(0.0f, 2.25f, 0.0f);
+                const glm::vec3 knight_eye = candidate + glm::vec3(0.0f, Knight_Ai::BODY_HEIGHT*.72f, 0.0f);
                 const glm::vec3 player_eye = around + glm::vec3(0.0f, 1.35f, 0.0f);
                 if (!has_line_of_sight(chunks, knight_eye, player_eye)) continue;
 
@@ -1463,8 +1767,10 @@ bool Mobs_Update::summon_boss(Boss_Kind kind, const glm::vec3& around, Chunk_Man
             return false;
         }
         m_knights.push_back(std::move(knight));
-        LOG_INFO("Summoned Knight_Ai at (" + std::to_string(spawn.x) + ", " +
-                 std::to_string(spawn.y) + ", " + std::to_string(spawn.z) + ")");
+        // Diagnostics cannot turn a published boss into a failed egg transaction.
+        try { LOG_INFO("Summoned Knight_Ai at (" + std::to_string(spawn.x) + ", " +
+                 std::to_string(spawn.y) + ", " + std::to_string(spawn.z) + ")"); }
+        catch (...) {}
         return true;
     }
 
@@ -1565,12 +1871,34 @@ bool Mobs_Update::is_spawn_egg(Block_Types type) {
         case Block_Types::Spider_Spawn_Egg: case Block_Types::SporeCrawler_Spawn_Egg: case Block_Types::RiftScarab_Spawn_Egg: case Block_Types::Witch_Spawn_Egg: case Block_Types::Slime_Spawn_Egg: case Block_Types::Stone_Colossus_Spawn_Egg:
         case Block_Types::Shadow_Stalker_Spawn_Egg: case Block_Types::Knight_Spawn_Egg:
         case Block_Types::Moon_Princess_Spawn_Egg: case Block_Types::Sun_Princess_Spawn_Egg:
+        case Block_Types::Crested_Whistler_Spawn_Egg:
             return true;
         default: return false;
     }
 }
 
+bool Mobs_Update::hatch_chicks(const glm::vec3& feet,unsigned count) {
+    if(count!=1&&count!=4)return false;
+    auto& chickens=passive_list(Passive_Kind::Chicken);
+    std::array<std::unique_ptr<Passive_Animal>,4> staged{};
+    for(unsigned i=0;i<count;++i){
+        auto chick=std::make_unique<Passive_Animal>(Passive_Kind::Chicken,"Hatched chick",feet);
+        if(!chick->load_model())return false;
+        chick->breeding().make_baby();
+        staged[i]=std::move(chick);
+    }
+    if(chickens.size()+count>chickens.capacity())
+        chickens.reserve(std::max(chickens.size()+count,chickens.capacity()*2u));
+    for(unsigned i=0;i<count;++i)chickens.push_back(std::move(staged[i]));
+    return true;
+}
+
 bool Mobs_Update::spawn_from_egg(Block_Types type, const glm::vec3& feet, Chunk_Manager& chunks) {
+    if(type==Block_Types::Crested_Whistler_Spawn_Egg){
+        constexpr auto kind=Aquatic::Kind::CrestedWhistler;
+        if(!aquatic_fits(chunks,feet,Aquatic::get(kind))||remaining_wild_spawn_slots()<=0)return false;
+        return add_aquatic(kind,feet,++m_aquatic_school);
+    }
     static int egg_counter = 0;
     const std::string name = "Egg spawn #" + std::to_string(++egg_counter);
     if (type == Block_Types::Pig_Spawn_Egg) {
@@ -1684,6 +2012,21 @@ namespace {
     glm::vec3 body_center(const glm::vec3& feet) { return feet + glm::vec3(0.0f, 0.5f, 0.0f); }
 }
 
+void Mobs_Update::visit_cloud_targets(const std::function<void(glm::vec3,float,Status_Effects&)>& visit){
+    const auto list=[&](const auto& mobs,auto height){
+        for(auto& m:mobs)if(!m->is_dying())visit(m->get_position(),height(*m),m->effects());
+    };
+    list(m_pigs,[](const auto& m){return Config::pig_height*m.breeding().size_factor();});
+    const auto passive=[](const auto& m){return m.stats().height*m.breeding().size_factor();};
+    list(m_cows,passive);list(m_sheep,passive);list(m_chickens,passive);
+    list(m_horses,[](const auto& m){return Config::horse_height*m.breeding().size_factor();});
+    list(m_hostiles,[](const auto& m){return m.stats().height;});
+    list(m_knights,[](const auto&){return Knight_Ai::VISUAL_HEIGHT;});
+    list(m_bosses,[](const auto& m){glm::vec3 lo,hi;m.compute_hitbox(lo,hi);return hi.y-lo.y;});
+    for(auto& a:m_aquatic)if(!a->is_dying())
+        visit(a->position,Aquatic::get(a->kind).height*(a->pet.baby?.6f:1.f),a->effects());
+}
+
 int Mobs_Update::splash_potion(const glm::vec3& center,float radius,const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible) {
     int affected=0;
     const auto duration=[&](glm::vec3 lo,glm::vec3 hi){
@@ -1745,6 +2088,23 @@ int Mobs_Update::breed_all(const std::string& species) {
 
 // --- Спавн и размножение (внутренние) --------------------------------------------------------
 
+// Считаем только живых диких животных текущего измерения. Список спящих
+// не входит в бюджет: его записи восстанавливаются независимо от лимита.
+int Mobs_Update::remaining_wild_spawn_slots() const {
+    int remaining = Config::max_wild_passive_count;
+    const auto count = [&](const auto& list, auto eligible) {
+        for (const auto& mob : list) {
+            if (!remaining) break;
+            if (!mob->is_dying() && eligible(*mob)) --remaining;
+        }
+    };
+    const auto all = [](const auto&) { return true; };
+    count(m_pigs, all); count(m_cows, all); count(m_sheep, all); count(m_chickens, all);
+    count(m_horses, [](const auto& h) { return !h.is_tamed(); });
+    count(m_aquatic, [](const auto& a) { return !a.owned && !a.pet.tamed; });
+    return remaining;
+}
+
 void Mobs_Update::spawn_missing_pigs(const glm::vec3& player_position, Chunk_Manager& chunks) {
     static int s_pig_counter = 0; // для уникальных имён в логах ("Хрюша #3")
     static std::mt19937 s_rng(std::random_device{}());
@@ -1752,7 +2112,8 @@ void Mobs_Update::spawn_missing_pigs(const glm::vec3& player_position, Chunk_Man
     if (static_cast<int>(m_pigs.size()) >= Config::min_pig_count) return;
     if (m_pig_respawn_cooldown > 0.0f) return; // недавно кого-то убили — даём миру опустеть
 
-    const int missing = Config::min_pig_count - static_cast<int>(m_pigs.size());
+    const int missing = std::min(Config::min_pig_count - static_cast<int>(m_pigs.size()),
+                                 remaining_wild_spawn_slots());
     for (int i = 0; i < missing; ++i) {
         std::optional<glm::vec3> spawn_position;
         for (int attempt = 0; attempt < k_spawn_attempts && !spawn_position; ++attempt) {
@@ -1780,9 +2141,13 @@ void Mobs_Update::spawn_missing_passive(Passive_Kind kind, const glm::vec3& play
     if (static_cast<int>(list.size()) >= st.min_count) return;
     if (m_passive_respawn_cooldown[index] > 0.0f) return;
 
+    const int remaining = remaining_wild_spawn_slots();
+    if (remaining == 0) return;
+
     // New species has a fixed spawn budget: at most one candidate group per second.
     if (kind == Passive_Kind::Chicken) m_passive_respawn_cooldown[index] = 1.f;
-    const int missing = kind == Passive_Kind::Chicken ? 1 : st.min_count - static_cast<int>(list.size());
+    const int missing = std::min(remaining, kind == Passive_Kind::Chicken ? 1 :
+                                 st.min_count - static_cast<int>(list.size()));
     for (int i = 0; i < missing; ++i) {
         std::optional<glm::vec3> spawn_position;
         for (int attempt = 0; attempt < k_spawn_attempts && !spawn_position; ++attempt) {
@@ -1909,6 +2274,8 @@ void Mobs_Update::spawn_missing_horses(const glm::vec3& player_position, Chunk_M
     if (std::count_if(m_horses.begin(),m_horses.end(),[](const auto& h){return !h->is_tamed()&&!h->is_dying();}) >= Config::min_horse_count) return;
     if (m_horse_respawn_cooldown > 0.0f) return; // недавно кого-то убили — даём миру опустеть
 
+    if (remaining_wild_spawn_slots() == 0) return;
+
     // Одна попытка за кадр: лошадь встаёт на траву (два свободных блока над ней) в подходящем биоме.
     const std::optional<glm::vec3> spawn_position = find_ground_spawn(
         player_position, std::min(16.0f, m_spawn_radius * 0.7f), m_spawn_radius,
@@ -1995,7 +2362,21 @@ std::vector<glm::vec3> Mobs_Update::hostile_positions() const {
     return positions;
 }
 
-bool Mobs_Update::damage_hostile_near(const glm::vec3& from,float radius,float damage) {
+float Mobs_Update::trace_guardian_shot(glm::vec3 origin,glm::vec3 direction,float reach,float damage,Dropped_Item_Manager* drops) const{
+    Hostile_Mob* nearest=nullptr;
+    float best=reach;
+    for(const auto& hostile:m_hostiles){
+        if(hostile->is_dying())continue;
+        const auto hit=hostile->raycast_body_part(origin,direction,best);
+        if(hit&&hit.distance<=best){best=hit.distance;nearest=hostile.get();}
+    }
+    if(!nearest)return -1.f;
+    if(damage>0.f&&drops)
+        with_hostile_armor(*nearest,*drops,[&](Death_Admission a){return nearest->take_damage(damage,origin,a);});
+    return best;
+}
+
+bool Mobs_Update::damage_hostile_near(const glm::vec3& from,float radius,float damage,Dropped_Item_Manager& drops) {
     Hostile_Mob* nearest=nullptr;
     float best=radius*radius;
     for(const auto& hostile:m_hostiles) {
@@ -2005,14 +2386,18 @@ bool Mobs_Update::damage_hostile_near(const glm::vec3& from,float radius,float d
         if(distance2<best){best=distance2;nearest=hostile.get();}
     }
     if(!nearest)return false;
-    nearest->take_damage(damage,from);
+    with_hostile_armor(*nearest,drops,[&](Death_Admission a){return nearest->take_damage(damage,from,a);});
     return true;
 }
 
-void Mobs_Update::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient, Effect_Particles* particles) const {
+void Mobs_Update::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient, Effect_Particles* particles, std::vector<Mob_Effect_Source>* sources) const {
+    auto append_effect=[&](const Status_Effects& effects, glm::vec3 position, float height, float radius) {
+        if(particles) particles->append(effects,position,height,radius);
+        if(sources && !effects.empty()) sources->push_back({effects,position,height,radius});
+    };
     auto nearby=[&](glm::vec3 p){const auto q=glm::vec3(view*glm::vec4(p,1.f));return glm::dot(q,q)<=96.f*96.f;};
     for(const auto& a:m_aquatic) if(!a->is_dying()&&(!a->owned||nearby(a->position))){
-        if(particles){const auto& st=Aquatic::get(a->kind);const float scale=a->pet.baby?.6f:1.f;particles->append(a->effects(),a->position,st.height*scale,st.radius*scale+.12f);}
+        if(particles||sources){const auto& st=Aquatic::get(a->kind);const float scale=a->pet.baby?.6f:1.f;append_effect(a->effects(),a->position,st.height*scale,st.radius*scale+.12f);}
         if(!a->effects().has(Status_Effect::Invisibility))a->model.render(shader,view,projection,ambient);
         if(a->cargo)for(size_t i=0;i<a->cargo->slots.size()/27;++i){
             const float yaw=glm::radians(a->yaw),x=(float(i)-float(a->cargo->slots.size()/27-1)*.5f)*.88f,z=-.88f;
@@ -2022,14 +2407,14 @@ void Mobs_Update::render(const Shader& shader, const glm::mat4& view, const glm:
         }
     }
     for (const auto& boss : m_bosses) {
-        if(particles&&!boss->is_dying()&&!boss->effects().empty()){glm::vec3 lo,hi;boss->compute_hitbox(lo,hi);particles->append(boss->effects(),boss->get_position(),hi.y-lo.y,(hi.x-lo.x)*.5f+.12f);}
+        if((particles||sources)&&!boss->is_dying()&&!boss->effects().empty()){glm::vec3 lo,hi;boss->compute_hitbox(lo,hi);append_effect(boss->effects(),boss->get_position(),hi.y-lo.y,(hi.x-lo.x)*.5f+.12f);}
         boss->render(shader, view, projection, ambient);
     }
     for (const auto& knight : m_knights) {
-        if(particles&&!knight->is_dying())particles->append(knight->effects(),knight->get_position(),3.18f,1.25f);
+        if((particles||sources)&&!knight->is_dying())append_effect(knight->effects(),knight->get_position(),Knight_Ai::VISUAL_HEIGHT,1.75f);
         if(!knight->effects().has(Status_Effect::Invisibility))knight->render(shader, view, projection, ambient);
     }
-    auto emit=[&](const auto& mob){if(particles&&!mob->is_dying()&&!mob->effects().empty()){const auto lo=mob->get_hitbox_min(),hi=mob->get_hitbox_max();particles->append(mob->effects(),mob->get_position(),hi.y-lo.y,std::max(hi.x-lo.x,hi.z-lo.z)*.5f+.12f);}};
+    auto emit=[&](const auto& mob){if((particles||sources)&&!mob->is_dying()&&!mob->effects().empty()){const auto lo=mob->get_hitbox_min(),hi=mob->get_hitbox_max();append_effect(mob->effects(),mob->get_position(),hi.y-lo.y,std::max(hi.x-lo.x,hi.z-lo.z)*.5f+.12f);}};
     for (const auto& pig : m_pigs) {
         emit(pig);
         if(!pig->effects().has(Status_Effect::Invisibility))pig->render(shader, view, projection, ambient);
@@ -2054,7 +2439,7 @@ void Mobs_Update::render(const Shader& shader, const glm::mat4& view, const glm:
     }
 }
 
-void Mobs_Update::damage_environment(const glm::vec3& center,const Chunk_Manager& chunks){
+void Mobs_Update::damage_environment(const glm::vec3& center,const Chunk_Manager& chunks,Dropped_Item_Manager& drops){
     auto nearby=[&](glm::vec3 p){auto d=p-center;return glm::dot(d,d)<=144.f*144.f;};
     auto ground=[&](auto& list,auto size){for(auto& m:list){if(m->is_dying()||!nearby(m->get_position()))continue;const auto [radius,height]=size(*m);const auto n=Environment_Damage::contact_body(chunks,m->get_position(),radius,height,m->effects());if(n)m->take_drowning_damage(float(n));}};
     ground(m_pigs,[](const auto& m){return std::pair{Config::pig_width*.5f*m.breeding().size_factor(),Config::pig_height*m.breeding().size_factor()};});
@@ -2065,14 +2450,14 @@ void Mobs_Update::damage_environment(const glm::vec3& center,const Chunk_Manager
     for(auto& m:m_hostiles){
         if(m->is_dying()||m->innate_fire_immunity()||!nearby(m->get_position()))continue;
         const int n=Environment_Damage::contact_body(chunks,m->get_position(),m->stats().width*.5f,m->stats().height,m->effects());
-        if(n)m->take_drowning_damage(float(n));
+        if(n)with_hostile_armor(*m,drops,[&](Death_Admission admission){return m->take_drowning_damage(float(n),admission);});
     }
     for(auto& a:m_aquatic){if(a->is_dying()||!nearby(a->position))continue;const auto& st=Aquatic::get(a->kind);const float scale=a->pet.baby?.6f:1.f;const auto n=Environment_Damage::contact_body(chunks,a->position,st.radius*scale,st.height*scale,a->effects());if(n)a->health=std::max(0.f,a->health-n*a->effects().damage_factor());}
     auto boss=[&](auto& list){for(auto& m:list){if(m->is_dying()||!nearby(m->get_position()))continue;glm::vec3 lo,hi;m->compute_hitbox(lo,hi);const auto n=Environment_Damage::contact_box(chunks,lo,hi,m->effects());if(n)m->take_damage(float(n),m->get_position());}};
     boss(m_knights);boss(m_bosses);
 }
 
-void Mobs_Update::damage_in_radius(const glm::vec3& center, float radius, float damage,bool fire) {
+void Mobs_Update::damage_in_radius(const glm::vec3& center,float radius,float damage,Dropped_Item_Manager& drops,bool fire) {
     if (radius <= 0.0f || damage <= 0.0f) return;
     bool someone_hit = false;
     bool someone_killed = false;
@@ -2080,7 +2465,10 @@ void Mobs_Update::damage_in_radius(const glm::vec3& center, float radius, float 
         const float d = glm::distance(pos, center);
         if (d >= radius || mob->is_dying() || (fire&&mob->effects().has(Status_Effect::Fire_Resistance))) return;
         const float before = mob->get_health();
-        mob->take_damage(damage * (1.0f - d / radius), center);
+        const float amount=damage*(1.f-d/radius);
+        if constexpr(std::is_same_v<std::remove_cvref_t<decltype(*mob)>,Hostile_Mob>)
+            with_hostile_armor(*mob,drops,[&](Death_Admission admission){return mob->take_damage(amount,center,admission);});
+        else mob->take_damage(amount,center);
         if (mob->get_health() < before) {
             someone_hit = true;
             someone_killed |= mob->is_dying();
@@ -2232,7 +2620,7 @@ void Mobs_Update::ambient_sound(Audio::WorldAudio& audio,glm::vec3 eye,unsigned 
         case 0:scan(m_pigs,S::Pig);break;case 1:scan(m_cows,S::Cow);break;case 2:scan(m_sheep,S::Sheep);break;case 3:scan(m_horses,S::Horse);break;
         case 4:{size_t n=m_hostiles.size();for(size_t i=0;i<std::min<size_t>(n,64);++i){auto& m=m_hostiles[(size_t(selector)+i)%n];if(!m->is_dying())consider(m->get_position(),m->kind()==Hostile_Kind::Skeleton?S::Skeleton:m->kind()==Hostile_Kind::Spider?S::Spider:m->kind()==Hostile_Kind::RiftScarab?S::RiftScarab:m->kind()==Hostile_Kind::Witch?S::Witch:m->kind()==Hostile_Kind::Slime?S::Slime:S::Hostile,unsigned(m->kind())==(selector/9)%unsigned(Hostile_Kind::Count)?.15f:1.f);}break;}
         case 5:scan(m_knights,S::Metal);break;
-        case 6:{size_t n=m_aquatic.size();constexpr S cues[]={S::Fish,S::Jelly,S::Dolphin,S::Squid,S::Turtle,S::Axolotl,S::Cat,S::Dog,S::Rabbit,S::GiantJelly,S::SlimeJelly,S::Dog,S::Cat};for(size_t i=0;i<std::min<size_t>(n,64);++i){auto& m=m_aquatic[(size_t(selector)+i)%n];if(!m->is_dying())consider(m->position,cues[unsigned(m->kind)],unsigned(m->kind)==(selector/9)%Aquatic::stats.size()?.15f:1.f);}break;}
+        case 6:{size_t n=m_aquatic.size();constexpr S cues[]={S::Fish,S::Jelly,S::Dolphin,S::Squid,S::Turtle,S::Axolotl,S::Cat,S::Dog,S::Rabbit,S::GiantJelly,S::SlimeJelly,S::Dog,S::Cat,S::Bird};static_assert(std::size(cues)==Aquatic::stats.size());for(size_t i=0;i<std::min<size_t>(n,64);++i){auto& m=m_aquatic[(size_t(selector)+i)%n];if(!m->is_dying())consider(m->position,cues[unsigned(m->kind)],unsigned(m->kind)==(selector/9)%Aquatic::stats.size()?.15f:1.f);}break;}
         case 8:scan(m_chickens,S::Chicken);break;
         case 7:{size_t n=m_bosses.size();constexpr S cues[]={S::Colossus,S::Stalker,S::Metal,S::Moon,S::Sun};for(size_t i=0;i<std::min<size_t>(n,64);++i){auto& m=m_bosses[(size_t(selector)+i)%n];if(!m->is_dying())consider(m->get_position(),cues[unsigned(m->kind())],unsigned(m->kind())==(selector/9)%5?.15f:1.f);}break;}
     }
@@ -2255,6 +2643,12 @@ std::optional<Block_Types> aquatic_block(const Chunk_Manager& chunks,int x,int y
     const auto* chunk=chunks.get_chunk(c.x,c.y,c.z);
     if(!chunk)return {};
     return chunk->get_block(x-c.x*Config::chunk_size,y-c.y*Config::chunk_height,z-c.z*Config::chunk_size);
+}
+Environmental_Death::Water_Space aquatic_water_space(const Chunk_Manager& chunks,glm::vec3 p,const Aquatic::Stats& s){
+    return Aquatic::water_space(p,s,[&](int x,int y,int z){
+        if(y<Config::world_min_y||y>Config::world_max_y)return std::optional<Block_Types>{Block_Types::Air};
+        return aquatic_block(chunks,x,y,z);
+    });
 }
 bool aquatic_fits(const Chunk_Manager& chunks,glm::vec3 p,const Aquatic::Stats& s) {
     using H=Aquatic::Habitat;
@@ -2301,7 +2695,7 @@ std::optional<glm::vec3> aquatic_site(const Chunk_Manager& chunks,glm::vec3 arou
             bool enough=true;for(int d=1;d<s.depth;++d)if(aquatic_block(chunks,x,y-d,z)!=Block_Types::Water){enough=false;break;}
             if(!enough)continue;
             p.y=float(y-s.depth+1)+.12f;
-        }else{if(!get_block_props(*b).is_solid)continue;if(s.habitat==H::Air)p.y+=3.f;}
+        }else{if(!get_block_props(*b).is_solid)continue;if(s.habitat==H::Air)p.y+=3.f;else if(s.habitat==H::Bird)p.y+=1.f;}
         if(!aquatic_fits(chunks,p,s))continue;
         if(natural){auto biome=fauna_biome_at(chunks,s.habitat==H::Water?glm::vec3(p.x,float(y),p.z):glm::vec3(p.x,float(y+1),p.z));if(!biome||!fauna_biome(kind,*biome))return {};}
         return p;
@@ -2317,7 +2711,7 @@ bool Mobs_Update::add_aquatic(Aquatic::Kind kind,const glm::vec3& p,uint32_t sch
     auto a=std::make_unique<Aquatic::Creature>(kind);
     if(!a->model.load(Aquatic::get(kind).model))return false;
     using H=Aquatic::Habitat;auto h=Aquatic::get(kind).habitat;
-    a->model.set_movement_mode(h==H::Water?Mob::Movement_Mode::Swimming:h==H::Air?Mob::Movement_Mode::Flying:Mob::Movement_Mode::Ground);
+    a->model.set_movement_mode(h==H::Water?Mob::Movement_Mode::Swimming:(h==H::Air||h==H::Bird)?Mob::Movement_Mode::Flying:Mob::Movement_Mode::Ground);
     if(kind==Aquatic::Kind::SlimeJellyfish)a->chest_model.load("assets/mobs/carrier_chest.glb");
     a->owned=persistent;a->position=a->home=p;a->school=school;a->phase=std::uniform_real_distribution<float>(0,6.2831853f)(m_aquatic_rng);
     a->think=unsigned(m_aquatic_rng()%12);a->model.set_position(p);
@@ -2332,30 +2726,38 @@ int Mobs_Update::summon_aquatic(Aquatic::Kind kind,int count,const glm::vec3& ar
     }
     return made;
 }
-void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Manager& chunks,Mob_Result& result) {
+void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Manager& chunks,Mob_Result& result,Dropped_Item_Manager& drops) {
     using K=Aquatic::Kind;using H=Aquatic::Habitat;
     ++m_pet_tick;
     for(auto& a:m_aquatic)if(a->is_dying()){
         if(a.get()==m_ridden_slime){m_ridden_slime=nullptr;result.set_riding=true;result.riding=false;}
-        if(a->cargo){for(auto& st:a->cargo->slots)if(!st.is_empty())result.cargo_drops.emplace_back(a->position,st);
-            if(!a->cargo->slots.empty())result.cargo_drops.emplace_back(a->position,Item_Stack{Block_Types::Chest,int(a->cargo->slots.size()/27)});
-            a->cargo->slots.clear();}
+        // A failed batch leaves a dead, non-simulated carrier with its cargo intact.
+        if(a->cargo) Carrier_Death::release(a->cargo,a->position,drops);
     }
-    std::erase_if(m_aquatic,[&](const auto& a){auto d=a->position-player.position;if(a->is_dying())return true;if(!a->owned&&a.get()!=m_ridden_slime&&glm::dot(d,d)>96.f*96.f){m_sleeping_wild.add(wild_record(*a));return true;}return false;});
+    std::erase_if(m_aquatic,[&](const auto& a){
+        if(a->is_dying())return !a->cargo;
+        if(a->owned||a->pet.tamed||a.get()==m_ridden_slime)return false;
+        const auto p=a->position;const auto d=p-player.position;
+        if(glm::dot(d,d)>96.f*96.f||!aquatic_block(chunks,int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z)))){
+            m_sleeping_wild.add(wild_record(*a));return true;
+        }
+        return false;
+    });
     if(m_aquatic_spawn_ticks)--m_aquatic_spawn_ticks;
     else if(player.overworld&&!m_wild_restore_grace){
         m_aquatic_spawn_ticks=30; // at most one site search per 1.5 seconds
         auto kind=static_cast<K>(m_aquatic_kind_cursor++%Aquatic::stats.size());const auto& s=Aquatic::get(kind);
+        const int remaining = remaining_wild_spawn_slots();
         int n=0;for(const auto& a:m_aquatic)n+=!a->owned&&!a->is_dying()&&a->kind==kind;
-        if(n<s.cap&&Pets::can_add(false,wild_fauna_count())){auto p=aquatic_site(chunks,player.position,kind,m_aquatic_rng,9,42,true);
+        if(remaining>0&&n<s.cap&&Pets::can_add(false,wild_fauna_count())){auto p=aquatic_site(chunks,player.position,kind,m_aquatic_rng,9,42,true);
             if(p){auto biome=fauna_biome_at(chunks,*p);int local=0,same=0;for(const auto& a:m_aquatic){if(a->owned||a->is_dying())continue;auto d=a->position-*p;if(d.x*d.x+d.z*d.z<24.f*24.f&&Aquatic::get(a->kind).habitat==s.habitat){++local;same+=a->kind==kind;}}
                 const int budget=Fauna::local_budget(s.habitat,biome&&marine(*biome));
-                const int allowed=Fauna::allowance(s,n,local,same,budget,kind==K::Fish);
+                const int allowed=std::min(remaining,Fauna::allowance(s,n,local,same,budget,kind==K::Fish));
                 const auto school=++m_aquatic_school;int made=0;
                 for(int i=0;i<s.school*2&&made<allowed;++i){auto q=*p+glm::vec3(i?std::uniform_real_distribution<float>(-2,2)(m_aquatic_rng):0,0,i?std::uniform_real_distribution<float>(-2,2)(m_aquatic_rng):0);
                     if(!aquatic_fits(chunks,q,s))continue;
                     auto qb=fauna_biome_at(chunks,q);if(!qb||!fauna_biome(kind,*qb))continue;
-                    bool overlap=false;for(const auto& a:m_aquatic)if(glm::distance(a->position,q)<s.radius+Aquatic::get(a->kind).radius){overlap=true;break;}
+                    bool overlap=false;for(const auto& a:m_aquatic)if(!a->is_dying()&&glm::distance(a->position,q)<s.radius+Aquatic::get(a->kind).radius){overlap=true;break;}
                     if(!overlap&&add_aquatic(kind,q,school))++made;
                 }
             }
@@ -2363,18 +2765,18 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
     }
     auto& positions=m_fauna_positions;positions.resize(m_aquatic.size());
     m_fauna_bins.clear();m_fauna_bins.reserve(m_aquatic.size());
-    for(size_t i=0;i<m_aquatic.size();++i){positions[i]=m_aquatic[i]->position;const auto p=positions[i];const auto d=p-player.position;if(glm::dot(d,d)<=96.f*96.f)m_fauna_bins.add(p.x,p.z,i);}
+    for(size_t i=0;i<m_aquatic.size();++i){positions[i]=m_aquatic[i]->position;const auto p=positions[i];const auto d=p-player.position;if(!m_aquatic[i]->is_dying()&&glm::dot(d,d)<=96.f*96.f)m_fauna_bins.add(p.x,p.z,i);}
     m_fauna_bins.finish();
     // Round-robin catch-up candidates: bounded resident-space probes even with thousands of pets.
     const auto n_fauna=m_aquatic.size();const auto catch_start=n_fauna?m_pet_catch_cursor%n_fauna:0;
     const auto catch_count=std::min<std::size_t>(n_fauna,8);m_pet_catch_cursor=n_fauna?(catch_start+catch_count)%n_fauna:0;
     for(size_t i=0;i<m_aquatic.size();++i){
-        auto& a=*m_aquatic[i];auto s=Aquatic::get(a.kind);bool ridden=&a==m_ridden_slime;
+        auto& a=*m_aquatic[i];if(a.is_dying())continue;auto s=Aquatic::get(a.kind);bool ridden=&a==m_ridden_slime;
         auto pd=a.position-player.position;
         if(a.pet.tamed&&!a.pet.sitting&&player.alive&&glm::dot(pd,pd)>18.f*18.f){
             // Bounded catch-up in resident space; stagger checks and never load chunks for pets.
             if(n_fauna&&(i+n_fauna-catch_start)%n_fauna<catch_count){auto ss=s;if(a.pet.baby){ss.radius*=.6f;ss.height*=.6f;}
-                for(auto off:{glm::vec3(2,0,0),{-2,0,0},{0,0,2},{0,0,-2},{2,1,0},{-2,1,0}}){auto p=player.position+off;p.y=std::floor(p.y+.1f);if(!aquatic_fits(chunks,p,ss))continue;
+                for(auto off:{glm::vec3(2,0,0),{-2,0,0},{0,0,2},{0,0,-2},{2,1,0},{-2,1,0}}){auto p=player.position+off;p.y=std::floor(p.y+.1f)+(s.habitat==H::Bird?1.f:0.f);if(!aquatic_fits(chunks,p,ss))continue;
                     bool occupied=false;
                     // Плотный пространственный индекс исключает квадратичную проверку всех питомцев.
                     m_fauna_bins.visit(p.x,p.z,4.f,[&](std::size_t j){
@@ -2404,18 +2806,30 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
         a.phase+=dt*(Aquatic::stings(a.kind)?2.f:3.f);
         if(!aquatic_fits(chunks,a.position,s)){
             bool rescued=false;for(glm::vec3 off:{glm::vec3(0,-1,0),{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},{0,1,0}})if(aquatic_fits(chunks,a.position+off,s)){a.position+=off;rescued=true;break;}
-            if(!rescued){if(s.habitat==H::Water){a.dry+=dt;if(a.dry>=3.f)a.kill();}continue;}
+            if(!rescued){
+                if(s.habitat==H::Water){
+                    auto space=aquatic_water_space(chunks,a.position,s);
+                    // A possible escape into an unpublished chunk is not evidence of dryness.
+                    if(space==Environmental_Death::Water_Space::Dry)
+                        for(glm::vec3 off:{glm::vec3(0,-1,0),{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},{0,1,0}})
+                            if(aquatic_water_space(chunks,a.position+off,s)==Environmental_Death::Water_Space::Unknown){space=Environmental_Death::Water_Space::Unknown;break;}
+                    if(Environmental_Death::dry_tick(a.dry,dt,space))a.kill();
+                }
+                continue;
+            }
         }
         a.dry=0;
         if(ridden){a.desired=m_ride_input.wish_dir*5.f+glm::vec3(0,m_ride_input.vertical*3.f,0);a.home=a.position;}
         else if(a.think)--a.think;
         else{a.think=4;
             if(a.pet.tamed){
-                auto delta=player.position-a.position;delta.y=0;
+                auto delta=player.position-a.position;
+                if(s.habitat==H::Bird)delta.y+=player.eye_height*.75f;
+                else delta.y=0;
                 const float distance=glm::length(delta);
                 a.desired=glm::vec3(0);
                 if(!a.pet.sitting&&player.alive){
-                    if(distance>2.5f)a.desired=delta/std::max(distance,.01f)*s.speed*(distance>8.f?1.5f:1.f);
+                    if(distance>(s.habitat==H::Bird?1.45f:2.5f))a.desired=delta/std::max(distance,.01f)*s.speed*(distance>8.f?1.5f:1.f);
                     if((a.kind==K::Dog||a.kind==K::Wolf)&&!a.pet.baby&&player.survival&&distance<12.f){
                         Hostile_Mob* target=nullptr;float best=8.f*8.f;
                         // Поиск врага в соседних ячейках вместо перебора всех существ мира.
@@ -2428,7 +2842,21 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
                         });
                         if(target&&has_line_of_sight(chunks,a.position+glm::vec3(0,s.height*.7f,0),target->get_eye())){
                             auto d=target->get_position()-a.position;d.y=0;float length=glm::length(d);
-                            if(best<1.8f*1.8f&&!a.pet.bite){a.pet.bite=Pets::bite_ticks;if(target->take_damage(4.f,a.position)&&target->kind()==Hostile_Kind::Skeleton)result.cargo_drops.emplace_back(target->get_position(),Item_Stack{Block_Types::Bone,1});result.sound(Audio::Sound::Dog,a.position,.85f,3);}
+                            if(best<1.8f*1.8f&&!a.pet.bite){
+                                a.pet.bite=Pets::bite_ticks;
+                                std::function<void()> publish;
+                                auto admit=[&]{
+                                    if(!target->has_recoverable_armor()&&target->kind()!=Hostile_Kind::Skeleton)return true;
+                                    try {
+                                        std::vector<Item_Stack> loot;
+                                        append_hostile_armor(*target,loot);
+                                        if(target->kind()==Hostile_Kind::Skeleton)loot.push_back({Block_Types::Bone,1});
+                                        return drops.prepare_mob_rewards(target->get_position(),loot,0,publish);
+                                    } catch(const std::bad_alloc&) {return false;}
+                                };
+                                if(target->take_damage(4.f,a.position,Death_Admission::from(admit))&&publish)publish();
+                                result.sound(Audio::Sound::Dog,a.position,.85f,3);
+                            }
                             else if(length>1.2f)a.desired=d/length*s.speed*1.4f;
                         }
                     }
@@ -2453,7 +2881,7 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
             }
             if(a.pet.love){float best=64.f;glm::vec3 mate(0);m_fauna_bins.visit(positions[i].x,positions[i].z,8.f,[&](size_t j){if(j==i)return false;const auto& b=*m_aquatic[j];if(b.kind!=a.kind||b.is_dying()||!Pets::may_pair(a.pet,b.pet))return false;auto d=positions[j]-positions[i];float d2=glm::dot(d,d);if(d2<best){best=d2;mate=d;}return false;});if(best<64.f&&best>1.f)v=mate;}
             if(Aquatic::stings(a.kind))v.y=.55f*std::sin(a.phase);if(a.kind==K::Turtle)v.y=-.12f;if(a.kind==K::Squid)v.y=.48f*std::sin(a.phase*.7f);
-            if(s.habitat==H::Air)v.y=std::clamp((a.home.y-a.position.y)*.6f+.25f*std::sin(a.phase),-.8f,.8f);
+            if(s.habitat==H::Air||s.habitat==H::Bird)v.y=std::clamp((a.home.y-a.position.y)*.6f+.25f*std::sin(a.phase),-.8f,.8f);
             if(s.habitat==H::Land)v.y=0;
             // Оцелоты избегают незнакомого игрока и сохраняют собственную территорию.
             if(a.kind==K::Ocelot&&!a.trusted){auto away=a.position-player.position;away.y=0.f;
@@ -2462,7 +2890,18 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
             }
             float len=glm::length(v);a.desired=len>.001f?v/len*s.speed:glm::vec3(0);
         }}
-        if(a.pet.tamed&&a.pet.sitting)a.desired=a.velocity=glm::vec3(0);
+        bool perched=false;
+        if(a.pet.tamed&&a.pet.sitting){
+            a.desired=a.velocity=glm::vec3(0);
+            if(s.habitat==H::Bird){
+                // Посадка только на загруженную опору. Не падаем в воду и не проваливаемся сквозь потолок чанка.
+                perched=Bird_Perch::descend(a.position,dt,[&](glm::ivec3 p){
+                    auto block=aquatic_block(chunks,p.x,p.y,p.z);
+                    if(!block)return Bird_Perch::Cell::Unknown;
+                    return get_block_props(*block).is_solid?Bird_Perch::Cell::Solid:Bird_Perch::Cell::Open;
+                },[&](glm::vec3 p){return aquatic_fits(chunks,p,s);});
+            }
+        }
         if(s.habitat==H::Land)a.desired.y=0;
         a.velocity=glm::mix(a.velocity,a.desired*a.status.speed_factor(),std::min(1.f,dt*4.f));auto step=a.velocity*dt;
         if(aquatic_fits(chunks,a.position+step,s))a.position+=step;
@@ -2476,6 +2915,7 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
         if(glm::length(glm::vec2(a.velocity.x,a.velocity.z))>.05f){a.yaw=glm::degrees(std::atan2(a.velocity.x,a.velocity.z));a.model.set_yaw_degrees(a.yaw);}
         a.model.set_position(a.position);a.model.set_hurt_flash(a.hurt/.4f);
         a.model.set_roll_degrees(s.habitat!=H::Water?0.f:std::sin(a.phase)*4.f);
+        if(s.habitat==H::Bird)a.model.play_animation(perched?"Sit":"Fly",true);
         // Скелетные клипы включаются только при наличии в исходной GLB-модели.
         if(s.habitat==H::Land){
             const float speed=glm::length(glm::vec2(a.velocity.x,a.velocity.z));
@@ -2517,16 +2957,24 @@ void Mobs_Update::update_aquatic(float dt,const Mob_Player_View& player,Chunk_Ma
 }
 void Mobs_Update::save_carriers(std::ostream& out) const {
     out<<Carrier_Save::magic<<'\n';
-    for(const auto& a:m_aquatic)if(a->kind==Aquatic::Kind::SlimeJellyfish&&a->owned&&!a->is_dying())
-        Carrier_Save::write(out,a->position,a->health,a->cargo.get(),a->effects().serialize());
+    for(const auto& a:m_aquatic)if(a->kind==Aquatic::Kind::SlimeJellyfish&&a->owned&&(!a->is_dying()||a->cargo))
+        Carrier_Save::write(out,a->position,a->is_dying()?0.f:a->health,a->cargo.get(),a->is_dying()?std::string{}:a->effects().serialize(),a->is_dying()?std::string{}:a->custom_name);
 }
 void Mobs_Update::load_carriers(std::istream& in){
-    std::string magic;if(!(in>>magic)||magic!=Carrier_Save::magic)return;
+    std::string magic;if(!(in>>magic)||(magic!=Carrier_Save::magic&&magic!=Carrier_Save::legacy_magic))return;
     while(in){
         Carrier_Save::Record record;
-        if(!Carrier_Save::read(in,record,Block_Registry::get_instance().get_registered_block_count()))break;
+        if(!Carrier_Save::read(in,record,Block_Registry::get_instance().get_registered_block_count(),magic==Carrier_Save::magic))break;
+        if(record.health==0.f){
+            // Pending cargo does not require a render model and cannot revive.
+            auto a=std::make_unique<Aquatic::Creature>(Aquatic::Kind::SlimeJellyfish);
+            a->owned=true;a->health=0.f;a->position=a->home=record.position;
+            a->cargo=std::make_shared<Block_Entity>(std::move(record.cargo));
+            m_aquatic.push_back(std::move(a));
+            continue;
+        }
         if(add_aquatic(Aquatic::Kind::SlimeJellyfish,record.position,++m_aquatic_school,true)){
-            auto& a=*m_aquatic.back();a.owned=true;a.health=record.health;if(!record.effects.empty())a.effects().deserialize(record.effects);a.cargo=std::make_shared<Block_Entity>(std::move(record.cargo));
+            auto& a=*m_aquatic.back();a.owned=true;a.health=record.health;a.custom_name=std::move(record.custom_name);if(!record.effects.empty())a.effects().deserialize(record.effects);a.cargo=std::make_shared<Block_Entity>(std::move(record.cargo));
         }
     }
 }
@@ -2535,66 +2983,111 @@ Mobs_Update::Portal_Companions Mobs_Update::take_portal_companions(const glm::ve
     Portal_Companions companions;
     const float radius_squared = radius * radius;
     auto near = [&](const glm::vec3& p) { const auto d=p-departure; return glm::dot(d,d)<=radius_squared; };
-    // Сидящие животные не перемещаются. Ограничения числа питомцев здесь нет.
-    std::erase_if(m_aquatic,[&](const auto& a){
-        if(a->is_dying()||!a->pet.tamed||a->pet.sitting||!Aquatic::tamable(a->kind)||!near(a->position))return false;
-        companions.animals.push_back({a->kind,a->position,a->health,a->pet,a->effects().serialize()});
-        if(m_target_aquatic==a.get()){m_target_aquatic=nullptr;m_target_kind=Target_Kind::None;}
-        return true;
+    // No allocations or serialization once extraction starts. The same objects
+    // (including models, equipment and effects) travel across the dimension.
+    const auto animal_selected = [&](const auto& a) noexcept {
+        return !a->is_dying() && a->pet.tamed && !a->pet.sitting && Aquatic::tamable(a->kind) && near(a->position);
+    };
+    const auto horse_selected = [&](const auto& h) noexcept {
+        return !h->is_dying() && h->is_tamed() && near(h->get_position()) && h.get()!=m_ridden_horse;
+    };
+    Portal_Transfer::prepare(companions.animals,m_aquatic,animal_selected);
+    Portal_Transfer::prepare(companions.horses,m_horses,horse_selected);
+    Portal_Transfer::extract_prepared(companions.animals,m_aquatic,animal_selected,[&](auto* a) noexcept {
+        if(m_target_aquatic==a){m_target_aquatic=nullptr;m_target_kind=Target_Kind::None;}
     });
-    std::erase_if(m_horses,[&](const auto& h){
-        if(h->is_dying()||!h->is_tamed()||!near(h->get_position())||h.get()==m_ridden_horse)return false;
-        companions.horses.push_back({h->get_position(),h->get_health(),h->get_yaw_degrees(),h->breeding(),h->get_last_food(),h->get_parent_food_a(),h->get_parent_food_b(),h->effects().serialize()});
-        if(m_target_horse==h.get()){m_target_horse=nullptr;m_target_kind=Target_Kind::None;}
-        return true;
+    Portal_Transfer::extract_prepared(companions.horses,m_horses,horse_selected,[&](auto* h) noexcept {
+        if(m_target_horse==h){m_target_horse=nullptr;m_target_kind=Target_Kind::None;}
     });
     return companions;
 }
 
-void Mobs_Update::place_portal_companions(const Portal_Companions& companions, const glm::vec3& landing, Chunk_Manager& chunks) {
-    // Поиск места ограничен опубликованными чанками. Незагруженная область не создаёт запросов генерации.
-    std::size_t slot=0;
-    auto position_for=[&](const Aquatic::Stats& st){
-        constexpr glm::vec3 offsets[]={{2,0,0},{-2,0,0},{0,0,2},{0,0,-2},{2,0,2},{-2,0,2},{2,0,-2},{-2,0,-2}};
-        const std::size_t start=slot++;
-        for(std::size_t i=0;i<8;++i){auto base=landing+offsets[(start+i)%8];
-            for(float dy:{0.f,1.f,-1.f,2.f}){auto p=base+glm::vec3(0,dy,0);if(aquatic_fits(chunks,p,st))return p;}
+void Mobs_Update::restore_portal_companions(Portal_Companions& companions) noexcept {
+    Portal_Transfer::append_prepared(m_aquatic,companions.animals);
+    Portal_Transfer::append_prepared(m_horses,companions.horses);
+}
+
+bool Mobs_Update::place_portal_companions(Portal_Companions& companions, const glm::vec3& landing, Chunk_Manager& chunks) {
+    if(companions.empty())return true;
+    // Reserve BOTH destination lists before moving either kind. A failed reserve
+    // leaves ownership in the batch and a subsequent call may retry.
+    std::vector<glm::vec3> positions;
+    try {
+        Portal_Transfer::reserve_arrival(m_aquatic,companions.animals);
+        Portal_Transfer::reserve_arrival(m_horses,companions.horses);
+        positions.reserve(companions.animals.size()+companions.horses.size());
+        std::size_t slot=0;
+        auto position_for=[&](const Aquatic::Stats& st){
+            constexpr glm::vec3 offsets[]={{2,0,0},{-2,0,0},{0,0,2},{0,0,-2},{2,0,2},{-2,0,2},{2,0,-2},{-2,0,-2}};
+            const std::size_t start=slot++;
+            for(std::size_t i=0;i<8;++i){auto base=landing+offsets[(start+i)%8];
+                for(float dy:{0.f,1.f,-1.f,2.f}){auto p=base+glm::vec3(0,dy,0);if(aquatic_fits(chunks,p,st))return p;}
+            }
+            return landing+offsets[start%8];
+        };
+        for(const auto& a:companions.animals){
+            auto st=Aquatic::get(a->kind);if(a->pet.baby){st.radius*=.6f;st.height*=.6f;}
+            positions.push_back(position_for(st));
         }
-        // Если ещё загружается место прибытия, питомец дождётся публикации чанка.
-        return landing+offsets[start%8];
-    };
-    for(const auto& r:companions.animals){
-        if(!Aquatic::tamable(r.kind))continue;
-        auto st=Aquatic::get(r.kind);if(r.state.baby){st.radius*=.6f;st.height*=.6f;}
-        auto p=position_for(st);
-        if(!add_aquatic(r.kind,p,++m_aquatic_school,true))continue;
-        auto& a=*m_aquatic.back();a.pet=r.state;a.owned=true;a.health=std::clamp(r.health,1.f,st.hp);
-        if(!r.effects.empty())a.effects().deserialize(r.effects);
-        a.model.set_scale(a.pet.baby?.6f:1.f);
+        for(const auto& h:companions.horses){
+            (void)h;
+            positions.push_back(position_for(Aquatic::Stats{"Horse", "", 1.f,.72f,1.7f,0.f,0,0,0,Aquatic::Habitat::Land}));
+        }
+    } catch(const std::bad_alloc&) {return false;}
+    std::size_t i=0;
+    for(auto& a:companions.animals){
+        a->position=a->home=positions[i++];a->velocity=a->desired=glm::vec3(0);
+        a->school=++m_aquatic_school;a->think=0;a->model.set_position(a->position);
     }
-    for(const auto& r:companions.horses){
-        // Лошадь использует обычную физику после появления, без телепорта сквозь активные блоки.
-        auto p=position_for(Aquatic::Stats{"Horse", "", 1.f,.72f,1.7f,0.f,0,0,0,Aquatic::Habitat::Land});
-        auto h=std::make_unique<Horse>("Tamed Horse",p);
-        if(!h->load_model("assets/mobs/horse.glb"))continue;
-        h->restore_tamed(r.hp,r.yaw,r.breeding,r.last,r.a,r.b);
-        if(!r.effects.empty())h->effects().deserialize(r.effects);
-        m_horses.push_back(std::move(h));
-    }
+    for(auto& h:companions.horses)h->relocate_for_portal(positions[i++]);
+    restore_portal_companions(companions);
+    return true;
 }
 
 void Mobs_Update::save_pets(std::ostream& out) const {
     out<<Pet_Save::magic<<'\n';
-    for(const auto& a:m_aquatic)if(a->pet.tamed&&!a->is_dying()&&Aquatic::tamable(a->kind))Pet_Save::write(out,{a->kind,a->position,a->health,a->pet,a->effects().serialize()});
-    for(const auto& h:m_horses)if(h->is_tamed()&&!h->is_dying())Horse_Save::write(out,{h->get_position(),h->get_health(),h->get_yaw_degrees(),h->breeding(),h->get_last_food(),h->get_parent_food_a(),h->get_parent_food_b(),h->effects().serialize()});
+    for(const auto& a:m_aquatic)if(a->pet.tamed&&!a->is_dying()&&Aquatic::tamable(a->kind))Pet_Save::write(out,{a->kind,a->position,a->health,a->pet,a->effects().serialize(),a->custom_name});
+    for(const auto& h:m_horses)if(h->is_tamed()&&!h->is_dying())Horse_Save::write(out,{h->get_position(),h->get_health(),h->get_yaw_degrees(),h->breeding(),h->get_last_food(),h->get_parent_food_a(),h->get_parent_food_b(),h->effects().serialize(),h->custom_name});
 }
-void Mobs_Update::load_pets(std::istream& in){
-    Owned_Animal_Save::read_all(in,[&](const Pet_Save::Record& r){
-        if(add_aquatic(r.kind,r.position,++m_aquatic_school,true)){auto& a=*m_aquatic.back();a.pet=r.state;a.owned=true;a.health=r.health;if(!r.effects.empty())a.effects().deserialize(r.effects);a.model.set_scale(a.pet.baby?.6f:1.f);}
-    },[&](const Horse_Save::Record& h){
-        auto horse=std::make_unique<Horse>("Tamed Horse",h.position);
-        if(horse->load_model("assets/mobs/horse.glb")){horse->restore_tamed(h.hp,h.yaw,h.breeding,h.last,h.a,h.b);if(!h.effects.empty())horse->effects().deserialize(h.effects);m_horses.push_back(std::move(horse));}
-    });
+bool Mobs_Update::load_pets(std::istream& in){
+    const auto old_animals=m_aquatic.size(), old_horses=m_horses.size();
+    const auto old_school=m_aquatic_school;
+    const auto old_rng=m_aquatic_rng;
+    bool ok=true;
+    try {
+        ok=Owned_Animal_Save::read_all(in,[&](const Pet_Save::Record& r){
+            if(!ok)return;
+            if(add_aquatic(r.kind,r.position,++m_aquatic_school,true)){auto& a=*m_aquatic.back();a.pet=r.state;a.owned=true;a.health=r.health;a.custom_name=r.custom_name;if(!r.effects.empty())a.effects().deserialize(r.effects);a.model.set_scale(a.pet.baby?.6f:1.f);}
+            else ok=false;
+        },[&](const Horse_Save::Record& h){
+            if(!ok)return;
+            auto horse=std::make_unique<Horse>("Tamed Horse",h.position);
+            if(horse->load_model("assets/mobs/horse.glb")){horse->restore_tamed(h.hp,h.yaw,h.breeding,h.last,h.a,h.b);horse->custom_name=h.custom_name;if(!h.effects.empty())horse->effects().deserialize(h.effects);m_horses.push_back(std::move(horse));}
+            else ok=false;
+        }) && ok;
+    } catch (...) {ok=false;}
+    if(!ok){
+        m_aquatic.resize(old_animals);m_horses.resize(old_horses);
+        m_aquatic_school=old_school;m_aquatic_rng=old_rng;
+    }
+    return ok;
+}
+
+bool Mobs_Update::prepare_pets(std::istream* input,Prepared_Pets& result) noexcept {
+    const auto old_rng=m_aquatic_rng;
+    const auto old_school=m_aquatic_school;
+    m_aquatic_school=0;
+    const bool ok=Portal_Transfer::stage_lists(m_aquatic,m_horses,result.pets.animals,result.pets.horses,
+        [&]{return !input||load_pets(*input);});
+    if(ok){result.rng=m_aquatic_rng;result.school=m_aquatic_school;}
+    m_aquatic_rng=old_rng;m_aquatic_school=old_school;
+    return ok;
+}
+
+void Mobs_Update::install_prepared_pets(Prepared_Pets&& prepared) noexcept {
+    // Called directly after clear(), before loading other destination mobs.
+    m_aquatic.swap(prepared.pets.animals);m_horses.swap(prepared.pets.horses);
+    m_aquatic_rng=prepared.rng;m_aquatic_school=prepared.school;
 }
 
 void Mobs_Update::save_bosses(std::ostream& out) const {
@@ -2638,6 +3131,10 @@ void Mobs_Update::save_wild(std::ostream& out)const{
     auto write=[&](const auto& list,auto eligible){for(const auto& m:list)if(!m->is_dying()&&eligible(*m)){auto r=wild_record(*m);if(Wild_Mob_Save::valid(r))Wild_Mob_Save::write(out,r);}};
     auto all=[](const auto&){return true;};
     write(m_pigs,all);write(m_cows,all);write(m_sheep,all);write(m_chickens,all);write(m_hostiles,all);
+    for(const auto& mob:m_hostiles)if(mob->splits_on_death()){
+        auto r=Wild_Mob_Save::pending_split(mob->get_position(),mob->slime_tier());
+        if(Wild_Mob_Save::valid(r))Wild_Mob_Save::write(out,r);
+    }
     write(m_horses,[](const auto& h){return !h.is_tamed();});
     write(m_aquatic,[](const auto& a){return (!a.owned||a.trusted)&&!a.pet.tamed;});
 }
@@ -2647,23 +3144,58 @@ void Mobs_Update::wake_wild(const Mob_Player_View& player,Chunk_Manager& chunks)
         const auto d=r.position-player.position;
         if(d.x*d.x+d.z*d.z>range*range||std::abs(d.y)>96.f)return false;
         if(r.group==Group::Fauna&&(!player.overworld||glm::dot(d,d)>72.f*72.f))return false;
-        if(r.group==Group::Hostile&&!m_hostiles_enabled)return false;
+        if(Wild_Mob_Save::hostile_record(r)&&!m_hostiles_enabled)return false;
+        if(r.group==Group::PendingSplit){
+            if(!publish_slime_split(m_hostiles,r.tier,r.position,player.position,chunks))return false;
+            m_wild_restore_grace=20;return true;
+        }
         auto sample=[&](glm::vec3 p){return aquatic_block(chunks,int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z)));};
         auto foot=sample(r.position);if(!foot)return false;
         // Test complete conservative body volume in resident chunks before creating a model.
         auto fits=[&](float width,float height){const auto lo=glm::ivec3(glm::floor(r.position-glm::vec3(width*.5f,0,width*.5f))),hi=glm::ivec3(glm::floor(r.position+glm::vec3(width*.5f,std::max(.05f,height-.001f),width*.5f)));for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){auto b=aquatic_block(chunks,x,y,z);if(!b||get_block_props(*b).is_solid)return false;}return true;};
-        auto restore=[&](auto& m){if(!r.effects.empty())m.effects().deserialize(r.effects);m_wild_restore_grace=20;};
+        auto restore=[&](auto& m){m.custom_name=r.custom_name;if(!r.effects.empty())m.effects().deserialize(r.effects);m_wild_restore_grace=20;};
         switch(r.group){
-        case Group::Pig:{const float scale=r.breeding.size_factor();if(!fits(Config::pig_width*scale,Config::pig_height*scale))return false;auto m=std::make_unique<Pig>("Pig",r.position);if(!m->load_model("assets/mobs/pig.glb"))return false;m->restore_wild(r.hp,r.yaw,r.breeding);restore(*m);m_pigs.push_back(std::move(m));return true;}
-        case Group::Passive:{auto k=Passive_Kind(r.kind);const auto& st=passive_stats(k);const float scale=r.breeding.size_factor();if(!fits(st.width*scale,st.height*scale))return false;auto m=std::make_unique<Passive_Animal>(k,st.label,r.position);if(!m->load_model())return false;m->restore_wild(r.hp,r.yaw,r.breeding,r.wool,r.wool_timer,r.egg_timer);restore(*m);passive_list(k).push_back(std::move(m));return true;}
+        case Group::PendingSplit:return false;
+        case Group::Pig:{const float scale=r.breeding.size_factor();if(!fits(Config::pig_width*scale,Config::pig_height*scale))return false;auto m=std::make_unique<Pig>("Pig",r.position);if(!m->load_model("assets/mobs/pig.glb"))return false;m->restore_wild(r.hp,r.yaw,r.breeding);m->leash=r.leash;restore(*m);m_pigs.push_back(std::move(m));return true;}
+        case Group::Passive:{auto k=Passive_Kind(r.kind);const auto& st=passive_stats(k);const float scale=r.breeding.size_factor();if(!fits(st.width*scale,st.height*scale))return false;auto m=std::make_unique<Passive_Animal>(k,st.label,r.position);if(!m->load_model())return false;m->restore_wild(r.hp,r.yaw,r.breeding,r.wool,r.wool_timer,r.egg_timer);m->leash=r.leash;restore(*m);passive_list(k).push_back(std::move(m));return true;}
         case Group::Horse:{const float scale=r.breeding.size_factor();if(!fits(Config::horse_width*scale,Config::horse_height*scale))return false;auto m=std::make_unique<Horse>("Horse",r.position);if(!m->load_model("assets/mobs/horse.glb"))return false;m->restore_wild(r.hp,r.yaw,r.breeding,Block_Types(r.last_food),Block_Types(r.parent_a),Block_Types(r.parent_b));restore(*m);m_horses.push_back(std::move(m));return true;}
-        case Group::Hostile:{auto k=Hostile_Kind(r.kind);const auto& st=hostile_stats(k,r.tier);if(!fits(st.width,st.height))return false;auto m=std::make_unique<Hostile_Mob>(k,st.label,r.position,r.tier,false);if(!m->load_model())return false;m->restore_wild(r.hp,r.yaw);for(std::size_t i=0;i<r.equip.size();++i) if(r.equip[i]) m->equip(Mob_Equipment_Slot(i), Item_Stack{Block_Types(r.equip[i]),1});restore(*m);m_hostiles.push_back(std::move(m));return true;}
+        case Group::Hostile:{auto k=Hostile_Kind(r.kind);const auto& st=hostile_stats(k,r.tier);if(!fits(st.width,st.height))return false;auto m=std::make_unique<Hostile_Mob>(k,st.label,r.position,r.tier,false);if(!m->load_model())return false;m->restore_wild(r.hp,r.yaw);Mob_Equipment gear;if(!Wild_Mob_Save::restore_equipment(r,gear))return false;m->restore_equipment(std::move(gear));restore(*m);m_hostiles.push_back(std::move(m));return true;}
         case Group::Fauna:{auto k=Aquatic::Kind(r.kind);auto st=Aquatic::get(k);if(r.pet.baby){st.radius*=.6f;st.height*=.6f;}if(!aquatic_fits(chunks,r.position,st))return false;
             // Restoration is not natural spawning: do not lose existing animals to a population cap.
             if(!add_aquatic(k,r.position,++m_aquatic_school,true))return false;auto& m=*m_aquatic.back();m.owned=r.trusted;m.trusted=r.trusted;m.pet=r.pet;m.health=std::min(r.hp,st.hp);m.yaw=r.yaw;m.model.set_yaw_degrees(r.yaw);m.model.set_scale(r.pet.baby?.6f:1.f);restore(m);return true;}
         }
         return false;
     });
+}
+
+bool Mobs_Update::equip_hostile_armor_in_cell(glm::ivec3 p,Item_Stack& source) {
+    using namespace Piston_Entities;
+    const Box outlet{glm::vec3(p),glm::vec3(p)+glm::vec3(1.f)};
+    for(auto& h:m_hostiles){
+        if(h->is_dying()||!overlaps(outlet,feet_box(h->get_position(),h->stats().width*.5f,h->stats().height)))continue;
+        if(h->equip_armor_from(source))return true;
+    }
+    return false;
+}
+
+void Mobs_Update::visit_pressure_bodies(const std::function<void(glm::vec3,float)>& visit) const {
+    const auto ground=[&](const auto& list,auto radius){
+        for(const auto& m:list)if(!m->is_dying())visit(m->get_position(),radius(*m));
+    };
+    ground(m_pigs,[](const auto& m){return Config::pig_width*.5f*m.breeding().size_factor();});
+    const auto passive=[](const auto& m){return m.stats().width*.5f*m.breeding().size_factor();};
+    ground(m_cows,passive);ground(m_sheep,passive);ground(m_chickens,passive);
+    ground(m_horses,[](const auto& m){return Config::horse_width*.5f*m.breeding().size_factor();});
+    ground(m_hostiles,[](const auto& m){return m.stats().width*.5f;});
+    for(const auto& a:m_aquatic)if(!a->is_dying())
+        visit(a->position,Aquatic::get(a->kind).radius*(a->pet.baby?.6f:1.f));
+    const auto bosses=[&](const auto& list){
+        for(const auto& b:list)if(!b->is_dying()){
+            glm::vec3 lo,hi;b->compute_hitbox(lo,hi);
+            visit({(lo.x+hi.x)*.5f,lo.y,(lo.z+hi.z)*.5f},.5f*std::max(hi.x-lo.x,hi.z-lo.z));
+        }
+    };
+    bosses(m_bosses);bosses(m_knights);
 }
 
 void Mobs_Update::stage_piston_entities(Piston_Entities::Transaction& tx,

@@ -54,15 +54,16 @@ void main() {
     float normal_y = 1.0;
     vec3 world_normal = vec3(0.0, 1.0, 0.0);
 
-    if (u_kind == 2) {
+    const bool potted=u_kind==1&&face>=6u;
+    if (u_kind == 2 || potted) {
         // Флора: диагональ 6 идёт (x0,z0)->(x1,z1), диагональ 7 — (x1,z0)->(x0,z1).
         const int code = kOrder[k];
         const float fu = float(code & 1);
         const float fv = float((code >> 1) & 1);
         const float px = (face == 7u) ? (1.0 - fu) : fu;
         const float pz = fu;
-        p = base + vec3(px, fv, pz);
-        if (fv > 0.5) {
+        p = base + (potted ? vec3(.25,.1875,.25)+.5*vec3(px,fv,pz) : vec3(px,fv,pz));
+        if (!potted && fv > 0.5) {
             // Верх куста качается на ветру; фаза зависит от мировой клетки угла, как в flora_vertex.glsl.
             const vec2 anchor = floor(p.xz);
             const float phase = anchor.x * 1.7 + anchor.y * 1.3;
@@ -86,14 +87,15 @@ void main() {
         if (u_kind == 1) {
             // Бокс в 1/64 клетки.
             const vec3 lo = vec3(float(rec.z & 127u), float((rec.z >> 7u) & 127u), float((rec.z >> 14u) & 127u)) / 64.0;
-            const vec3 hi = vec3(float((rec.z >> 21u) & 127u), float(rec.w & 127u), float((rec.w >> 7u) & 127u)) / 64.0;
+            vec3 hi = vec3(float((rec.z >> 21u) & 127u), float(rec.w & 127u), float((rec.w >> 7u) & 127u)) / 64.0;
+            if((rec.y&0x10000u)!=0u)hi.y*=2.0;
             const float plane = pos ? 1.0 : 0.0;
             vec3 r;                                         // положение угла внутри бокса, 0..1 по осям
             if (axis == 0u)      r = vec3(plane, fv, fu);
             else if (axis == 1u) r = vec3(fu, plane, fv);
             else                 r = vec3(fu, fv, plane);
             p = base + mix(lo, hi, r);
-            tc_param = vec2(fu, fv);
+            tc_param = (rec.y&0x8000u)!=0u ? vec2(fv,1.0-fu) : vec2(fu,fv);
             normal_y = (axis == 1u) ? (pos ? 1.0 : -1.0) : 0.0;
         } else {
             // Жидкость: высоты углов (fu + 2*fv) лежат в z/w, по 16 бит.

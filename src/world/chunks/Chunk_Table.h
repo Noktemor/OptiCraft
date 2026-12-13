@@ -27,6 +27,8 @@
 #include "world/chunks/Chunk_Slot_Pool.h"
 #include <cstdint>
 #include <memory>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 #include <utility>
 #include <glm/glm.hpp>
@@ -153,8 +155,9 @@ private:
     }
 
     void rehash(size_t new_capacity) {
-        std::vector<Slot> old_slots = std::move(m_slots);
-        m_slots.assign(new_capacity, Slot{});
+        // Allocate before moving ownership; bad_alloc leaves the live table intact.
+        std::vector<Slot> old_slots(new_capacity);
+        m_slots.swap(old_slots);
         m_mask = new_capacity - 1;
         m_count = 0;
         for (const auto& slot : old_slots) {
@@ -252,9 +255,24 @@ public:
 
     // Вставляет новый чанк на эту позицию или заменяет существующий (как раньше
     // m_chunks[key] = ...). Возвращает сырой указатель на сохранённый чанк.
-    Chunk* insert_or_assign(int cx, int cy, int cz, Chunk_Ptr chunk) {
+    // The caller retains the pointer if capacity allocation throws.
+    Chunk* insert_or_assign(int cx, int cy, int cz, Chunk_Ptr&& chunk) {
+        const auto key=Chunk_Coord_Pack::pack(cx,cy,cz);
+        if (const auto pos=find_slot(key);pos!=k_npos) {
+            m_slots[pos].chunk=std::move(chunk);
+            return m_slots[pos].chunk.get();
+        }
         maybe_grow();
-        return insert_core(Chunk_Coord_Pack::pack(cx, cy, cz), std::move(chunk));
+        const auto index=static_cast<uint32_t>(m_resident_slots.size());
+        // Any throwing allocation precedes moving the caller's Chunk_Ptr.
+        m_resident_slots.push_back(0);
+        return insert_core(key,std::move(chunk),index);
+    }
+
+    struct Resident {glm::ivec3 key; const Chunk* chunk;};
+    Resident resident_at(std::size_t index) const {
+        const auto& slot=m_slots[m_resident_slots[index]];
+        return {Chunk_Coord_Pack::unpack(slot.key),slot.chunk.get()};
     }
 
     // true, если чанк был и его удалили (unique_ptr освобождает Chunk как обычно).
@@ -265,6 +283,7 @@ public:
             slot.occupied = false;
             slot.chunk.reset();
         }
+        m_resident_slots.clear();
         m_count = 0;
     }
 
@@ -307,6 +326,7 @@ public:
 private:
     struct Slot {
         uint64_t key = 0;
+        uint32_t scan_index = 0; // fits alongside the occupied flag, not on lookup path
         bool occupied = false;
         Chunk_Ptr chunk;
     };
@@ -317,6 +337,9 @@ private:
     static constexpr size_t k_npos = static_cast<size_t>(-1);
 
     std::vector<Slot> m_slots;
+    // Dense stable order for owner retirement; hashing and rehashing only
+    // change the reverse slot mapping, not this iteration order.
+    std::vector<uint32_t> m_resident_slots;
     size_t m_count = 0;
     size_t m_mask = 0;
 
@@ -346,18 +369,21 @@ private:
     }
 
     void rehash(size_t new_capacity) {
-        std::vector<Slot> old_slots = std::move(m_slots);
-        m_slots.resize(new_capacity); // все Slot{} по умолчанию: occupied=false, chunk=nullptr
+        if (new_capacity>std::numeric_limits<uint32_t>::max())
+            throw std::length_error("Chunk residency index capacity exceeded");
+        // Allocate before moving ownership; bad_alloc leaves all live chunks intact.
+        std::vector<Slot> old_slots(new_capacity);
+        m_slots.swap(old_slots);
         m_mask = new_capacity - 1;
         m_count = 0;
         for (auto& slot : old_slots) {
-            if (slot.occupied) insert_core(slot.key, std::move(slot.chunk));
+            if (slot.occupied) insert_core(slot.key, std::move(slot.chunk),slot.scan_index);
         }
     }
 
     // См. Chunk_Coord_Set::insert_core — та же логика Robin Hood, здесь дополнительно
     // переносим (move) unique_ptr<Chunk> вместе с ключом при каждом вытеснении.
-    Chunk* insert_core(uint64_t key, Chunk_Ptr value) {
+    Chunk* insert_core(uint64_t key, Chunk_Ptr value, uint32_t index) {
         size_t pos = home_index(key);
         uint32_t dist = 0;
         uint64_t cur_key = key;
@@ -370,14 +396,9 @@ private:
                 slot.occupied = true;
                 slot.key = cur_key;
                 slot.chunk = std::move(cur_value);
+                slot.scan_index=index;
+                m_resident_slots[index]=static_cast<uint32_t>(pos);
                 ++m_count;
-                if (!result) result = slot.chunk.get();
-                return result;
-            }
-            if (slot.key == cur_key) {
-                // insert_or_assign: ключ уже существовал — подменяем значение. Возможно
-                // только пока cur_key всё ещё оригинальный key (см. Chunk_Coord_Set).
-                slot.chunk = std::move(cur_value);
                 if (!result) result = slot.chunk.get();
                 return result;
             }
@@ -385,6 +406,8 @@ private:
             if (existing_dist < dist) {
                 std::swap(cur_key, slot.key);
                 std::swap(cur_value, slot.chunk);
+                std::swap(index,slot.scan_index);
+                m_resident_slots[slot.scan_index]=static_cast<uint32_t>(pos);
                 if (!result) result = slot.chunk.get(); // наш исходный ключ только что осел здесь
                 dist = existing_dist;
             }
@@ -404,6 +427,14 @@ private:
             ++dist;
         }
 
+        const auto index=m_slots[pos].scan_index;
+        const auto tail=m_resident_slots.back();
+        if (index!=m_resident_slots.size()-1) {
+            m_resident_slots[index]=tail;
+            m_slots[tail].scan_index=index;
+        }
+        m_resident_slots.pop_back();
+
         size_t cur = pos;
         while (true) {
             const size_t next = (cur + 1) & m_mask;
@@ -414,6 +445,8 @@ private:
             }
             m_slots[cur].key = m_slots[next].key;
             m_slots[cur].chunk = std::move(m_slots[next].chunk);
+            m_slots[cur].scan_index=m_slots[next].scan_index;
+            m_resident_slots[m_slots[cur].scan_index]=static_cast<uint32_t>(cur);
             cur = next;
         }
         --m_count;

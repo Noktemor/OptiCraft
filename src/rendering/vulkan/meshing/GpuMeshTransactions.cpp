@@ -1,8 +1,10 @@
 #include "rendering/vulkan/meshing/GpuMeshTransactions.h"
 #include <algorithm>
 #include <limits>
+#include <iterator>
 #include <iostream>
 #include <stdexcept>
+#include <new>
 
 namespace OptiCraft::Vulkan {
 GpuMeshTransactions::GpuMeshTransactions(uint32_t slots, uint64_t opaqueBytes,
@@ -14,6 +16,10 @@ GpuMeshTransactions::GpuMeshTransactions(uint32_t slots, uint64_t opaqueBytes,
         opaqueBytes / 8 > UINT32_MAX || miscBytes / 32 > UINT32_MAX)
         throw std::invalid_argument("Invalid GPU mesh arena/scheduler dimensions");
     for(auto& b:batches_)b.jobs.reserve(batch);
+    for(uint32_t slot=0;slot<slots;++slot){
+        idlePending_.push_back(slot);
+        slots_[slot].pendingNode=std::prev(idlePending_.end());
+    }
 }
 void GpuMeshTransactions::selectBatch(uint32_t index) {
     if(index>=batches_.size())throw std::out_of_range("GPU mesh batch index");
@@ -26,12 +32,16 @@ void GpuMeshTransactions::releaseBatch() {
 void GpuMeshTransactions::enqueue(uint32_t slot){
     auto& s=slots_[slot];
     if(s.pending)return;
-    s.pendingToken=++nextPendingToken_;
-    (s.interactive?interactivePending_:pending_).push_back({slot,s.generation,s.pendingToken});
+    auto& queue=s.interactive?interactivePending_:pending_;
+    queue.splice(queue.end(),idlePending_,s.pendingNode);
     s.pending=true;++pendingCount_;
 }
 void GpuMeshTransactions::cancelPending(Resident& s) noexcept{
-    if(s.pending){s.pending=false;--pendingCount_;}
+    if(s.pending){
+        auto& queue=s.interactive?interactivePending_:pending_;
+        idlePending_.splice(idlePending_.end(),queue,s.pendingNode);
+        s.pending=false;--pendingCount_;
+    }
 }
 void GpuMeshTransactions::dirty(uint32_t slot, uint32_t generation, uint32_t workCost,bool interactive) {
     if (slot >= slots_.size() || !generation) throw std::out_of_range("dirty GPU slot");
@@ -83,9 +93,9 @@ void GpuMeshTransactions::discard(Entry& j) {
     j.opaqueCandidate={};j.miscCandidate={};
 }
 bool GpuMeshTransactions::hasReadyInteractive() const noexcept {
-    for(const auto& p:interactivePending_){
-        const auto& s=slots_[p.slot];
-        if(s.active && s.pending && !s.inFlight && s.generation==p.generation && s.pendingToken==p.token)return true;
+    for(const auto slot:interactivePending_){
+        const auto& s=slots_[slot];
+        if(s.active && !s.inFlight)return true;
     }
     return false;
 }
@@ -97,16 +107,15 @@ bool GpuMeshTransactions::startCount() {
     if (batch().phase!=Phase::Idle) return false;
     batch().jobs.clear();
     uint64_t work=0;
-    auto drain=[&](std::deque<Pending>& queue){
+    auto drain=[&](std::list<uint32_t>& queue){
         size_t scan=queue.size();
         while(scan-- && !queue.empty() && batch().jobs.size()<maxBatch_){
-            const auto pending=queue.front();
-            auto& s=slots_[pending.slot];
-            if(!s.active || !s.pending || s.generation!=pending.generation || s.pendingToken!=pending.token){queue.pop_front();continue;}
-            if(s.inFlight){queue.pop_front();queue.push_back(pending);continue;}
+            const auto slot=queue.front();
+            auto& s=slots_[slot];
+            if(s.inFlight){queue.splice(queue.end(),queue,queue.begin());continue;}
             if(!batch().jobs.empty() && work+s.workCost>workBudget_)break;
-            queue.pop_front();work+=s.workCost;cancelPending(s);s.inFlight=true;
-            batch().jobs.push_back({pending.slot,s.generation,s.revision});
+            work+=s.workCost;cancelPending(s);s.inFlight=true;
+            batch().jobs.push_back({slot,s.generation,s.revision});
             batch().jobs.back().workCost=s.workCost;
             batch().jobs.back().forceLegacy=s.forceLegacy;
             batch().jobs.back().interactive=s.interactive;
@@ -133,22 +142,28 @@ bool GpuMeshTransactions::finishCount(std::span<const uint32_t> opaqueCounts,
             uint64_t(j.miscCount)*32 > misc_.capacity()) {
             j.eligible=false; ++stats_.overflow;continue;
         }
-        if (j.opaqueCount) {
-            auto allocated=opaque_.allocate(uint64_t(j.opaqueCount)*8,16);
-            if (!allocated) {j.eligible=false; slots_[j.slot].retryOnRelease=true; ++stats_.allocationFailures;continue;}
-            j.opaqueCandidate=*allocated;
-        }
-        if (j.miscCount) {
-            auto allocated=misc_.allocate(uint64_t(j.miscCount)*32,32);
-            if (!allocated) {
-                discard(j);j.eligible=false;slots_[j.slot].retryOnRelease=true;++stats_.allocationFailures;continue;
+        try {
+            if (j.opaqueCount) {
+                auto allocated=opaque_.allocate(uint64_t(j.opaqueCount)*8,16);
+                if (!allocated) {j.eligible=false; slots_[j.slot].retryOnRelease=true; ++stats_.allocationFailures;continue;}
+                j.opaqueCandidate=*allocated;
             }
-            j.miscCandidate=*allocated;
+            if (j.miscCount) {
+                auto allocated=misc_.allocate(uint64_t(j.miscCount)*32,32);
+                if (!allocated) {
+                    discard(j);j.eligible=false;slots_[j.slot].retryOnRelease=true;++stats_.allocationFailures;continue;
+                }
+                j.miscCandidate=*allocated;
+            }
+            any=true;
+        } catch(const std::bad_alloc&) {
+            // Host metadata allocation failed, not necessarily arena capacity.
+            // Return both candidates and retry the same revision on a later batch.
+            discard(j);j.eligible=false;enqueue(j.slot);++stats_.allocationFailures;
         }
-        any=true;
     }
-    // Failed jobs are retried on a future invalidation or when memory budget
-    // becomes available. No endless per-frame GPU polling of an OOM chunk.
+    // Arena-capacity failures wait for reclamation or invalidation; host
+    // metadata failures are requeued for a later budgeted batch.
     if (!any) {releaseBatch();return false;}
     batch().phase=Phase::Emitting;
     return true;
@@ -161,22 +176,28 @@ BufferRange GpuMeshTransactions::reserveFastOpaque(uint32_t capacity, uint32_t m
     // as ordinary candidates, so simultaneous batches cannot alias live draws.
     const uint64_t stride=(uint64_t(capacity)+1u)&~uint64_t(1);
     if(stride>opaque_.capacity()/8/b.jobs.size()){++stats_.fastReservationMisses;return {};}
-    auto range=opaque_.allocate(stride*8*b.jobs.size(),16);
-    if(!range){++stats_.fastReservationMisses;return {};}
-    if(miscCapacity){
-        if(uint64_t(miscCapacity)>misc_.capacity()/32/b.jobs.size()){
-            if(!opaque_.release(*range))throw std::logic_error("Invalid fast rollback");
-            ++stats_.fastReservationMisses;return {};
+    std::optional<BufferRange> range;
+    try {
+        range=opaque_.allocate(stride*8*b.jobs.size(),16);
+        if(!range){++stats_.fastReservationMisses;return {};}
+        if(miscCapacity){
+            if(uint64_t(miscCapacity)>misc_.capacity()/32/b.jobs.size()){
+                if(!opaque_.release(*range))throw std::logic_error("Invalid fast rollback");
+                ++stats_.fastReservationMisses;return {};
+            }
+            auto miscRange=misc_.allocate(uint64_t(miscCapacity)*32*b.jobs.size(),32);
+            if(!miscRange){
+                if(!opaque_.release(*range))throw std::logic_error("Invalid fast rollback");
+                ++stats_.fastReservationMisses;return {};
+            }
+            b.fastMiscSlab=*miscRange;b.fastMiscCapacity=miscCapacity;
         }
-        auto miscRange=misc_.allocate(uint64_t(miscCapacity)*32*b.jobs.size(),32);
-        if(!miscRange){
-            if(!opaque_.release(*range))throw std::logic_error("Invalid fast rollback");
-            ++stats_.fastReservationMisses;return {};
-        }
-        b.fastMiscSlab=*miscRange;b.fastMiscCapacity=miscCapacity;
+        b.fastSlab=*range;b.fastCapacity=capacity;++stats_.fastBatches;
+        return *range;
+    } catch(const std::bad_alloc&) {
+        if(range && !opaque_.release(*range))throw std::logic_error("Invalid fast reservation rollback");
+        ++stats_.fastReservationMisses;return {};
     }
-    b.fastSlab=*range;b.fastCapacity=capacity;++stats_.fastBatches;
-    return *range;
 }
 void GpuMeshTransactions::finishFastOpaque(std::span<const uint32_t> counts,
                                            std::span<const FastDraw> draws,
@@ -196,43 +217,60 @@ void GpuMeshTransactions::finishFastOpaque(std::span<const uint32_t> counts,
         cursor+=((uint64_t(n)+1u)&~uint64_t(1))*8;
     }
     validBatch &= cursor<=b.fastSlab.offset+b.fastSlab.size;
-    std::vector<BufferRange> retained, retainedMisc;retained.reserve(b.jobs.size());
-    retainedMisc.reserve(b.jobs.size());
-    cursor=b.fastSlab.offset;
-    for(size_t i=0;i<b.jobs.size();++i){
-        auto& j=b.jobs[i];const uint32_t n=counts[i];
-        const bool fits=n<=b.fastCapacity;
-        const uint32_t m=b.fastMiscSlab?miscCounts[i]:0u;
-        const bool miscFits=m<=b.fastMiscCapacity;
-        j.eligible=false;
-        if(!current(j)){++stats_.stale;}
-        else if(!validBatch || !fits || !miscFits){
-            if(!miscFits)++stats_.fastMiscOverflow;
-            // Same revision must use the exact legacy path, not retry the cache forever.
-            slots_[j.slot].forceLegacy=true;enqueue(j.slot);++stats_.fastFallbacks;
-        }else{
-            j.eligible=true;j.opaqueCount=n;j.miscCount=m;
-            // Preserve even the zero-count base for verifyEmit/indirect ABI.
-            j.opaqueCandidate={cursor,uint64_t(n)*8};
-            if(n)retained.push_back(j.opaqueCandidate);
-            if(b.fastMiscSlab){
-                // The shader emits directly into its own bounded fixed-stride region.
-                // Keep only the actual prefix, returning all unused capacity.
-                j.miscCandidate={b.fastMiscSlab.offset+uint64_t(i)*b.fastMiscCapacity*32,uint64_t(m)*32};
-                if(m)retainedMisc.push_back(j.miscCandidate);
-                ++stats_.fastMixedJobs;
+    std::vector<BufferRange> retained, retainedMisc;
+    bool opaquePartitioned=false;
+    try {
+        retained.reserve(b.jobs.size());
+        retainedMisc.reserve(b.jobs.size());
+        cursor=b.fastSlab.offset;
+        for(size_t i=0;i<b.jobs.size();++i){
+            auto& j=b.jobs[i];const uint32_t n=counts[i];
+            const bool fits=n<=b.fastCapacity;
+            const uint32_t m=b.fastMiscSlab?miscCounts[i]:0u;
+            const bool miscFits=m<=b.fastMiscCapacity;
+            j.eligible=false;
+            if(!current(j)){++stats_.stale;}
+            else if(!validBatch || !fits || !miscFits){
+                if(!miscFits)++stats_.fastMiscOverflow;
+                // Same revision must use the exact legacy path, not retry the cache forever.
+                slots_[j.slot].forceLegacy=true;enqueue(j.slot);++stats_.fastFallbacks;
+            }else{
+                j.eligible=true;j.opaqueCount=n;j.miscCount=m;
+                // Preserve even the zero-count base for verifyEmit/indirect ABI.
+                j.opaqueCandidate={cursor,uint64_t(n)*8};
+                if(n)retained.push_back(j.opaqueCandidate);
+                if(b.fastMiscSlab){
+                    // The shader emits directly into its own bounded fixed-stride region.
+                    // Keep only the actual prefix, returning all unused capacity.
+                    j.miscCandidate={b.fastMiscSlab.offset+uint64_t(i)*b.fastMiscCapacity*32,uint64_t(m)*32};
+                    if(m)retainedMisc.push_back(j.miscCandidate);
+                }
             }
-            ++stats_.fastJobs;
+            if(fits)cursor+=((uint64_t(n)+1u)&~uint64_t(1))*8;
         }
-        if(fits)cursor+=((uint64_t(n)+1u)&~uint64_t(1))*8;
-    }
-    const auto usedBefore=opaque_.used();
-    if(!opaque_.partition(b.fastSlab,retained))throw std::logic_error("Invalid fast opaque partition");
-    if(opaque_.used()<usedBefore)reclaimedSinceFrame_=true;
-    if(b.fastMiscSlab){
-        const auto miscBefore=misc_.used();
-        if(!misc_.partition(b.fastMiscSlab,retainedMisc))throw std::logic_error("Invalid fast misc partition");
-        if(misc_.used()<miscBefore)reclaimedSinceFrame_=true;
+        const auto usedBefore=opaque_.used();
+        if(!opaque_.partition(b.fastSlab,retained))throw std::logic_error("Invalid fast opaque partition");
+        opaquePartitioned=true;
+        if(opaque_.used()<usedBefore)reclaimedSinceFrame_=true;
+        if(b.fastMiscSlab){
+            const auto miscBefore=misc_.used();
+            if(!misc_.partition(b.fastMiscSlab,retainedMisc))throw std::logic_error("Invalid fast misc partition");
+            if(misc_.used()<miscBefore)reclaimedSinceFrame_=true;
+        }
+        for(const auto& j:b.jobs)if(j.eligible){++stats_.fastJobs;if(b.fastMiscSlab)++stats_.fastMixedJobs;}
+    } catch(const std::bad_alloc&) {
+        // Both slabs are fence-complete. If the first partition committed, its
+        // retained pieces now own the allocation; the second slab is unchanged.
+        if(opaquePartitioned){
+            for(auto range:retained)if(!opaque_.release(range))throw std::logic_error("Invalid fast opaque rollback");
+        }else if(!opaque_.release(b.fastSlab))throw std::logic_error("Invalid fast slab rollback");
+        if(b.fastMiscSlab && !misc_.release(b.fastMiscSlab))throw std::logic_error("Invalid fast misc rollback");
+        reclaimedSinceFrame_=true;
+        for(auto& j:b.jobs){
+            j.opaqueCandidate={};j.miscCandidate={};j.eligible=false;
+            if(current(j)){slots_[j.slot].forceLegacy=true;enqueue(j.slot);}
+        }
+        ++stats_.allocationFailures;
     }
     b.fastSlab={};b.fastMiscSlab={};b.fastCapacity=0;b.fastMiscCapacity=0;b.phase=Phase::Emitting;
 }
@@ -243,6 +281,8 @@ GpuMeshTransactions::verifyEmit(std::span<const uint32_t> opaqueCounts,
         miscCounts.size()!=batch().jobs.size()) throw std::logic_error("Unexpected emit result");
     std::vector<DrawChange> result;
     result.reserve(batch().jobs.size());
+    // Reserve retirement metadata before changing candidates or recording GPU draws.
+    reserveRetirements(batch().jobs.size());
     for(size_t i=0;i<batch().jobs.size();++i){
         Entry& j=batch().jobs[i];
         DrawChange d{j.slot,j.generation,j.opaqueCount,j.miscCount,
@@ -263,17 +303,28 @@ GpuMeshTransactions::verifyEmit(std::span<const uint32_t> opaqueCounts,
                 enqueue(j.slot);
                 ++stats_.verificationRetries;
             } else if (j.eligible) ++stats_.stale;
-            discard(j);
+            discard(j);j.eligible=false;
         }
         result.push_back(d);
     }
     return result;
 }
+void GpuMeshTransactions::reserveRetirements(size_t extra) {
+    if(extra>retirement_.max_size()-retirement_.size())throw std::length_error("GPU retirement capacity");
+    const auto required=retirement_.size()+extra;
+    if(required>retirement_.capacity()){
+        const auto capacity=retirement_.capacity();
+        const auto growth=capacity>retirement_.max_size()/2?retirement_.max_size():capacity*2;
+        retirement_.reserve(std::max(required,growth));
+    }
+}
 void GpuMeshTransactions::acceptPublish(std::span<const DrawChange> changes) {
     if (batch().phase!=Phase::Emitting || changes.size()!=batch().jobs.size())
         throw std::logic_error("Invalid publish transaction");
+    // Validate the entire batch before changing any published ownership.
+    size_t retirementCount=0;
     for(size_t i=0;i<batch().jobs.size();++i){
-        Entry& j=batch().jobs[i];
+        const Entry& j=batch().jobs[i];
         const DrawChange& d=changes[i];
         if(d.slot!=j.slot || d.generation!=j.generation)
             throw std::invalid_argument("Wrong GPU publish slot/generation");
@@ -282,6 +333,15 @@ void GpuMeshTransactions::acceptPublish(std::span<const DrawChange> changes) {
                 d.miscCount!=j.miscCount || d.opaqueBase!=j.opaqueCandidate.offset/8 ||
                 d.miscBase!=j.miscCandidate.offset/32)
                 throw std::logic_error("Invalid GPU publish candidate");
+            const auto& s=slots_[j.slot];
+            if(s.opaque || s.misc)++retirementCount;
+        }
+    }
+    reserveRetirements(retirementCount);
+    for(size_t i=0;i<batch().jobs.size();++i){
+        auto& j=batch().jobs[i];
+        const auto& d=changes[i];
+        if(d.valid){
             Resident& s=slots_[j.slot];
             defer(s.opaque,s.misc);
             s.opaque=j.opaqueCandidate;s.misc=j.miscCandidate;s.publishedRevision=j.revision;

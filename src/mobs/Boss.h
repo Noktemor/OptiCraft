@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <glm/glm.hpp>
+#include "mobs/Death_Admission.h"
 #include <string>
 #include <vector>
 #include "mobs/Mob.h"
@@ -66,7 +67,7 @@ public:
     void compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const;
     Mob_Hit_Result raycast_body_part(const glm::vec3& eye, const glm::vec3& direction, float reach) const;
     // satellite index 0..3, -1 = core. Moon core invulnerable while any shield survives.
-    bool take_damage(float amount, const glm::vec3& attacker_position, int satellite = -1);
+    bool take_damage(float amount, const glm::vec3& attacker_position, int satellite = -1, Death_Admission admission = {});
     bool kill();
     Status_Effects& effects(){return m_effects;}
     const Status_Effects& effects() const{return m_effects;}

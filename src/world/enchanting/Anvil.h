@@ -3,15 +3,34 @@
 #include <optional>
 namespace Anvil {
 struct Offer { Item_Stack result{}; int cost=0; int donor_count=0; };
+inline int64_t durability(const Item_Stack& s) {
+    const int64_t base=get_block_props(s.type).max_durability;
+    return base+base*s.enchant_durability/2;
+}
 inline bool target(const Item_Stack& s) {
-    return s.count==1 && (s.type==Block_Types::Enchanted_Book || get_block_props(s.type).max_durability>0);
+    if (s.is_empty() || s.count!=1 || !Block_Registry::get_instance().is_known(static_cast<Block_ID>(s.type))) return false;
+    for (int i=0;i<7;++i) {
+        const auto k=static_cast<Enchanting::Kind>(i);
+        const int l=Enchanting::level(s,k);
+        if (l<0 || l>Enchanting::maximum(k)) return false;
+    }
+    if (s.type==Block_Types::Mob_Name_Tag) {
+        if (s.damage!=0) return false;
+        for(int i=0;i<7;++i) if(Enchanting::level(s,static_cast<Enchanting::Kind>(i))!=0) return false;
+        return true;
+    }
+    const int base=get_block_props(s.type).max_durability;
+    if (s.type==Block_Types::Enchanted_Book) return s.damage==0;
+    const int64_t maximum=durability(s);
+    return base>0 && maximum<=INT32_MAX && s.damage>=0 && s.damage<=maximum;
 }
 inline bool material(Block_Types t) {
     const auto& n=get_block_props(t).name;
-    return t==Block_Types::Iron_Ingot || t==Block_Types::Gold_Ingot || t==Block_Types::Diamond || t==Block_Types::Leather || t==Block_Types::Cobblestone || n.ends_with(" Planks") || n=="White Wool";
+    return t==Block_Types::Iron_Ingot || t==Block_Types::Gold_Ingot || t==Block_Types::Diamond || t==Block_Types::Leather || t==Block_Types::Rift_Crystal || t==Block_Types::Cobblestone || n.ends_with(" Planks") || n=="White Wool";
 }
 inline bool matches_material(Block_Types item,Block_Types d) {
     if(!material(d)||get_block_props(item).max_durability<=0)return false;
+    if(item==Block_Types::Rift_Airfoil)return d==Block_Types::Rift_Crystal;
     const auto& n=get_block_props(item).name;
     if(n.starts_with("Wooden "))return get_block_props(d).name.ends_with(" Planks");
     if(n.starts_with("Stone "))return d==Block_Types::Cobblestone;
@@ -21,12 +40,15 @@ inline bool matches_material(Block_Types item,Block_Types d) {
     if(n.starts_with("Leather "))return d==Block_Types::Leather;
     return item==Block_Types::Bow && get_block_props(d).name=="White Wool";
 }
-inline bool donor(const Item_Stack& s){return !s.is_empty() && (target(s)||material(s.type));}
+inline bool donor(const Item_Stack& s){
+    if (s.is_empty() || !Block_Registry::get_instance().is_known(static_cast<Block_ID>(s.type))) return false;
+    return target(s) || (material(s.type) && s.count<=max_stack_for(s.type) && s.damage==0);
+}
 inline Offer repair_offer(const Item_Stack& a,const Item_Stack& b) {
-    if(target(a)&&!b.is_empty()&&matches_material(a.type,b.type)&&a.damage>0){
+    if(target(a)&&donor(b)&&matches_material(a.type,b.type)&&a.damage>0){
         const int step=std::max(1,get_block_props(a.type).max_durability/4);
         const int used=std::min({b.count,max_stack_for(b.type),a.damage/step+(a.damage%step!=0)});
-        Offer o{a,used,used};o.result.damage=std::max(0,a.damage-used*step);return o;
+        Offer o{a,used,used};o.result.damage=static_cast<int>(std::max<int64_t>(0,static_cast<int64_t>(a.damage)-static_cast<int64_t>(used)*step));return o;
     }
     if(!target(a)||!target(b)||(a.type!=b.type && b.type!=Block_Types::Enchanted_Book))return {};
     Offer o; o.result=a; bool changed=false;
@@ -38,19 +60,21 @@ inline Offer repair_offer(const Item_Stack& a,const Item_Stack& b) {
         if(Enchanting::apply(o.result,k,merged)){o.cost+=merged;changed=true;}
     }
     if(a.type==b.type && a.type!=Block_Types::Enchanted_Book){
-        const int max=effective_max_durability(o.result);
-        const int left=std::max(0,effective_max_durability(a)-std::max(0,a.damage));
-        const int right=std::max(0,effective_max_durability(b)-std::max(0,b.damage));
-        const int damage=std::max(0,max-left-right-get_block_props(a.type).max_durability/20);
+        const int64_t max=durability(o.result);
+        if (max>INT32_MAX) return {};
+        const int64_t left=std::max<int64_t>(0,durability(a)-a.damage);
+        const int64_t right=std::max<int64_t>(0,durability(b)-b.damage);
+        const int damage=static_cast<int>(std::max<int64_t>(0,max-left-right-get_block_props(a.type).max_durability/20));
         if(damage<a.damage){o.result.damage=damage;o.cost+=2;changed=true;}
     }
-    if(!changed)return {};
+    if(!changed || !target(o.result))return {};
     o.donor_count=1;
     return o;
 }
 inline Offer offer(const Item_Stack& a,const Item_Stack& b,const std::optional<std::string>& rename=std::nullopt){
+    if (!target(a) || (!b.is_empty() && !donor(b))) return {};
     auto o=repair_offer(a,b);
-    if(!target(a)||!rename)return o;
+    if(!rename)return o;
     const auto name=sanitize_item_name(*rename);
     if(name==a.custom_name)return o;
     if(o.result.is_empty())o.result=a;

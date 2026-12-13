@@ -50,7 +50,6 @@ void Recipe_Registry::load_from_file(const std::string& path) {
     };
 
     // Теги: имя -> список предметов. Ссылаются на них как "#имя".
-    std::vector<std::string> tag_names;
     if (const Json_Value* tags = root.find("tags"); tags && tags->is_object()) {
         for (const auto& [tag_name, list] : tags->object_value) {
             if (!list.is_array()) continue;
@@ -60,14 +59,14 @@ void Recipe_Registry::load_from_file(const std::string& path) {
                 const Block_ID id = registry.get_block_id(item.string_value);
                 if (id != 0) members.push_back(static_cast<Block_Types>(id));
             }
-            tag_names.push_back(tag_name);
+            m_tag_names.push_back(tag_name);
             m_tags.push_back(std::move(members));
         }
     }
     auto find_tag = [&](const std::string& reference) -> int {
         if (reference.size() < 2 || reference[0] != '#') return -1;
         const std::string name = reference.substr(1);
-        for (size_t i = 0; i < tag_names.size(); ++i) if (tag_names[i] == name) return static_cast<int>(i);
+        for (size_t i = 0; i < m_tag_names.size(); ++i) if (m_tag_names[i] == name) return static_cast<int>(i);
         LOG_ERROR("Recipe_Registry: unknown tag \"" + name + "\"");
         return -1;
     };
@@ -140,6 +139,11 @@ void Recipe_Registry::load_from_file(const std::string& path) {
                 }
                 if (!valid) break;
             }
+            for(int r=0;r<height;++r)for(int c=0;c<width/2;++c){
+                const int a=r*width+c,b=r*width+width-1-c;
+                if(recipe.shaped_grid[a]!=recipe.shaped_grid[b]||
+                   recipe.shaped_tags[a]!=recipe.shaped_tags[b])recipe.allow_mirrored=true;
+            }
         } else {
             recipe.shapeless = true;
             const Json_Value* ingredients = entry.find("ingredients");
@@ -197,20 +201,23 @@ bool Recipe_Registry::match_shaped(const Recipe& recipe, const std::array<Item_S
     const int width = max_c - min_c + 1;
     if (height != recipe.shaped_height || width != recipe.shaped_width) return false;
 
-    for (int r = 0; r < height; ++r) {
-        for (int c = 0; c < width; ++c) {
-            const size_t cell = static_cast<size_t>(r * recipe.shaped_width + c);
-            const Block_Types expected = recipe.shaped_grid[cell];
-            const Item_Stack& actual = grid[static_cast<size_t>((min_r + r) * 3 + (min_c + c))];
-            const Block_Types actual_type = actual.is_empty() ? Block_Types::Air : actual.type;
-            if (recipe.shaped_tags[cell] >= 0) {
-                if (actual_type == Block_Types::Air || !in_tag(recipe.shaped_tags[cell], actual_type)) return false;
-            } else if (actual_type != expected) {
-                return false;
+    auto fits=[&](bool mirror){
+        for (int r = 0; r < height; ++r) {
+            for (int c = 0; c < width; ++c) {
+                const size_t cell = static_cast<size_t>(r * width + (mirror ? width - 1 - c : c));
+                const Block_Types expected = recipe.shaped_grid[cell];
+                const Item_Stack& actual = grid[static_cast<size_t>((min_r + r) * 3 + (min_c + c))];
+                const Block_Types actual_type = actual.is_empty() ? Block_Types::Air : actual.type;
+                if (recipe.shaped_tags[cell] >= 0) {
+                    if (actual_type == Block_Types::Air || !in_tag(recipe.shaped_tags[cell], actual_type)) return false;
+                } else if (actual_type != expected) {
+                    return false;
+                }
             }
         }
-    }
-    return true;
+        return true;
+    };
+    return fits(false)||(recipe.allow_mirrored&&fits(true));
 }
 
 bool Recipe_Registry::match_shapeless(const Recipe& recipe, const std::array<Item_Stack, 9>& grid) const {

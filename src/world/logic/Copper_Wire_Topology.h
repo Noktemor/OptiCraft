@@ -7,6 +7,13 @@
 // Общая электрическая топология медных проводов. Никаких списков смежности в чанках:
 // соединение определяется локальными блоками, поэтому одинаково работает после загрузки.
 namespace Copper_Wire_Topology {
+inline constexpr uint8_t dot_bit=0x40u;
+inline constexpr uint8_t floor_arms(uint8_t actual,uint8_t meta){
+    if(!actual)return (meta&dot_bit)?0u:15u;
+    if((actual&5u)==0u)return 10u;
+    if((actual&10u)==0u)return 5u;
+    return actual;
+}
 inline bool full_conductor(Block_Types type) {
     const auto& props = get_block_props(type);
     return props.is_solid && props.is_opaque && props.shape == Block_Shape::None;

@@ -29,6 +29,7 @@ namespace Liquid_Physics {
     struct Sample {
         bool body_in_liquid = false;  // центр тела в жидкости: тормозит, плавает или тонет
         bool head_in_liquid = false;  // голова под водой: тратится воздух
+        bool head_resident = false;  // unknown head cell is not breathable air
         glm::vec3 flow{0.0f};         // течение, блоков/с (только горизонталь)
     };
 
@@ -54,6 +55,7 @@ namespace Liquid_Physics {
 
         // Возвращает, сколько раз за шаг сработало утопление (обычно 0 или 1).
         int tick(float dt, bool head_in_liquid, float max_air);
+        int tick_resident(float dt, bool known, bool wet, float max_air) { return known ? tick(dt,wet,max_air) : 0; }
         bool is_drowning() const { return air <= 0.0f; }
     };
 

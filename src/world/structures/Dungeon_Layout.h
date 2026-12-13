@@ -3,6 +3,7 @@
 
 #include "world/blocks/Block_Types.h"
 #include <cstdint>
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,7 @@ struct Dungeon_Layout {
     std::vector<std::pair<int,int>> connections;
     std::vector<Dungeon_Block> chests;
     Dungeon_Block spawner{};
+    std::array<Dungeon_Block,3> signal_stations{};
     int size_x=0,size_y=0,size_z=0;
 };
 

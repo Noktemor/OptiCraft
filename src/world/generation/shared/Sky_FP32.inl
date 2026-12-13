@@ -14,52 +14,101 @@ float skySin(float x){
  precise float result=r*(1.0f+r2*p);return result;
 }
 float skyCos(float x){return skySin(x+1.5707963267948966f);}
-float skyPower(float x,int numerator,int denominator){
- if(x<=0.0f)return 0.0f;if(x>=1.0f)return 1.0f;
- precise float target=x;
- precise float lo=0.0f,hi=1.0f;
- for(int i=0;i<25;++i){precise float mid=(lo+hi)*0.5f,p=1.0f;for(int j=0;j<denominator;++j)p*=mid;if(p<target)lo=mid;else hi=mid;}
- precise float root=(lo+hi)*0.5f,result=x;for(int i=0;i<numerator-denominator;++i)result*=root;return result;
-}
 // Use an explicit signed remainder; GLSL negative % is not portable.
 int skyFloorDiv(int x,int d){int q=x/d;return q-((x-q*d<0)?1:0);}
 struct SkyColumn {ivec2 ranges[19];};
+// Keep the CPU/GPU packet at 19 ranges. Merge touching masses before
+// applying the bound so overlapping islands cannot crowd out other layers.
+void skyAddRange(SKY_INOUT(SkyColumn) column,SKY_INOUT(int) count,ivec2 r){
+ if(r.x>r.y)return;
+ int first=0;while(first<count&&column.ranges[first].y+1<r.x)++first;
+ int end=first;
+ while(end<count&&column.ranges[end].x<=r.y+1){
+  r.x=min(r.x,column.ranges[end].x);r.y=max(r.y,column.ranges[end].y);++end;
+ }
+ if(first==end){
+  if(first>=19)return;
+  for(int j=min(count,18);j>first;--j)column.ranges[j]=column.ranges[j-1];
+  count=min(count+1,19);
+ }else{
+  int outIndex=first+1;
+  for(int j=end;j<count;++j)column.ranges[outIndex++]=column.ranges[j];
+  count=outIndex;
+ }
+ column.ranges[first]=r;
+}
+int skyAnchorHeight(int cx,int cz,uvec2 h,bool ground){
+ if(!ground)return 290+int(skyMod(skyShift(h,24u),61u));
+ precise float c=clamp(skyField(2,float(cx),float(cz),5,0.00022f),-1.0f,1.0f);
+ // The old ocean tier peaked below this generator's Y=200 floor.
+ if(c< -0.19f)return -10000;
+ precise float m=clamp(skyField(7,float(cx),float(cz),4,0.00125f)*0.5f+0.5f,0.0f,1.0f);
+ if(m<=0.75f)return -10000;
+ precise float erosion=clamp(skyField(3,float(cx),float(cz),4,0.0018f)*0.5f+0.5f,0.0f,1.0f);
+ if(erosion<=0.25f)return -10000;
+ precise float peak=skyHeight(cx,cz);
+ return peak>80.0f?int(floor(peak+0.5f))+100+int(skyMod(skyShift(h,24u),51u)):-10000;
+}
+#ifndef SKY_ANCHOR_HEIGHT
+#define SKY_ANCHOR_HEIGHT skyAnchorHeight
+#endif
 SkyColumn skyColumn(int x,int z,uint seed,int high,bool ground){
- SkyColumn outColumn;for(int i=0;i<19;++i)outColumn.ranges[i]=ivec2(1,0);
- int cellX=skyFloorDiv(x,384),cellZ=skyFloorDiv(z,384),cx=0,cz=0,radius=0,cy=0;
- // Anchor selection is a function of the cell's fixed center. The legacy
- // cache selected using the first queried voxel and depended on load order.
- precise float best=1e30f;
- for(int dz=-1;dz<=1;++dz)for(int dx=-1;dx<=1;++dx){
-  int gx=cellX+dx,gz=cellZ+dz;uvec2 h=skyHash(gx,gz,seed,0x51a7u);
-  int ax=gx*384+48+int(h.x&255u),az=gz*384+48+int((h.x>>8u)&255u);
-  precise float ddx=float(cellX*384+192-ax),ddz=float(cellZ*384+192-az),distance=ddx*ddx+ddz*ddz;
-  if(distance>=best)continue;best=distance;cx=ax;cz=az;radius=80+int(skyMod(skyShift(h,16u),96u));
-  precise float c=clamp(skyField(2,float(cx),float(cz),5,0.00022f),-1.0f,1.0f);
-  precise float erosion=clamp(skyField(3,float(cx),float(cz),4,0.0018f)*0.5f+0.5f,0.0f,1.0f);
-  precise float m=clamp(skyField(7,float(cx),float(cz),4,0.00125f)*0.5f+0.5f,0.0f,1.0f);
-  precise float peak=skyHeight(cx,cz);
-  bool valid=!ground||(m>0.75f&&erosion>0.25f&&peak>80.0f)||c< -0.19f;
-  cy=valid?(!ground?290+int(skyMod(skyShift(h,24u),61u)):c< -0.19f?133+int(skyMod(skyShift(h,24u),9u))-4:int(floor(peak+0.5f))+100+int(skyMod(skyShift(h,24u),51u))):-10000;
- }
- if(cy< -1000)return outColumn;
- precise float ax=float(x-cx),az=float(z-cz),distance=sqrt(ax*ax+az*az);
- if(distance>375.0f)return outColumn;
- if(distance<=float(radius)){
+ SkyColumn outColumn;int count=0;
+ for(int i=0;i<19;++i)outColumn.ranges[i]=ivec2(1,0);
+ int cellX=skyFloorDiv(x,384),cellZ=skyFloorDiv(z,384);
+ // Evaluate each contributing lattice cell, not one nearest anchor for
+ // the entire tile. A satellite can cross a 384-cell boundary without
+ // being sliced flat at it. No supported radius reaches two cells away.
+ for(int jz=-1;jz<=1;++jz)for(int jx=-1;jx<=1;++jx){
+  int gx=cellX+jx,gz=cellZ+jz;uvec2 h=skyHash(gx,gz,seed,0x51a7u);
+  int cx=gx*384+48+int(h.x&255u),cz=gz*384+48+int((h.x>>8u)&255u);
+  precise float dx=float(x-cx),dz=float(z-cz),center2=dx*dx+dz*dz;
+  if(center2>430.0f*430.0f)continue;
+  int cy=SKY_ANCHOR_HEIGHT(cx,cz,h,ground);if(cy<180||cy>high+80)continue;
   precise float px=float(x)+float(cx)*0.37f,pz=float(z)+float(cz)*0.61f;
-  precise float n=clamp(skyField(6,px,pz,2,0.055f)*0.5f+0.5f,0.0f,1.0f),r=float(radius)*(0.86f+n*0.20f);
-  if(distance<=r){precise float q=distance/max(1.0f,r),top=float(cy)+6.0f*(1.0f-q*q),bottom=float(cy)-(8.0f+58.0f*skyPower(1.0f-q,31,20));
-   outColumn.ranges[0]=ivec2(max(200,int(ceil(bottom))),min(high,int(floor(top))));}
+  if(center2<260.0f*260.0f){
+   precise float radius=80.0f+float(skyMod(skyShift(h,16u),96u));
+   precise float az=(float((h.y>>8u)&65535u)/65535.0f)*6.28318530718f;
+   precise float ca=skyCos(az),sa=skySin(az);
+   precise float u=dx*ca+dz*sa,v=(-dx*sa+dz*ca);
+   precise float stretch=0.70f+float(h.y&255u)*(0.45f/255.0f);
+   v*=1.0f/stretch;
+   precise float n=clamp(skyField(6,px,pz,2,0.018f),-1.0f,1.0f);
+   precise float edge=clamp(skyField(6,px+97.0f,pz-83.0f,1,0.042f),-1.0f,1.0f);
+   precise float r=radius*(0.96f+0.18f*n+0.07f*edge);
+   precise float q=sqrt(u*u+v*v)/r;
+   if(q<=1.0f){
+    precise float t=1.0f-q,top=float(cy)+t*(12.0f+9.0f*n+4.0f*edge)-0.45f;
+    precise float bottom=float(cy)-(0.75f+t*(43.0f+17.0f*t+8.0f*edge));
+    skyAddRange(outColumn,count,ivec2(max(200,int(ceil(bottom))),min(high,int(floor(top)))));
+   }
+  }
+  precise float centerDistance=sqrt(center2);
+  for(int i=0;i<18;++i){
+   uvec2 sat=skyHash(cx+i*17,cz-i*31,seed,0xa11ceu);
+   precise float angle=(float(sat.x&65535u)/65535.0f)*6.28318530718f;
+   precise float radial=95.0f+float(skyMod(skyShift(sat,16u),255u));
+   // Reject distant candidates before evaluating direction and noise.
+   precise float radialDelta=centerDistance-radial;
+   if(abs(radialDelta)>72.0f)continue;
+   precise float ca=skyCos(angle),sa=skySin(angle);
+   precise float sx=dx-ca*radial,sz=dz-sa*radial;
+   if(sx*sx+sz*sz>72.0f*72.0f)continue;
+   precise float r=10.0f+float(skyMod(skyShift(sat,32u),42u));
+   precise float wav=clamp(skyField(6,px+float(i)*29.0f,pz-float(i)*17.0f,2,0.035f),-1.0f,1.0f);
+   precise float along=sx*ca+sz*sa,across=(-sx*sa+sz*ca);
+   precise float aspect=0.74f+float((sat.y>>7u)&127u)*(0.38f/127.0f);
+   across*=1.0f/aspect;
+   precise float q=sqrt(along*along+across*across)/(r*(0.97f+0.21f*wav));
+   if(q>1.0f)continue;
+   int sy=cy+int(skyMod(skyShift(sat,40u),31u))-15;
+   precise float t=1.0f-q,top=float(sy)+t*(6.5f+4.0f*wav)-0.45f;
+   precise float bottom=float(sy)-(0.75f+t*(16.0f+10.0f*t+5.0f*wav));
+   skyAddRange(outColumn,count,ivec2(max(200,int(ceil(bottom))),min(high,int(floor(top)))));
+  }
  }
- for(int i=0;i<18;++i){
-  uvec2 h=skyHash(cx+i*17,cz-i*31,seed,0xa11ceu);
-  precise float angle=(float(h.x&65535u)/65535.0f)*6.28318530718f,radial=95.0f+float(skyMod(skyShift(h,16u),255u));
-  precise float sx=float(cx)+skyCos(angle)*radial,sz=float(cz)+skySin(angle)*radial,dx=float(x)-sx,dz=float(z)-sz,horizontal=sqrt(dx*dx+dz*dz),r=10.0f+float(skyMod(skyShift(h,32u),42u));
-  if(horizontal>r)continue;
-  int sy=cy+int(skyMod(skyShift(h,40u),31u))-15;
-  precise float q=horizontal/max(1.0f,r),top=float(sy)+3.0f*(1.0f-q*q),bottom=float(sy)-(4.0f+22.0f*skyPower(1.0f-q,3,2));
-  outColumn.ranges[i+1]=ivec2(max(200,int(ceil(bottom))),min(high,int(floor(top))));
- }
+ for(int i=count;i<19;++i)outColumn.ranges[i]=ivec2(1,0);
  return outColumn;
 }
+#undef SKY_ANCHOR_HEIGHT
 bool skySolid(SkyColumn column,int y){for(int i=0;i<19;++i)if(y>=column.ranges[i].x&&y<=column.ranges[i].y)return true;return false;}

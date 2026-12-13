@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <istream>
+#include <new>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -45,10 +46,7 @@ public:
             const auto n = at + d;
             if (loaded(n, chunks) && flammable(chunks.get_block_world(n.x, n.y, n.z))) supported = true;
         }
-        if (!supported || m_fires.size() >= kMaxActive || !chunks.set_block_world(at.x, at.y, at.z, Block_Types::Fire))
-            return false;
-        track(at, 10 + static_cast<int>(hash(at, m_step) % 9));
-        return true;
+        return supported && publish_fire(at, 10 + static_cast<int>(hash(at, m_step) % 9), chunks);
     }
 
     void tick(float dt, Chunk_Manager& chunks) {
@@ -80,16 +78,16 @@ public:
                 const auto next = pos + kDirections[(rnd >> 4u) % 6u];
                 if (loaded(next, chunks)) {
                     const auto neighbor = chunks.get_block_world(next.x, next.y, next.z);
-                    if (flammable(neighbor) && chunks.set_block_world(next.x, next.y, next.z, Block_Types::Fire))
-                        track(next, 6 + static_cast<int>((rnd >> 9u) % 8u));
+                    if (flammable(neighbor))
+                        (void)publish_fire(next, 6 + static_cast<int>((rnd >> 9u) % 8u), chunks);
                     else if (neighbor == Block_Types::Air) (void)ignite(next, chunks);
                 }
             }
             // Ordinary fire burns out; on flammable blocks it may linger slightly longer.
-            if (--m_fires[m_cursor].seconds <= 0) {
-                chunks.set_block_world(pos.x, pos.y, pos.z, Block_Types::Air);
+            if (m_fires[m_cursor].seconds > 1) { --m_fires[m_cursor].seconds; ++m_cursor; }
+            else if (chunks.set_block_world(pos.x, pos.y, pos.z, Block_Types::Air))
                 m_fires.erase(m_fires.begin() + static_cast<std::ptrdiff_t>(m_cursor));
-            } else ++m_cursor;
+            else ++m_cursor; // Rejected extinguish remains tracked and serializable.
         }
     }
 
@@ -139,9 +137,19 @@ private:
     }
     static bool loaded(const glm::ivec3& p, Chunk_Manager& chunks) {
         if (p.y < Config::world_min_y || p.y > Config::world_max_y) return false;
-        return chunks.get_chunk(Math_Helpers::floor_div(p.x, Config::chunk_size),
-                                Math_Helpers::floor_div(p.y, Config::chunk_height),
-                                Math_Helpers::floor_div(p.z, Config::chunk_size)) != nullptr;
+        return chunks.is_chunk_loaded(Math_Helpers::floor_div(p.x, Config::chunk_size),
+                                      Math_Helpers::floor_div(p.y, Config::chunk_height),
+                                      Math_Helpers::floor_div(p.z, Config::chunk_size));
+    }
+    bool publish_fire(const glm::ivec3& p, int seconds, Chunk_Manager& chunks) {
+        if (m_fires.size() >= kMaxActive) return false;
+        try {
+            if (m_fires.size() == m_fires.capacity())
+                m_fires.reserve(std::min(kMaxActive, std::max(size_t(16), m_fires.size()*2)));
+            if (!chunks.set_block_world(p.x, p.y, p.z, Block_Types::Fire)) return false;
+        } catch (const std::bad_alloc&) { return false; }
+        track(p, seconds); // Capacity exists before the primary world write.
+        return true;
     }
     void track(const glm::ivec3& p, int seconds) {
         for (auto& f : m_fires) if (f.pos == p) { f.seconds = std::max(f.seconds, seconds); return; }

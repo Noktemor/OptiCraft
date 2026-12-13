@@ -6,9 +6,11 @@
 #include <glm/glm.hpp>
 
 namespace Audio {
-enum class Sound : unsigned { Grass, Stone, Sand, Wood, Snow, Metal, Splash, Hit, Sting, Boom, Bird, Cricket, Pig, Cow, Sheep, Horse, Hostile, Dolphin, Click, Pickup, Glass, Gravel, Cloth, Ice, Door, Chest, Eat, Swallow, Throw, Potion, Ignite, Fire, Portal, Enchant, Trade, Craft, Hurt, Death, Skeleton, Spider, Colossus, Stalker, Moon, Sun, Fish, Jelly, Squid, Turtle, Hoof, Switch, Experience, LevelUp, Furnace, Piston, Drop, Trash, InventoryOpen, InventoryClose, Equip, ToolBreak, BlockCrack, Jump, Lava, Mud, Slime, Crystal, Axolotl, Cat, Dog, Rabbit, GiantJelly, SlimeJelly, Chicken, SporeCrawler, RiftScarab, Witch, Wind, Rain, Underwater, Surf, Music, Count };
+enum class Sound : unsigned { Grass, Stone, Sand, Wood, Snow, Metal, Splash, Hit, Sting, Boom, Bird, Cricket, Pig, Cow, Sheep, Horse, Hostile, Dolphin, Click, Pickup, Glass, Gravel, Cloth, Ice, Door, Chest, Eat, Swallow, Throw, Potion, Ignite, Fire, Portal, Enchant, Trade, Craft, Hurt, Death, Skeleton, Spider, Colossus, Stalker, Moon, Sun, Fish, Jelly, Squid, Turtle, Hoof, Switch, Experience, LevelUp, Furnace, Piston, Drop, Trash, InventoryOpen, InventoryClose, Equip, ToolBreak, BlockCrack, Jump, Lava, Mud, Slime, Crystal, Axolotl, Cat, Dog, Rabbit, GiantJelly, SlimeJelly, Chicken, SporeCrawler, RiftScarab, Witch, Resonator_Harp, Resonator_Bass, Resonator_Drum, Resonator_Snare, Resonator_Tick, Wind, Rain, Underwater, Surf, Music, Count };
 constexpr unsigned sampleRate=22050, variants=4, voices=24, loops=5;
 std::vector<int16_t> synthesize(Sound sound,unsigned variant);
+constexpr unsigned recordTracks=3;
+std::vector<int16_t> synthesizeRecord(unsigned track);
 // Bounded traversal of resident cells; endpoints and missing pages are not walls.
 float traceObstruction(glm::vec3 eye,glm::vec3 pos,void* world,int (*probe)(void*,glm::ivec3));
 class WorldAudio {
@@ -43,7 +45,10 @@ public:
     void setVolume(float v);
     float volume() const {return volume_;}
     void listener(glm::vec3 eye,glm::vec3 front,glm::vec3 up);
-    void play(Sound sound,glm::vec3 position,float gain=1.f,unsigned priority=1,bool relative=false);
+    void play(Sound sound,glm::vec3 position,float gain=1.f,unsigned priority=1,bool relative=false,float precise_pitch=0.f);
+    bool playRecord(unsigned track,glm::vec3 position) noexcept;
+    void stopRecord() noexcept;
+    bool recordPlaying() const noexcept;
     void ambience(float dt,float wind,float rain,float underwater,float surf,float music=0.f);
 };
 }

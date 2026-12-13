@@ -50,6 +50,9 @@ public:
     void initialize();
     void handle_input();
     void update(float delta_time);
+    // Value-only Playing route; no state transitions or graphics calls.
+    bool can_service_playing_while_presenting() const;
+    void service_playing_while_presenting(float delta_time);
     void render();
 
     // Переходы выполняются в конце кадра (apply_pending_transition), чтобы стейт не
@@ -65,6 +68,7 @@ public:
     Game& get_game() { return m_game; }
     const Game& get_game() const { return m_game; }
     bool is_playing_below_top() const;
+    bool is_playing() const;
 
 private:
     enum class Pending_Transition { None, Push, Pop, Replace_All };

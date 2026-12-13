@@ -160,6 +160,8 @@ void main() {
     if (u_kind == 1) {
         const vec2 f = clamp(fract(Local), 0.0005, 0.9995);
         tex_color = texture(textureAtlas, mix(Rect.xy, Rect.zw, f));
+        // Cutout furniture does not write colour or depth inside an opening.
+        if (tex_color.a < 0.1) discard;
     } else if (u_kind == 2) {
         tex_color = texture(textureAtlas, TexCoord);
         if (tex_color.a < 0.1) discard;

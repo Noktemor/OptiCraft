@@ -18,6 +18,7 @@
 
 
 #include <glm/glm.hpp>
+#include "mobs/Death_Admission.h"
 #include <algorithm>
 #include <cstdint>
 #include "entities/effects/Status_Effects.h"
@@ -85,6 +86,7 @@ struct Hostile_Result {
 
 class Hostile_Mob {
 public:
+    std::string custom_name; // пусто, пока не применена бирка
     Hostile_Mob(Hostile_Kind kind, std::string name, const glm::vec3& spawn_position,unsigned tier=2, bool roll_equipment=true);
 
     Hostile_Kind kind() const { return m_kind; }
@@ -92,11 +94,13 @@ public:
 
     unsigned slime_tier() const {return m_slime_tier;}
     bool splits_on_death() const {return m_split_pending;}
+    void finish_split() noexcept {m_split_pending=false;}
     bool fits_at(const glm::vec3& p,const Chunk_Manager& chunks)const{return !collides_at(p,chunks);}
     bool load_model();
 
     // Возвращает урон, который враг нанёс игроку в этом тике (0 — не ударил).
-    Hostile_Result update(float delta_time, const Chunk_Manager& chunk_manager, const Hostile_Context& context, Mob_Nav::System* nav = nullptr);
+    Hostile_Result update(float delta_time, const Chunk_Manager& chunk_manager, const Hostile_Context& context, Mob_Nav::System* nav = nullptr,
+                          Death_Admission environmental_admission = {});
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     // Тревога от товарища: видел игрока другой враг рядом — этот тоже идёт к нему.
@@ -117,6 +121,14 @@ public:
     void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; }
     const std::string& get_name() const { return m_name; }
     bool equip(Mob_Equipment_Slot slot, const Item_Stack& item) { return m_mob.equip(slot, item); }
+    void restore_equipment(Mob_Equipment&& gear) noexcept {m_mob.restore_equipment(std::move(gear));}
+    bool has_recoverable_armor() const {
+        const auto* gear=equipment();
+        return !m_dying&&gear&&gear->recoverable_armor!=0;
+    }
+    bool equip_armor_from(Item_Stack& source) {
+        return (m_kind==Hostile_Kind::Zombie||m_kind==Hostile_Kind::Skeleton)&&m_mob.equip_armor_from(source);
+    }
     const Mob_Equipment* equipment() const { return m_mob.equipment(); }
     // Точка, откуда враг смотрит (для проверки луча).
     glm::vec3 get_eye() const { return m_mob.get_position() + glm::vec3(0.0f, stats().height * 0.8f, 0.0f); }
@@ -128,9 +140,9 @@ public:
         return m_mob.raycast_body_part(eye, direction, reach);
     }
     // Удар игрока. Враг после удара начинает преследовать атакующего.
-    bool take_damage(float amount, const glm::vec3& attacker_position);
+    bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания и без злости на кого-то. Возвращает true, если умер.
-    bool take_drowning_damage(float amount);
+    bool take_drowning_damage(float amount,Death_Admission admission={});
     bool is_dying() const { return m_dying; }
     bool kill() {
         if (m_dying) return false;

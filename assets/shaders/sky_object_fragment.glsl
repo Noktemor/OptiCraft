@@ -17,18 +17,7 @@ uniform float animationTime;
 uniform float nightBlend;
 uniform float cloudiness;
 uniform sampler2D objectTexture;
-uniform sampler2D nightSkyTexture;
 uniform sampler2D cloudTexture;
-
-const float PI = 3.14159265358979323846;
-const float INV_TAU = 0.15915494309189535;
-const float INV_PI = 0.3183098861837907;
-
-float hash21(vec2 p){
-    p = fract(p * vec2(123.34, 345.45));
-    p += dot(p, p + 34.345);
-    return fract(p.x * p.y);
-}
 
 // CINEMATIC_SKY_BEGIN
 float cinematicTwilight(float elevation){
@@ -80,11 +69,45 @@ void over(inout vec4 acc, vec4 top){
     acc = vec4((top.rgb * top.a + acc.rgb * acc.a * (1.0 - top.a)) / a, a);
 }
 
-vec2 skyUv(vec3 ray){
-    ray = normalize(ray);
-    return vec2(atan(ray.z, ray.x) * INV_TAU + 0.5,
-                acos(clamp(ray.y, -1.0, 1.0)) * INV_PI);
+// NIGHT_SKY_STYLE_BEGIN
+// Shared GLSL: sparse angular stars, smooth night colors, and horizontal clouds.
+uint skyStarHash(uint value){
+    value^=value>>16u;value*=0x7feb352du;value^=value>>15u;
+    value*=0x846ca68bu;return value^(value>>16u);
 }
+float skyStarBrightness(vec3 ray){
+    vec3 a=abs(ray);
+    vec2 faceUV;
+    uint face;
+    // Project into the nearest cube face (avoids the azimuth singularity at zenith).
+    if(a.x>=a.y&&a.x>=a.z){faceUV=ray.yz/a.x;face=ray.x<0.?1u:0u;}
+    else if(a.y>=a.z){faceUV=ray.xz/a.y;face=ray.y<0.?3u:2u;}
+    else{faceUV=ray.xy/a.z;face=ray.z<0.?5u:4u;}
+    vec2 grid=(faceUV*.5+.5)*96.;
+    vec2 lattice=floor(grid);
+    uvec2 cell=uvec2(clamp(lattice,vec2(0.),vec2(95.)));
+    uint h=skyStarHash(cell.x*0x9e3779b9u^cell.y*0x85ebca6bu^face*0xa53c7d19u);
+    // Derivatives are evaluated before the stochastic membership branch.
+    float aa=clamp(max(fwidth(grid.x),fwidth(grid.y))*.48,.012,.13);
+    if(h%1000u>=18u)return 0.;
+    vec2 center=vec2(float((h>>10u)&255u),float((h>>18u)&255u))*(.48/255.)+.26;
+    vec2 delta=abs(grid-lattice-center);
+    float radius=.053+.039*float((h>>26u)&63u)/63.;
+    float spot=1.-smoothstep(max(0.,radius-aa),radius+aa,max(delta.x,delta.y));
+    return spot*(.55+.40*float((h>>2u)&255u)/255.);
+}
+vec3 styledNightSky(vec3 ray){
+    float h=smoothstep(-.02,.86,ray.y);
+    vec3 dark=mix(vec3(.080,.113,.205),vec3(.023,.035,.073),h);
+    float stars=skyStarBrightness(ray)*smoothstep(.02,.28,ray.y);
+    return mix(dark,vec3(.86,.89,.95),stars);
+}
+vec2 horizontalCloudUv(vec3 ray,vec2 eyeXZ){
+    // A planar layer above the ground. Clamp the projection near the
+    // horizon; the cloud opacity fades out there before the clamp.
+    return ray.xz*(.155/max(ray.y,.13))+eyeXZ*(1./2700.);
+}
+// NIGHT_SKY_STYLE_END
 
 void main() {
     if(atmospherePass!=0){
@@ -92,23 +115,24 @@ void main() {
         vec3 ray=normalize(q.xyz-eyePosition*q.w);
         vec4 composed = cinematicSky(ray,sunDirection);
 
-        vec2 uv = skyUv(ray);
-        vec2 starUv = vec2(fract(uv.x + animationTime * 0.0006), uv.y);
-        vec3 nightTex = texture(nightSkyTexture, starUv).rgb;
-        float nightMask = nightBlend * smoothstep(-0.18, 0.30, ray.y);
-        over(composed, vec4(nightTex, nightMask * 0.92));
-
-        vec2 cloudUv0 = fract(uv * vec2(3.0, 1.35) + vec2(animationTime * 0.0012, animationTime * 0.00015));
-        vec2 cloudUv1 = fract(uv * vec2(5.7, 2.2) + vec2(-animationTime * 0.00065, 0.17));
-        float c0 = texture(cloudTexture, cloudUv0).a;
-        float c1 = texture(cloudTexture, cloudUv1).a;
-        float field = clamp(c0 * 0.78 + c1 * 0.46, 0.0, 1.0);
-        float cover = smoothstep(0.38, 0.84, field);
-        float skyBand = smoothstep(-0.08, 0.12, ray.y) * (1.0 - smoothstep(0.95, 1.0, ray.y));
-        float cloudAlpha = cover * cloudiness * skyBand * mix(0.55, 0.85, cloudiness);
-        vec3 cloudTint = mix(vec3(0.25, 0.29, 0.37), vec3(0.97, 0.97, 0.99), 1.0 - nightBlend);
-        cloudTint = mix(cloudTint, vec3(0.62, 0.64, 0.68), cloudiness * 0.45);
-        over(composed, vec4(cloudTint, cloudAlpha));
+        if(nightBlend>0.0){
+            float nightMask=nightBlend*smoothstep(-.16,.28,ray.y);
+            over(composed,vec4(styledNightSky(ray),nightMask*.97));
+        }
+        if(cloudiness>0.0){
+            vec2 uv=horizontalCloudUv(ray,eyePosition.xz);
+            vec2 cloudUv0=fract(uv+vec2(animationTime*.0012,animationTime*.00015));
+            vec2 cloudUv1=fract(uv*1.84+vec2(-animationTime*.00065,.17));
+            float c0=texture(cloudTexture,cloudUv0).a;
+            float c1=texture(cloudTexture,cloudUv1).a;
+            float field=clamp(c0*.78+c1*.46,0.0,1.0);
+            float cover=smoothstep(.38,.84,field);
+            float cloudAlpha=cover*cloudiness*smoothstep(.03,.21,ray.y)*mix(.55,.85,cloudiness);
+            cloudAlpha*=mix(.32,1.0,1.0-nightBlend);
+            vec3 tint=mix(vec3(.14,.18,.26),vec3(.97,.97,.99),1.0-nightBlend);
+            tint=mix(tint,vec3(.62,.64,.68),cloudiness*.32*(1.0-nightBlend));
+            over(composed,vec4(tint,cloudAlpha));
+        }
 
         if(composed.a <= 0.0) discard;
         FragColor = composed;

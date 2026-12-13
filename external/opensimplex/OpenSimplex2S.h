@@ -59,6 +59,8 @@ typedef struct {
 
 OpenSimplexGradients *newOpenSimplexGradients(OpenSimplexEnv *ose, long seed);
 OpenSimplexEnv *initOpenSimplex();
+void freeOpenSimplexEnv(OpenSimplexEnv *ose);
+void freeOpenSimplexGradients(OpenSimplexGradients *osg);
 double noise4_XYZBeforeW(OpenSimplexEnv *ose, OpenSimplexGradients *osg, double x, double y, double z, double w);
 double noise4_XZBeforeYW(OpenSimplexEnv *ose, OpenSimplexGradients *osg, double x, double y, double z, double w);
 double noise4_XYBeforeZW(OpenSimplexEnv *ose, OpenSimplexGradients *osg, double x, double y, double z, double w);

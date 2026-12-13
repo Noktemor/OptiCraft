@@ -1,8 +1,10 @@
+#include "world/chunks/Chunk_MetaWord.h"
 #include "rendering/vulkan/streaming/GpuWorldCore.h"
 
 #include <algorithm>
 #include <cassert>
 #include <stdexcept>
+#include <utility>
 
 namespace OptiCraft::Vulkan {
 namespace {
@@ -42,6 +44,23 @@ std::vector<uint32_t> packSparseMetadata(std::span<const uint32_t> entries) {
     return words;
 }
 
+std::vector<uint32_t> packChunkMetadataWords(std::span<const uint32_t> entries) {
+    if(entries.empty())return {0u};
+    std::vector<uint32_t> words(kChunkVoxels/4,0u);
+    for(const auto entry:entries){
+        const auto value=Chunk_MetaWord::value(entry);
+        if(!value)continue;
+        const auto i=Chunk_MetaWord::index(entry);
+        if(i>=kChunkVoxels)throw std::out_of_range("Chunk metadata index outside grid");
+        const auto shift=(i&3u)*8u;
+        auto& word=words[i/4];
+        word=(word&~(255u<<shift))|(uint32_t(value)<<shift);
+    }
+    if(std::all_of(words.begin()+1,words.end(),[&](uint32_t w){return w==words[0];}))
+        return {words[0]};
+    return words;
+}
+
 size_t ChunkKeyHash::operator()(const ChunkKey& k) const noexcept {
     uint64_t h = mix(uint32_t(k.dimension));
     h ^= mix(uint32_t(k.x) + 0x9e3779b97f4a7c15ULL);
@@ -68,12 +87,16 @@ std::optional<BufferRange> RangeArena::allocate(uint64_t bytes, uint64_t alignme
     }
     if (chosen == free_.end()) return std::nullopt;
     const uint64_t oldStart = chosen->first, oldEnd = oldStart + chosen->second;
-    free_.erase(chosen);
-    if (chosenStart > oldStart) free_.emplace(oldStart, chosenStart - oldStart);
     const uint64_t end = chosenStart + bytes;
-    if (end < oldEnd) free_.emplace(end, oldEnd - end);
-    used_ += bytes;
+    // Prepare all potentially allocating nodes before modifying either map.
+    // Node transfers below use the same allocator and do not allocate.
+    std::map<uint64_t,uint64_t> fragments;
+    if (chosenStart > oldStart) fragments.emplace(oldStart, chosenStart - oldStart);
+    if (end < oldEnd) fragments.emplace(end, oldEnd - end);
     allocated_.emplace(chosenStart, bytes);
+    free_.erase(chosen);
+    free_.merge(fragments);
+    used_ += bytes;
     return BufferRange{chosenStart, bytes};
 }
 
@@ -90,24 +113,25 @@ bool RangeArena::partition(BufferRange slab, std::span<const BufferRange> retain
         if(!range || range.offset<cursor || range.offset>end || range.size>end-range.offset)return false;
         cursor=range.offset+range.size;
     }
-    // Retained and gap allocations are disjoint pieces of one live allocation.
-    // Reuse the normal checked release/coalescing path for the unused pieces.
-    allocated_.erase(slab.offset);
+    // Stage all pieces before removing the slab. Allocation failure leaves the
+    // original slab owned, with the original free ranges and accounting.
+    std::map<uint64_t,uint64_t> pieces;
     cursor=slab.offset;
     for(const auto range:retained){
-        if(cursor<range.offset){
-            const BufferRange gap{cursor,range.offset-cursor};
-            allocated_.emplace(gap.offset,gap.size);
-            if(!release(gap))throw std::logic_error("Invalid slab gap");
-        }
-        allocated_.emplace(range.offset,range.size);
+        if(cursor<range.offset)pieces.emplace(cursor,range.offset-cursor);
+        pieces.emplace(range.offset,range.size);
         cursor=range.offset+range.size;
     }
-    if(cursor<end){
-        const BufferRange gap{cursor,end-cursor};
-        allocated_.emplace(gap.offset,gap.size);
-        if(!release(gap))throw std::logic_error("Invalid slab tail");
+    if(cursor<end)pieces.emplace(cursor,end-cursor);
+    allocated_.erase(slab.offset);
+    allocated_.merge(pieces);
+    cursor=slab.offset;
+    for(const auto range:retained){
+        if(cursor<range.offset && !release({cursor,range.offset-cursor}))
+            throw std::logic_error("Invalid slab gap");
+        cursor=range.offset+range.size;
     }
+    if(cursor<end && !release({cursor,end-cursor}))throw std::logic_error("Invalid slab tail");
     return true;
 }
 
@@ -136,9 +160,13 @@ bool RangeArena::release(BufferRange range) {
             free_.erase(before);
         }
     }
-    free_.emplace(range.offset, range.size);
+    // Transfer the live allocation node into the free map. Releasing GPU
+    // memory must work even when the host allocator is exhausted.
+    auto node=allocated_.extract(originalOffset);
+    node.key()=range.offset;
+    node.mapped()=range.size;
+    free_.insert(std::move(node));
     used_ -= originalSize;
-    allocated_.erase(originalOffset);
     return true;
 }
 

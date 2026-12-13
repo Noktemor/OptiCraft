@@ -26,6 +26,10 @@ inline void fill(Block_Entity& entity,uint32_t seed,int x,int y,int z){
         const bool rare=t==Block_Types::Diamond||t==Block_Types::Rift_Crystal||t==Block_Types::Rare_Mineral;
         entity.slots[size_t((start+i*7)%int(Block_Entity_Slots::chest))]=Item_Stack{t,rare?1:1+int((h>>16)%5u)};
     }
+    // Rare treasure rolls in a spare slot, without replacing existing loot.
+    const auto fruit=Dungeon_Regions::mix(h^0x6175726561746564ull);
+    if(fruit%10u==0u)
+        entity.slots[size_t((start+count*7)%int(Block_Entity_Slots::chest))]=Item_Stack{Block_Types::Enchanted_Golden_Apple,1};
 }
 }
 #endif

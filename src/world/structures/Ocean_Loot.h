@@ -24,6 +24,8 @@ inline void fill(Block_Entity& entity,uint32_t seed,int x,int y,int z){
         const bool rare=t==Block_Types::Diamond||t==Block_Types::Rift_Crystal||t==Block_Types::Rare_Mineral||t==Block_Types::Potion_Breath_II;
         entity.slots[size_t((start+i*7)%int(Block_Entity_Slots::chest))]=Item_Stack{t,rare?1:1+int((h>>19)%4u)};
     }
+    // One reusable wet sponge added to an empty slot, never replacing loot.
+    entity.slots[size_t((start+count*7)%int(Block_Entity_Slots::chest))]=Item_Stack{Block_Types::Wet_Sponge,1};
 }
 }
 #endif

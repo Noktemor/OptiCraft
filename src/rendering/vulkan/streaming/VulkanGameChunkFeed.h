@@ -2,6 +2,7 @@
 
 #include "rendering/vulkan/streaming/GpuWorldCore.h"
 #include "world/generation/Gpu_Overlay_Reference.h"
+#include "rendering/vulkan/streaming/VulkanPreparedChunkFrame.h"
 #include <cstdint>
 #include <array>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class Chunk_Manager;
@@ -70,6 +72,12 @@ public:
     void setMeshKinds(const std::array<uint8_t,65536>& kinds) { meshKinds_=kinds; hasKinds_=true; }
     void acceptFrame(const std::vector<Renderable_Chunk>& rendered, const Chunk_Manager& world,
                      int32_t dimension = 0, size_t maxPackets = 16);
+    // Renderer consumes only prepared immutable CPU sources, never Chunk_Manager.
+    void acceptPreparedFrame(const std::vector<Renderable_Chunk>& rendered,
+                             const PreparedChunkFrame& source,int32_t dimension=0,size_t maxPackets=16);
+    // The matched Game frame already contains only current world membership.
+    // No need to intersect the bounded prepared source with the full roster.
+    void acceptPreparedFrame(const PreparedChunkFrame& source,int32_t dimension=0,size_t maxPackets=16);
     void chunkUnloaded(ChunkKey key);
     void clear(); // call on reload; old chunks must not survive a dimension change
     bool active() const { return static_cast<bool>(upload_); }
@@ -78,6 +86,18 @@ public:
     bool lightPilotSelected() const noexcept {return lightCore_.has_value();}
     size_t remoteAirSkipped() const { return remoteAirSkipped_; }
 private:
+    template<class World> void acceptImpl(const std::vector<Renderable_Chunk>* rendered,
+                                           const World& world,int32_t dimension,size_t maxPackets);
+    struct Prepared_Eligibility_Key {
+        uint64_t generation, worldIdentity, feedRevision, chunkSetEpoch, captureEpoch;
+        int32_t dimension;
+        friend bool operator==(const Prepared_Eligibility_Key&,const Prepared_Eligibility_Key&)=default;
+    };
+    std::optional<Prepared_Eligibility_Key> preparedEligibility_;
+    std::vector<ChunkKey> preparedCandidates_;
+    std::unordered_set<ChunkKey,ChunkKeyHash> preparedNonempty_;
+    size_t preparedAirSkipped_=0;
+    bool selectionPublished_=false;
     struct LastVersion {uint64_t instance=0, blocks=0, mesh=0;uint32_t lod=0;bool opaque=false,geometryEligible=false;bool gpuLight=false;uint64_t lightOwnershipRevision=0;bool needsFull=false;uint64_t interactiveEpoch=0;};
     uint64_t nextLodRevision_=0;
     std::unordered_map<ChunkKey, LastVersion, ChunkKeyHash> sent_;

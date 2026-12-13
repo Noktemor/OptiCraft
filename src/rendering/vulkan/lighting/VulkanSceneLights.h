@@ -3,6 +3,8 @@
 #include "rendering/vulkan/core/VulkanFrameRuntime.h"
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -18,7 +20,7 @@ struct alignas(16) ScenePointLight {
 static_assert(sizeof(ScenePointLight)==32);
 struct alignas(16) SceneLightPacket {
     static constexpr uint32_t capacity=16;
-    uint32_t count=0, reserved0=0, reserved1=0, reserved2=0;
+    uint32_t count=0, animationTimeBits=0, floraDistanceChunks=0, chunkFadeBits=0;
     std::array<ScenePointLight,capacity> lights{};
 };
 static_assert(offsetof(SceneLightPacket,lights)==16);
@@ -39,7 +41,7 @@ public:
             VkDescriptorSetLayoutBinding binding{};
             binding.binding=0;binding.descriptorCount=1;
             binding.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+            binding.stageFlags=VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
             VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             layout.bindingCount=1;layout.pBindings=&binding;
             check(vkCreateDescriptorSetLayout(device_,&layout,nullptr,&layout_),"scene-light layout");
@@ -62,9 +64,12 @@ public:
             }
         }catch(...){shutdown();throw;}
     }
-    void upload(uint32_t frameSlot,std::span<const ScenePointLight> lights){
+    void upload(uint32_t frameSlot,std::span<const ScenePointLight> lights,float animationTime=0.f,uint32_t floraDistance=0,float chunkFade=0.f){
         if(frameSlot>=frames_.size()||!device_)throw std::out_of_range("Scene-light frame");
         SceneLightPacket packet{};
+        packet.animationTimeBits=std::bit_cast<uint32_t>(std::isfinite(animationTime)?animationTime:0.f);
+        packet.floraDistanceChunks=floraDistance;
+        packet.chunkFadeBits=std::bit_cast<uint32_t>(std::isfinite(chunkFade)?std::max(0.f,chunkFade):0.f);
         packet.count=uint32_t(std::min<size_t>(lights.size(),packet.lights.size()));
         std::copy_n(lights.data(),packet.count,packet.lights.begin());
         frames_[frameSlot].buffer.write(0,&packet,sizeof(packet));

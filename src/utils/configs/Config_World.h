@@ -54,7 +54,7 @@ namespace Config {
         return std::clamp((2 * horizontal + 3) / 6, vertical_render_auto_min, vertical_render_max);
     }
 
-    constexpr int max_light_level = 14;
+    constexpr int max_light_level = 15;
 
     // Дальность прямой тени от непрозрачных блоков над клеткой (в блоках). Крыша ближе этого
     // расстояния закрывает небо (клетка темнеет), а дальше — не отбрасывает тени вообще: парящий

@@ -6,6 +6,7 @@
 #include "utils/logging/Logger.h"
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#include <memory>
 
 Texture::Texture()
     : m_texture_id(0)
@@ -35,7 +36,7 @@ bool Texture::load_from_file(const std::string& path, bool flip_vertically, bool
         m_is_loaded = true;
         return true;
     }
-    stbi_set_flip_vertically_on_load(flip_vertically);
+    stbi_set_flip_vertically_on_load_thread(flip_vertically);
 
     unsigned char* data = stbi_load(path.c_str(), &m_width, &m_height, &m_channels, 4);
     if (!data) {
@@ -69,7 +70,7 @@ bool Texture::load_from_file(const std::string& path, bool flip_vertically, bool
 
 bool Texture::load_from_memory(const unsigned char* data, int data_size, const std::string& debug_name,
                                bool flip_vertically, bool nearest) {
-    stbi_set_flip_vertically_on_load(flip_vertically);
+    stbi_set_flip_vertically_on_load_thread(flip_vertically);
 
     unsigned char* pixels = stbi_load_from_memory(data, data_size, &m_width, &m_height, &m_channels, 4);
     if (!pixels) {
@@ -127,4 +128,46 @@ void Texture::set_filter_mode(int min_filter, int mag_filter) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
     glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// These paths never touch GL, and preserve glTF's top-down UV convention.
+bool Texture::load_model_from_file(const std::string& path, bool nearest) {
+    if (m_is_loaded || m_texture_id) return false;
+    stbi_set_flip_vertically_on_load_thread(0);
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(
+        stbi_load(path.c_str(), &m_width, &m_height, &m_channels, 4), stbi_image_free);
+    if (!pixels) return false;
+    m_model_rgba.assign(pixels.get(), pixels.get() + size_t(m_width)*m_height*4);
+    m_model_nearest = nearest;
+    m_model_mipmaps = false;
+    m_is_loaded = true;
+    return true;
+}
+bool Texture::load_model_from_memory(const unsigned char* data, int size, bool nearest) {
+    if (m_is_loaded || m_texture_id || !data || size <= 0) return false;
+    stbi_set_flip_vertically_on_load_thread(0);
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> pixels(
+        stbi_load_from_memory(data, size, &m_width, &m_height, &m_channels, 4), stbi_image_free);
+    if (!pixels) return false;
+    m_model_rgba.assign(pixels.get(), pixels.get() + size_t(m_width)*m_height*4);
+    m_model_nearest = nearest;
+    m_model_mipmaps = !nearest;
+    m_is_loaded = true;
+    return true;
+}
+bool Texture::upload_model_to_opengl() {
+    if (m_texture_id) return true;
+    if (!m_is_loaded || m_model_rgba.empty()) return false;
+    glGenTextures(1, &m_texture_id);
+    if (!m_texture_id) return false;
+    glBindTexture(GL_TEXTURE_2D, m_texture_id);
+    const GLint filter = m_model_nearest ? GL_NEAREST : GL_LINEAR;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_width, m_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, m_model_rgba.data());
+    if (m_model_mipmaps) glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return true;
 }

@@ -1019,6 +1019,8 @@ vect *_newLatticePoint4DConstArray()
 		}
 		plp4DArr[i] = v;
 	}
+	for (int i = 0; i < 256; ++i) free(latticePoints[i]);
+	free(latticePoints);
 	return plp4DArr;
 }
 
@@ -1087,6 +1089,7 @@ Grad2 *_newGrad2ConstArray()
 	{
 		gradients2D[i] = arr[i % 24];
 	}
+	free(arr);
 	return gradients2D;
 }
 
@@ -1153,6 +1156,7 @@ Grad3 *_newGrad3ConstArray()
 	{
 		gradients3D[i] = arr[i % 48];
 	}
+	free(arr);
 	return gradients3D;
 }
 
@@ -1332,6 +1336,7 @@ Grad4 *_newGrad4ConstArray()
 	{
 		gradients4D[i] = arr[i % 160];
 	}
+	free(arr);
 	return gradients4D;
 }
 
@@ -1653,5 +1658,42 @@ OpenSimplexGradients *newOpenSimplexGradients(OpenSimplexEnv *ose, long seed)
 		osg->permGrad4[i] = ose->GRADIENTS_4D[osg->perm[i]];
 		source[r] = source[i];
 	}
+	free(source);
 	return osg;
+}
+
+/* Destroy the immutable tables after the last generation worker is joined.
+ * Every 3D octant owns a disjoint chain; following nextOnFailure visits each
+ * of its 14 allocated nodes exactly once. nextOnSuccess aliases that chain.
+ */
+void freeOpenSimplexEnv(OpenSimplexEnv *ose)
+{
+    if (!ose) return;
+    free(ose->GRADIENTS_2D);
+    free(ose->GRADIENTS_3D);
+    free(ose->GRADIENTS_4D);
+    for (int i = 0; i < 8 * 4; ++i) free(ose->LOOKUP_2D[i]);
+    free(ose->LOOKUP_2D);
+    for (int i = 0; i < 8; ++i) {
+        LatticePoint3D *point = ose->LOOKUP_3D[i];
+        while (point) {
+            LatticePoint3D *next = point->nextOnFailure;
+            free(point);
+            point = next;
+        }
+    }
+    free(ose->LOOKUP_3D);
+    for (int i = 0; i < 256; ++i) free(ose->LOOKUP_4D[i].data);
+    free(ose->LOOKUP_4D);
+    free(ose);
+}
+
+void freeOpenSimplexGradients(OpenSimplexGradients *osg)
+{
+    if (!osg) return;
+    free(osg->perm);
+    free(osg->permGrad2);
+    free(osg->permGrad3);
+    free(osg->permGrad4);
+    free(osg);
 }

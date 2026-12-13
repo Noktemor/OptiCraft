@@ -5,11 +5,13 @@
 #ifndef OPTICRAFT_CHUNK_H
 #define OPTICRAFT_CHUNK_H
 
+#include "world/chunks/Chunk_Height_Map.h"
 #include "utils/configs/Config_Render.h"
 #include "utils/configs/Config_World.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -22,6 +24,7 @@
 #include <unordered_map>
 #include <glm/glm.hpp>
 #include "world/blocks/Block_Types.h"
+#include "world/chunks/Chunk_MetaWord.h"
 #include "world/generation/Generation_Light_Propagation.h"
 #include "world/generation/Gpu_Overlay_Reference.h"
 struct Chunk_Vertex {
@@ -190,15 +193,15 @@ struct Chunk_Meshes {
     bool light_only = false;
     // Изменение сделано игроком: загрузить геометрию в GPU в приоритетном порядке
     // и не запускать на ней анимацию появления чанка.
-    mutable bool urgent_update = false;
+    bool urgent_update = false;
     // Полезная нагрузка для видеокарты (палитры и битово упакованные значения каналов).
-    // mutable: Renderer забирает её при загрузке в GPU и очищает, поэтому после отправки
-    // она не держится в RAM.
-    mutable bool gpu_upload_pending = false;
-    mutable std::vector<uint32_t> gpu_words;
+    // После публикации неизменяема: GPU может повторно запросить нагрузку при
+    // расширении диапазонов, а старый кадр удерживает собственную версию.
+    bool gpu_upload_pending = false;
+    std::vector<uint32_t> gpu_words;
     // На канал: смещение палитры, смещение упакованных слов, битность (0 = одно значение).
     // Смещения относительно начала этой нагрузки; Renderer переносит их при загрузке (submit_gpu_batch).
-    mutable std::array<std::array<uint32_t, 3>, kGpuMeshChannelCount> gpu_channels{};
+    std::array<std::array<uint32_t, 3>, kGpuMeshChannelCount> gpu_channels{};
 };
 
 class Chunk_Manager;
@@ -229,7 +232,11 @@ public:
 private:
     std::vector<Block_ID> m_palette;  // номер в палитре -> id блока (всегда минимум 1 запись)
     std::vector<uint16_t> m_counts;   // сколько вокселей использует каждая запись палитры
-    std::vector<uint64_t> m_words;    // упакованные номера; пусто, когда m_bits == 0
+    std::vector<uint64_t> m_words;    // dense words, or dictionary followed by packed word indices
+    std::shared_ptr<const std::vector<uint64_t>> m_shared_words;
+    uint16_t m_word_dict=0;           // number of dictionary entries; zero means dense
+    uint8_t m_word_dict_bits=0;
+    bool m_sparse_word_dict=false;
     uint8_t m_bits = 0;               // 0, 1, 2, 4, 8 или 16
     uint8_t m_log_bits = 0;           // log2(m_bits)
     uint8_t m_word_shift = 0;         // log2(вокселей в 64-битном слове)
@@ -240,10 +247,32 @@ private:
     // смотрит печь, флаг "активен". Хранятся РЕДКО — почти все блоки мира имеют meta = 0.
     // Раньше это была разреженная карта (unordered_map): она дублировалась в каждый снимок
     // мешинга (6-7 раз на чанк за кадр) и в задачи — и стала скрытым тормозом горячего пути.
-    // Теперь плотный массив пар (индекс вокселя, значение), хранящий только ненулевые записи:
-    // копия снимка — memcpy, а у чанка без метаданных — ноль памяти.
-    // meta_entries() отдаёт плотный массив для сохранения (см. Region_File).
+    // Одно слово на запись: младшие биты — индекс, верхний байт — значение.
+    // Порядок индексов сохраняется; дисковый и GPU форматы кодируются отдельно.
+    static_assert(voxel_count-1<=Chunk_MetaWord::index_mask);
     std::vector<uint32_t> m_meta;
+
+    size_t lower_meta_slot(uint32_t i) const noexcept {
+        if(m_meta.size()<=8){
+            size_t j=0;
+            while(j<m_meta.size()&&Chunk_MetaWord::index(m_meta[j])<i)++j;
+            return j;
+        }
+        size_t low=0,high=m_meta.size();
+        while(low<high){
+            const size_t mid=low+(high-low)/2;
+            if(Chunk_MetaWord::index(m_meta[mid])<i)low=mid+1;
+            else high=mid;
+        }
+        return low;
+    }
+    bool matches_meta_slot(size_t j,uint32_t i) const noexcept {
+        return j<m_meta.size()&&Chunk_MetaWord::index(m_meta[j])==i;
+    }
+    void insert_meta_slot(size_t j,uint32_t i,uint8_t value) {
+        reserve_meta_slot();
+        m_meta.insert(m_meta.begin()+j,Chunk_MetaWord::make(i,value));
+    }
 
     static constexpr size_t index(int x, int y, int z) {
         return (static_cast<size_t>(y) * Config::chunk_size + static_cast<size_t>(z)) *
@@ -259,12 +288,31 @@ private:
     }
 
     void apply_bits(uint8_t bits);
+    uint64_t word_at(size_t i) const noexcept {
+        if(!m_word_dict)return m_words[i];
+        const auto& encoded=m_shared_words?*m_shared_words:m_words;
+        size_t start=m_word_dict;
+        if(m_sparse_word_dict){
+            const size_t group=i>>6,offset=i&63;
+            const uint64_t mask=encoded[start+group*2];
+            const uint64_t info=encoded[start+group*2+1];
+            const uint64_t bit=uint64_t{1}<<offset;
+            if(!(mask&bit))return encoded[info>>32];
+            i=uint32_t(info)+std::popcount(mask&(bit-1));
+            const size_t logical_words=voxel_count/(64u/m_bits);
+            start+=2*((logical_words+63)/64);
+        }
+        const size_t pos=i*m_word_dict_bits;
+        const auto code=encoded[start+(pos>>6)]>>(pos&63u);
+        return encoded[code&((uint32_t{1}<<m_word_dict_bits)-1u)];
+    }
+    void ensure_dense_words();
     // Перепаковывает номера под новую ширину (remap — необязательная таблица старый -> новый номер).
     void repack(uint8_t new_bits, const uint16_t* remap = nullptr);
 
     uint16_t index_at(size_t i) const {
         if (m_bits == 0) return 0;
-        const uint64_t word = m_words[i >> m_word_shift];
+        const uint64_t word = word_at(i >> m_word_shift);
         const unsigned offset = (static_cast<unsigned>(i) & m_slot_mask) << m_log_bits;
         return static_cast<uint16_t>((word >> offset) & m_value_mask);
     }
@@ -275,7 +323,7 @@ private:
                (static_cast<uint64_t>(palette_index) << offset);
     }
     // Номер записи палитры для id блока; добавляет запись (при необходимости расширяя битность).
-    uint16_t palette_index_for(Block_ID block_id);
+    uint16_t palette_index_for(Block_ID block_id, bool reuse_empty = true);
 
 public:
     Chunk_Block_Grid() { m_palette.assign(1, 0); m_counts.assign(1, static_cast<uint16_t>(voxel_count)); }
@@ -288,14 +336,16 @@ public:
     // ориентацию/активность от прежнего.
     void set(int x, int y, int z, Block_Types type) {
         const size_t i = index(x, y, z);
-        if (!m_meta.empty()) {
-            for (size_t j = 0; j < m_meta.size(); j += 2)
-                if (static_cast<uint32_t>(m_meta[j] & 0x0FFFFFu) == i) { m_meta[j + 1] = 0; break; }
-        }
         const Block_ID id = static_cast<Block_ID>(type);
         const uint16_t old_index = index_at(i);
         if (m_palette[old_index] == id) return;
-        const uint16_t new_index = palette_index_for(id);   // может перепаковать m_words
+        ensure_dense_words(); // failing conversion leaves the old field intact
+        const uint16_t new_index = palette_index_for(id); // all potentially throwing work first
+        if(!m_meta.empty()){
+            const auto key=static_cast<uint32_t>(i);
+            const auto j=lower_meta_slot(key);
+            if(matches_meta_slot(j,key))m_meta[j]=Chunk_MetaWord::make(key,0);
+        }
         // old_index не меняется при перепаковке "на месте" (записи не переупорядочиваются)
         --m_counts[old_index];
         ++m_counts[new_index];
@@ -307,7 +357,10 @@ public:
         m_counts.assign(1, static_cast<uint16_t>(voxel_count));
         // Оставляем буфер упакованных слов у чанка: при повторном использовании
         // слота/чанка это исключает лишнюю пару free/alloc.
-        m_words.clear();
+        if(m_word_dict)std::vector<uint64_t>().swap(m_words);
+        else m_words.clear();
+        m_shared_words.reset();
+        m_word_dict=0;
         apply_bits(0);
         m_meta.clear();
     }
@@ -324,44 +377,65 @@ public:
     void compact();
 
     uint8_t get_meta(int x, int y, int z) const {
-        if (m_meta.empty()) return 0;
-        const uint32_t i = static_cast<uint32_t>(index(x, y, z));
-        for (size_t j = 0; j < m_meta.size(); j += 2)
-            if (static_cast<uint32_t>(m_meta[j] & 0x0FFFFFu) == i)
-                return static_cast<uint8_t>(m_meta[j + 1]);
-        return 0;
-    }
-
-    // Значение хранится не отсортированным: метаданные редки, поиск пар (индекс, значение)
-    // идёт линейным проходом (у обычного чанка ноль или единицы записей; максимум теоретически —
-    // весь чанк жидкости, где даже бинарный поиск не оправдан). Порядок не трогаем —
-    // Region_File пишет записи как есть, и формат на диске от сортировки не зависит.
-    void set_meta(int x, int y, int z, uint8_t value) {
-        const uint32_t i = static_cast<uint32_t>(index(x, y, z));
-        for (size_t j = 0; j < m_meta.size(); j += 2) {
-            if (static_cast<uint32_t>(m_meta[j] & 0x0FFFFFu) == i) {
-                if (value == 0) {
-                    m_meta[j + 1] = 0;
-                    break;
-                }
-                m_meta[j + 1] = value;
-                return;
-            }
+        if(m_meta.empty())return 0;
+        const auto i=static_cast<uint32_t>(index(x,y,z));
+        if(m_meta.size()<=8){
+            for(const auto word:m_meta)
+                if(Chunk_MetaWord::index(word)==i)return Chunk_MetaWord::value(word);
+            return 0;
         }
-        if (value != 0) m_meta.push_back(i), m_meta.push_back(static_cast<uint32_t>(value));
+        const auto j=lower_meta_slot(i);
+        return matches_meta_slot(j,i)?Chunk_MetaWord::value(m_meta[j]):0;
     }
 
-    // Плотные записи для сохранения: [индекс, значение, индекс, значение, ...].
-    const std::vector<uint32_t>& meta_entries() const { return m_meta; }
+    // Reserve an entire metadata pair before changing the block or either entry.
+    // One target ID per chunk: reserve enough metadata entries for both cells.
+    // Only unused palette entries/capacity may change during preparation.
+    void prepare_pair_write(Block_Types type, size_t meta_pairs, bool reuse_empty = true) {
+        ensure_dense_words();
+        if(meta_pairs)m_meta.reserve(m_meta.size()+meta_pairs);
+        (void)palette_index_for(static_cast<Block_ID>(type), reuse_empty);
+    }
+    void reserve_meta_slot() {
+        if(m_meta.size()==m_meta.capacity())
+            m_meta.reserve(std::max(m_meta.size()+1,m_meta.capacity()*2));
+    }
+    void prepare_meta_write(int x, int y, int z, uint8_t value) {
+        if (value == 0) return;
+        const auto i = static_cast<uint32_t>(index(x,y,z));
+        if(!matches_meta_slot(lower_meta_slot(i),i))reserve_meta_slot();
+    }
+
+    void set_meta(int x, int y, int z, uint8_t value) {
+        const auto i=static_cast<uint32_t>(index(x,y,z));
+        const auto j=lower_meta_slot(i);
+        if(matches_meta_slot(j,i))m_meta[j]=Chunk_MetaWord::make(i,value);
+        else if(value!=0)insert_meta_slot(j,i,value);
+    }
+
+    const std::vector<uint32_t>& packed_meta_entries() const { return m_meta; }
 
     // Блоки, записанные в палитре (могут включать уже не используемые записи).
     const std::vector<Block_ID>& palette() const { return m_palette; }
+    // Read-only view for value snapshots; callers copy before leaving the owner.
+    void copy_palette_words(std::vector<uint64_t>& out) const;
+    // Only sealed generation/load results use this format. The first edit
+    // expands privately, before modifying the voxel or its metadata.
+    void compress_readmostly();
+    uint8_t palette_index_bits() const noexcept { return m_bits; }
     bool has_meta() const { return !m_meta.empty(); }
     void clear_meta() { m_meta.clear(); }
-    // Загрузка с диска: запись добавляется (перезаписей при чтении нет — сетка чистая).
+    // Генерация и нормализованная загрузка идут по порядку без поиска.
     void set_meta_by_index(uint32_t linear_index, uint8_t value) {
-        if (linear_index < voxel_count && value != 0)
-            m_meta.push_back(linear_index), m_meta.push_back(static_cast<uint32_t>(value));
+        if(linear_index>=voxel_count||value==0)return;
+        if(m_meta.empty()||Chunk_MetaWord::index(m_meta.back())<linear_index){
+            reserve_meta_slot();
+            m_meta.push_back(Chunk_MetaWord::make(linear_index,value));
+        }else{
+            const auto j=lower_meta_slot(linear_index);
+            if(matches_meta_slot(j,linear_index))m_meta[j]=Chunk_MetaWord::make(linear_index,value);
+            else insert_meta_slot(j,linear_index,value);
+        }
     }
 
     // Весь чанк состоит из одного блока (после compact()): воздух над землёй, сплошной камень.
@@ -370,28 +444,63 @@ public:
     // Сколько записей в палитре и сколько байт реально занимают данные чанка (для отладки/F3).
     size_t palette_size() const { return m_palette.size(); }
     size_t memory_bytes() const {
-        return m_words.size() * sizeof(uint64_t) + m_palette.size() * sizeof(Block_ID) +
+        return (m_shared_words?m_shared_words->size():m_words.size()) * sizeof(uint64_t) + m_palette.size() * sizeof(Block_ID) +
                m_counts.size() * sizeof(uint16_t) +
                m_meta.size() * sizeof(uint32_t);
     }
+    // Optional diagnostic: consumers can count shared payload only once.
+    const std::vector<uint64_t>* shared_word_payload() const noexcept {return m_shared_words.get();}
     constexpr size_t size_bytes() const { return voxel_count * sizeof(Block_ID); }  // размер распакованного вида
 };
 
 // Each voxel stores BOTH Minecraft-style block light and sky light in one byte:
-// low nibble = block light (0..14), high nibble = sky light (0..15).
+// low nibble = block light (0..15), high nibble = sky light (0..15).
 //
-// Свет чанка часто одинаков во всех вокселях (чанк целиком под открытым небом = 0xF0,
-// чанк в глухой породе = 0x00), поэтому массив на 32 КБ создаётся лениво: пока все воксели
-// равны, хранится ОДНО значение. Первая запись, которая отличается, разворачивает массив;
-// compact() сворачивает обратно, когда всё снова выровнялось.
+// Полностью однородный чанк хранит байт; с однородными горизонтальными
+// слоями — байт на слой. Разреженные правки при необходимости разворачивают
+// полный массив; compact() сжимает его обратно без потери значений.
 class Chunk_Light_Grid {
 public:
     static constexpr size_t voxel_count = Chunk_Block_Grid::voxel_count;
     static constexpr size_t byte_count = voxel_count;
 
 private:
-    uint8_t m_uniform = 0;            // значение всех вокселей, пока m_data пуст
-    std::vector<uint8_t> m_data;      // пуст = "все воксели == m_uniform"
+    uint8_t m_uniform = 0;
+    // Empty: one byte for the chunk. H bytes: one uniform value per Y
+    // layer. One byte per X/Z column is a direct-sky cutoff with a
+    // constant block-light nibble. Otherwise dense. Wire layouts are unchanged.
+    std::vector<uint8_t> m_data;
+    static constexpr size_t layer_bytes=Config::chunk_size*Config::chunk_size;
+    static constexpr size_t layers=Config::chunk_height;
+    static_assert(layers<layer_bytes && layers<=255);
+    bool layered() const noexcept {return m_data.size()==layers;}
+    bool direct_sky() const noexcept {return m_data.size()==layer_bytes;}
+    uint8_t value_at(size_t i) const noexcept {
+        const auto size=m_data.size();
+        if(size==0)return m_uniform;
+        if(size==byte_count)return m_data[i];
+        if(size==layers)return m_data[i/layer_bytes];
+        return uint8_t(m_uniform | (i/layer_bytes>=m_data[i%layer_bytes]?0xf0u:0u));
+    }
+    void unpack_direct_sky(uint8_t* out) const noexcept {
+        const auto* heights=m_data.data();
+        for(size_t y=0;y<layers;++y)
+            for(size_t xz=0;xz<layer_bytes;++xz)
+                out[y*layer_bytes+xz]=uint8_t(m_uniform | (y>=heights[xz]?0xf0u:0u));
+    }
+    void ensure_dense() {
+        if(m_data.empty())m_data.assign(byte_count,m_uniform);
+        else if(layered()){
+            std::vector<uint8_t> dense(byte_count);
+            for(size_t y=0;y<layers;++y)
+                std::memset(dense.data()+y*layer_bytes,m_data[y],layer_bytes);
+            m_data.swap(dense);
+        }else if(direct_sky()){
+            std::vector<uint8_t> dense(byte_count);
+            unpack_direct_sky(dense.data());
+            m_data.swap(dense);
+        }
+    }
 
     static constexpr size_t index(int x, int y, int z) {
         return (static_cast<size_t>(y) * Config::chunk_size + static_cast<size_t>(z)) *
@@ -399,9 +508,9 @@ private:
     }
 
     void write(size_t i, uint8_t value) {
-        if (m_data.empty()) {
-            if (value == m_uniform) return;
-            m_data.assign(byte_count, m_uniform);
+        if (m_data.size()!=byte_count) {
+            if (value == value_at(i)) return;
+            ensure_dense();
         }
         m_data[i] = value;
     }
@@ -409,7 +518,7 @@ private:
 public:
     // Full packed byte for this voxel: low nibble = block light, high nibble = sky light.
     uint8_t get(int x, int y, int z) const {
-        return m_data.empty() ? m_uniform : m_data[index(x, y, z)];
+        return value_at(index(x, y, z));
     }
 
     uint8_t get_block(int x, int y, int z) const {
@@ -433,19 +542,38 @@ public:
     // Private generation-only path: set direct sky in y,z,x order, preserving
     // existing light in unlit cells and the block-light nibble everywhere.
     void set_initial_direct_sky(std::span<const uint32_t> cutoffs, int base_y) {
-        constexpr size_t layer = Config::chunk_size * Config::chunk_size;
-        if (cutoffs.size()!=layer) return;
-        for (int y=0;y<Config::chunk_height;++y) {
-            const int64_t wy=int64_t(base_y)+y;
-            if (wy<Config::world_min_y || wy>Config::world_max_y) continue;
-            for (size_t c=0;c<layer;++c) {
-                if (uint32_t(y)<cutoffs[c]) continue;
-                const size_t i=size_t(y)*layer+c;
-                if (m_data.empty()) {
-                    if ((m_uniform&0xf0u)==0xf0u) continue;
-                    m_data.assign(byte_count,m_uniform);
-                }
-                m_data[i] |= 0xf0u;
+        if(cutoffs.size()!=layer_bytes)return;
+        if(m_data.empty() && (m_uniform&0xf0u)==0xf0u)return;
+        // Clamp using wide coordinates before converting to a local index.
+        const uint32_t first=uint32_t(std::clamp(
+            int64_t(Config::world_min_y)-base_y,int64_t(0),int64_t(layers)));
+        const uint32_t end=uint32_t(std::clamp(
+            int64_t(Config::world_max_y)-base_y+1,int64_t(0),int64_t(layers)));
+        if(first>=end)return;
+        const auto [lo,hi]=std::minmax_element(cutoffs.begin(),cutoffs.end());
+        const uint32_t begin=std::max(first,*lo);
+        if(begin>=end)return;
+        if(begin==0 && end==layers && *hi==0){fill_sky(15);return;}
+        if(*lo==*hi && (m_data.empty()||layered())) {
+            // Straight sky cutoff: each whole Y plane has one value.
+            if(m_data.empty())m_data.assign(layers,m_uniform);
+            for(uint32_t y=begin;y<end;++y)m_data[y]|=0xf0u;
+            compact();
+            return;
+        }
+        if(m_data.empty() && !(m_uniform&0xf0u) && first==0 && end==layers){
+            m_data.resize(layer_bytes);
+            for(size_t i=0;i<layer_bytes;++i)
+                m_data[i]=uint8_t(std::min(uint32_t(layers),cutoffs[i]));
+            return;
+        }
+        ensure_dense();
+        for(uint32_t y=begin;y<end;++y){
+            auto* dst=m_data.data()+size_t(y)*layer_bytes;
+            if(y>=*hi){
+                for(size_t c=0;c<layer_bytes;++c)dst[c]|=0xf0u;
+            }else{
+                for(size_t c=0;c<layer_bytes;++c)if(y>=cutoffs[c])dst[c]|=0xf0u;
             }
         }
     }
@@ -458,18 +586,21 @@ public:
         if (words.size()!=voxel_count/4 || blocks.size()!=voxel_count/2 || !emission) return false;
         const uint8_t first=static_cast<uint8_t>(words.front());
         bool uniform=true;
+        bool keep_cutoffs=direct_sky();
         for (size_t w=0; w<words.size(); ++w) {
             for (unsigned lane=0; lane<4; ++lane) {
                 const size_t i=w*4+lane;
                 const uint16_t id=static_cast<uint16_t>(blocks[i/2] >> ((i&1u)*16u));
-                const uint8_t old=m_data.empty()?m_uniform:m_data[i];
+                const uint8_t old=value_at(i);
                 // Only a private, unpropagated grid can adopt this seed field.
-                if ((old&15u)!=0u || emission[id]>14u) return false;
+                if ((old&15u)!=0u || emission[id]>15u) return false;
                 const uint8_t value=static_cast<uint8_t>(words[w]>>(lane*8u));
                 if (value!=static_cast<uint8_t>((old&0xf0u)|emission[id])) return false;
                 uniform &= value==first;
+                keep_cutoffs &= (value&0xfu)==0;
             }
         }
+        if(keep_cutoffs)return true;
         if (uniform) { m_uniform=first; m_data.clear(); m_data.shrink_to_fit(); }
         else {
             m_data.resize(voxel_count);
@@ -489,13 +620,16 @@ public:
         using namespace Generation_Light_Propagation;
         if (!matches<true>(seeds,result,blocks,transparent)) return false;
         for(size_t i=0;i<voxel_count;++i)
-            if ((m_data.empty()?m_uniform:m_data[i])!=byte_at(seeds,i)) return false;
+            if (value_at(i)!=byte_at(seeds,i)) return false;
         const uint8_t first=static_cast<uint8_t>((byte_at(seeds,0)&240u)|(byte_at(result,0)&15u));
         bool uniform=true;
+        bool keep_cutoffs=direct_sky();
         for(size_t i=0;i<voxel_count;++i) {
             const uint8_t value=static_cast<uint8_t>((byte_at(seeds,i)&240u)|(byte_at(result,i)&15u));
             uniform &= value==first;
+            keep_cutoffs &= (value&0xfu)==0;
         }
+        if(keep_cutoffs)return true;
         if(uniform) { m_uniform=first; m_data.clear(); m_data.shrink_to_fit(); }
         else {
             m_data.resize(voxel_count);
@@ -513,7 +647,7 @@ public:
         const uint32_t repeated=uint32_t(first)*0x01010101u;
         if (std::all_of(words.begin(),words.end(),[&](uint32_t w){return w==repeated;})) {
             m_uniform=first;
-            m_data.clear();
+            std::vector<uint8_t>().swap(m_data);
         } else {
             m_data.resize(voxel_count);
             for (size_t i=0;i<voxel_count;++i)
@@ -523,12 +657,16 @@ public:
     }
 
     void clear_block() {
-        if (m_data.empty()) { m_uniform &= 0xF0u; return; }
+        if (m_data.empty() || direct_sky()) { m_uniform &= 0xF0u; return; }
         for (auto& b : m_data) b &= 0xF0u;
     }
 
     void clear_sky() {
-        if (m_data.empty()) { m_uniform &= 0x0Fu; return; }
+        if (m_data.empty() || direct_sky()) {
+            m_uniform &= 0x0Fu;
+            std::vector<uint8_t>().swap(m_data);
+            return;
+        }
         for (auto& b : m_data) b &= 0x0Fu;
     }
 
@@ -545,7 +683,45 @@ public:
             return true;
         }
         bool changed = false;
-        constexpr size_t layer = static_cast<size_t>(Config::chunk_size) * Config::chunk_size;
+        if(layered()){
+            for(size_t y=0;y<layers;++y){
+                auto& value=m_data[y];
+                const uint8_t next=static_cast<uint8_t>((value&0x0fu)|sky_bits);
+                if(next==value)continue;
+                value=next;changed=true;
+                if(changed_faces){
+                    auto& faces=*changed_faces;
+                    faces[0]=faces[1]=faces[4]=faces[5]=true;
+                    if(y==0)faces[2]=true;
+                    if(y+1==layers)faces[3]=true;
+                }
+            }
+            return changed;
+        }
+        if(direct_sky()){
+            constexpr size_t side=Config::chunk_size;
+            for(size_t i=0;i<layer_bytes;++i){
+                const auto cutoff=m_data[i];
+                const bool changed_below=cutoff>0 && level!=0;
+                const bool changed_above=cutoff<layers && level!=15;
+                if(!changed_below && !changed_above)continue;
+                changed=true;
+                if(changed_faces){
+                    auto& faces=*changed_faces;
+                    const auto x=i%side,z=i/side;
+                    if(x==0)faces[0]=true;
+                    if(x+1==side)faces[1]=true;
+                    if(changed_below || (cutoff==0 && changed_above))faces[2]=true;
+                    if(changed_above || (cutoff==layers && changed_below))faces[3]=true;
+                    if(z==0)faces[4]=true;
+                    if(z+1==side)faces[5]=true;
+                }
+            }
+            m_uniform=uint8_t((m_uniform&0x0fu)|sky_bits);
+            std::vector<uint8_t>().swap(m_data);
+            return changed;
+        }
+        constexpr size_t layer=layer_bytes;
         for (size_t i = 0; i < m_data.size(); ++i) {
             uint8_t& value = m_data[i];
             const uint8_t next = static_cast<uint8_t>((value & 0x0Fu) | sky_bits);
@@ -575,22 +751,60 @@ public:
         m_data.shrink_to_fit();
     }
 
-    // Сворачивает массив обратно в одно значение, если все воксели равны.
+    // Compact only lossless shapes. Most non-layered grids fail on the
+    // first non-uniform plane and keep their original fast dense lookup.
     void compact() {
-        if (m_data.empty()) return;
-        const uint8_t first = m_data[0];
-        for (const uint8_t b : m_data) {
-            if (b != first) return;
+        if (m_data.empty() || direct_sky()) return;
+        const uint8_t first=m_data[0];
+        if(layered()){
+            if(!std::all_of(m_data.begin(),m_data.end(),[&](uint8_t b){return b==first;}))return;
+            m_uniform=first;
+            std::vector<uint8_t>().swap(m_data);
+            return;
         }
-        m_uniform = first;
-        m_data.clear();
-        m_data.shrink_to_fit();
+        std::array<uint8_t,layers> planes{};
+        for(size_t y=0;y<layers;++y){
+            auto* start=m_data.data()+y*layer_bytes;
+            const auto value=*start;
+            if(!std::all_of(start,start+layer_bytes,[&](uint8_t b){return b==value;}))return;
+            planes[y]=value;
+        }
+        if(std::all_of(planes.begin(),planes.end(),[&](uint8_t b){return b==first;})){
+            m_uniform=first;
+            std::vector<uint8_t>().swap(m_data);
+        }else{
+            std::vector<uint8_t> packed(planes.begin(),planes.end());
+            m_data.swap(packed);
+        }
     }
 
-    // Плоская копия (voxel_count байт, порядок y,z,x) — для мешера.
+    // Flat y,z,x bytes for shader uploads and cross-owner snapshots.
     void unpack(uint8_t* out) const {
-        if (m_data.empty()) std::memset(out, m_uniform, byte_count);
-        else std::memcpy(out, m_data.data(), byte_count);
+        if (m_data.empty()) std::memset(out,m_uniform,byte_count);
+        else if(layered()){
+            for(size_t y=0;y<layers;++y)std::memset(out+y*layer_bytes,m_data[y],layer_bytes);
+        }else if(direct_sky())unpack_direct_sky(out);
+        else std::memcpy(out,m_data.data(),byte_count);
+    }
+
+    // Prepared CPU snapshots may retain compact planes; the graphics
+    // admission path expands only when a GPU upload actually needs bytes.
+    void pack_capture_words(std::vector<uint32_t>& out) const {
+        if(m_data.empty()){out.assign(1,uint32_t(m_uniform)*0x01010101u);return;}
+        if(layered()){
+            out.resize(layers);
+            for(size_t y=0;y<layers;++y)out[y]=uint32_t(m_data[y])*0x01010101u;
+            return;
+        }
+        static_assert(byte_count%4==0);
+        out.resize(byte_count/4);
+        if constexpr(std::endian::native==std::endian::little) {
+            unpack(reinterpret_cast<uint8_t*>(out.data()));
+        }else{
+            for(size_t j=0;j<byte_count;j+=4)
+                out[j/4]=uint32_t(value_at(j))|(uint32_t(value_at(j+1))<<8u)|
+                    (uint32_t(value_at(j+2))<<16u)|(uint32_t(value_at(j+3))<<24u);
+        }
     }
 
     bool is_uniform() const { return m_data.empty(); }
@@ -674,18 +888,20 @@ private:
 
     Chunk_Block_Grid m_blocks;
     Chunk_Light_Grid m_block_light; // packed: low nibble block light, high nibble sky light
-    std::array<int, Config::chunk_height> m_layer_block_count{};
+    static_assert(Config::chunk_size*Config::chunk_size<=UINT16_MAX);
+    std::array<uint16_t, Config::chunk_height> m_layer_block_count{};
     // Локальная карта высот: индекс z*chunk_size+x хранит максимальный Y непрозрачного
     // для солнечного света блока внутри чанка; -1 означает, что в колонке таких блоков нет.
     // Она строится при генерации/загрузке и обновляется O(1) при обычной правке блока.
-    std::array<int8_t, Config::chunk_size * Config::chunk_size> m_column_top_opaque{};
+    static_assert(Config::chunk_size == 32 && Config::chunk_height == 32);
+    Chunk_Height_Map m_column_top_opaque;
 
     const World_Generator* m_world_generator = nullptr;
     Dimension_Id m_dimension = Dimension_Id::Overworld;
     const Chunk_Manager* m_chunk_manager = nullptr;
     const Texture_Atlas* m_texture_atlas = nullptr;
 
-    Chunk_Meshes m_meshes;
+    std::shared_ptr<const Chunk_Meshes> m_meshes;
     bool m_is_mesh_dirty = true;
     // Геометрия (блоки, метаданные, первый меш) требует полной пересборки. Если сброшен, а m_is_mesh_dirty
     // поднят, пересобрать достаточно световой объём (см. mark_light_dirty).
@@ -707,7 +923,8 @@ private:
     // подряд, то есть тысячи записей по 32 КБ при обычной ходьбе по миру.
     // Истина, если блоки или их метаданные менялись после последней загрузки/генерации.
     // Chunk_Manager использует флаг, чтобы сохранять изменённые чанки и не писать нетронутые.
-    bool m_is_modified = false;
+    bool m_is_modified = false; // authored world data, not disposable GPU-generated terrain
+    bool m_work_snapshot_needed = false; // dirtiness relative to the durable working tree
     // Changes even for fully occluded replacements that skip geometry rebuild.
     uint64_t m_blocks_version = 1;
     OptiCraft::Vulkan::OverlayReference m_overlay_reference;
@@ -742,10 +959,11 @@ public:
 
     // Used by World_Generator when per-layer occupied counts were computed during filling.
     void set_layer_block_counts(const std::array<int, Config::chunk_height>& counts) {
-        m_layer_block_count = counts;
+        for(size_t i=0;i<counts.size();++i)m_layer_block_count[i]=uint16_t(counts[i]);
     }
     void recalculate_metadata();
     void recalculate_column_heightmap();
+    size_t heightmap_heap_bytes() const noexcept { return m_column_top_opaque.heap_bytes(); }
     int get_column_top_opaque(int x, int z) const {
         if (x < 0 || x >= Config::chunk_size || z < 0 || z >= Config::chunk_size) return -1;
         return m_column_top_opaque[static_cast<size_t>(z) * Config::chunk_size + x];
@@ -755,7 +973,7 @@ public:
         changed_faces.fill(false);
         return m_block_light.fill_sky(level, &changed_faces);
     }
-    void apply_mesh(Chunk_Meshes meshes);
+    bool apply_mesh(Chunk_Meshes meshes);
     void touch_mesh_version();
 
     Block_Types get_block(int x, int y, int z) const;
@@ -766,6 +984,12 @@ public:
     // Меняет только метаданные (блок остаётся тем же): помечает чанк изменённым и
     // требующим перестройки меша.
     void set_meta(int x, int y, int z, uint8_t value);
+    void prepare_meta_write(int x, int y, int z, uint8_t value) { m_blocks.prepare_meta_write(x,y,z,value); }
+    void prepare_pair_write(Block_Types type, size_t meta_pairs, bool reuse_empty = true) {
+        // Резервируем карту до первого изменения любой ячейки транзакции.
+        m_column_top_opaque.prepare_write();
+        m_blocks.prepare_pair_write(type, meta_pairs, reuse_empty);
+    }
     const Chunk_Block_Grid& get_blocks() const { return m_blocks; }
     Chunk_Block_Grid& get_blocks_mutable() { m_overlay_reference={}; return m_blocks; }
     void set_overlay_reference(OptiCraft::Vulkan::OverlayReference ref) noexcept {
@@ -800,8 +1024,12 @@ public:
     int get_chunk_x() const { return m_chunk_x; }
     int get_chunk_y() const { return m_chunk_y; }
     int get_chunk_z() const { return m_chunk_z; }
-    const Chunk_Meshes& get_meshes() const { return m_meshes; }
-    Chunk_Meshes& get_meshes_mutable() { return m_meshes; }
+    const Chunk_Meshes& get_meshes() const {
+        static const Chunk_Meshes empty;
+        return m_meshes ? *m_meshes : empty;
+    }
+    // World owner captures this handle; readers never access the Chunk itself.
+    std::shared_ptr<const Chunk_Meshes> get_mesh_handle() const noexcept { return m_meshes; }
     uint64_t get_mesh_version() const { return m_mesh_version; }
     uint8_t get_view_ring() const { return m_view_ring; }
     uint32_t get_view_generation() const { return m_view_generation; }
@@ -817,9 +1045,12 @@ public:
     static uint64_t allocate_geometry_version();
     bool is_modified() const { return m_is_modified; }
     // Вызывать для изменений, выполненных пакетно или в обход Chunk::set_block/set_meta.
-    void mark_modified() { m_is_modified = true; }
+    void mark_modified() { m_is_modified = true; m_work_snapshot_needed = true; }
     // Сбрасывает признак пользовательской правки при создании или загрузке исходного состояния.
-    void clear_modified() { m_is_modified = false; }
+    void clear_modified() { m_is_modified = false; m_work_snapshot_needed = false; }
+    bool needs_work_snapshot() const noexcept { return m_work_snapshot_needed; }
+    // Only after successful writer drain and region flush with the world parked.
+    void confirm_work_snapshot() noexcept { m_work_snapshot_needed = false; }
     // Геометрия изменилась. light_reason = true — полная пересборка вызвана светом (блочный свет запечён
     // в квады либо откат): геометрию блоков это не меняет, но флаг грязности поднимаем, чтобы задача прошла.
     void mark_mesh_dirty(bool light_reason = false) {
@@ -854,9 +1085,9 @@ public:
     // Свет изменился. Ближний чанк с одной солид-геометрией пересобирает только световой объём: квады не
     // трогаем. Иначе свет запечён в квады (дальний LOD, чанк с жидкостью/флорой/формами, откат) — полная пересборка.
     void mark_light_dirty() {
-        const bool volume_path = Config::use_gpu_light_volume() && m_meshes.lod_stride == 1 &&
-                                 (m_meshes.gpu_kinds & static_cast<uint8_t>(~1u)) == 0u &&
-                                 m_meshes.geometry_version != 0u;
+        const bool volume_path = Config::use_gpu_light_volume() && get_meshes().lod_stride == 1 &&
+                                 (get_meshes().gpu_kinds & static_cast<uint8_t>(~1u)) == 0u &&
+                                 get_meshes().geometry_version != 0u;
         if (!volume_path) {
             mark_mesh_dirty(true);
             return;

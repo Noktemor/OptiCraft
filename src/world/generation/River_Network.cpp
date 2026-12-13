@@ -4,6 +4,7 @@
 #include "OpenSimplex2S.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -108,9 +109,7 @@ private:
 class Monotone_Double_Queue {
 public:
     explicit Monotone_Double_Queue(const std::vector<double>& values)
-        : m_values(values), m_zero(values.size()) {
-        m_buckets.resize(65);
-    }
+        : m_values(values), m_zero(values.size()) {}
 
     void set_initial_floor(double value) {
         // Seed cells are inserted before the flood begins and their heights are not
@@ -159,27 +158,30 @@ private:
 
     void push_with_key(int index, uint64_t key) {
         const unsigned bucket = bucket_for(key ^ m_last);
-        if (bucket == 0) m_zero.push(index);
-        else m_buckets[bucket].push_back(index);
+        if (bucket == 0) {
+            m_zero.push(index);
+        } else {
+            m_buckets[bucket].push_back(index);
+            m_occupied |= uint64_t{1} << (bucket - 1);
+        }
     }
 
     void refill_zero() {
-        size_t bucket = 1;
-        while (bucket < m_buckets.size() && m_buckets[bucket].empty()) ++bucket;
-        if (bucket == m_buckets.size()) return;
+        // Each bit represents one nonempty nonzero radix bucket.
+        if (!m_occupied) return;
+        const size_t bucket = std::countr_zero(m_occupied) + 1;
+        auto& source = m_buckets[bucket];
 
         uint64_t next = UINT64_MAX;
-        for (const int index : m_buckets[bucket])
+        for (const int index : source)
             next = std::min(next, sortable_key(m_values[static_cast<size_t>(index)]));
         m_last = next;
 
-        auto& source = m_buckets[bucket];
-        for (const int index : source) {
-            const uint64_t key = sortable_key(m_values[static_cast<size_t>(index)]);
-            const unsigned target = bucket_for(key ^ m_last);
-            if (target == 0) m_zero.push(index);
-            else m_buckets[target].push_back(index);
-        }
+        // Lowering the differing radix bit redistributes every element into
+        // a strictly smaller bucket, so the source vector stays stable.
+        m_occupied &= ~(uint64_t{1} << (bucket - 1));
+        for (const int index : source)
+            push_with_key(index, sortable_key(m_values[static_cast<size_t>(index)]));
         source.clear();
     }
 
@@ -191,6 +193,7 @@ private:
             all.insert(all.end(), bucket.begin(), bucket.end());
             bucket.clear();
         }
+        m_occupied = 0;
         while (!m_zero.empty()) all.push_back(m_zero.pop_min());
         for (const int index : all)
             push_with_key(index, sortable_key(m_values[static_cast<size_t>(index)]));
@@ -198,7 +201,8 @@ private:
 
     const std::vector<double>& m_values;
     Index_Bitset_Min_Queue m_zero;
-    std::vector<std::vector<int>> m_buckets;
+    std::array<std::vector<int>,65> m_buckets;
+    uint64_t m_occupied = 0;
     uint64_t m_last = 0;
     size_t m_size = 0;
 };
@@ -218,7 +222,7 @@ std::atomic<uint64_t> g_next_river_id{1};
 struct Last_Region {
     uint64_t owner = 0;
     int64_t key = 0;
-    std::shared_ptr<const River_Network::Region> region;
+    std::weak_ptr<const River_Network::Region> region;
 };
 thread_local Last_Region t_last_region;
 } // namespace
@@ -229,7 +233,10 @@ River_Network::River_Network(uint32_t seed, Height_Fn height, int sea_level)
     m_grad = newOpenSimplexGradients(static_cast<OpenSimplexEnv*>(m_env), static_cast<long>(seed ^ 0x5157u));
 }
 
-River_Network::~River_Network() = default;
+River_Network::~River_Network() {
+    freeOpenSimplexGradients(static_cast<OpenSimplexGradients*>(m_grad));
+    freeOpenSimplexEnv(static_cast<OpenSimplexEnv*>(m_env));
+}
 
 void River_Network::use_fp32_contract(bool enabled){
     if(m_fp32==enabled)return;
@@ -285,22 +292,67 @@ std::shared_ptr<River_Network::Region> River_Network::build_region(int rx, int r
             coarse[static_cast<size_t>(j) * kCoarseN + i] =
                 m_height(wx0 + i * kCoarse, wz0 + j * kCoarse);
 
-    std::vector<int> height(n_cells);
-    for (int lz = 0; lz < kWin; ++lz) {
-        const int j0 = std::min(lz / kCoarse, kCoarseN - 2);
-        const double tz = static_cast<double>(lz) / kCoarse - j0;
-        for (int lx = 0; lx < kWin; ++lx) {
-            const int i0 = std::min(lx / kCoarse, kCoarseN - 2);
-            const double tx = static_cast<double>(lx) / kCoarse - i0;
-            const size_t a = static_cast<size_t>(j0) * kCoarseN + i0;
-            const size_t b = a + 1;
-            const size_t c = a + kCoarseN;
-            const size_t d = c + 1;
-            const double top = coarse[a] * (1 - tx) + coarse[b] * tx;
-            const double bot = coarse[c] * (1 - tx) + coarse[d] * tx;
-            height[static_cast<size_t>(lz) * kWin + lx] =
-                static_cast<int>(std::floor(top * (1 - tz) + bot * tz + 0.5));
+    // Store the lean GPU upload alongside the ordinary immutable CPU region.
+    // This reuses the expensive priority flood and lake solve, even when CPU
+    // generation warmed the region first. Diagnostic exports stay uncached.
+    using D=Gpu_River_Dispatch;
+    static_assert(kRiverArea==400 && kWideArea==1600 && kFallReach==4 && kCoarse==4);
+    const auto publish_compact=[&](auto encode){
+        if(capture || !D::valid_region(rx,rz) || m_sea_level<-32768 || m_sea_level>32767)return;
+        D::CompactPacket packet;
+        packet.region_x=rx;packet.region_z=rz;packet.sea=m_sea_level;
+        packet.coarse.reserve(D::compact_coarse_cells);packet.graph.reserve(D::compact_cells);
+        bool ok=true;
+        for(uint32_t z=0;z<D::compact_coarse_width && ok;++z)
+            for(uint32_t x=0;x<D::compact_coarse_width;++x){
+                double h=coarse[(z+D::compact_coarse_start)*kCoarseN+x+D::compact_coarse_start];
+                if(h < -32768||h>32767){ok=false;break;}
+                packet.coarse.push_back(static_cast<int32_t>(h));
+            }
+        for(uint32_t z=0;z<D::compact_width && ok;++z)
+            for(uint32_t x=0;x<D::compact_width;++x){
+                size_t i=(z+kMargin-D::compact_halo)*kWin+x+kMargin-D::compact_halo;
+                uint32_t word;
+                if(!encode(i,word)){ok=false;break;}
+                packet.graph.push_back(word);
+            }
+        if(ok && packet.valid())region->compact=std::move(packet);
+    };
+
+    // A power-of-two coarse step preserves exact bilinear weights. Integer
+    // sample heights combine as a convex interpolation and cannot round up
+    // past an integer maximum. Keep interpolation order shared by both paths.
+    const auto interpolate=[&](int lx,int row,double tz){
+        const int i0=std::min(lx/kCoarse,kCoarseN-2);
+        const double tx=static_cast<double>(lx)/kCoarse-i0;
+        const size_t a=static_cast<size_t>(row)*kCoarseN+i0;
+        const double top=coarse[a]*(1-tx)+coarse[a+1]*tx;
+        const double bot=coarse[a+kCoarseN]*(1-tx)+coarse[a+kCoarseN+1]*tx;
+        return static_cast<int>(std::floor(top*(1-tz)+bot*tz+0.5));
+    };
+    if(!capture && std::all_of(coarse.begin(),coarse.end(),[&](double h){return h<=m_sea_level;})){
+        // Every cell is a drainage root, never gets a parent and has area=1.
+        // No basin or river can form here. Only interior heights are visible
+        // to the CPU and the runtime compact graph is all zeros.
+        for(int z=0;z<kRegion;++z){
+            const int lz=kMargin+z;
+            const int row=std::min(lz/kCoarse,kCoarseN-2);
+            const double tz=static_cast<double>(lz)/kCoarse-row;
+            for(int x=0;x<kRegion;++x)
+                region->cols[static_cast<size_t>(z)*kRegion+x].top=interpolate(kMargin+x,row,tz);
         }
+        publish_compact([](size_t,uint32_t& word){
+            return D::encode_cell(1,false,0,word);
+        });
+        return region;
+    }
+
+    std::vector<int> height(n_cells);
+    for(int lz=0;lz<kWin;++lz){
+        const int row=std::min(lz/kCoarse,kCoarseN-2);
+        const double tz=static_cast<double>(lz)/kCoarse-row;
+        for(int lx=0;lx<kWin;++lx)
+            height[static_cast<size_t>(lz)*kWin+lx]=interpolate(lx,row,tz);
     }
 
     // 2) Сглаживание рельефа: box-фильтр, отдельно по X и по Z (разделимый).
@@ -510,31 +562,9 @@ std::shared_ptr<River_Network::Region> River_Network::build_region(int rx, int r
         lake_level[k] = static_cast<int>(std::floor(level));
     }
 
-    // Store the lean GPU upload alongside the ordinary immutable CPU region.
-    // This reuses the expensive priority flood and lake solve, even when CPU
-    // generation warmed the region first. Diagnostic exports stay uncached.
-    using D=Gpu_River_Dispatch;
-    static_assert(kRiverArea==400 && kWideArea==1600 && kFallReach==4 && kCoarse==4);
-    if(!capture && D::valid_region(rx,rz) && m_sea_level>=-32768 && m_sea_level<=32767){
-        D::CompactPacket packet;
-        packet.region_x=rx;packet.region_z=rz;packet.sea=m_sea_level;
-        packet.coarse.reserve(D::compact_coarse_cells);packet.graph.reserve(D::compact_cells);
-        bool ok=true;
-        for(uint32_t z=0;z<D::compact_coarse_width && ok;++z)
-            for(uint32_t x=0;x<D::compact_coarse_width;++x){
-                double h=coarse[(z+D::compact_coarse_start)*kCoarseN+x+D::compact_coarse_start];
-                if(h < -32768||h>32767){ok=false;break;}
-                packet.coarse.push_back(static_cast<int32_t>(h));
-            }
-        for(uint32_t z=0;z<D::compact_width && ok;++z)
-            for(uint32_t x=0;x<D::compact_width;++x){
-                size_t i=(z+kMargin-D::compact_halo)*kWin+x+kMargin-D::compact_halo;
-                uint32_t word;
-                if(!D::encode_cell(area[i],lake[i]!=0,lake_level[i],word)){ok=false;break;}
-                packet.graph.push_back(word);
-            }
-        if(ok && packet.valid())region->compact=std::move(packet);
-    }
+    publish_compact([&](size_t i,uint32_t& word){
+        return D::encode_cell(area[i],lake[i]!=0,lake_level[i],word);
+    });
 
     // 6) Реки: клетки с достаточным водосбором вне озёр. Вода — чуть ниже рельефа, поэтому русло
     // стекает по склону. Вода не поднимается выше рельефа, ниже уровня моря не опускается.
@@ -633,15 +663,28 @@ River_Network::Column River_Network::column_at(int world_x, int world_z) const {
     const int rx = floordiv(world_x, kRegion);
     const int rz = floordiv(world_z, kRegion);
     const int64_t key = region_key(rx, rz);
-    if (t_last_region.owner != m_id || t_last_region.key != key || !t_last_region.region) {
+    auto region = t_last_region.owner == m_id && t_last_region.key == key
+        ? t_last_region.region.lock() : std::shared_ptr<const Region>{};
+    if (!region) {
+        region = fetch_region(rx, rz);
         t_last_region.owner = m_id;
         t_last_region.key = key;
-        t_last_region.region = fetch_region(rx, rz);
+        t_last_region.region = region;
     }
-    const auto& region = t_last_region.region;
     const int lx = world_x - region->x0;
     const int lz = world_z - region->z0;
     return region->cols[static_cast<size_t>(lz) * kRegion + lx];
+}
+
+void River_Network::copy_chunk_columns(int chunk_x,int chunk_z,std::span<Column,32*32> out) const {
+    constexpr int side=32;
+    static_assert(kRegion%side==0);
+    const int wx=chunk_x*side,wz=chunk_z*side;
+    const int rx=floordiv(wx,kRegion),rz=floordiv(wz,kRegion);
+    const auto region=fetch_region(rx,rz);
+    const size_t lx=size_t(wx-region->x0),lz=size_t(wz-region->z0);
+    for(size_t z=0;z<side;++z)
+        std::copy_n(region->cols.data()+(lz+z)*kRegion+lx,side,out.data()+z*side);
 }
 
 std::optional<River_Network::Column> River_Network::try_column_at(int x,int z) const {

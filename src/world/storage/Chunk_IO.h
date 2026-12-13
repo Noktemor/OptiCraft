@@ -30,6 +30,7 @@
 
 class Chunk_IO {
 public:
+    static constexpr size_t kReadReserve = 64;
     static constexpr uint32_t kNone = std::numeric_limits<uint32_t>::max();
 
     explicit Chunk_IO(size_t stage_count = 256);
@@ -40,36 +41,61 @@ public:
 
     // Буфер из пула. kNone — буферы кончились (вызывающий обходит буферы сам).
     uint32_t acquire_stage();
-    // В отличие от обычного acquire, этот вариант ждёт освобождения буфера.
+    // Резерв чтения независим от пула записи; этот вариант ждёт свободный буфер чтения.
     // Загрузка уже сохранённого чанка не должна превращаться в генерацию только
     // потому, что все временные буферы сейчас заняты асинхронной записью.
     uint32_t acquire_stage_wait();
     void release_stage(uint32_t index);
     Chunk_Block_Grid& stage(uint32_t index) { return m_stages[index]; }
 
-    // Копирует блоки в буфер и ставит запись в очередь. false — буферов нет: пишите синхронно.
+    // Копирует блоки в буфер и ставит запись в очередь. false — буферов нет: сохраняйте исходный чанк и повторите позже.
     bool enqueue_write(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
                        const Chunk_Block_Grid& blocks);
 
-    // Чанк уже сохранён: лежит в очереди записи или в индексе региона.
+    // Необязательный кэш генератора. Во время checkpoint новые записи кэша
+    // отклоняются, но публикация сгенерированного чанка продолжается.
+    bool enqueue_procedural_write(const std::shared_ptr<Region_File>& region,
+                                  const Region_File::Key& key, const Chunk_Block_Grid& blocks);
+    class Procedural_Write_Pause {
+        Chunk_IO& io_;
+        explicit Procedural_Write_Pause(Chunk_IO& io) : io_(io) {
+            std::lock_guard lock(io_.m_mutex);
+            ++io_.m_procedural_pauses;
+        }
+        friend class Chunk_IO;
+    public:
+        Procedural_Write_Pause(const Procedural_Write_Pause&) = delete;
+        Procedural_Write_Pause& operator=(const Procedural_Write_Pause&) = delete;
+        ~Procedural_Write_Pause() {
+            std::lock_guard lock(io_.m_mutex);
+            --io_.m_procedural_pauses;
+        }
+    };
+    [[nodiscard]] Procedural_Write_Pause pause_procedural_writes() {
+        return Procedural_Write_Pause(*this);
+    }
+
+    // Known saved/pending OR storage unavailable; false only for confirmed absence.
     bool has_saved(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
     // Unlike !has_saved, unavailable/unopened storage is not an absence proof.
     // Caller must already exclude new producers for this key.
+    bool confirm_recovery_snapshot(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
     bool confirm_unsaved(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
 
     // Читает пачку. stages[i] — буфер с блоками чанка keys[i] (его потом надо release_stage)
-    // или kNone, если чанка нет и его нужно сгенерировать.
+    // или kNone при отсутствии/ошибке чтения; генерация только после confirm_unsaved.
     void read_batch(const std::shared_ptr<Region_File>& region,
                     const std::vector<Region_File::Key>& keys, std::vector<uint32_t>& stages);
 
-    // Ждёт, пока очередь записи полностью уйдёт на диск (нужно при сохранении мира и выходе).
-    void drain();
+    // Ждёт текущую очередь и одну попытку повтора ошибок; false — есть несохранённые снимки.
+    bool drain();
 
 private:
     struct Write_Item {
         std::shared_ptr<Region_File> region;
         Region_File::Key key;
         uint32_t stage = kNone;
+        bool procedural = false;
     };
 
     struct Pending_Key {
@@ -89,6 +115,8 @@ private:
         std::atomic<uint32_t> next{kNone};
     };
 
+    bool enqueue_write_impl(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
+                            const Chunk_Block_Grid& blocks, bool procedural);
     void writer_loop();
     static uint64_t pack(uint32_t tag, uint32_t index) {
         return (static_cast<uint64_t>(tag) << 32) | index;
@@ -107,7 +135,17 @@ private:
     std::condition_variable m_queue_cv;
     std::condition_variable m_idle_cv;
     std::vector<Write_Item> m_queue;
-    std::unordered_map<Pending_Key, uint32_t, Pending_Key_Hash> m_pending;
+    std::vector<Write_Item> m_writer_batch; // fixed-capacity scratch, allocated before thread launch
+    std::vector<uint8_t> m_writer_saved;
+    std::vector<Write_Item> m_failed; // latest uncommitted snapshots retain their write stages
+    std::vector<uint32_t> m_read_free; // dedicated read reserve, protected by m_stage_wait_mutex
+    size_t m_procedural_pauses = 0; // protected by m_mutex
+    bool m_retry_failed = false;
+    struct Pending_Value {
+        uint32_t stage;
+        bool procedural;
+    };
+    std::unordered_map<Pending_Key, Pending_Value, Pending_Key_Hash> m_pending;
     bool m_busy = false;
     bool m_stop = false;
     std::thread m_writer;

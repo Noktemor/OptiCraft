@@ -22,7 +22,9 @@ inline bool can_grow(std::uint8_t light) { return light_level(light) >= growth_l
 
 inline float compost_probability(Block_Types item) {
     switch (item) {
-        case Block_Types::Wheat_Seeds: return 0.30f;
+        case Block_Types::Wheat_Seeds: case Block_Types::Pumpkin_Seeds: case Block_Types::Melon_Seeds: return 0.30f;
+        case Block_Types::Melon_Slice: return 0.50f;
+        case Block_Types::Pumpkin: case Block_Types::Melon: return 0.65f;
         case Block_Types::Wheat: case Block_Types::Carrot: case Block_Types::Potato: return 0.65f;
         case Block_Types::Bread: case Block_Types::Baked_Potato: return 0.85f;
         case Block_Types::Oak_Sapling: case Block_Types::Spruce_Sapling:

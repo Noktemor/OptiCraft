@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <queue>
+#include <mutex>
+#include <stdexcept>
 
 namespace {
 
@@ -45,8 +47,7 @@ std::unique_ptr<Texture> load_texture_from_gltf_image(const cgltf_texture* gltf_
         // Текстура встроена в .glb — сырые байты PNG/JPEG лежат прямо в буфере.
         const cgltf_buffer_view* view = image->buffer_view;
         const auto* bytes = static_cast<const unsigned char*>(view->buffer->data) + view->offset;
-        const std::string debug_name = image->name ? image->name : "<embedded>";
-        if (!texture->load_from_memory(bytes, static_cast<int>(view->size), debug_name, /*flip_vertically=*/false, nearest)) {
+        if (!texture->load_model_from_memory(bytes, static_cast<int>(view->size), nearest)) {
             return nullptr;
         }
         return texture;
@@ -56,7 +57,7 @@ std::unique_ptr<Texture> load_texture_from_gltf_image(const cgltf_texture* gltf_
         // Внешний файл (случай "рыхлого" .gltf) — путь относительно самого .gltf.
         std::string uri = image->uri;
         const std::string path = base_dir + "/" + uri;
-        if (!texture->load_from_file(path, /*flip_vertically=*/false, nearest)) {
+        if (!texture->load_model_from_file(path, nearest)) {
             return nullptr;
         }
         return texture;
@@ -107,6 +108,92 @@ glm::mat4 compute_ancestor_transform(const cgltf_node* node) {
 
 } // namespace
 
+namespace {
+struct Model_GL_Owner {
+    std::mutex mutex;
+    Mob_Model* retired = nullptr;
+    uint64_t epoch = 0;
+    bool active = false;
+};
+Model_GL_Owner& model_gl_owner() { static Model_GL_Owner state; return state; }
+thread_local uint64_t owner_epoch = 0;
+}
+std::shared_ptr<Mob_Model> Mob_Model::create() {
+    return std::shared_ptr<Mob_Model>(new Mob_Model, &Mob_Model::retire);
+}
+uint64_t Mob_Model::gl_owner_epoch() noexcept { return owner_epoch; }
+void Mob_Model::open_gl_owner() {
+    auto& state = model_gl_owner();
+    std::lock_guard lock(state.mutex);
+    if (state.active) throw std::logic_error("Mob model GL owner already active");
+    owner_epoch = ++state.epoch;
+    state.active = true;
+}
+void Mob_Model::abandon_gl() noexcept {
+    m_vao = m_vbo = m_ebo = 0;
+    m_gl_ready = false;
+    m_gl_epoch = 0;
+    for (auto& [_, texture] : m_textures) texture->abandon_model_gl();
+}
+void Mob_Model::retire(Mob_Model* model) noexcept {
+    if (!model->m_gl_epoch) { delete model; return; }
+    auto& state = model_gl_owner();
+    {
+        std::lock_guard lock(state.mutex);
+        if (state.active && state.epoch == model->m_gl_epoch) {
+            model->m_retired_next = state.retired;
+            state.retired = model;
+            return;
+        }
+    }
+    // The old context was destroyed (or is being destroyed); its names must
+    // never be deleted against a new context. Context destruction reclaims them.
+    model->abandon_gl();
+    delete model;
+}
+void Mob_Model::drain_gl_retired() {
+    if (!owner_epoch) return;
+    auto& state = model_gl_owner();
+    Mob_Model* list;
+    {
+        std::lock_guard lock(state.mutex);
+        list = state.retired;
+        state.retired = nullptr;
+    }
+    while (list) { auto* next = list->m_retired_next; delete list; list = next; }
+}
+void Mob_Model::close_gl_owner() {
+    if (!owner_epoch) return;
+    auto& state = model_gl_owner();
+    Mob_Model* list;
+    {
+        std::lock_guard lock(state.mutex);
+        state.active = false;
+        list = state.retired;
+        state.retired = nullptr;
+    }
+    while (list) { auto* next = list->m_retired_next; delete list; list = next; }
+    owner_epoch = 0;
+}
+bool Mob_Model::ensure_gl_uploaded() const {
+    if (!owner_epoch || !m_is_loaded) return false;
+    if (m_gl_epoch && m_gl_epoch != owner_epoch) return false;
+    if (m_gl_ready) return true;
+    m_gl_epoch = owner_epoch;
+    if (!m_vao || !m_vbo || !m_ebo) {
+        if (m_vao) glDeleteVertexArrays(1, &m_vao);
+        if (m_vbo) glDeleteBuffers(1, &m_vbo);
+        if (m_ebo) glDeleteBuffers(1, &m_ebo);
+        m_vao = m_vbo = m_ebo = 0;
+        upload_mesh(m_cpu_vertices, m_cpu_indices);
+    }
+    if (!m_vao || !m_vbo || !m_ebo) return false;
+    for (const auto& [_, texture] : m_textures)
+        if (!texture->upload_model_to_opengl()) return false;
+    m_gl_ready = true;
+    return true;
+}
+
 Mob_Model::~Mob_Model() {
     if (m_vao) glDeleteVertexArrays(1, &m_vao);
     if (m_vbo) glDeleteBuffers(1, &m_vbo);
@@ -124,6 +211,7 @@ Texture* Mob_Model::get_texture(const std::string& role) const {
 }
 
 bool Mob_Model::load_from_file(const std::string& path) {
+    if (m_is_loaded) return false;
     cgltf_options options{};
     cgltf_data* data = nullptr;
 
@@ -133,16 +221,15 @@ bool Mob_Model::load_from_file(const std::string& path) {
         return false;
     }
 
+    const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> parsed(data, cgltf_free);
     result = cgltf_load_buffers(&options, data, path.c_str());
     if (result != cgltf_result_success) {
         LOG_ERROR("Mob_Model: cgltf_load_buffers failed for " + path + " (code " + std::to_string(static_cast<int>(result)) + ")");
-        cgltf_free(data);
         return false;
     }
 
     if (data->meshes_count == 0) {
         LOG_ERROR("Mob_Model: no meshes in " + path);
-        cgltf_free(data);
         return false;
     }
     // ---- Скелет ----
@@ -420,14 +507,14 @@ bool Mob_Model::load_from_file(const std::string& path) {
 
     if (vertices.empty()) {
         LOG_ERROR("Mob_Model: no usable geometry found in " + path);
-        cgltf_free(data);
         return false;
     }
 
-    upload_mesh(vertices, indices);
+    m_index_count = indices.size();
     m_cpu_vertices = vertices;
     m_cpu_indices = indices;
     m_vulkan_asset.reset();
+    m_visual_rig.reset();
 
     // ---- Текстуры ----
     // Per-material textures: the sheep body and fleece use distinct PNGs in its GLB.
@@ -460,20 +547,19 @@ bool Mob_Model::load_from_file(const std::string& path) {
         LOG_WARN("Mob_Model: " + path + " has no base color texture — mob will render untextured (magenta fallback recommended in shader).");
     }
 
-    cgltf_free(data);
     m_is_loaded = true;
     LOG_INFO("Mob_Model loaded: " + path + " (" + std::to_string(vertices.size()) + " verts, " +
              std::to_string(m_bones.size()) + " bones, " + std::to_string(m_animations.size()) + " animations)");
     return true;
 }
 
-void Mob_Model::upload_mesh(const std::vector<Mob_Vertex>& vertices, const std::vector<uint32_t>& indices) {
-    m_index_count = indices.size();
+void Mob_Model::upload_mesh(const std::vector<Mob_Vertex>& vertices, const std::vector<uint32_t>& indices) const {
 
     glGenVertexArrays(1, &m_vao);
     glGenBuffers(1, &m_vbo);
     glGenBuffers(1, &m_ebo);
 
+    if (!m_vao || !m_vbo || !m_ebo) return;
     glBindVertexArray(m_vao);
 
     glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
@@ -531,6 +617,7 @@ const std::vector<Mob_Model::Hit_Region>& Mob_Model::get_hit_regions() const {
         if (counts[i] < 3) continue;
         std::string name = m_bones[i].name;
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if(name.starts_with("cloth_") || name.starts_with("prop_"))continue;
         Mob_Hit_Zone zone = Mob_Hit_Zone::Torso;
         if (name.find("head") != std::string::npos || name.find("neck") != std::string::npos) zone = Mob_Hit_Zone::Head;
         else if (name.find("leg") != std::string::npos || name.find("foot") != std::string::npos) zone = Mob_Hit_Zone::Leg;

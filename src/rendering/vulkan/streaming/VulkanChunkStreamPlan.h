@@ -71,6 +71,9 @@ public:
     void evict(ChunkKey key);
     // Idle world teardown: a subsequent full upload must not cancel the retirement.
     void retireForReplacement(ChunkKey key);
+    // An owner-verified promotion may replace voxel identity at the SAME
+    // coordinate without invalidating the previously published draw ranges.
+    bool beginPromotionReplacement(ChunkKey key,uint64_t sourceInstance,uint64_t cpuInstance);
     // One render/stream owner thread only. Other threads may call submit/evict.
     // Optional resource admission runs before modifying the resident slot or consuming
     // the packet. Rejected packets remain queued, including resident updates.
@@ -78,7 +81,7 @@ public:
     // Release notification precedes admission (same owner thread, under lock).
     // The callback must not re-enter the planner.
     using ReleaseNotice=std::function<void(uint32_t)>;
-    StreamBatch take(uint32_t maxUploads,const Admission& admit={},const ReleaseNotice& onRelease={},bool interactiveOnly=false);
+    StreamBatch take(uint32_t maxUploads,const Admission& admit={},const ReleaseNotice& onRelease={},bool interactiveOnly=false,bool nearbyFirst=false);
     [[nodiscard]] std::vector<uint32_t> liveSlotsSnapshot() const;
     [[nodiscard]] std::optional<StreamResident> lookup(ChunkKey key) const;
     [[nodiscard]] std::optional<StreamResident> slotInfo(uint32_t slot) const;
@@ -93,6 +96,7 @@ private:
         StreamResident data{};
         bool active = false;
         uint32_t generation = 0;
+        uint64_t promotionCpuInstance=0;
         // Exact boundary snapshot; only heterogeneous borders allocate 24 KiB.
         bool boundaryKnown=true; // false for source-only GPU block/meta snapshots
         uint32_t uniformBoundary=0;

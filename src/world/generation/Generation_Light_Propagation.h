@@ -11,7 +11,7 @@ namespace Generation_Light_Propagation {
 inline constexpr size_t voxels=32768, light_words=voxels/4, block_words=voxels/2;
 inline constexpr size_t transparency_words=2048, workgroups=light_words/64;
 inline constexpr unsigned passes=14; // max sky 15 -> positive light at distance 14
-inline constexpr unsigned max_block_passes=13; // seed table caps emission at 14
+inline constexpr unsigned max_block_passes=14; // a level-15 source is positive up to distance 14
 inline constexpr uint32_t block_only_flag=0x80000000u;
 // Optional tiled dispatch: 16 X voxels x 4 Z x 4 Y per 64-lane group.
 // Zero retains the legacy linear layout. Coordinates are in tile units.

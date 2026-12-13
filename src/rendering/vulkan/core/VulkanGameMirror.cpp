@@ -1,7 +1,5 @@
 #include "rendering/vulkan/core/VulkanGameMirror.h"
 
-#define GLFW_INCLUDE_NONE
-#include <GLFW/glfw3.h>
 #include <glm/gtc/type_ptr.hpp>
 #include <stdexcept>
 #include <filesystem>
@@ -109,15 +107,16 @@ void VulkanGameMirror::setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye
         const auto inv=glm::inverse(gameVp);
         auto ray=[&](float x,float y){const auto q=inv*glm::vec4(x,-y,0.f,1.f);return glm::vec3(q)-eye*q.w;};
         const auto center=ray(0,0), dx=ray(1,0)-center,dy=ray(0,1)-center;
-        skyBodies_.rayCenter={center.x,center.y,center.z,0};
-        skyBodies_.rayX={dx.x,dx.y,dx.z,0};skyBodies_.rayY={dy.x,dy.y,dy.z,0};
+        skyBodies_.rayCenter={center.x,center.y,center.z,eye.x};
+        skyBodies_.rayX={dx.x,dx.y,dx.z,eye.z};skyBodies_.rayY={dy.x,dy.y,dy.z,0};
     }
 }
 void VulkanGameMirror::setMenuClear(const glm::vec3& color){
     drawWorld_=false;ui_.clear();clear_={color.r,color.g,color.b,1.f};
 }
-void VulkanGameMirror::present() {
-    if (!window_ || closeRequested()) return;
+void VulkanGameMirror::present(int framebufferWidth, int framebufferHeight, bool closeRequested) try {
+    if (!window_ || closeRequested) return;
+    runtime_.setFramebufferSize(framebufferWidth, framebufferHeight);
     VulkanFrameRuntime::Frame frame{};
     if (!runtime_.beginFrame(frame)) return;
     glm::mat4 clip(1.0f);
@@ -128,21 +127,27 @@ void VulkanGameMirror::present() {
     const float* data = glm::value_ptr(vp);
     const auto frustum = GpuFrustum::fromVulkanViewProjection(data);
     std::copy_n(data,16,worldView_.vp.begin());
-    scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,vignetteStrength_,skyBodies_,clear_,ui_,items_,entities_,pointLights_);
+    scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,vignetteStrength_,fxaa_,grain_,skyBodies_,clear_,ui_,items_,entities_,pointLights_,floraDistance_,chunkFade_);
     runtime_.endFrame(frame);
+} catch (...) {
+    // recordFrame may already have changed the CPU stream/mesh tables, even
+    // when no queue submission happened. Never re-enter that scene; Game's
+    // fallback destroys the whole backend after the real idle barrier.
+    runtime_.markFrameFailed();
+    throw;
 }
 
-bool VulkanGameMirror::closeRequested() const noexcept {
-    return window_ && glfwWindowShouldClose(window_);
-}
-
-void VulkanGameMirror::detachWorld(){
-    if(scene_.hasOwnedWorld()){if(runtime_.device())vkDeviceWaitIdle(runtime_.device());scene_.detachWorldIdle();}
+void VulkanGameMirror::detachWorld(bool destroyingStream){
+    // Minimap tiles and world-local light resources exist even when the optional
+    // GPU-owned world is disabled. Always release those resources at a world
+    // boundary. resetIdle()/closeIdle() require completed GPU work.
+    runtime_.waitForIdleForTeardown();
+    scene_.detachWorldIdle(destroyingStream);
 }
 void VulkanGameMirror::shutdown() noexcept {
-    if (runtime_.device()) vkDeviceWaitIdle(runtime_.device());
+    runtime_.waitForIdleForTeardown();
     scene_.shutdown();
-    runtime_.shutdown();
+    runtime_.destroyIdle(); // scene destruction submits no new GPU work
     window_ = nullptr;
 }
 

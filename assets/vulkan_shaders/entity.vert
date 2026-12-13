@@ -27,6 +27,6 @@ void main(){
     vec4 p=model*skin*vec4(pos,1.0);
     // Mob model transform has uniform scale; normalize after interpolation.
     n=mat3(model)*mat3(skin)*normal;
-    texCoord=uv;worldPos=p.xyz;lighting=options.yz;
+    texCoord=uv;worldPos=p.xyz;lighting=options.yw;
     gl_Position=camera.vp*p;
 }

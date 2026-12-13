@@ -82,11 +82,12 @@ void main() {
         float normal_y = 1.0;
         vec3 world_normal = vec3(0.0, 1.0, 0.0);
 
-        if (u_kind == 2) {
+        const bool potted=u_kind==1&&face>=6u;
+        if (u_kind == 2 || potted) {
             // Flora is represented by the two crossed planes (face values 6 and 7).
             const float px = face == 7u ? (1.0 - fu) : fu;
-            p += vec3(px, fv, fu);
-            if (fv > 0.5) {
+            p += potted ? vec3(.25,.1875,.25)+.5*vec3(px,fv,fu) : vec3(px,fv,fu);
+            if (!potted && fv > 0.5) {
                 const vec2 anchor = floor(p.xz);
                 const float phase = anchor.x * 1.7 + anchor.y * 1.3;
                 const float sway = sin(time * 1.8 + phase) * 0.09;
@@ -105,8 +106,9 @@ void main() {
                 // Shape boxes use 1/64-cell integer coordinates packed across rec.z/rec.w.
                 const vec3 lo = vec3(float(rec.z & 127u), float((rec.z >> 7u) & 127u),
                                      float((rec.z >> 14u) & 127u)) / 64.0;
-                const vec3 hi = vec3(float((rec.z >> 21u) & 127u), float(rec.w & 127u),
+                vec3 hi = vec3(float((rec.z >> 21u) & 127u), float(rec.w & 127u),
                                      float((rec.w >> 7u) & 127u)) / 64.0;
+                if((rec.y&0x10000u)!=0u)hi.y*=2.0;
                 const float plane = pos ? 1.0 : 0.0;
                 vec3 r;
                 if (axis == 0u) r = vec3(plane, fv, fu);

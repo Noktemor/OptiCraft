@@ -5,11 +5,68 @@
 #include "utils/configs/Config_Physics.h"
 #include "utils/configs/Config_Player.h"
 #include "entities/player/Player.h"
+#include "entities/player/Golden_Food.h"
 #include "physics/Liquid_Physics.h"
+#include "physics/Slime_Landing.h"
+#include "physics/Amber_Slide.h"
+#include "physics/Web_Contact.h"
+#include "entities/effects/Environment_Damage.h"
+#include "utils/logging/Logger.h"
+#include <cstdlib>
 #include "world/blocks/Block_Types.h"
 #include "world/blocks/Block_Shapes.h"
 #include <cmath>
+#include "entities/player/Airfoil_Flight.h"
 #include <algorithm>
+
+bool Player::boost_airfoil(){
+    if(!m_airfoil_open||m_airfoil_boost>0)return false;
+    m_airfoil_boost=Airfoil_Flight::boost_seconds;
+    return true;
+}
+
+void Player::update_airfoil(float dt,const Chunk_Manager& chunks){
+    m_airfoil_seconds+=dt;
+    m_velocity=Airfoil_Flight::advance(m_velocity,m_view_forward,dt,m_airfoil_boost>0.f);
+    m_airfoil_boost=std::max(0.f,m_airfoil_boost-dt);
+    m_fall_start_height=m_position.y;
+    m_on_ground=false;
+    m_impulse=glm::vec3(0);
+    const unsigned n=Airfoil_Flight::steps(m_velocity*dt);
+    const float step=dt/float(n);
+    const auto resident=[&](glm::vec3 feet) {
+        const float r=m_size.x*.5f-.01f;
+        for(float x:{feet.x-r,feet.x+r})for(float z:{feet.z-r,feet.z+r})
+            for(float y:{feet.y,feet.y+m_size.y-.01f}){
+                if(y<Config::world_min_y||y>Config::world_max_y)return false;
+                const auto p=chunks.get_chunk_coords_for_world(int(std::floor(x)),int(std::floor(y)),int(std::floor(z)));
+                if(!chunks.is_chunk_loaded(p.x,p.y,p.z))return false;
+            }
+        return true;
+    };
+    const float horizontal=get_horizontal_speed();
+    for(unsigned i=0;i<n;++i){
+        auto desired=m_position+m_velocity*step;
+        if(!resident(desired))return; // задерживаем перемещение, но не телепортируем и не пробиваем границу
+        for(int axis:{0,2,1}){
+            auto next=m_position;next[axis]+=m_velocity[axis]*step;
+            if(!resident(next))return;
+            if(!collides_at(next,chunks)){m_position=next;continue;}
+            if(axis==1){
+                const bool landing=m_velocity.y<0.f;
+                m_on_ground=landing;
+                m_velocity.y=0;
+                if(landing){close_airfoil();return;}
+            }else{
+                m_velocity[axis]=0.f;
+                if(m_fall_damage_enabled&&horizontal>12.f)
+                    take_damage(std::min(10,int((horizontal-10.f)*.5f)));
+                close_airfoil();
+                return;
+            }
+        }
+    }
+}
 
 Player::Player()
     : m_position(0.0f, 10.0f, 0.0f)
@@ -29,7 +86,14 @@ Player::Player()
 {}
 
 void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
-    if (m_health > 0) {heal(m_effects.update(delta_time));const int poison=m_effects.take_poison_ticks();if(poison>0&&m_health>1&&m_fall_damage_enabled)m_health=std::max(1,m_health-poison);}
+    const bool continuing_amber_slide=m_amber_sliding;
+    m_amber_sliding=false;
+    if(m_health>0){
+        heal(m_effects.update(delta_time));
+        const int poison=m_effects.take_poison_ticks();
+        if(poison>0&&m_fall_damage_enabled)
+            m_health=std::max(1,m_health-m_absorption.pass_damage(poison));
+    }
 
     if (m_is_riding) {
         // Сидит в седле: позицию выставляет лошадь, собственная физика не нужна.
@@ -74,8 +138,21 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
     const Liquid_Physics::Sample wet = m_is_flying
         ? Liquid_Physics::Sample{}
         : Liquid_Physics::sample(chunk_manager, m_position, m_size.y);
+    const auto web_cell=[&](int x,int y,int z){return Environment_Damage::resident_block(chunk_manager,x,y,z);};
+    const bool web=!m_is_flying&&Web_Contact::inside(int(std::floor(m_position.x)),int(std::floor(m_position.z)),
+                                                 m_position.y,m_size.y,web_cell);
     m_in_liquid = wet.body_in_liquid;
     tick_breath(delta_time, wet.head_in_liquid);
+
+    const bool can_glide=m_airfoil_equipped&&m_health>0&&!m_is_flying&&!wet.body_in_liquid&&!web;
+    if(!can_glide)close_airfoil();
+    if(Airfoil_Flight::can_deploy(m_airfoil_equipped,jump_pressed,m_on_ground,m_velocity.y,can_glide))
+        m_airfoil_open=true;
+    if(m_airfoil_open){
+        update_airfoil(delta_time,chunk_manager);
+        m_pending_input={0.f,0.f,false,false};
+        return;
+    }
 
     // Shift на земле: медленная ходьба (подкрадывание). В полёте Shift — спуск, скорость не трогаем.
     const bool sneaking = !m_is_flying && m_pending_input.crouch;
@@ -100,6 +177,7 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
     // Импульс от инструмента и течение воды прибавляются поверх движения игрока.
     m_velocity.x += m_impulse.x + wet.flow.x;
     m_velocity.z += m_impulse.z + wet.flow.z;
+    if(web){m_velocity.x*=Web_Contact::walk_factor;m_velocity.z*=Web_Contact::walk_factor;m_impulse*=.5f;}
     m_impulse *= std::exp(-Config::impulse_drag * delta_time);
     if (glm::length(m_impulse) < 0.02f) m_impulse = glm::vec3(0.0f);
     // Потолок горизонтальной скорости (движение + импульсы инструментов + течение воды).
@@ -163,6 +241,7 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
     } else {
         m_velocity.y += m_gravity * delta_time;
     }
+    if(web){m_velocity.y=Web_Contact::vertical(m_velocity.y);m_fall_start_height=m_position.y;}
     m_on_ground = false;
 
     glm::vec3 target = m_position;
@@ -199,6 +278,30 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
 
     target = m_position;
     target.y += m_velocity.y * delta_time;
+    const float amber_threshold=continuing_amber_slide?Amber_Slide::slide_speed:Amber_Slide::fall_threshold;
+    if(!was_on_ground&&!wet.body_in_liquid&&!web&&m_velocity.y<amber_threshold){
+        const auto side=Amber_Slide::face_contact(target.x,target.z,m_size.x*.5f,m_size.y,m_position.y,target.y,
+            [&](int x,int y,int z){return web_cell(x,y,z)==Block_Types::Amber_Resin;});
+        if(side){
+            const auto descent=Amber_Slide::descend(m_position.y,*side,m_velocity.y,delta_time);
+            if(!collides_at({target.x,descent.y,target.z},chunk_manager)){
+                target.y=descent.y;m_velocity.y=descent.velocity;
+                m_fall_start_height=target.y;m_amber_sliding=true;
+            }
+        }
+    }
+    bool caught_web=false;
+    // An already-colliding solid always wins over a web behind it.
+    if(!web&&m_velocity.y<-Web_Contact::downward_speed&&std::floor(target.y)<std::floor(m_position.y)){
+        if(const auto edge=Web_Contact::descending_into(int(std::floor(target.x)),int(std::floor(target.z)),
+                                                        m_position.y,target.y,web_cell);
+           edge&&!collides_at({target.x,*edge,target.z},chunk_manager)){
+            target.y=*edge;
+            m_velocity.y=Web_Contact::vertical(m_velocity.y);
+            m_fall_start_height=*edge;
+            caught_web=true;
+        }
+    }
     // Switching from Creative flight to Survival high above the terrain can
     // cross vertical chunk boundaries faster than streaming finishes. Never
     // treat an unloaded chunk as empty air for a falling Survival player.
@@ -223,17 +326,38 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
     if (waiting_for_terrain) {
         m_velocity.y = 0.0f;
     } else if (collides_at(target, chunk_manager)) {
+        float rebound=0.f;
         if (m_velocity.y < 0.0f) {
             m_on_ground = true;
-            // Приземлились этим кадром (были в воздухе) — считаем урон от падения.
-            if (m_fall_damage_enabled && !was_on_ground) {
-                apply_fall_damage();
+            std::optional<Slime_Landing::Contact> soft_contact;
+            if(!was_on_ground&&!wet.body_in_liquid){
+                using Support=Slime_Landing::Support;
+                soft_contact=Slime_Landing::contact(target.x,target.z,m_position.y,target.y,m_size.x*.5f,
+                    [&](int x,int y,int z)->std::optional<Support>{
+                        if(y<Config::world_min_y||y>Config::world_max_y)return {};
+                        const auto chunk=chunk_manager.get_chunk_coords_for_world(x,y,z);
+                        if(!chunk_manager.is_chunk_loaded(chunk.x,chunk.y,chunk.z))return {};
+                        const auto block=chunk_manager.get_block_world(x,y,z);
+                        if(block==Block_Types::Slime_Block)return Support::Slime;
+                        if(block==Block_Types::Amber_Resin)return Support::Amber;
+                        return get_block_props(block).is_solid?Support::Solid:Support::Empty;
+                    },[&](float y){return !collides_at({target.x,y,target.z},chunk_manager);});
+            }
+            if(soft_contact&&soft_contact->support==Slime_Landing::Support::Slime&&!sneaking){
+                rebound=Slime_Landing::rebound(m_velocity.y);
+                m_position.y=m_fall_start_height=soft_contact->feet;
+                m_on_ground=rebound<=0.f;
+                if(rebound>0.f&&std::getenv("OPTICRAFT_CMDFILE"))
+                    LOG_INFO("[Slime Landing] Bounce upward "+std::to_string(rebound));
+            }else if(m_fall_damage_enabled&&!was_on_ground){
+                const bool amber=soft_contact&&soft_contact->support==Slime_Landing::Support::Amber;
+                apply_fall_damage(amber?Slime_Landing::amber_damage_scale:1.f);
             }
         }
-        target.y = m_position.y;
-        m_velocity.y = 0.0f;
+        m_velocity.y=rebound;
     } else {
         m_position.y = target.y;
+        if(caught_web&&std::getenv("OPTICRAFT_CMDFILE")) LOG_INFO("[Cobweb] Arrested fall");
     }
 
     target = m_position;
@@ -458,7 +582,20 @@ bool Player::would_fit_at_height(float height, const Chunk_Manager& chunk_manage
 
 void Player::take_damage(int amount) {
     if (amount <= 0 || !is_alive()) return;
-    m_health = std::max(0, m_health - std::max(1,int(std::lround(amount*m_effects.damage_factor()))));
+    const int reduced=std::max(1,int(std::lround(amount*m_effects.damage_factor())));
+    m_health=std::max(0,m_health-m_absorption.pass_damage(reduced));
+    if(!m_health){
+        m_absorption={};
+        if(m_rescue_hook&&m_rescue_hook(m_rescue_ctx)){
+            m_health=1;
+            m_effects.clear();
+            m_absorption={100u,4u,false};
+            // Surviving and consuming the charm have already committed. An
+            // optional timed effect must not invalidate that result on OOM.
+            try {m_effects.apply(Status_Effect::Regeneration,40.f,1);}
+            catch(const std::bad_alloc&) {}
+        }
+    }
     add_exhaustion(Config::exhaustion_damage);
 }
 
@@ -467,14 +604,16 @@ void Player::heal(int amount) {
     m_health = std::min(m_max_health, m_health + amount);
 }
 
-void Player::apply_fall_damage() {
+void Player::apply_fall_damage(float scale) {
     const float fall_distance = m_fall_start_height - m_position.y;
     if (fall_distance <= Config::fall_damage_safe_height) return;
 
     // Feather Falling: each level reduces fall damage by 12% (48% at level IV).
     const float reduction = 1.0f - static_cast<float>(m_feather_falling_level) * 0.12f;
     const int damage = static_cast<int>(std::floor(
-        (fall_distance - Config::fall_damage_safe_height) * Config::fall_damage_per_block * reduction));
+        (fall_distance - Config::fall_damage_safe_height) * Config::fall_damage_per_block * reduction * scale));
+    if(std::getenv("OPTICRAFT_CMDFILE"))
+        LOG_INFO("[Fall Landing] damage "+std::to_string(damage)+" scale "+std::to_string(scale));
     if (damage > 0) take_damage(damage);
 }
 
@@ -482,7 +621,7 @@ void Player::respawn(const glm::vec3& position) {
     m_position = position;
     m_velocity = glm::vec3(0.0f);
     m_health = m_max_health;
-    m_effects.clear();
+    clear_consumable_effects();
     m_fall_start_height = position.y;
     // После смерти голод тоже начинается заново.
     m_food_level = Config::player_max_food;
@@ -498,6 +637,24 @@ void Player::respawn(const glm::vec3& position) {
 void Player::add_exhaustion(float amount) {
     if (!m_hunger_enabled || amount <= 0.0f) return;
     m_exhaustion += amount;
+}
+
+bool Player::eat_item(Block_Types type,int food_points,float saturation) {
+    const bool golden=Golden_Food::can_eat_when_full(type);
+    if(!is_alive()||food_points<=0||(!golden&&!can_eat()))return false;
+    if(golden){
+        const bool enhanced=type==Block_Types::Enchanted_Golden_Apple;
+        auto effects=m_effects;
+        effects.apply(Status_Effect::Regeneration,enhanced?20.f:5.f,1);
+        if(enhanced){
+            effects.apply(Status_Effect::Resistance,300.f,0);
+            effects.apply(Status_Effect::Fire_Resistance,300.f,0);
+        }
+        m_effects=std::move(effects); // all potentially allocating work is complete
+        m_absorption.grant(enhanced);
+    }
+    eat(food_points,saturation);
+    return true;
 }
 
 void Player::eat(int food_points, float saturation) {

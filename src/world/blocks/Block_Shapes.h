@@ -2,8 +2,8 @@
 #define OPTICRAFT_BLOCK_SHAPES_H
 
 // Геометрия блоков не-кубической формы (Block_Mesh_Type::Shaped). Блок — набор боксов в
-// координатах внутри клетки [0,1]^3. Используется и мешером (отрисовка), и коллизией игрока,
-// поэтому они всегда совпадают.
+// координатах внутри клетки [0,1]^3. Для большинства форм используется мешером
+// и коллизией игрока; у двери мешер использует сплошную плоскость с вырезной текстурой.
 //
 //  * Slab: нижняя половина клетки.
 //  * Stairs: нижняя половина на всю клетку и верхняя половина со стороны, куда направлен meta
@@ -22,6 +22,11 @@ struct Shape_Box {
 
 // Заполняет out (до 16 боксов) и возвращает их число. Для Shape::None возвращает 0.
 int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]);
+// World meshing uses a single alpha-cutout slab for either door half. Physics
+// and raycast keep the aperture boxes so an open window stays targetable through.
+inline int shape_render_boxes(Block_Shape shape,uint8_t meta,Shape_Box out[16]) {
+    return shape_boxes(shape,shape==Block_Shape::Door?uint8_t(meta&~8u):meta,out);
+}
 
 // Фигуры с точным хитбоксом (Button, Wire): луч прицела проходит мимо пустой части клетки, а подсветка
 // рисуется по реальному боксу, а не по всей клетке.

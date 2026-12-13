@@ -2,6 +2,8 @@
 
 #include <vulkan/vulkan.h>
 #include "rendering/vulkan/core/DeviceMemoryUsage.h"
+#include "rendering/vulkan/core/VulkanDeviceLost.h"
+#include "rendering/vulkan/core/VulkanSubmissionFence.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -37,6 +39,12 @@ public:
 
     void initialize(GLFWwindow* window, GpuPreference preference = GpuPreference::Auto,
                     bool enableValidation = false, bool vsync = true);
+    // Graphics owner consumes dimensions captured by the GLFW/main-thread owner.
+    // Call before beginFrame; no GLFW window queries are needed after initialize.
+    void setFramebufferSize(int width, int height) noexcept {
+        requestedFbWidth_ = width > 0 ? width : 0;
+        requestedFbHeight_ = height > 0 ? height : 0;
+    }
     // false when minimized or when the swapchain was recreated. No submission.
     bool beginFrame(Frame& frame);
     bool frameSlotReady() const;
@@ -48,9 +56,30 @@ public:
     VkImage depthImage(const Frame& frame) const { return depth_.at(frame.imageIndex).image; }
     VkImageView depthView(const Frame& frame) const { return depth_.at(frame.imageIndex).view; }
     void endColorPass(const Frame& frame);
+    bool supportsSceneCopy()const noexcept{return sceneCopySupported_;}
+    void copySceneForPost(const Frame&,VkImage sample,bool alreadySampled);
+    void beginPostColorPass(const Frame&);
     // Ends recording, submits once, presents once, then advances the frame slot.
     void endFrame(const Frame& frame);
+    // Recording mutates scene-side state before submit. A failed frame cannot
+    // be retried on this backend: the owner must discard it via idle teardown.
+    void markFrameFailed() noexcept { frameFailed_ = true; }
     void shutdown() noexcept;
+    // Owner-only teardown barrier, with all other queue submitters stopped.
+    // Synthetic device-loss signals never authorize destruction.
+    void waitForIdleForTeardown() noexcept;
+
+    VkResult observeResult(VkResult result) const noexcept { return health_.observe(result); }
+    bool deviceLost() const noexcept { return health_.lost(); }
+    void requireDeviceAvailable() const { health_.requireAvailable(); }
+
+    // Explicit opt-in fault injection; does not reset the physical device or
+    // issue invalid Vulkan calls. The normal frame boundary handles the latch.
+    bool injectDebugDeviceLoss(bool enabled, bool worldLoaded, bool pressed) const noexcept {
+        if (!enabled || !worldLoaded || !pressed || deviceLost()) return false;
+        observeResult(VK_ERROR_DEVICE_LOST);
+        return true;
+    }
 
     VkInstance instance() const noexcept { return instance_; }
     VkPhysicalDevice physicalDevice() const noexcept { return physical_; }
@@ -71,6 +100,9 @@ public:
     uint64_t swapchainGeneration() const noexcept { return swapchainGeneration_; }
 
 private:
+    friend class VulkanGameMirror;
+    // Mirror calls this after proving idle and releasing the scene.
+    void destroyIdle() noexcept;
     struct DepthImage {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -81,8 +113,14 @@ private:
         VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
         VkFence completed = VK_NULL_HANDLE;
+        mutable VulkanSubmissionFence submission;
     };
 
+    struct PresentSync {
+        VkFence fence = VK_NULL_HANDLE;
+        mutable VulkanSubmissionFence submission;
+    };
+    VkResult pollPresentFence(uint32_t imageIndex) const;
     void selectDevice(GpuPreference preference);
     void refreshMemoryBudget();
     void createSwapchain();
@@ -90,8 +128,12 @@ private:
     uint32_t deviceLocalMemoryType(uint32_t allowedBits) const;
     void destroySwapchain() noexcept;
     void recreateSwapchain();
+    bool swapchainReadyForRecreation() const;
     bool resizedOrMinimized() const;
-    static void check(VkResult result, const char* operation);
+    void check(VkResult result, const char* operation) const;
+    void requireFrameAvailable() const;
+    VkResult pollFrameFence(VkFence fence) const;
+    VulkanDeviceHealth health_;
 
     bool vsync_ = true;
     GLFWwindow* window_ = nullptr; // non-owning; alive until shutdown
@@ -110,6 +152,7 @@ private:
     VkExtent2D extent_{};
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkRenderPass firstPass_ = VK_NULL_HANDLE, resumePass_ = VK_NULL_HANDLE;
+    bool sceneCopySupported_=false,postRecorded_=false;
     bool depthSampled_ = false, splitPending_ = false;
     std::vector<VkImage> images_;
     std::vector<VkImageView> views_;
@@ -118,6 +161,9 @@ private:
     // Per-image presentation semaphores: a frame fence does not prove that
     // vkQueuePresentKHR has finished waiting on that frame's semaphore.
     std::vector<VkSemaphore> presentReady_;
+    std::vector<PresentSync> presentSync_;
+    bool surfaceMaintenanceExt_=false,surfaceMaintenanceKhr_=false;
+    bool presentFences_=false;
     std::vector<VkFence> imageInFlight_;
     std::array<FrameSync, kFramesInFlight> frames_{};
     uint32_t frameSlot_ = 0;
@@ -125,6 +171,7 @@ private:
     uint64_t framesPresented_ = 0;
     uint64_t swapchainGeneration_ = 0;
     bool frameOpen_ = false;
+    mutable bool frameFailed_ = false; // graphics owner only, reset on shutdown
     bool colorPassOpen_ = false;
     bool colorPassRecorded_ = false;
     bool recreateRequested_ = false;
@@ -134,7 +181,8 @@ private:
     uint32_t memoryBudgetTick_=0;
     DeviceMemoryUsage memoryBudgetSample_{};
     std::array<uint64_t,16> driverHeapBudget_{},driverHeapUsage_{};
-    int windowFbWidth_ = 0, windowFbHeight_ = 0;
+    int windowFbWidth_ = 0, windowFbHeight_ = 0; // swapchain creation dimensions
+    int requestedFbWidth_ = 0, requestedFbHeight_ = 0; // latest frontend snapshot
     std::string gpuName_;
 };
 

@@ -14,6 +14,7 @@
 #include "rendering/vulkan/ui/VulkanMinimap.h"
 #include "rendering/vulkan/ui/VulkanVignettePipeline.h"
 #include "rendering/vulkan/ui/VulkanSkyPipeline.h"
+#include "rendering/vulkan/ui/VulkanPostPipeline.h"
 #include "rendering/vulkan/entities/VulkanItemPipeline.h"
 #include "rendering/vulkan/entities/VulkanEntityPipeline.h"
 #include "rendering/vulkan/meshing/MeshWorkBudget.h"
@@ -52,13 +53,14 @@ public:
                     const std::filesystem::path& atlasPng, Config config);
     void recordFrame(VulkanFrameRuntime& runtime,const VulkanFrameRuntime::Frame& frame,
                      const WorldViewParams& view,const GpuFrustum& frustum,
-                     bool drawWorld,float vignetteStrength,const SkyScreenBodies& skyBodies,const std::array<float,4>& clearColor,const UiBatch& ui,std::span<const ItemVertex> items,std::span<const EntityDraw> entities,std::span<const ScenePointLight> lights);
+                     bool drawWorld,float vignetteStrength,int fxaa,float grain,const SkyScreenBodies& skyBodies,const std::array<float,4>& clearColor,const UiBatch& ui,std::span<const ItemVertex> items,std::span<const EntityDraw> entities,std::span<const ScenePointLight> lights,uint32_t floraDistance,float chunkFade);
     VulkanGameChunkFeed::UploadSink uploadSink(){return stream_.uploadSink();}
     VulkanGameChunkFeed::EvictSink evictSink(){return stream_.evictSink();}
     VulkanGameChunkFeed::SnapshotLeaseSink snapshotLeaseSink(){return stream_.snapshotLeaseSink();}
     void pumpWorldgen();
     void attachWorld(Chunk_Manager& manager);
-    void detachWorldIdle();
+    bool flushOwnedWrites(){return !ownedWorld_ || ownedWorld_->flushAcceptedWrites();}
+    void detachWorldIdle(bool destroyingStream=false);
     bool minimapTile(int dim,int x,int z,std::array<uint32_t,64>& out){return minimap_.tile(stream_,dim,x,z,out);}
     bool minimapCaveTile(int dim,int x,int z,int y,std::array<uint32_t,64>& out){return minimap_.caveTile(stream_,dim,x,z,y,out);}
     bool hasOwnedWorld()const noexcept{return bool(ownedWorld_);}
@@ -75,6 +77,10 @@ public:
     const auto& uploadStats() const {return stream_.uploadStats();}
     uint64_t denseVoxelBytes() const {return stream_.denseVoxelBytes();}
     uint64_t voxelAllocatedBytes() const {return stream_.voxelAllocatedBytes();}
+    size_t boundaryPayloadBytes() const {return stream_.plan().boundaryPayloadBytes();}
+    uint64_t meshArenaBytes() const {return meshing_.opaqueFaceBytes()+meshing_.miscQuadBytes();}
+    double streamRecordCpuMs() const noexcept {return streamRecordCpuMs_;}
+    uint32_t streamUploadLimit() const noexcept {return streamUploadLimit_;}
     uint64_t voxelGrowthCount() const {return stream_.voxelGrowthCount();}
     uint64_t voxelShrinkCount() const {return stream_.voxelShrinkCount();}
     uint64_t voxelAdmissionMisses() const {return stream_.voxelAdmissionMisses();}
@@ -127,6 +133,8 @@ private:
     VulkanUiPipeline uiPipeline_;
     VulkanVignettePipeline vignettePipeline_;
     VulkanSkyPipeline skyPipeline_;
+    VulkanPostPipeline postPipeline_;
+    bool postUnavailable_=false,postLogged_=false;
     VulkanItemPipeline itemPipeline_;
     VulkanEntityPipeline entityPipeline_;
     VulkanChunkMeshing meshing_;
@@ -140,6 +148,8 @@ private:
     VkDescriptorSet atlasSet_=VK_NULL_HANDLE;
     uint64_t pipelineSwapchainGeneration_=0;
     std::array<uint8_t,65536> meshKinds_{};
+    double streamRecordCpuMs_=0.0;
+    uint32_t streamUploadLimit_=0;
     MeshWorkBudget workBudget_;
     AdaptiveWorldWorkBudget ownedWorkBudget_;
     AdaptiveWorldWorkBudget::Counts ownedGrants_{};

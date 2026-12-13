@@ -2,6 +2,7 @@
 #include "world/chunks/Chunk_Manager.h"
 #include "world/generation/Gpu_Owned_Worldgen_Input.h"
 #include "world/generation/OwnedGpuRegionMode.h"
+#include "rendering/vulkan/streaming/GpuRecoveryRestore.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -11,14 +12,16 @@
 #include <memory>
 #include <mutex>
 #include <system_error>
+#include <stdexcept>
+#include <utility>
 #include <thread>
 #include <vector>
 
 namespace OptiCraft::Vulkan {
 // Bounded CPU preparation for Stage64 policy requests. Owner thread only API;
 // worker calls ONLY the immutable World_Generator, never Chunk_Manager/Vulkan.
-// Manager and generator must outlive this queue; detach the policy callback,
-// shutdown/join, then destroy or mutate the generator. No automatic registration.
+// Manager must outlive this queue; the immutable generator has its own lease.
+// Detach the policy callback and shutdown/join before destroying the manager.
 // A taken Ready result transfers responsibility for its unbound claim to the
 // caller (forward to start_prepared or cancel it). Shutdown covers untaken work.
 class OwnedWorldgenPreparationQueue {
@@ -28,6 +31,7 @@ public:
     struct Prepared {
         Request request;
         std::unique_ptr<Gpu_Owned_Worldgen_Input> input;
+        std::unique_ptr<GpuRecoveryWords> restored;
     };
     enum class Poll {Idle, Pending, Ready, Rejected, OutputBusy};
     struct Stats {
@@ -35,14 +39,14 @@ public:
         uint64_t completedColumns=0,preparedLevels=0,preparationMicroseconds=0;
     };
 
-    OwnedWorldgenPreparationQueue(Chunk_Manager& manager,const World_Generator& generator,bool strictFp32=false,bool preferCpuRegion=false)
-        :manager_(manager),generator_(generator),dimension_(generator.get_dimension_id()),
-         strictFp32_(strictFp32),preferCpuRegion_(preferCpuRegion),
+    OwnedWorldgenPreparationQueue(Chunk_Manager& manager,std::shared_ptr<const World_Generator> generator,bool strictFp32=false)
+        :manager_(manager),claimView_(manager.gpu_claim_read_view()),generator_(requireGenerator(std::move(generator))),dimension_(generator_->get_dimension_id()),
+         strictFp32_(strictFp32),
          worker_([this]{run();}) {
         // Hybrid CPU regional preparation is more expensive than metadata-only
         // autonomous input. A second bounded worker can prepare the next
         // column while the first one is waiting on region caches.
-        if(preferCpuRegion_) {
+        {
             try {assistantWorker_=std::thread([this]{run();});}
             catch(const std::system_error&) {/* one worker remains valid */}
         }
@@ -55,8 +59,10 @@ public:
     // allocation of input arrays or wait for a worker. Refusal leaves ownership
     // with the caller. Accepted work consumes a slot until taken/canceled/drained.
     bool try_enqueue(const Request& request) {
-        if(!request.claim || request.dimension!=dimension_)return false;
-        std::lock_guard lock(mutex_);
+        if(!request.claim || request.dimension!=dimension_ || !generator_->hybrid_gpu_level_supported(request.position.y))return false;
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        // Transient contention is backpressure, not a reason to park a tick.
+        if(!lock.owns_lock())return false;
         if(stopping_ || nextOrder_==std::numeric_limits<uint64_t>::max())return false;
         Slot* free=nullptr;
         for(auto& slot:slots_) {
@@ -86,7 +92,7 @@ public:
             if(found->state==State::Running)found->state=State::Draining;
             else *found=Slot{};
         }
-        manager_.cancel_gpu_chunk_claim(request.position,request.claim);
+        manager_.defer_gpu_chunk_claim_cancel(request.position,request.claim,request.generation);
         return true;
     }
 
@@ -110,7 +116,7 @@ public:
     // stale identity releases the pending claim. Output changes only on Ready.
     Poll poll(Prepared& output) {
         // Do not silently overwrite a previously transferred claim.
-        if(output.input)return Poll::OutputBusy;
+        if(output.input || output.restored)return Poll::OutputBusy;
         Prepared next{};
         {
             std::lock_guard lock(mutex_);
@@ -121,13 +127,12 @@ public:
             }
             next.request=slot->request;
             next.input=std::move(slot->input);
+            next.restored=std::move(slot->restored);
             *slot=Slot{};
         }
         const auto& r=next.request;
-        if(!next.input || !current(r) ||
-           !generator_.owned_gpu_identity_current(next.input->identity()) ||
-           next.input->x()!=r.position.x || next.input->y()!=r.position.y || next.input->z()!=r.position.z) {
-            manager_.cancel_gpu_chunk_claim(r.position,r.claim);
+        if(!current(r) || !valid(next)) {
+            manager_.defer_gpu_chunk_claim_cancel(r.position,r.claim,r.generation);
             return Poll::Rejected;
         }
         output=std::move(next);
@@ -150,32 +155,22 @@ public:
                 return Poll::Idle;
             }
             const auto key=first->request;
-            // Do not combine a CPU-regional section with an autonomous sky
-            // section. They use different Base certificate inputs. The other
-            // mode stays Ready until the next bounded poll_column invocation.
-            const Slot* oldestReady=nullptr;
-            for(const auto& s:slots_)
-                if(s.state==State::Ready && s.input &&
-                   s.request.position.x==key.position.x && s.request.position.z==key.position.z &&
-                   s.request.generation==key.generation &&
-                   (!oldestReady || s.order<oldestReady->order))oldestReady=&s;
-            const bool mode=oldestReady && oldestReady->input->cpuPreparedRegion();
+            // All accepted levels use the CPU-regional / GPU-voxel path.
             for(;;){
                 Slot* next=nullptr;
                 for(auto& s:slots_)if((s.state==State::Ready || s.state==State::Failed) &&
                     s.request.position.x==key.position.x && s.request.position.z==key.position.z &&
                     s.request.generation==key.generation &&
-                    (s.state!=State::Ready || !s.input || s.input->cpuPreparedRegion()==mode) &&
+                    (!key.recovery_region ? !s.request.recovery_region : s.request.claim==key.claim) &&
                     (!next || s.order<next->order))next=&s;
                 if(!next)break;
-                taken.push_back({next->request,std::move(next->input)});*next=Slot{};
+                taken.push_back({next->request,std::move(next->input),std::move(next->restored)});*next=Slot{};
             }
         }
         for(auto& entry:taken){
             const auto& r=entry.request;
-            if(!entry.input || !current(r) || !generator_.owned_gpu_identity_current(entry.input->identity()) ||
-               entry.input->x()!=r.position.x || entry.input->y()!=r.position.y || entry.input->z()!=r.position.z)
-                manager_.cancel_gpu_chunk_claim(r.position,r.claim);
+            if(!current(r) || !valid(entry))
+                manager_.defer_gpu_chunk_claim_cancel(r.position,r.claim,r.generation);
             else output.push_back(std::move(entry));
         }
         return output.empty()?Poll::Rejected:Poll::Ready;
@@ -198,10 +193,9 @@ public:
         return result;
     }
 
-    // Explicit lifecycle boundary: stop accepting, cancel all untaken claims,
-    // and join both workers before generator lifetime/configuration changes.
-    // May wait for the currently executing preparation, never called per frame.
-    void shutdown() {
+    // Request stop without joining: revoke untaken claims and wake both workers.
+    // Running preparation keeps its slot until it exits; no new work is admitted.
+    void request_stop() {
         std::array<Request,capacity> requests{};
         size_t count=0;
         {
@@ -215,10 +209,15 @@ public:
                 else s=Slot{};
             }
         }
-        cv_.notify_one();
+        cv_.notify_all();
+        for(size_t i=0;i<count;++i)manager_.defer_gpu_chunk_claim_cancel(requests[i].position,requests[i].claim,requests[i].generation);
+    }
+
+    // Join only at the explicit lifecycle barrier, even after request_stop().
+    void shutdown() {
+        request_stop();
         if(worker_.joinable())worker_.join();
         if(assistantWorker_.joinable())assistantWorker_.join();
-        for(size_t i=0;i<count;++i)manager_.cancel_gpu_chunk_claim(requests[i].position,requests[i].claim);
     }
 
 private:
@@ -228,10 +227,17 @@ private:
         uint64_t order=0;
         State state=State::Empty;
         std::unique_ptr<Gpu_Owned_Worldgen_Input> input;
+        std::unique_ptr<GpuRecoveryWords> restored;
     };
+    bool valid(const Prepared& p) const {
+        const auto& r=p.request;
+        if(r.recovery_region)return p.restored && r.recovery_region->recovery_snapshot_cached({r.position.x,r.position.y,r.position.z});
+        return p.input && generator_->owned_gpu_identity_current(p.input->identity()) &&
+            p.input->x()==r.position.x && p.input->y()==r.position.y && p.input->z()==r.position.z;
+    }
     bool current(const Request& r) const {
-        return manager_.world_generator()==&generator_ && r.dimension==dimension_ &&
-            manager_.gpu_chunk_claim_current(r.position,r.claim);
+        return r.dimension==dimension_ &&
+            claimView_->current(r.position.x,r.position.y,r.position.z,r.claim,r.generation);
     }
     // mutex held; oldest accepted request wins among the requested states.
     // Column coalescing can finish later requests before unrelated queued work.
@@ -250,19 +256,6 @@ private:
                 if(stopping_)return;
                 auto* first=oldest(State::Queued,State::Queued);
                 batch[count++]=first;first->state=State::Running;
-                // Split mixed-height columns into identical Base producers:
-                // CPU regional for lower levels, autonomous for sky-island
-                // levels. Otherwise one high Y forces the entire column onto
-                // the slow path, eliminating the benefit of hybrid generation.
-                const auto& dim=generator_.get_dimension();
-                const bool ordinary=dim.id==Dimension_Id::Overworld &&
-                    dim.terrain==Terrain_Mode::Noise && dim.ground;
-                auto hybridFor=[&](int y){
-                    return OwnedGpuRegionMode::cpuPreparedRegion(preferCpuRegion_,
-                        generator_.get_generation_algorithm(),ordinary,dim.sky_islands,
-                        std::span<const int>(&y,1));
-                };
-                const bool firstMode=hybridFor(first->request.position.y);
                 // Only already queued levels from the oldest column. No sleep
                 // or artificial batching delay. Each claim remains independent.
                 for(;;){
@@ -271,7 +264,7 @@ private:
                         s.request.position.x==first->request.position.x &&
                         s.request.position.z==first->request.position.z &&
                         s.request.generation==first->request.generation &&
-                        hybridFor(s.request.position.y)==firstMode &&
+                        !first->request.recovery_region && !s.request.recovery_region &&
                         (!next || s.order<next->order))next=&s;
                     if(!next)break;
                     batch[count++]=next;next->state=State::Running;
@@ -279,13 +272,14 @@ private:
             }
             const auto preparationStart=std::chrono::steady_clock::now();
             std::array<std::unique_ptr<Gpu_Owned_Worldgen_Input>,capacity> results{};
+            std::array<std::unique_ptr<GpuRecoveryWords>,capacity> restored{};
             if(count>1)try {
                 std::vector<int> ys;ys.reserve(count);
                 for(size_t i=0;i<count;++i)ys.push_back(batch[i]->request.position.y);
                 const auto& p=batch[0]->request.position;
                 std::vector<Gpu_Owned_Worldgen_Input> levels;
-                if(generator_.prepare_owned_gpu_column(p.x,p.z,ys,levels,strictFp32_,preferCpuRegion_) && levels.size()==count){
-                    for(size_t i=0;i<count;++i)if(levels[i].x()==p.x && levels[i].z()==p.z && levels[i].y()==ys[i])
+                if(generator_->prepare_owned_gpu_column(p.x,p.z,ys,levels,strictFp32_,true) && levels.size()==count){
+                    for(size_t i=0;i<count;++i)if(levels[i].cpuPreparedRegion() && levels[i].x()==p.x && levels[i].z()==p.z && levels[i].y()==ys[i])
                         results[i]=std::make_unique<Gpu_Owned_Worldgen_Input>(std::move(levels[i]));
                 }
             }catch(...) {/* independently retry missing levels */}
@@ -294,9 +288,14 @@ private:
                     std::lock_guard lock(mutex_);
                     if(stopping_ || batch[i]->state==State::Draining)continue;
                 }
-                const auto& p=batch[i]->request.position;
+                const auto& r=batch[i]->request;
+                const auto& p=r.position;
+                if(r.recovery_region){
+                    restored[i]=readGpuRecoverySnapshot(*r.recovery_region,{p.x,p.y,p.z});
+                    continue;
+                }
                 auto input=std::make_unique<Gpu_Owned_Worldgen_Input>();
-                if(generator_.prepare_owned_gpu_input(p.x,p.y,p.z,*input,strictFp32_,preferCpuRegion_))results[i]=std::move(input);
+                if(generator_->prepare_owned_gpu_input(p.x,p.y,p.z,*input,strictFp32_,true) && input->cpuPreparedRegion())results[i]=std::move(input);
             }catch(...) {/* individual fallback */}
             {
                 const auto prepTime=std::chrono::duration_cast<std::chrono::microseconds>(
@@ -310,7 +309,8 @@ private:
                     if(slot.state==State::Draining || stopping_)slot=Slot{};
                     else {
                         slot.input=std::move(results[i]);
-                        slot.state=slot.input?State::Ready:State::Failed;
+                        slot.restored=std::move(restored[i]);
+                        slot.state=(slot.input || slot.restored)?State::Ready:State::Failed;
                     }
                 }
             }
@@ -318,10 +318,14 @@ private:
     }
 
     Chunk_Manager& manager_;
-    const World_Generator& generator_;
+    std::shared_ptr<const OptiCraft::Gpu_Claim_Read_View> claimView_;
+    static std::shared_ptr<const World_Generator> requireGenerator(std::shared_ptr<const World_Generator> generator) {
+        if(!generator) throw std::invalid_argument("Missing generator for GPU preparation");
+        return generator;
+    }
+    const std::shared_ptr<const World_Generator> generator_;
     const decltype(Request::dimension) dimension_;
     const bool strictFp32_;
-    const bool preferCpuRegion_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::array<Slot,capacity> slots_{};

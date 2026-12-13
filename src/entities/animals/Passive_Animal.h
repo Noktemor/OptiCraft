@@ -10,7 +10,9 @@
 #ifndef OPTICRAFT_PASSIVE_ANIMAL_H
 #define OPTICRAFT_PASSIVE_ANIMAL_H
 
+#include "mobs/Animal_Lead.h"
 #include <glm/glm.hpp>
+#include "mobs/Death_Admission.h"
 #include "entities/effects/Status_Effects.h"
 #include <random>
 #include <string>
@@ -51,6 +53,7 @@ const Passive_Stats& passive_stats(Passive_Kind kind);
 
 class Passive_Animal {
 public:
+    std::string custom_name; // пусто, пока не применена бирка
     Passive_Animal(Passive_Kind kind, std::string name, const glm::vec3& spawn_position);
 
     Passive_Kind kind() const { return m_kind; }
@@ -70,7 +73,7 @@ public:
     Mob_Hit_Result raycast_body_part(const glm::vec3& eye, const glm::vec3& direction, float reach) const {
         return m_mob.raycast_body_part(eye, direction, reach);
     }
-    bool take_damage(float amount, const glm::vec3& attacker_position);
+    bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умер.
     bool take_drowning_damage(float amount);
     bool is_dying() const { return m_dying; }
@@ -95,8 +98,14 @@ public:
     bool has_wool() const { return m_kind == Passive_Kind::Sheep && m_has_wool; }
     // One fleece per shearing; regenerates after grazing time (no sheep recoloring yet).
     bool shear();
-    bool take_egg_ready() { if (!m_egg_ready || m_dying) return false; m_egg_ready=false; return true; }
+    bool egg_ready() const { return m_kind==Passive_Kind::Chicken && !m_dying && !m_breeding.is_baby() && m_egg_timer<=0.f; }
+    void commit_egg() { m_egg_timer=std::uniform_real_distribution<float>(300.f,600.f)(m_rng); }
     void seek_towards(const glm::vec3& target);
+    Animal_Lead::State leash;
+    void lead_goal(std::optional<glm::vec3> goal) {
+        m_lead_goal=goal;
+        if(goal&&Animal_Lead::pull(get_position(),*goal))seek_towards(*goal);
+    }
     void on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill);
 
 private:
@@ -108,7 +117,6 @@ private:
     Breeding_State m_breeding;
 
     float m_egg_timer = 360.f;
-    bool m_egg_ready = false;
     bool m_has_wool = true;
     float m_wool_regrow_seconds = 0.0f;
     float m_health;
@@ -125,6 +133,7 @@ private:
     float m_state_timer = 2.0f;
     glm::vec3 m_walk_direction{1.0f, 0.0f, 0.0f};
     float m_seek_timer = 0.0f;
+    std::optional<glm::vec3> m_lead_goal;
     glm::vec3 m_seek_target{0.0f};
     glm::vec3 m_panic_target{0.0f};
     glm::vec3 m_wander_target{0.0f};

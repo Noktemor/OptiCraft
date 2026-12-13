@@ -66,6 +66,8 @@ public:
     // Настройки
     void set_far_clip(float distance) { m_far = std::max(m_near + 1.0f, distance); }
     float get_far_clip() const noexcept { return m_far; }
+    float get_near_clip() const noexcept { return m_near; }
+    float get_fov() const noexcept { return m_fov; }
     void set_fov(float fov) { m_fov = fov; }
     void set_move_speed(float speed) { m_move_speed = speed; }
 };

@@ -20,6 +20,7 @@
 
 #include "utils/configs/Config_Mobs.h"
 #include <glm/glm.hpp>
+#include "mobs/Death_Admission.h"
 #include "entities/effects/Status_Effects.h"
 #include <random>
 #include "entities/animals/ai/Horse_AI.h"
@@ -61,6 +62,7 @@ struct Horse_Attack_Result {
 
 class Horse {
 public:
+    std::string custom_name; // пусто, пока не применена бирка
     Horse(std::string name, const glm::vec3& spawn_position);
 
     bool load_model(const std::string& glb_path);
@@ -71,6 +73,10 @@ public:
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
     void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; if(slime){if(delta.x!=0)m_ride_velocity.x=(delta.x>0?20.f:-20.f);if(delta.z!=0)m_ride_velocity.z=(delta.z>0?20.f:-20.f);} }
+    void relocate_for_portal(const glm::vec3& position) {
+        m_navigation_agent.reset();m_mob.set_position(position);m_on_ground=false;
+        m_ride_velocity=glm::vec3(0);m_vertical_velocity=0;
+    }
     const Horse_AI& get_ai() const { return m_ai; }
 
     // --- Езда ------------------------------------------------------------------------
@@ -125,7 +131,7 @@ public:
     Mob_Hit_Result raycast_body_part(const glm::vec3& eye, const glm::vec3& direction, float reach) const {
         return m_mob.raycast_body_part(eye, direction, reach);
     }
-    bool take_damage(float amount, const glm::vec3& attacker_position);
+    bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умерла.
     bool take_drowning_damage(float amount);
     void restore_wild(float hp,float yaw,const Breeding_State& b,Block_Types last,Block_Types a,Block_Types c){restore_tamed(std::clamp(hp,.01f,Config::horse_max_health),yaw,b,last,a,c);m_tamed=false;m_taming_progress=0.f;}

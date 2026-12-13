@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <new>
 
 namespace OptiCraft::Vulkan {
 namespace {
@@ -54,6 +55,8 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         for(uint32_t i=0;i<activeBatches_;++i){
             auto& batch=batches_[i];
+            batch.readOpaque.reserve(batchLimit_);batch.readMisc.reserve(batchLimit_);
+            batch.readFastDraws.reserve(batchLimit_);
             batch.opaqueScratch.create(physical,device,multiplesOf16(config.batchLimit*4ull),kDeviceStorage,
                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             batch.miscScratch.create(physical,device,multiplesOf16(config.batchLimit*4ull),kDeviceStorage,
@@ -199,7 +202,7 @@ void VulkanChunkMeshing::recordReadback(Batch& batch,VkCommandBuffer cmd){
         VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
 }
 uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
-                                const StreamBatch& changed){
+                                const StreamBatch& changed,float sceneTime){
     if (!device_ || !cmd || frameSlot>=VulkanChunkStreamGpu::kFrameSlots)
         throw std::invalid_argument("VulkanChunkMeshing::record invalid command buffer");
     lastDispatchWasCount_=false;
@@ -207,7 +210,8 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
     // still read them in culling; order reads before clear/publish writes.
     if(!changed.remeshSlots.empty() || !changed.releases.empty() ||
        std::any_of(batches_.begin(),batches_.end(),[](const Batch& b){return b.waiting==Wait::PublishReady;}))
-        barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+        barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|
+                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT);
@@ -261,24 +265,34 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
         auto& batch=batches_[i];
         if(batch.waiting!=Wait::PublishReady)continue;
         jobs_->selectBatch(i);
-        auto changes=jobs_->verifyEmit(batch.readOpaque,batch.readMisc);
+        std::vector<GpuMeshTransactions::DrawChange> changes;
+        try { changes=jobs_->verifyEmit(batch.readOpaque,batch.readMisc); }
+        catch(const std::bad_alloc&) {
+            // Verification allocates before touching candidates. Keep this lane
+            // fence-complete and retry publication on a subsequent frame.
+            continue;
+        }
         if(std::none_of(changes.begin(),changes.end(),[](const auto& c){return c.valid;})){
             // Stale edits and evictions can invalidate a complete batch.
             // Retire its allocations without uploading IDs or dispatching a no-op publish.
             jobs_->acceptPublish(changes);batch.waiting=Wait::None;continue;
         }
-        std::vector<uint32_t> ids;ids.reserve(changes.size());
-        for(const auto& change:changes)ids.push_back(change.valid?change.slot:UINT32_MAX);
+        std::array<uint32_t,1024> idStorage; // initialize() bounds batchLimit_
+        auto ids=std::span<uint32_t>(idStorage).first(changes.size());
+        for(size_t j=0;j<changes.size();++j)ids[j]=changes[j].valid?changes[j].slot:UINT32_MAX;
         uploadJobs(batch,cmd,ids);
         batch.opaque.recordPublish(cmd,uint32_t(ids.size()));
         for(const auto& change:changes){
             if(!change.valid)continue;
+            if(change.opaqueCount || change.miscCount)
+                stream_->recordFirstAppearance(cmd,change.slot,change.generation,sceneTime);
             VkDrawIndirectCommand indirect{6,change.miscCount,0,change.miscBase};
             vkCmdUpdateBuffer(cmd,miscDraws_.buffer(),VkDeviceSize(change.slot)*16,16,&indirect);
         }
         barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|
+                VK_PIPELINE_STAGE_VERTEX_SHADER_BIT|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_SHADER_READ_BIT);
         jobs_->acceptPublish(changes);
         batch.waiting=Wait::None;

@@ -185,6 +185,14 @@ void VulkanChunkStreamPlan::retireForReplacement(ChunkKey key) {
     std::lock_guard lock(mutex_);
     queued_.erase(key);evictions_.insert(key);forcedEvictions_.insert(key);
 }
+bool VulkanChunkStreamPlan::beginPromotionReplacement(ChunkKey key,uint64_t sourceInstance,uint64_t cpuInstance) {
+    std::lock_guard lock(mutex_);
+    const auto it=locations_.find(key);
+    if(!cpuInstance || it==locations_.end() || queued_.contains(key) || evictions_.contains(key))return false;
+    auto& slot=slots_[it->second];
+    if(!slot.active || slot.data.instance!=sourceInstance || slot.promotionCpuInstance)return false;
+    slot.promotionCpuInstance=cpuInstance;return true;
+}
 void VulkanChunkStreamPlan::affected(ChunkKey key, std::unordered_set<uint32_t>& changed, uint32_t sideMask) const {
     for (size_t i=0;i<neighbors.size();++i) {
         if(!(sideMask&(1u<<i)))continue;
@@ -195,7 +203,7 @@ void VulkanChunkStreamPlan::affected(ChunkKey key, std::unordered_set<uint32_t>&
         }
     }
 }
-StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& admit,const ReleaseNotice& onRelease,bool interactiveOnly) {
+StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& admit,const ReleaseNotice& onRelease,bool interactiveOnly,bool nearbyFirst) {
     StreamBatch batch;
     std::lock_guard lock(mutex_);
     std::unordered_set<uint32_t> dirty,interactiveDirty;
@@ -208,6 +216,7 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
         batch.releases.push_back({key,slot,slots_[slot].generation});
         const bool unknownBoundary=!slots_[slot].boundaryKnown;
         slots_[slot].active=false;
+        slots_[slot].promotionCpuInstance=0;
         slots_[slot].boundary.reset();
         slots_[slot].boundaryKnown=true;
         locations_.erase(it);
@@ -225,8 +234,9 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
     struct Candidate {ChunkKey key;uint64_t priority;bool resident;bool interactive;};
     std::vector<Candidate> order;
     size_t selected=0;
-    auto priorityLess=[](const Candidate& a,const Candidate& b){
+    auto priorityLess=[nearbyFirst](const Candidate& a,const Candidate& b){
         if(a.interactive!=b.interactive)return a.interactive;
+        if(nearbyFirst && a.priority!=b.priority)return a.priority<b.priority;
         if(a.resident!=b.resident)return a.resident;
         if(a.priority!=b.priority)return a.priority<b.priority;
         if(a.key.dimension!=b.key.dimension)return a.key.dimension<b.key.dimension;
@@ -238,10 +248,14 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
         order.reserve(queued_.size());
         for(auto it=queued_.begin();it!=queued_.end();){
             const auto resident=locations_.find(it->first);
-            if(resident!=locations_.end() && !newerThanResident(it->second,slots_[resident->second].data)){
+            const auto expected=resident==locations_.end()?0:slots_[resident->second].promotionCpuInstance;
+            const bool promotion=expected && !it->second.lodOnly && !it->second.lightOnly &&
+                !it->second.gpuSourceLease && it->second.chunkInstance>=expected;
+            if(resident!=locations_.end() && !promotion && (expected || !newerThanResident(it->second,slots_[resident->second].data))){
                 it=queued_.erase(it);continue;
             }
-            if(!interactiveOnly || it->second.interactive)
+            const bool noNewSlots=nearbyFirst && slots_.size()>=maxResident_ && recycled_.empty();
+            if((!interactiveOnly || it->second.interactive) && (!noNewSlots || resident!=locations_.end()))
                 order.push_back({it->first,it->second.priority,resident!=locations_.end(),it->second.interactive});
             ++it;
         }
@@ -263,7 +277,7 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
         if (!newResident) slot=existing->second;
         else if (!recycled_.empty()) slot=recycled_.back();
         else if (slots_.size() < maxResident_) slot=uint32_t(slots_.size());
-        else {if(candidate.interactive)continue;break;} // blocked new chunk must not delay resident edits
+        else {if(candidate.interactive || nearbyFirst)continue;break;} // blocked new chunk must not delay resident edits
         // Inspect the prospective slot without mutating generation/ownership.
         const Slot empty{};
         const Slot& previous=slot<slots_.size()?slots_[slot]:empty;
@@ -323,7 +337,9 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
             batch.uploads.push_back({slot,target.generation,false,false,std::move(pending->second),true});
             queued_.erase(pending);continue;
         }
-        const bool newInstance=!previous.active || previous.data.instance!=pending->second.chunkInstance;
+        const bool promotion=!newResident && previous.promotionCpuInstance &&
+            pending->second.chunkInstance>=previous.promotionCpuInstance && !pending->second.gpuSourceLease;
+        const bool newInstance=promotion || !previous.active || previous.data.instance!=pending->second.chunkInstance;
         const bool sourceOnly=bool(pending->second.gpuSourceLease);
         const bool versionUpload=sourceOnly || newInstance || previous.data.blocksVersion!=pending->second.blocksVersion ||
             previous.data.meshVersion!=pending->second.meshVersion ||
@@ -364,7 +380,9 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
             else slots_.emplace_back();
         }
         Slot& target=slots_[slot];
-        if(newInstance && ++target.generation==0)++target.generation;
+        // Same coordinate and verified handoff only. Mesh transactions dirty
+        // the same generation, reject old revisions, and retain draw ranges.
+        if(newInstance && !promotion && ++target.generation==0)++target.generation;
         const bool unknownBoundary=sourceOnly || !previous.boundaryKnown;
         target.boundaryKnown=!sourceOnly;
         if(sourceOnly){target.uniformBoundary=0;target.boundary.reset();}
@@ -389,7 +407,8 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
                 if(n){auto found=locations_.find(*n);if(found!=locations_.end())interactiveDirty.insert(found->second);}
             }
         }
-        batch.uploads.push_back({slot,target.generation,newInstance,newResident,std::move(pending->second),uploadVoxels});
+        target.promotionCpuInstance=0;
+        batch.uploads.push_back({slot,target.generation,newInstance && !promotion,newResident,std::move(pending->second),uploadVoxels});
         queued_.erase(pending);
     }
     batch.remeshSlots.assign(dirty.begin(),dirty.end());

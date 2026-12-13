@@ -1,7 +1,9 @@
 #pragma once
+#include "rendering/vulkan/streaming/GpuRecoveryWords.h"
 #include "rendering/vulkan/worldgen/VulkanRegionalWorldgen.h"
 #include "rendering/vulkan/worldgen/ResumableWorldgenBudget.h"
 #include "rendering/vulkan/core/VulkanDeviceBuffer.h"
+#include "rendering/vulkan/core/VulkanSubmissionFence.h"
 #include "rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.h"
 #include "world/generation/Gpu_Worldgen_Data.h"
 #include "world/generation/Gpu_Overlay_Work.h"
@@ -16,7 +18,9 @@
 class World_Generator;
 namespace OptiCraft::Vulkan {
 class VulkanFrameRuntime;
-// Main-thread only; borrowed device/queue must outlive this object.
+// Graphics-owner API, except the private async Base recorder. Until the owner
+// consumes its future, all other accesses to recorder-owned state are refused.
+// Borrowed device/queue must outlive this object.
 class VulkanMaterialWorldgen final {
 public:
     explicit VulkanMaterialWorldgen(VulkanFrameRuntime& runtime):runtime_(runtime){}
@@ -39,7 +43,7 @@ public:
                                 const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr,bool cpuPreparedRegion=false);
     SnapshotPoll poll_base_certificate(std::vector<Gpu_Certified_Base>&,
         std::span<const std::vector<uint32_t>> fp32References={});
-    bool start_base_certificate_async(const World_Generator&,int,int,const std::array<Gpu_Material_Column,1024>&,
+    bool start_base_certificate_async(std::shared_ptr<const World_Generator>,int,int,const std::array<Gpu_Material_Column,1024>&,
                                 const std::vector<int>&,const Gpu_Base_Region&,const Gpu_Cave_Dispatch::Packet* =nullptr,bool cpuPreparedRegion=false);
     // Stage170: bounded GPU-only village execution on the SAME queue and
     // command/fence ownership as material worldgen; submit only when idle.
@@ -49,7 +53,7 @@ public:
     // Explicit opt-in; not an automatic gameplay replacement of the CPU world generator.
     bool start_village_near(const World_Generator& generator,int32_t chunkX,int32_t chunkZ);
     SnapshotPoll poll_village_batch(VulkanVillageExecutionRuntime::Certificate& certificate);
-    bool village_batch_busy()const noexcept{return villageBatchSubmitted_;}
+    bool village_batch_busy()const noexcept{return !recordingPending() && villageBatchSubmitted_;}
     // Stage181: compare against independently finalized CPU reference (when
     // supplied). Without one this is ONLY a delta diagnostic, never parity.
     // The reference ticket/epoch/key must match this source exactly.
@@ -58,28 +62,29 @@ public:
                                       const Gpu_Village_Parity_Reference::Reference* cpuExpected=nullptr);
     SnapshotPoll poll_village_overlay_preview(std::shared_ptr<OverlaySnapshot>& unchanged,
                                    VulkanVillageOverlayRuntime::Certificate& certificate);
-    bool village_overlay_preview_busy()const noexcept{return villagePreviewSubmitted_;}
-    size_t village_tiles()const noexcept{return nativeColumn_.villageTileCount();}
-    bool village_execution_ready()const noexcept{return nativeColumn_.villageExecutionReady();}
+    bool village_overlay_preview_busy()const noexcept{return !recordingPending() && villagePreviewSubmitted_;}
+    size_t village_tiles()const noexcept{return recordingPending() || disabled_ ? 0 : nativeColumn_.villageTileCount();}
+    bool village_execution_ready()const noexcept{return !recordingPending() && !disabled_ && nativeColumn_.villageExecutionReady();}
     VulkanVillageExecutionRuntime::Output village_batch_output()const noexcept {
-        return nativeColumn_.villageBatchOutput();
+        return recordingPending() || disabled_ ? VulkanVillageExecutionRuntime::Output{} : nativeColumn_.villageBatchOutput();
     }
 
     bool start_overlay_certified(const Gpu_Overlay_Work&,const Gpu_Certified_Base&);
 #ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
     void audit_generated_chunk(const World_Generator&,int x,int y,int z);
 #endif
-    SnapshotPoll poll_overlay_snapshot(std::shared_ptr<OverlaySnapshot>& result);
+    SnapshotPoll poll_overlay_snapshot(std::shared_ptr<OverlaySnapshot>& result, GpuRecoveryWords* recovery=nullptr);
 
     // Owner-thread lease query. No allocation or fence wait. A false result
     // is temporary backpressure, not a failed certificate.
     bool overlaySnapshotAvailable() const noexcept {
+        if(recordingPending() || disabled_)return false;
         for(const auto& entry:overlaySnapshots_)if(!entry || entry.use_count()==1)return true;
         return false;
     }
     void abandon() noexcept; // invalidate result; retain in-flight resources until destruction
-    uint64_t base_ticket() const noexcept {return baseTicket_;}
-    OverlayReference overlay_reference() const noexcept {return lastOverlayReference_;}
+    uint64_t base_ticket() const noexcept {return recordingPending() || disabled_ ? 0 : baseTicket_;}
+    OverlayReference overlay_reference() const noexcept {return recordingPending() || disabled_ ? OverlayReference{} : lastOverlayReference_;}
     bool enabled()const noexcept{return !disabled_;}
     void setFrameGpuMs(double ms) noexcept {frameGpuMs_=ms;}
     // Called every worldgen pump: this only gates NEW GPU slices, never
@@ -89,6 +94,10 @@ public:
         return frameGpuMs_ > 0.0 && frameGpuMs_ < ResumableWorldgenBudget::frameTargetMs * 0.70;
     }
 private:
+    void check(VkResult result, const char* operation) const;
+    VkResult pollFence() const noexcept;
+    VkResult resetFenceForSubmit() noexcept;
+    void retireSubmission() noexcept;
     void initialize(const World_Generator&);
     void initialize_commands();
     void initialize_overlay();
@@ -111,6 +120,8 @@ private:
     size_t baseSubmitCount_=0, baseMeasuredBatches_=0;
     double baseMeasuredGpuMs_=0.0;
     std::future<bool> baseRecording_;
+    // Owner-only: valid even when ready, until get() transfers ownership back.
+    bool recordingPending() const noexcept { return baseRecording_.valid(); }
     bool basePending_=false,baseInFlight_=false;
     size_t baseNext_=0,baseInFlightSegments_=0;
     bool baseWorkGrant_=true, baseBudgetInitialized_=false;
@@ -171,6 +182,7 @@ private:
     VkCommandPool pool_=VK_NULL_HANDLE;
     VkCommandBuffer cmd_=VK_NULL_HANDLE;
     VkFence fence_=VK_NULL_HANDLE;
+    mutable VulkanSubmissionFence submissionFence_;
     VkSemaphore workTimeline_=VK_NULL_HANDLE;
     uint64_t workTimelineValue_=0;
     VkQueryPool timestamps_=VK_NULL_HANDLE;

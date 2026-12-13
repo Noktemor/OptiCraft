@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "core/game/Game_Entity_Frame_Exchange.h"
 namespace OptiCraft::Vulkan {
 inline constexpr unsigned EntityBones=64;
 struct EntityVertex {
@@ -22,8 +23,34 @@ struct EntityAsset {
 struct alignas(16) EntityPose {
     std::array<float,16> model{};
     std::array<std::array<float,16>,EntityBones> bones{};
-    std::array<float,4> options{}; // x skin count, y hurt flash, z ambient
+    std::array<float,4> options{}; // x skin count, y hurt flash, z ambient, w packed sky/block + 1 (zero: unsampled)
 };
 static_assert(sizeof(EntityPose)==64+64*EntityBones+16);
-struct EntityDraw {std::shared_ptr<const EntityAsset> asset;EntityPose pose;std::string hiddenMaterial;};
+// CPU-only immutable animation data. The rig is shared by all poses of a model;
+// samples contain no live Mob, graphics resource, or previous-frame reference.
+struct EntityRigJoint {
+    int parent=-1;
+    std::array<float,16> root_parent{},inverse_bind{};
+};
+struct EntityRig {
+    std::vector<EntityRigJoint> joints;
+    std::vector<int> order;
+};
+struct EntityJointSample {
+    std::array<float,3> translation{},scale{1.f,1.f,1.f};
+    std::array<float,4> rotation{1.f,0.f,0.f,0.f}; // w,x,y,z
+    bool hidden=false;
+    bool operator==(const EntityJointSample&) const = default;
+};
+struct EntityAnimationSample {
+    std::array<float,3> position{};
+    float yaw=0.f,roll=0.f,pivot=0.f,scale=1.f;
+    std::shared_ptr<const EntityRig> rig;
+    std::vector<EntityJointSample> joints;
+};
+struct EntityDraw {
+    std::shared_ptr<const EntityAsset> asset;EntityPose pose;std::string hiddenMaterial;Entity_Visual_Motion motion;
+    std::shared_ptr<const EntityAnimationSample> animation,previous_animation;
+    bool interpolate_skeleton=false;
+};
 }

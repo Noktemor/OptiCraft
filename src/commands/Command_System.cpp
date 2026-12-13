@@ -6,6 +6,7 @@
 #include "world/dimensions/Dimension.h"
 
 #include <cstdint>
+#include <charconv>
 #include <cstdlib>
 #include <random>
 
@@ -122,12 +123,15 @@ struct Command_Info {
 const Command_Info k_commands[] = {
     {"waypoint", "/waypoint <add|temp|at|move|remove|rename|hide|global|color|symbol|group|set|dimension|share|tp|list> [name]", "Manage map points; quote names with spaces"},
     {"minimap", "/minimap <setting> <value>", "Configure minimap (F8)"},
+    {"expedition", "/expedition [start|status|mark|report|abandon]", "Signal Crypts contracts"},
+    {"atlas", "/atlas [list [page]|latest|info <id>|mark <id>]", "Expedition journal and map markers"},
     {"volume", "/volume [0-100]", "Master sound volume"},
     {"help",        "/help [command]",                              "List commands"},
     {"tp",          "/tp <x> <y> <z>",                              "Teleport (~ = relative)"},
     {"tpbiome",     "/tpbiome <biome>",                             "Teleport to nearest biome"},
     {"locatebiome", "/locatebiome <biome>",                         "Print coords of nearest biome"},
     {"time",        "/time set <day|noon|night|midnight|ticks>",    "Set time of day (also: add, query)"},
+    {"weather",     "/weather <clear|cloudy|rain>", "Change the current weather"},
     {"tick",        "/tick speed <multiplier>",                    "Change simulation speed"},
     {"killall",     "/killall",                                     "Kill all mobs"},
     {"kill",        "/kill",                                        "Kill yourself (respawn)"},
@@ -135,8 +139,9 @@ const Command_Info k_commands[] = {
     {"gamemode",    "/gamemode <creative|survival>",                "Change game mode"},
     {"fly",         "/fly",                                         "Toggle flying"},
     {"give",        "/give <block> [count]",                        "Give item (Survival)"},
+    {"testforblock", "/testforblock <x> <y> <z> <block>", "Check a loaded block (~ ok)"},
     {"setblock",    "/setblock <x> <y> <z> <block>",                "Place a block (~ ok)"},
-    {"summon",      "/summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper> [count]", "Spawn mobs near you"},
+    {"summon",      "/summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler> [count]", "Spawn mobs near you"},
     {"breed",       "/breed <pig|cow|sheep|horse|chicken>",                 "Make all adult animals of a kind ready to breed"},
     {"clear",       "/clear",                                       "Remove dropped items"},
     {"enchant",     "/enchant durability <1-3>",                    "Enchant held tool/armor (durability)"},
@@ -202,6 +207,29 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         return true;
     }
 
+    if(cmd=="expedition"){
+        const auto sub=args.size()>1?to_lower(args[1]):"status";
+        if(args.size()>2||(sub!="start"&&sub!="status"&&sub!="mark"&&sub!="report"&&sub!="abandon")){
+            reply="Usage: /expedition [start|status|mark|report|abandon]";
+            return false;
+        }
+        return game.crypt_command(sub,reply);
+    }
+    if(cmd=="atlas"){
+        const std::string sub=args.size()>1?to_lower(args[1]):"list";
+        std::size_t number=1;
+        if(args.size()==3) {
+            const auto& token=args[2];
+            const auto parsed=std::from_chars(token.data(),token.data()+token.size(),number);
+            if(parsed.ec!=std::errc{} || parsed.ptr!=token.data()+token.size() || !number)
+                {reply="Use a positive atlas number.";return false;}
+        }
+        if ((sub=="list" && args.size()<=3) || (sub=="latest" && args.size()==2) ||
+            ((sub=="info" || sub=="mark") && args.size()==3))
+            return game.expedition_command(sub,number,reply);
+        reply="Usage: /atlas [list [page]|latest|info <id>|mark <id>]";
+        return false;
+    }
     if(cmd=="minimap"){
         auto& map=game.minimap_for_commands();if(args.size()==3&&map.set_option(to_lower(args[1]),args[2])){game.save_settings();reply="Minimap setting updated";return true;}reply="Use F8 for settings or /minimap <setting> <value>";return false;
     }
@@ -310,6 +338,15 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
 
         reply = "Usage: /time set <day|noon|night|midnight|ticks>  |  /time add <ticks>  |  /time query";
         return false;
+    }
+
+    if (cmd=="weather") {
+        const auto value=args.size()==2?to_lower(args[1]):"";
+        if(value=="clear")game.set_weather(Weather::Clear);
+        else if(value=="cloudy")game.set_weather(Weather::Cloudy);
+        else if(value=="rain")game.set_weather(Weather::Rain);
+        else{reply="Usage: /weather <clear|cloudy|rain>";return false;}
+        reply="Weather: "+value;return true;
     }
 
     // --- /tick -------------------------------------------------------------
@@ -423,7 +460,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         const glm::vec3 p = game.get_player_position();
         const glm::ivec3 origin(static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)),
                                 static_cast<int>(std::floor(p.z)));
-        if (!game.build_dungeon(origin, seed)) { reply = "Dungeon partly built (out of world bounds?)"; return false; }
+        if (!game.build_dungeon(origin, seed)) { reply = "Dungeon build rejected (bounds, unloaded chunks, existing containers or resources)"; return false; }
         reply = "Dungeon built, seed " + std::to_string(seed);
         return true;
     }
@@ -533,8 +570,9 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         }
         if (args.size() != 2) { reply = "Usage: /portal <dimension|build nether|build rift|ignite|status>  (" + names + ")"; return false; }
         const std::string target = to_lower(args[1]);
-        if (!game.switch_dimension(target)) { reply = "Unknown dimension: " + args[1] + "  (" + names + ")"; return false; }
-        reply = "Portal: now in " + std::string(get_dimension_info(dimension_from_name(target)).display_name);
+        if (!find_dimension_info(target)) { reply = "Unknown dimension: " + args[1] + "  (" + names + ")"; return false; }
+        if (!game.switch_dimension(target)) { reply = "Dimension transition request rejected; see game log"; return false; }
+        reply = "Portal: requested " + std::string(get_dimension_info(dimension_from_name(target)).display_name);
         return true;
     }
 
@@ -552,8 +590,8 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     }
 
     // --- /setblock x y z <block> ------------------------------------------------
-    if (cmd == "setblock") {
-        if (args.size() != 5) { reply = "Usage: /setblock <x> <y> <z> <block>"; return false; }
+    if (cmd == "setblock" || cmd == "testforblock") {
+        if (args.size() != 5) { reply = "Usage: /"+cmd+" <x> <y> <z> <block>"; return false; }
         const glm::vec3 base = game.get_player_position();
         glm::vec3 pos;
         if (!parse_coord(args[1], base.x, pos.x) ||
@@ -565,9 +603,20 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         Block_Types type;
         if (!find_block(args[4], true, type)) { reply = "Unknown block: " + args[4]; return false; }
 
+        if(!std::isfinite(pos.x)||!std::isfinite(pos.y)||!std::isfinite(pos.z)||
+           glm::any(glm::greaterThan(glm::abs(pos),glm::vec3(16000000.f)))){
+            reply="Coordinates out of range.";return false;
+        }
         const int x = static_cast<int>(std::floor(pos.x));
         const int y = static_cast<int>(std::floor(pos.y));
         const int z = static_cast<int>(std::floor(pos.z));
+        if(cmd=="testforblock") {
+            const auto actual=game.inspect_block_at(x,y,z);
+            if(!actual){reply="Block is outside the loaded world.";return false;}
+            const auto name=*actual==Block_Types::Air?"Air":get_block_props(*actual).name;
+            reply=(*actual==type?"Matched ":"Found ")+name;
+            return *actual==type;
+        }
         if (!game.set_block_at(x, y, z, type)) {
             reply = "Can't place there (chunk not loaded or Y outside the world)";
             return false;
@@ -581,8 +630,8 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     if (cmd == "summon") {
         std::string what = args.size() >= 2 ? to_lower(args[1]) : "pig";
         if (what.size() > 1 && what.back() == 's') what.pop_back(); // pigs -> pig, skeletons -> skeleton
-        const char* usage = "Usage: /summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper> [count]";
-        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "skeleton" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" ) {
+        const char* usage = "Usage: /summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler> [count]";
+        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "skeleton" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" && what != "ashen_wolf" && what != "dappled_ocelot" && what != "crested_whistler") {
             reply = usage;
             return false;
         }
@@ -609,6 +658,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (what == "basalt_hopper") spawned = game.summon_enemy(Hostile_Kind::BasaltHopper,count);
         else if (what == "ashen_wolf") spawned = game.summon_aquatic(Aquatic::Kind::Wolf,count);
         else if (what == "dappled_ocelot") spawned = game.summon_aquatic(Aquatic::Kind::Ocelot,count);
+        else if (what == "crested_whistler") spawned = game.summon_aquatic(Aquatic::Kind::CrestedWhistler,count);
         else if (what == "fish") spawned = game.summon_aquatic(Aquatic::Kind::Fish,count);
         else if (what == "jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::Jellyfish,count);
         else if (what == "dolphin") spawned = game.summon_aquatic(Aquatic::Kind::Dolphin,count);
@@ -669,14 +719,16 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
         partial = ends_with_space ? "" : tokens.back();
         for (size_t i = 0; i < word_index; ++i) prefix_text += tokens[i] + " ";
 
-        if (cmd == "give" && word_index == 1) {
+        if (cmd == "expedition" && word_index == 1) {
+            candidates = {"start","status","mark","report","abandon"};
+        } else if (cmd == "give" && word_index == 1) {
             const Block_Registry& registry = Block_Registry::get_instance();
             for (size_t raw_id = 1; raw_id < Block_Registry::get_instance().id_capacity(); ++raw_id) {
                 const Block_ID id = static_cast<Block_ID>(raw_id);
                 const std::string& name = registry.get_properties(id).name;
                 if (!name.empty()) candidates.push_back(block_key(name));
             }
-        } else if (cmd == "setblock" && word_index == 4) {
+        } else if ((cmd == "setblock" || cmd == "testforblock") && word_index == 4) {
             const Block_Registry& registry = Block_Registry::get_instance();
             for (size_t raw_id = 0; raw_id < Block_Registry::get_instance().id_capacity(); ++raw_id) {
                 const Block_ID id = static_cast<Block_ID>(raw_id);
@@ -694,7 +746,7 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
         } else if (cmd == "time" && word_index == 2 && to_lower(tokens[1]) == "set") {
             candidates = {"day", "noon", "sunset", "night", "midnight", "sunrise"};
         } else if (cmd == "summon" && word_index == 1) {
-            candidates = {"pig", "horse", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish"};
+            candidates = {"pig", "horse", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish", "ashen_wolf", "dappled_ocelot", "crested_whistler"};
         } else if (cmd == "breed" && word_index == 1) {
             candidates = {"pig", "horse", "cow", "sheep", "chicken"};
         } else if (cmd == "portal" && word_index == 1) {

@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <glm/glm.hpp>
 #include "rendering/Shader.h"
+#include "rendering/Chunk_Cache_Inbox.h"
 #include "world/chunks/Chunk.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "math/Hash_Utils.h"
@@ -36,7 +37,6 @@ private:
     Shader* m_item_shader_ptr = nullptr;
     Texture m_sun_texture;
     Texture m_moon_texture;
-    Texture m_night_sky_texture;
     Texture m_cloud_texture;
     unsigned int m_item_vao = 0;
     unsigned int m_item_vbo = 0;
@@ -73,10 +73,12 @@ private:
 
     struct Chunk_GL_Resources {
         uint64_t mesh_version = 0;
+        uint64_t submitted_urgent_version = 0; // graphics-owned acknowledgement
         std::array<Section_Occlusion_State, Config::chunk_section_count> occlusion{};
         // Ручка чанка в пуле GPU-мешера (-1 = чанк не на GPU) и версия меша, по которой посчитаны квады.
         int gpu_handle = -1;
         uint64_t gpu_version = 0;
+        uint64_t gpu_readback_ticket = 0;
         // Версия геометрии, по которой лежат квады в пуле (Chunk_Meshes::geometry_version). Световой проход
         // (light_only) совпадает с ней — квады не пересоздаются, обновляется только световой объём.
         uint64_t gpu_geometry_version = 0;
@@ -101,6 +103,7 @@ private:
         // (gpu_pending_regrow) — и только в последнем случае ручка остаётся занятой без работы на GPU.
         bool gpu_pending_in_flight = false;
         uint64_t gpu_pending_version = 0;
+        uint64_t gpu_pending_readback_ticket = 0;
         uint64_t gpu_pending_geometry_version = 0;
         uint8_t gpu_pending_lod_stride = 1;
         std::array<uint32_t, kGpuStreams> gpu_pending_first{};
@@ -118,6 +121,12 @@ private:
     };
 
     std::unordered_map<glm::ivec3, Chunk_GL_Resources, Chunk_Key_Hash> m_chunk_gl_cache;
+    using Cache_Inbox = Chunk_Cache_Inbox<glm::ivec3>;
+    Cache_Inbox m_chunk_cache_inbox;
+    uint64_t m_applied_cache_revision = 0; // graphics owner only
+    bool prepare_chunk_cache(std::uint64_t snapshot_revision);
+    void apply_chunk_cache_batch(Cache_Inbox::Batch batch);
+    void erase_chunk_cache_on_graphics_owner(const glm::ivec3& position);
     // Буферы кадра переиспользуются между кадрами (без аллокаций): чанки по расстоянию, их порядок и
     // ресурсы — параллельные массивы (m_frame_res[i] относится к m_frame_order[i]).
     struct Frame_Sort_Item { float distance_sq; const Renderable_Chunk* chunk; size_t original_order; };
@@ -237,6 +246,9 @@ private:
         std::vector<glm::ivec3> positions;
         std::vector<uint64_t> versions;
         std::vector<int> handles;
+        std::vector<uint64_t> tickets;
+        unsigned failed_maps = 0;
+        bool fence_failure_logged = false;
         std::vector<uint8_t> pending_geometry; // 1 = COW-кандидат, 0 = light-only active update
         // Метки GL_TIMESTAMP до и после компьют-диспетчеризации этого батча: по ним считается, сколько
         // миллисекунд GPU стоит один чанк, и от этого зависит размер следующих батчей.
@@ -311,9 +323,14 @@ private:
         uint32_t entries = 0;
     };
     bool m_gpu_ready = false;
+    size_t m_gpu_batch_capacity = 0;
+    bool m_gpu_sync_residency_complete = false;
     bool m_gpu_sync_residency = false;   // true — загрузить всё сразу и дождаться счётчиков (изометрический снимок)
     unsigned int m_gpu_greedy_program = 0;
     unsigned int m_gpu_misc_program = 0;
+    std::array<unsigned int,3> m_gpu_misc_software_programs{};
+    std::array<int,3> m_gpu_misc_software_counts{};
+    bool m_gpu_misc_software_split = false;
     unsigned int m_gpu_cull_program = 0;
     unsigned int m_gpu_hiz_copy_program = 0;
     unsigned int m_gpu_hiz_reduce_program = 0;
@@ -446,9 +463,11 @@ private:
     size_t m_gpu_order_capacity = 0;        // записей
     size_t m_gpu_cmd_capacity = 0;          // команд
     size_t m_gpu_cmd_meta_capacity_bytes = 0;
-    struct Gpu_Cull_Stats_Readback { unsigned int buffer = 0; GLsync fence = nullptr; };
+    struct Gpu_Cull_Stats_Readback { unsigned int buffer = 0; GLsync fence = nullptr; bool pending = false; bool fence_failure_logged = false; };
     std::array<Gpu_Cull_Stats_Readback, 3> m_gpu_cull_stats_readbacks{};
     size_t m_gpu_cull_stats_write = 0;
+    uint64_t m_gpu_readback_serial = 0; // never reset on world/cache changes
+    std::vector<uint32_t> m_gpu_readback_staging;
     // Previous-frame hierarchical Z. It is used only while the view, viewport and
     // resident mesh set remain unchanged; otherwise it is invalidated conservatively.
     // Half-resolution depth-only target for current-frame camera-ray visibility. It keeps
@@ -521,7 +540,9 @@ public:
     void set_occlusion_enabled(bool enabled) { m_occlusion_enabled = enabled; } // toggles current-frame GPU visibility
     // Изометрический снимок: чанки грузятся на GPU все сразу, кадр ждёт счётчиков квадов (без этого часть
     // чанков доехала бы до видеокарты в следующих кадрах, а снимок должен быть полным).
-    void set_gpu_sync_residency(bool enabled) { m_gpu_sync_residency = enabled; }
+    void set_gpu_sync_residency(bool enabled) { m_gpu_sync_residency = enabled; m_gpu_sync_residency_complete = false; }
+    bool is_gpu_sync_residency_enabled() const noexcept { return m_gpu_sync_residency; }
+    bool gpu_sync_residency_complete() const { return m_gpu_sync_residency_complete; }
     // Только для проверок (harness): квады потока (вид, секция) из пула как лежат в видеопамяти (записи по 16 байт).
     // false, если чанк сейчас не на GPU. Читает видеопамять, вне кадра.
     bool debug_gpu_section_quads(const glm::ivec3& chunk_position, int section, std::vector<glm::uvec4>& out,
@@ -585,6 +606,7 @@ public:
     void clear_screen(float r, float g, float b, float a = 1.0f);
 
     void render_chunks(const std::vector<Renderable_Chunk>& chunks,
+                       std::uint64_t cache_revision,
                        const glm::mat4& view,
                        const glm::mat4& projection,
                        float ambient_intensity,
@@ -618,7 +640,9 @@ public:
     void render_dropped_items(const std::vector<Vertex>& vertices,
                               const glm::mat4& view,
                               const glm::mat4& projection,
-                              float ambient_intensity);
+                              float ambient_intensity,
+                              const glm::vec3& light_viewer=glm::vec3(0),
+                              const glm::vec4& held_light=glm::vec4(0));
 
     // Шейдер мобов (skinning) — см. assets/shaders/mob_vertex.glsl / mob_fragment.glsl
     // и src/mobs/Mob.cpp. Нужен вызывающему коду (Game), чтобы передать его в Mob::render().
@@ -634,7 +658,12 @@ public:
     size_t get_last_culled_section_count() const { return m_last_culled_section_count; }
     size_t get_last_occluded_section_count() const { return m_last_occluded_section_count; }
     float get_last_gpu_frame_ms() const { return m_last_gpu_frame_ms; }
-    void invalidate_chunk_cache(const glm::ivec3& chunk_pos);
+    // World-owner calls only post notifications; no GL operations here.
+    void invalidate_chunk_cache(const glm::ivec3& chunk_pos) { m_chunk_cache_inbox.post(chunk_pos); }
+    void reset_chunk_cache() { m_chunk_cache_inbox.reset_world(); }
+    [[nodiscard]] std::uint64_t chunk_cache_revision() const { return m_chunk_cache_inbox.revision(); }
+    // Graphics-owner only, outside any active render_chunks call.
+    std::uint64_t drain_chunk_cache();
 };
 
 #endif // OPTICRAFT_RENDERER_H

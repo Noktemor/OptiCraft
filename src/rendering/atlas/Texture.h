@@ -17,6 +17,8 @@ private:
     int m_height;
     int m_channels;
     bool m_is_loaded;
+    bool m_model_nearest = true;
+    bool m_model_mipmaps = false;
     std::vector<uint8_t> m_model_rgba; // unflipped glTF texture retained for Vulkan
 
 public:
@@ -40,6 +42,12 @@ public:
     // а не как отдельный файл на диске). debug_name — только для логов.
     bool load_from_memory(const unsigned char* data, int data_size, const std::string& debug_name = "<memory>",
                           bool flip_vertically = true, bool nearest = false);
+
+    // CPU-only glTF decoding; upload and retirement belong to the graphics owner.
+    bool load_model_from_file(const std::string& path, bool nearest);
+    bool load_model_from_memory(const unsigned char* data, int size, bool nearest);
+    bool upload_model_to_opengl();
+    void abandon_model_gl() noexcept { m_texture_id = 0; }
 
     // Привязка к текстурному юниту
     void bind(unsigned int texture_unit = 0) const;

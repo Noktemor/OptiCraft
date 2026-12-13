@@ -15,6 +15,9 @@
 
 #include "utils/configs/Config_Farming.h"
 #include "world/crafting/Farming_Rules.h"
+#include "world/crafting/Gourd_Rules.h"
+#include <functional>
+#include <optional>
 #include <glm/glm.hpp>
 #include <random>
 #include <string>
@@ -22,10 +25,11 @@
 #include <vector>
 #include "world/blocks/Block_Types.h"
 #include "math/Hash_Utils.h"
+#include "world/crafting/Resident_Plant_Map.h"
 
 class Chunk_Manager;
 
-enum class Crop_Kind : uint8_t { Wheat = 0, Carrot = 1, Potato = 2 };
+enum class Crop_Kind : uint8_t { Wheat = 0, Carrot = 1, Potato = 2, Pumpkin = 3, Melon = 4 };
 
 class Crop_Manager {
 public:
@@ -34,7 +38,14 @@ public:
     // --- Справочные функции (без состояния) ---
     static bool is_crop_block(Block_Types type);
     static Crop_Kind kind_of(Block_Types crop_block);
-    static int stage_of(Block_Types crop_block);              // 0..3
+    static int stage_of(Block_Types crop_block);
+    static std::optional<Crop_Kind> seed_kind(Block_Types item) noexcept;
+    static constexpr Block_Types fruit_of(Crop_Kind kind) noexcept {
+        return kind==Crop_Kind::Pumpkin?Block_Types::Pumpkin:kind==Crop_Kind::Melon?Block_Types::Melon:Block_Types::Air;
+    }
+    static constexpr Block_Types stem_seed(Crop_Kind kind) noexcept {
+        return kind==Crop_Kind::Pumpkin?Block_Types::Pumpkin_Seeds:kind==Crop_Kind::Melon?Block_Types::Melon_Seeds:Block_Types::Air;
+    }              // 0..3
     static Block_Types crop_block(Crop_Kind kind, int stage); // stage 0..3
     static bool is_mature(Block_Types crop_block) { return stage_of(crop_block) >= 3; }
     static bool is_farmland(Block_Types type);                // любая грядка (сухая/мокрая/дикая)
@@ -43,6 +54,9 @@ public:
 
     // Посадить росток в pos (блок в мире ставит вызывающий). Время роста выбирается случайно.
     void plant(const glm::ivec3& pos, Crop_Kind kind);
+    // Owner-thread admission: false leaves the grid and plant indices unchanged.
+    bool plant_world(const glm::ivec3& pos, Crop_Kind kind, Chunk_Manager& world);
+    bool till_world(const glm::ivec3& pos, Block_Types farmland, Chunk_Manager& world, bool clear_above);
     // Грядки без ростков тоже гидратируются, высыхают и могут стать землёй.
     void register_farmland(const glm::ivec3& pos, bool initially_wet);
     // Возвращает false при отсутствии грядки или неудачной записи в мир.
@@ -57,7 +71,7 @@ public:
 
     // Двигает рост. В out_changed попадают позиции блоков, которые изменились (для обновления меша).
     void update(float delta_time, Chunk_Manager& chunk_manager, std::vector<glm::ivec3>& out_changed,
-                bool raining = false);
+                bool raining = false, const std::function<bool(glm::ivec3)>& blocked={});
 
     std::string serialize() const;
     void deserialize(const std::string& text);
@@ -67,17 +81,17 @@ private:
         Crop_Kind kind = Crop_Kind::Wheat;
         float progress = 0.0f;   // накопленное «время роста», секунды
         float total = 240.0f;    // сколько нужно набрать до спелости
-        float wet_timer = 0.0f;  // до следующей проверки воды
-        bool wet = false;
+        float fruit_wait=Gourd_Rules::fruit_wait_seconds; // only read for fruiting stems
     };
     struct Soil {
         uint8_t moisture = 0;       // 0..7, промежуточная влажность сохраняется между сессиями
         float check_left = 0.f;
         float dry_age = 0.f;
     };
-    std::unordered_map<glm::ivec3, Crop, Chunk_Key_Hash> m_crops;
-    std::unordered_map<glm::ivec3, Soil, Chunk_Key_Hash> m_soils;
-    std::unordered_map<glm::ivec3, float, Chunk_Key_Hash> m_composters;
+    Resident_Plant_Map<Crop> m_crops;
+    Resident_Plant_Map<Soil> m_soils;
+    Resident_Plant_Map<float> m_composters;
+    std::vector<glm::ivec3> m_active_positions;
     std::mt19937 m_rng;
 };
 

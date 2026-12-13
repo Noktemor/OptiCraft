@@ -276,14 +276,25 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                         (materials[below].flags&K_OCCLUDES)!=0u && materials[below].shape==0u &&
                         !((nm.flags&K_OCCLUDES)!=0u && nm.shape==0u);
                 }
-                bool component=((nm.flags&K_SHAPED)!=0u&&nm.shape==4u)||
-                    (neighbor>=157u && neighbor<=164u);
+                const bool diode=neighbor==163u||neighbor==164u||neighbor==680u;
+                bool component=((nm.flags&K_SHAPED)!=0u&&(nm.shape==4u||nm.shape==11u))||
+                    (neighbor>=157u && neighbor<=162u)||diode||
+                    (neighbor>=965u && neighbor<=967u); // cell / detector rail
+                if(mount==0u){
+                    if(diode)component=all(equal(step,floorDirs[neighborMount&3u]))||
+                        all(equal(step,-floorDirs[neighborMount&3u]));
+                    else if(neighbor==511u)component=neighborMount<4u&&d==neighborMount;
+                    else if(neighbor==683u)component=true;
+                }
                 if(direct||up||down||component)arms|=1u<<d;
                 if(up)rising|=1u<<d;
             }
             // Индекс формы на GPU совпадает с Copper_Wire_Shape::encode_floor / encode_wall.
             if(mount==0u){
                 const uint weights[4]=uint[4](1u,3u,9u,27u);
+                if(arms==0u)arms=(meta&64u)!=0u?0u:15u;
+                else if((arms&5u)==0u)arms=10u;
+                else if((arms&10u)==0u)arms=5u;
                 shapeMeta=0u;
                 for(uint d=0u;d<4u;++d){
                     const uint bit=1u<<d;
@@ -299,6 +310,29 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                 shapeMeta=81u+(mount-1u)*32u+arms*2u+(bridge?1u:0u);
             }
         }
+        // Keep the liquid only inside the bowl, in the same count/emit
+        // branch. Shaped quads use fixed height instead of terrain water.
+        if(id==418u && meta>=1u && meta<=4u){
+            uint h=16u+12u*min(meta,3u);
+            uint liquid=meta==4u?44u:7u;
+            uint lo=8u|(h<<7u)|(8u<<14u),hi=56u|(h<<7u)|(56u<<14u);
+            add(job,s,slot,liquid,index,0u,K_SHAPED,2u,lo,hi,0u,0u,0u,0u);
+        }
+        if(id==424u&&meta>=1u&&meta<=14u){
+            const uint plants[14]=uint[14](9u,440u,445u,446u,441u,442u,443u,128u,129u,124u,130u,131u,132u,30u);
+            uint plant=plants[meta-1u];
+            const uint lo=16u|(12u<<7u)|(16u<<14u),hi=48u|(44u<<7u)|(48u<<14u);
+            const uint potted=0x04000000u|(3u<<4u); // fixed crossed sprite, top material face
+            add(job,s,slot,plant,index,0u,K_FLORA,potted|6u,lo,hi,0u,0u,0u,0u);
+            add(job,s,slot,plant,index,0u,K_FLORA,potted|7u,lo,hi,0u,0u,0u,0u);
+        }
+        bool fullDoor=false;
+        if(mat.shape==9u){
+            const bool upper=(meta&8u)!=0u;
+            const ivec3 other=p+ivec3(0,upper?-1:1,0);
+            fullDoor=blockAt(s,other)==id&&((metaAt(s,other)^meta)&15u)==8u;
+            if(fullDoor&&upper)return;
+        }
         ShapeRange r=shapeRanges[mat.shape*256u+shapeMeta];
         for(uint b=0u;b<r.count;b++){
             ShapeBox box=shapeBoxes[r.first+b];
@@ -307,10 +341,17 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                 uint axis=face>>1u;
                 bool positive=(face&1u)==0u;
                 uint border=positive?coord(box.hi,axis):coord(box.lo,axis);
-                if((positive && border==64u)||(!positive && border==0u)){
+                if(!fullDoor&&((positive && border==64u)||(!positive && border==0u))){
                     if(!exposed(s,p,id,face,kind))continue;
                 }
-                add(job,s,slot,id,index,meta,kind,face,box.lo,box.hi,0u,0u,0u,0u);
+                // Bits 4..6 carry a material face + 1 for shaped components.
+                // The physical face remains in bits 0..3.
+                uint materialFace=mat.shape==23u?(b==0u?3u:(b==3u?4u:1u)):0u;
+                if(mat.shape==9u||mat.shape==10u)
+                    materialFace=coord(box.hi,axis)-coord(box.lo,axis)<=12u?
+                        (fullDoor?5u:(mat.shape==9u&&(meta&8u)!=0u?4u:3u)):1u;
+                const uint fullHeight=fullDoor?0x02000000u:0u;
+                add(job,s,slot,id,index,meta,kind,face|(materialFace<<4u)|fullHeight,box.lo,box.hi,0u,0u,0u,0u);
             }
         }
     }else if(kind==K_LIQUID){

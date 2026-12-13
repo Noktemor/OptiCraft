@@ -1,6 +1,9 @@
 #include "world/crafting/Smelting.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include "entities/player/Inventory.h"
 #include <filesystem>
 #include "utils/text/Json.h"
 #include "utils/logging/Logger.h"
@@ -65,8 +68,15 @@ void Smelting_Registry::load_from_file(const std::string& path) {
             recipe.output = resolve(json_read_string(field_or_null(entry.find("output"))));
             if (recipe.input == Block_Types::Air || recipe.output == Block_Types::Air) continue;
 
-            recipe.output_count = std::max(1, json_read_int(field_or_null(entry.find("count")), 1));
-            recipe.time_seconds = std::max(0.1f, json_read_float(field_or_null(entry.find("time")), 10.0f));
+            const auto& count = field_or_null(entry.find("count"));
+            const double raw_count = count.is_number() ? count.number_value : 1.0;
+            if (!std::isfinite(raw_count) || raw_count < 0.5 ||
+                std::round(raw_count) > max_stack_for(recipe.output)) continue;
+            recipe.output_count = static_cast<int>(std::round(raw_count));
+            const auto& duration = field_or_null(entry.find("time"));
+            const double raw_time = duration.is_number() ? duration.number_value : 10.0;
+            if (!std::isfinite(raw_time) || raw_time <= 0.0 || raw_time > std::numeric_limits<float>::max()) continue;
+            recipe.time_seconds = std::max(0.1f, static_cast<float>(raw_time));
             m_recipes[static_cast<Block_ID>(recipe.input)] = recipe;
         }
     }
@@ -78,8 +88,12 @@ void Smelting_Registry::load_from_file(const std::string& path) {
             const Block_Types item = resolve(json_read_string(field_or_null(entry.find("item"))));
             if (item == Block_Types::Air) continue;
 
-            const float burn_time = json_read_float(field_or_null(entry.find("burn_time")), 0.0f);
-            if (burn_time > 0.0f) m_fuel_seconds[static_cast<Block_ID>(item)] = burn_time;
+            const auto& duration = field_or_null(entry.find("burn_time"));
+            const double raw_time = duration.is_number() ? duration.number_value : 0.0;
+            if (std::isfinite(raw_time) && raw_time > 0.0 && raw_time <= std::numeric_limits<float>::max()) {
+                const float burn_time = static_cast<float>(raw_time);
+                if (burn_time > 0.f) m_fuel_seconds[static_cast<Block_ID>(item)] = burn_time;
+            }
         }
     }
 }

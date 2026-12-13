@@ -502,11 +502,14 @@ Cave_Network::Cave_Network(uint32_t seed, Height_Fn height, int sea_level)
     m_grad = newOpenSimplexGradients(static_cast<OpenSimplexEnv*>(m_env), static_cast<long>(seed));
 }
 
-Cave_Network::~Cave_Network() = default;
+Cave_Network::~Cave_Network() {
+    freeOpenSimplexGradients(static_cast<OpenSimplexGradients*>(m_grad));
+    freeOpenSimplexEnv(static_cast<OpenSimplexEnv*>(m_env));
+}
 
-void Cave_Network::use_fp32_contract(bool enabled){
-    if(m_fp32==enabled)return;
-    clear_cache();m_id=g_next_id.fetch_add(1);m_fp32=enabled;
+void Cave_Network::use_fp32_contract(bool enabled,bool ridge){
+    if(m_fp32==enabled && m_ridge==ridge)return;
+    clear_cache();m_id=g_next_id.fetch_add(1);m_fp32=enabled;m_ridge=ridge;
 }
 bool Cave_Network::export_gpu_noise_tables(Gpu_Noise_Tables& out) const {
     return export_noise_tables(static_cast<OpenSimplexEnv*>(m_env),static_cast<OpenSimplexGradients*>(m_grad),out);
@@ -521,33 +524,45 @@ void Cave_Network::build_fp32_region(Region& region) const {
     auto height=[&](int x,int z){int lx=x-(region.x0-320),lz=z-(region.z0-320);
         if(lx<0||lz<0||lx>=896||lz>=896)return m_height(x,z);
         auto& value=heights[lz*896+lx];if(value==INT32_MIN)value=m_height(x,z);return value;};
-    Worldgen_FP32::CaveStamps producer(noise,height,region.x0,region.z0,256);producer.generate(m_seed);
+    Worldgen_FP32::CaveStamps producer(noise,height,region.x0,region.z0,256);producer.useRidgeNoise(m_ridge);producer.generate(m_seed);
     Gpu_Cave_Dispatch::Tables caveTables;if(!export_gpu_tables(caveTables))throw std::runtime_error("Cave 2D tables unavailable");
     auto climateTables=std::make_unique<Gpu_Climate_Tables>();
     for(int i=0;i<2048;++i){climateTables->permutation[i]=caveTables.permutation[i];climateTables->gradient[i]={caveTables.gradient[i].x,caveTables.gradient[i].y,0,0};}
     for(int i=0;i<32;++i){const auto& v=caveTables.lattice[i];climateTables->lattice[i]={v.dx,v.dy,0,0,v.x,v.y,0,0};}
     auto kernel=std::make_unique<Worldgen_FP32::Climate>(*climateTables);
+    kernel->useRidgeNoise(m_ridge);
     region.net.assign(size_t(256)*256*kNetNY/64,0);region.water=region.net;
     region.sealed.assign(size_t(256)*256*kSealedNY/64,0);region.flood=region.sealed;
+    std::vector<int> water_edges(size_t(kRegion)*kRegion,INT32_MIN);
     for(const auto& stamp:producer.stamps){
         bool sealed=stamp.type>=2;float margin=stamp.rxz*(sealed?1.10f:1.f);
         int xa=std::max(region.x0,int(std::floor(stamp.x-margin))),xb=std::min(region.x0+255,int(std::ceil(stamp.x+margin)));
         int za=std::max(region.z0,int(std::floor(stamp.z-margin))),zb=std::min(region.z0+255,int(std::ceil(stamp.z+margin)));
         int ya=std::max(sealed?-150:-62,int(std::floor(stamp.y-stamp.ry))),yb=std::min(sealed?-63:130,int(std::ceil(stamp.y+stamp.ry)));
+        if(xa>xb||za>zb||ya>yb)continue;
         for(int z=za;z<=zb;++z)for(int x=xa;x<=xb;++x){
             float dx=(float(x)+.5f-stamp.x)/stamp.rxz,dz=(float(z)+.5f-stamp.z)/stamp.rxz;
             float dx2=dx*dx,dz2=dz*dz,horizontal=dx2+dz2;if(horizontal>(sealed?1.21f:1.f))continue;
-            float rough=1.f,vertical=1.f;int top=yb;
+            float rough=1.f,vertical=1.f;int top=yb,center=0;
             if(sealed){float nx=float(x)*.037f+stamp.x*.001f,nz=float(z)*.037f+stamp.z*.001f;
                 float n=kernel->noise2d(0,nx,nz);rough=.91f+.22f*n;vertical=1.f+.16f*n;
-            }else top=std::min(top,height(x,z)-(stamp.type==1?0:5));
+            }else {
+                center=height(x,z);
+                top=std::min(top,center-(stamp.type==1?0:5));
+            }
             for(int y=ya;y<=top;++y){float dy=(float(y)+.5f-stamp.y)/stamp.ry,dy2=dy*dy;
                 float d=sealed?horizontal+dy2/(vertical*vertical):dx2+dy2+dz2;if(d>rough)continue;
                 if(sealed){auto index=sealed_index(x-region.x0,y,z-region.z0);set_bit(region.sealed,index);if(stamp.type==3)set_bit(region.flood,index);}
                 else{auto index=net_index(x-region.x0,y,z-region.z0);set_bit(region.net,index);
-                    bool wet=y<=m_sea_level&&(y>height(x+1,z)||y>height(x-1,z)||
-                        (y+1<=m_sea_level&&y+1>height(x,z))||(y-1<=m_sea_level&&y-1>height(x,z))||y>height(x,z+1)||y>height(x,z-1));
-                    if(wet)set_bit(region.water,index);
+                    if(y<=m_sea_level){
+                        // All network stamps stop at or below the terrain. The
+                        // vertical neighbour can open a flooded entrance only
+                        // at exactly that height and below sea level.
+                        int& edge=water_edges[size_t(z-region.z0)*kRegion+x-region.x0];
+                        if(edge==INT32_MIN)
+                            edge=std::min({height(x+1,z),height(x-1,z),height(x,z+1),height(x,z-1)});
+                        if(y>edge || (y==center && y<m_sea_level))set_bit(region.water,index);
+                    }
                 }
             }
         }
@@ -627,16 +642,19 @@ Cave_Kind Cave_Network::kind_at(int world_x, int world_y, int world_z) const {
     struct Last_Region {
         uint64_t owner = 0;
         int rx = 0, rz = 0;
-        std::shared_ptr<const Region> region;
+        std::weak_ptr<const Region> region;
     };
     thread_local Last_Region last;
-    if (!(last.region && last.owner == m_id && last.rx == rx && last.rz == rz)) {
-        last.region = fetch_region(rx, rz);
+    auto region = last.owner == m_id && last.rx == rx && last.rz == rz
+        ? last.region.lock() : std::shared_ptr<const Region>{};
+    if (!region) {
+        region = fetch_region(rx, rz);
+        last.region = region;
         last.owner = m_id;
         last.rx = rx;
         last.rz = rz;
     }
-    const Region& r = *last.region;
+    const Region& r = *region;
     const int lx = world_x - r.x0;
     const int lz = world_z - r.z0;
 
@@ -649,6 +667,65 @@ Cave_Kind Cave_Network::kind_at(int world_x, int world_y, int world_z) const {
         if (get_bit(r.sealed, i)) return get_bit(r.flood, i) ? Cave_Kind::Sealed_Flooded : Cave_Kind::Sealed_Dry;
     }
     return Cave_Kind::None;
+}
+
+void Cave_Network::stamp_chunk_kinds(int chunk_x,int chunk_z,int first_y,Cave_Kind* out) const {
+    constexpr int side=32,layer=side*side;
+    static_assert(kRegion%side==0);
+    const int lo=std::max(first_y,kSealedMinY);
+    const int hi=std::min(first_y+side-1,kNetworkMaxY);
+    if(lo>hi)return;
+    const int wx=chunk_x*side,wz=chunk_z*side;
+    const auto region=fetch_region(floordiv(wx,kRegion),floordiv(wz,kRegion));
+    const int lx=wx-region->x0,lz=wz-region->z0;
+    // A 32-voxel row is an aligned half of a single region mask word.
+    const unsigned shift=unsigned(lx)&63u;
+    for(int y=lo;y<=hi;++y)for(int z=0;z<side;++z){
+        uint32_t net=0, water=0, sealed=0, flood=0;
+        if(y>=kNetworkMinY && y<=kNetworkMaxY){
+            const size_t w=net_index(lx,y,lz+z)>>6;
+            net=uint32_t(region->net[w]>>shift);
+            if(net)water=uint32_t(region->water[w]>>shift);
+        }
+        if(y>=kSealedMinY && y<=kSealedMaxY){
+            const size_t w=sealed_index(lx,y,lz+z)>>6;
+            sealed=uint32_t(region->sealed[w]>>shift)&~net;
+            if(sealed)flood=uint32_t(region->flood[w]>>shift);
+        }
+        auto* row=out+(y-first_y)*layer+z*side;
+        for(uint32_t active=net|sealed;active;active&=active-1){
+            const unsigned x=std::countr_zero(active);
+            const uint32_t bit=uint32_t(1)<<x;
+            row[x]=(net&bit)?((water&bit)?Cave_Kind::Water:Cave_Kind::Air)
+                            :((flood&bit)?Cave_Kind::Sealed_Flooded:Cave_Kind::Sealed_Dry);
+        }
+    }
+}
+
+void Cave_Network::stamp_material_rows(int chunk_x,int chunk_z,int first_y,Material_Row* rows) const {
+    constexpr int side=32;
+    static_assert(kRegion%side==0 && sizeof(Material_Row)==8);
+    const int lo=std::max(first_y,kSealedMinY);
+    const int hi=std::min(first_y+side-1,kNetworkMaxY);
+    if(lo>hi)return;
+    const int wx=chunk_x*side,wz=chunk_z*side;
+    const auto region=fetch_region(floordiv(wx,kRegion),floordiv(wz,kRegion));
+    const int lx=wx-region->x0,lz=wz-region->z0;
+    const unsigned shift=unsigned(lx)&63u;
+    for(int y=lo;y<=hi;++y)for(int z=0;z<side;++z){
+        uint32_t net=0,water=0,sealed=0,flood=0;
+        if(y>=kNetworkMinY && y<=kNetworkMaxY){
+            const size_t word=net_index(lx,y,lz+z)>>6;
+            net=uint32_t(region->net[word]>>shift);
+            if(net)water=uint32_t(region->water[word]>>shift);
+        }
+        if(y>=kSealedMinY && y<=kSealedMaxY){
+            const size_t word=sealed_index(lx,y,lz+z)>>6;
+            sealed=uint32_t(region->sealed[word]>>shift)&~net;
+            if(sealed)flood=uint32_t(region->flood[word]>>shift);
+        }
+        rows[(y-first_y)*side+z]={net|sealed,(net&water)|(sealed&flood)};
+    }
 }
 
 void Cave_Network::fill_column_kinds(int world_x, int world_z, int first_y, int count,
@@ -666,17 +743,20 @@ void Cave_Network::fill_column_kinds(int world_x, int world_z, int first_y, int 
     struct Last_Region {
         uint64_t owner = 0;
         int rx = 0, rz = 0;
-        std::shared_ptr<const Region> region;
+        std::weak_ptr<const Region> region;
     };
     thread_local Last_Region last;
-    if (!(last.region && last.owner == m_id && last.rx == rx && last.rz == rz)) {
-        last.region = fetch_region(rx, rz);
+    auto region = last.owner == m_id && last.rx == rx && last.rz == rz
+        ? last.region.lock() : std::shared_ptr<const Region>{};
+    if (!region) {
+        region = fetch_region(rx, rz);
+        last.region = region;
         last.owner = m_id;
         last.rx = rx;
         last.rz = rz;
     }
 
-    const Region& r = *last.region;
+    const Region& r = *region;
     const int lx = world_x - r.x0;
     const int lz = world_z - r.z0;
     const size_t xz = static_cast<size_t>(lz) * kRegion + lx;

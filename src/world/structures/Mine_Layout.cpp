@@ -1,4 +1,5 @@
 #include "world/structures/Mine_Layout.h"
+#include "physics/Web_Contact.h"
 #include "world/structures/Dungeon_Regions.h"
 #include <algorithm>
 #include <array>
@@ -101,7 +102,14 @@ struct Builder {
             for(int y=0;y<H;++y)
                 for(int z=tz*T;z<std::min(W,(tz+1)*T);++z)
                     for(int x=tx*T;x<std::min(W,(tx+1)*T);++x){
-                        const auto id=voxels[index(x,y,z)];
+                        auto id=voxels[index(x,y,z)];
+                        if(id==uint16_t(Block_Types::Air)&&(y==result.lower_y+1||y==result.upper_y+1)&&
+                           x>0&&x<W-1&&z>0&&z<W-1&&voxels[index(x,y-1,z)]==uint16_t(wood)&&
+                           (voxels[index(x-1,y,z)]==uint16_t(beam)||voxels[index(x+1,y,z)]==uint16_t(beam)||
+                            voxels[index(x,y,z-1)]==uint16_t(beam)||voxels[index(x,y,z+1)]==uint16_t(beam))){
+                            const auto h=Dungeon_Regions::mix(uint64_t(seed)^0x636f6277656273ull^uint64_t(index(x,y,z)));
+                            if((h&15u)==0u)id=uint16_t(Web_Contact::block);
+                        }
                         if(id!=untouched)result.blocks.push_back({x,y,z,static_cast<Block_Types>(id)});
                     }
         }
