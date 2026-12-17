@@ -286,7 +286,8 @@ bool Dropped_Item_Manager::prepare_blast_drops(const std::vector<Blast_Loot>& lo
             // Collected items and projectiles/XP are not ordinary physical block loot.
             auto destroyed=[&](const Dropped_Item& item) {
                 const auto delta=item.position+glm::vec3(0.f,k_half,0.f)-center;
-                return !item.collecting && !item.thrown && item.experience==0 && glm::dot(delta,delta)<radius*radius;
+                return !item.collecting && !item.thrown && item.experience==0 &&
+                    item.stack.type!=Block_Types::Sun_Halo && glm::dot(delta,delta)<radius*radius;
             };
             std::erase_if(m_items,destroyed);
             m_dormant.erase_prepared(affected,destroyed);
@@ -610,8 +611,9 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
     const bool in_liquid = get_block_props(block_at_center).state == Block_State::Liquid;
 
     if (in_liquid) {
-        // В воде предмет медленно всплывает и почти не скользит.
-        item.velocity.y += (1.2f - item.velocity.y) * std::min(1.0f, 4.0f * delta_time);
+        // Ореол быстро всплывает в лаве: его можно подобрать после взрыва рядом с лавой.
+        const float rise=block_at_center==Block_Types::Lava&&item.stack.type==Block_Types::Sun_Halo ? 3.f : 1.2f;
+        item.velocity.y += (rise - item.velocity.y) * std::min(1.0f, 4.0f * delta_time);
         const float water_drag = std::exp(-3.0f * delta_time);
         item.velocity.x *= water_drag;
         item.velocity.z *= water_drag;

@@ -5,11 +5,12 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 python3 - "$root" "$tmp/game_command_route.cpp" <<'PY'
 from pathlib import Path
 import sys
-src = Path(sys.argv[1]) / 'src/core/game/Game.cpp'
-content = src.read_text()
+src = Path(sys.argv[1]) / 'src/core/game'
+content = (src / 'Game_Commands.cpp').read_text()
 start = content.index('void Game::run_command(const std::string& line) {')
 end = content.index('\n}\n', content.index('void Game::execute_owned_command(',start)) + 2
 implementation = content[start:end]
+content = (src / 'Game_Ticks.cpp').read_text()
 start = content.index('    m_tick.add("frontend_world_commands"')
 end = content.index('\n    });', start) + len('\n    });')
 hook = content[start:end]

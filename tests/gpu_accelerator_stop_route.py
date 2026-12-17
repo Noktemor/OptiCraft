@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Source contracts only; functional stop tests are in gpu_accelerator_stop.cpp."""
 import argparse
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));r=p.parse_args().project
-c=(r/'src/world/chunks/Chunk_Manager.cpp').read_text();h=(r/'src/world/chunks/Chunk_Manager.h').read_text();g=(r/'src/core/game/Game.cpp').read_text();o=(r/'src/rendering/vulkan/streaming/OwnedWorldRuntime.h').read_text();q=(r/'src/world/generation/OwnedWorldgenPreparationQueue.h').read_text();pr=(r/'src/rendering/vulkan/streaming/OwnedColumnProducer.h').read_text()
+c=(r/'src/world/chunks/Chunk_Manager.cpp').read_text();h=(r/'src/world/chunks/Chunk_Manager.h').read_text();g=read_game_sources(Path(__file__).resolve().parents[1]);o=(r/'src/rendering/vulkan/streaming/OwnedWorldRuntime.h').read_text();q=(r/'src/world/generation/OwnedWorldgenPreparationQueue.h').read_text();pr=(r/'src/rendering/vulkan/streaming/OwnedColumnProducer.h').read_text()
 def body(s,key):
  i=s.find(key)
  if i<0:return ''

@@ -21,14 +21,13 @@
 #include "rendering/vulkan/rendering/WorldViewParams.h"
 #include "rendering/vulkan/lighting/VulkanSceneLights.h"
 #include "rendering/vulkan/rendering/StaticDrawCache.h"
-#include "rendering/vulkan/lighting/ResidentLightScheduler.h"
-#include "rendering/vulkan/streaming/OwnedWorldRuntime.h"
 #include <array>
 #include <filesystem>
 #include <memory>
 #include <chrono>
 
 class Block_Registry;
+class Chunk_Manager;
 namespace OptiCraft::Vulkan {
 
 // A real Vulkan world-frame consumer for Game::set_vulkan_chunk_sink().
@@ -59,19 +58,15 @@ public:
     VulkanGameChunkFeed::SnapshotLeaseSink snapshotLeaseSink(){return stream_.snapshotLeaseSink();}
     void pumpWorldgen();
     void attachWorld(Chunk_Manager& manager);
-    bool flushOwnedWrites(){return !ownedWorld_ || ownedWorld_->flushAcceptedWrites();}
+    bool flushOwnedWrites(){return true;}
     void detachWorldIdle(bool destroyingStream=false);
     bool minimapTile(int dim,int x,int z,std::array<uint32_t,64>& out){return minimap_.tile(stream_,dim,x,z,out);}
     bool minimapCaveTile(int dim,int x,int z,int y,std::array<uint32_t,64>& out){return minimap_.caveTile(stream_,dim,x,z,y,out);}
-    bool hasOwnedWorld()const noexcept{return bool(ownedWorld_);}
-    uint32_t cpuMirrorCapacity() const {return residentCapacity()-(ownedWorld_?ownedWorld_->requiredReservation():0);}
+    uint32_t cpuMirrorCapacity() const {return residentCapacity();}
     void shutdown()noexcept; // AFTER Game callbacks detached and GPU idle
     const auto& entityStats() const noexcept {return entityPipeline_.stats();}
     const auto& itemStats() const noexcept {return itemPipeline_.stats();}
     bool compactDraws() const {return compactDraws_;}
-    bool residentLightPilotAvailable() const noexcept {return stream_.indirectVoxelPages() && !residentLightUnavailable_;}
-    size_t residentLightPending() const noexcept {return residentLightScheduler_.pendingCount();}
-    uint64_t residentLightRecordedCores() const noexcept {return residentLightRecordedCores_;}
     uint32_t residentCapacity() const { return stream_.plan().capacity(); }
     size_t pendingUploads() const { return stream_.plan().pendingCount(); }
     const auto& uploadStats() const {return stream_.uploadStats();}
@@ -88,13 +83,6 @@ public:
     size_t inFlightMeshes() const {return meshing_.inFlightCount();}
     uint32_t residentCount() const {return stream_.liveSlotCount();}
     uint32_t workBudget() const {return workBudget_.budget();}
-    uint32_t ownedCapacity()const noexcept{return ownedWorld_?ownedWorld_->capacity():0;}
-    int ownedCpuRadiusAtAttach()const noexcept{return ownedWorld_?ownedWorld_->cpuRadiusAtAttach():0;}
-    size_t ownedCount()const noexcept{return ownedWorld_?ownedWorld_->count():0;}
-    size_t ownedGenerationPending()const noexcept{return ownedWorld_?ownedWorld_->generationPending():0;}
-    bool ownedPressure()const noexcept{return ownedWorld_ && ownedWorld_->pressure();}
-    double ownedQuotaMs()const noexcept{return ownedWorld_?ownedWorkBudget_.quotaMs():0;}
-    const auto& ownedGrants()const noexcept{return ownedGrants_;}
     double lastMeshGpuMs() const {return workBudget_.lastMs();}
     // Completed frame: total, cull, alpha, Hi-Z; -1 if timestamps unsupported.
     const std::array<double,4>& gpuTimes() const {return gpuTimes_;}
@@ -118,16 +106,7 @@ private:
     VulkanParallelPass parallelPass_;
     bool parallelDrawLogged_=false;
     VulkanChunkStreamGpu stream_;
-    ResidentLightScheduler residentLightScheduler_;
     VulkanMinimap minimap_;
-    std::unique_ptr<OwnedWorldRuntime> ownedWorld_;
-    std::array<std::unique_ptr<VulkanResidentLight>,VulkanFrameRuntime::kFramesInFlight> ownedSky_{};
-    bool ownedSkyUnavailable_=false;
-    std::array<std::unique_ptr<VulkanResidentLight>,VulkanFrameRuntime::kFramesInFlight> residentLight_{};
-    std::array<uint32_t,2048> lightTransparency_{};
-    std::array<uint8_t,65536> lightEmission_{};
-    bool residentLightUnavailable_=false;
-    uint64_t residentLightRecordedCores_=0;
     VulkanMaterialTables materials_;
     VulkanBlockAtlas atlas_;
     VulkanUiPipeline uiPipeline_;
@@ -151,19 +130,12 @@ private:
     double streamRecordCpuMs_=0.0;
     uint32_t streamUploadLimit_=0;
     MeshWorkBudget workBudget_;
-    AdaptiveWorldWorkBudget ownedWorkBudget_;
-    AdaptiveWorldWorkBudget::Counts ownedGrants_{};
-    bool ownedMayStart_=false;
-    std::chrono::steady_clock::time_point nextWorldgenPump_{};
-    uint64_t workSampleSerial_=0;
     VkQueryPool meshQueries_=VK_NULL_HANDLE;
     uint32_t timestampBits_=0;
     double timestampNs_=0;
     std::array<uint32_t,VulkanFrameRuntime::kFramesInFlight> timestampWork_{};
     std::array<bool,VulkanFrameRuntime::kFramesInFlight> timestampCount_{};
-    static constexpr uint32_t kQueriesPerFrame=16;
-    std::array<AdaptiveWorldWorkBudget::Counts,VulkanFrameRuntime::kFramesInFlight> ownedTimedWork_{};
-    std::array<bool,VulkanFrameRuntime::kFramesInFlight> ownedTimingValid_{};
+    static constexpr uint32_t kQueriesPerFrame=10;
     std::array<uint32_t,VulkanFrameRuntime::kFramesInFlight> timestampFlags_{};
     std::array<double,4> gpuTimes_{{-1,-1,-1,-1}};
     std::array<StaticDrawCache,VulkanFrameRuntime::kFramesInFlight> miscCache_{};

@@ -72,7 +72,9 @@ inline std::optional<Item_Stack> item_state(std::string_view bytes) noexcept {
 }
 struct Inventory_Codec {
     static constexpr size_t legacy_slots=Inventory::k_panel_slot_count+Inventory::k_craft_size+Inventory::k_armor_count+2;
-    static constexpr size_t slots=legacy_slots+1;
+    static constexpr size_t offhand_slots=legacy_slots+1;
+    static constexpr size_t slots=offhand_slots+Inventory::k_amulet_count;
+    static constexpr uint64_t magic3=0x33564e49434fULL; // OCINV3: слоты амулетов после второй руки.
     static constexpr uint64_t magic2=0x32564e49434fULL;
     static constexpr uint64_t magic=0x31564e49434fULL; // wire "OCINV1\0\0"
     struct State {
@@ -85,13 +87,20 @@ struct Inventory_Codec {
         if((s.mode!=Game_Mode::Creative&&s.mode!=Game_Mode::Survival)||s.selected>=Inventory::k_hotbar_size||s.xp>2000000000u)return false;
         for(const auto& v:s.items)if(!item_codec_detail::valid(v))return false;
         for(size_t i=0;i<Inventory::k_armor_count;++i){const auto& v=s.items[Inventory::k_panel_slot_count+Inventory::k_craft_size+i];if(!v.is_empty()&&(v.count!=1||get_block_props(v.type).armor_slot!=static_cast<Armor_Slot>(i+1)))return false;}
+        for (size_t i=offhand_slots; i<slots; ++i) {
+            const auto& amulet=s.items[i];
+            if (amulet.is_empty()) continue;
+            if (!Inventory::is_amulet(amulet.type) || amulet.count!=1) return false;
+            for (size_t j=offhand_slots; j<i; ++j)
+                if (!s.items[j].is_empty() && s.items[j].type==amulet.type) return false;
+        }
         return true;
     }
     static std::optional<std::string> encode(const State& s) noexcept {
-        try{if(!valid(s))return {};std::string out;const bool offhand=!s.items.back().is_empty();detail::put(out,offhand?magic2:magic);detail::put(out,static_cast<uint8_t>(s.mode));detail::put(out,s.selected);detail::put(out,s.xp);for(size_t i=0;i<(offhand?slots:legacy_slots);++i)if(!item_codec_detail::put_stack(out,s.items[i]))return {};return out;}catch(...){return {};}
+        try{if(!valid(s))return {};std::string out;const bool amulets=std::any_of(s.items.begin()+offhand_slots,s.items.end(),[](const auto& item){return !item.is_empty();});const size_t encoded_slots=amulets?slots:!s.items[legacy_slots].is_empty()?offhand_slots:legacy_slots;detail::put(out,amulets?magic3:encoded_slots==offhand_slots?magic2:magic);detail::put(out,static_cast<uint8_t>(s.mode));detail::put(out,s.selected);detail::put(out,s.xp);for(size_t i=0;i<encoded_slots;++i)if(!item_codec_detail::put_stack(out,s.items[i]))return {};return out;}catch(...){return {};}
     }
     static std::optional<State> decode(std::string_view bytes) noexcept {
-        try{detail::Reader r{bytes};uint64_t m;uint8_t mode;State s;if(!r.get(m)||(m!=magic&&m!=magic2)||!r.get(mode)||!r.get(s.selected)||!r.get(s.xp))return {};s.mode=static_cast<Game_Mode>(mode);for(size_t i=0;i<(m==magic2?slots:legacy_slots);++i)if(!item_codec_detail::get_stack(r,s.items[i]))return {};if(!r.remaining.empty()||!valid(s))return {};return s;}catch(...){return {};}
+        try{detail::Reader r{bytes};uint64_t m;uint8_t mode;State s;if(!r.get(m)||(m!=magic&&m!=magic2&&m!=magic3)||!r.get(mode)||!r.get(s.selected)||!r.get(s.xp))return {};s.mode=static_cast<Game_Mode>(mode);for(size_t i=0;i<(m==magic3?slots:m==magic2?offhand_slots:legacy_slots);++i)if(!item_codec_detail::get_stack(r,s.items[i]))return {};if(!r.remaining.empty()||!valid(s))return {};return s;}catch(...){return {};}
     }
     static std::optional<std::string> capture(const Inventory& inv) noexcept {
         try{if(inv.m_storage.size()!=Inventory::k_panel_storage_slots||inv.m_hotbar.size()!=Inventory::k_hotbar_size||inv.m_selected_index<0||inv.m_selected_index>=static_cast<int>(Inventory::k_hotbar_size))return {};State s;s.mode=inv.m_mode;s.selected=static_cast<uint8_t>(inv.m_selected_index);s.xp=static_cast<uint32_t>(inv.m_experience);size_t i=0;
@@ -102,6 +111,7 @@ struct Inventory_Codec {
             s.items.at(i++)=inv.m_carried_infinite?Item_Stack{}:inv.m_carried;
             s.items.at(i++)=inv.m_pending_container_return;
             s.items.at(i++)=inv.m_offhand;
+            for(const auto& amulet:inv.m_amulets)s.items.at(i++)=amulet;
             return i==slots?encode(s):std::nullopt;
         }catch(...){return {};}
     }
@@ -115,6 +125,7 @@ struct Inventory_Codec {
         for(auto& v:inv.m_armor)v=std::move(s->items[i++]);
         inv.m_carried=std::move(s->items[i++]);inv.m_pending_container_return=std::move(s->items[i++]);
         inv.m_offhand=std::move(s->items[i++]);
+        for(auto& amulet:inv.m_amulets)amulet=std::move(s->items[i++]);
         inv.m_carried_infinite=false;inv.m_mode=s->mode;inv.m_selected_index=s->selected;inv.m_experience=static_cast<int>(s->xp);return true;
     }
 };

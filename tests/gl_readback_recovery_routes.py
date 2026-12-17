@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static integration checks against source or a baseline ZIP. Not a GPU driver test."""
 from pathlib import Path
 import sys, zipfile
@@ -6,7 +7,7 @@ root=Path(__file__).resolve().parents[1]
 if len(sys.argv)>1:
     z=zipfile.ZipFile(sys.argv[1]); read=lambda p:z.read('OptiCraft/'+p).decode()
 else: read=lambda p:(root/p).read_text()
-r=read('src/rendering/Renderer.cpp'); h=read('src/rendering/Renderer.h'); g=read('src/core/game/Game.cpp')
+r=read('src/rendering/Renderer.cpp'); h=read('src/rendering/Renderer.h'); g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'))
 def body(s,a,b):return s[s.index(a):s.index(b,s.index(a))]
 def before(s,a,b):return a in s and b in s and s.index(a)<s.index(b)
 poll=body(r,'void Renderer::poll_gpu_readbacks','void Renderer::submit_gpu_batch')
@@ -17,7 +18,7 @@ vk=read('src/rendering/vulkan/core/VulkanFrameRuntime.cpp')
 mirror=read('src/rendering/vulkan/core/VulkanGameMirror.cpp')
 window=read('src/core/app/Window.cpp')
 cursor=body(g,'glm::vec2 Game::get_cursor_position()','glm::ivec2 Game::get_window_size()')
-render_tail=loop[loop.index('m_last_update_cpu_ms = static_cast<float>'):]
+render_tail=loop[loop.index('m_frame_clock.set_update_ms(' if 'm_frame_clock.set_update_ms(' in loop else 'm_last_update_cpu_ms = static_cast<float>'): ]
 gl_tail=render_tail.split('Frame tail: GPU present (swap)',1)[-1]
 present=body(window,'    Outcome present(', 'private:') if '    Outcome present(' in window else ''
 driver=body(window,'    void run()','    GLFWwindow* const window_;') if '    void run()' in window else ''

@@ -5,7 +5,7 @@
 namespace OptiCraft::Vulkan {
 // Owner-thread preparation only; this is deliberately NOT a world insertion.
 // The caller must reserve the absent CPU slot, prove authoritative GPU ownership
-// (not merely gpuBlockLightOwned), and exclude concurrent producers until commit.
+// and exclude concurrent producers until commit.
 // A fresh CPU instance must be registered with the normal lighting/save pipeline.
 inline std::unique_ptr<Chunk> prepareResidentChunkPromotion(
     const VulkanChunkStreamGpu& stream,const VulkanChunkStreamGpu::ResidentReadback& snapshot,

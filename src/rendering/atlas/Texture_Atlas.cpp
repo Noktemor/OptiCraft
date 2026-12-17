@@ -40,7 +40,7 @@ bool Texture_Atlas::load_from_manifest(const std::string& manifest_path, bool up
 
     // Путь к PNG — относительно самого манифеста, чтобы можно было переносить
     // папку атласа целиком (PNG + .atlas.json) без правки путей внутри.
-    const std::string texture_path = parent_directory(manifest_path) + "/" + texture_field->string_value;
+    const std::string texture_path = m_texture_path = parent_directory(manifest_path) + "/" + texture_field->string_value;
     if (!m_texture.load_from_file(texture_path, true, true, upload_to_opengl)) {
         LOG_ERROR("Texture_Atlas: failed to load texture " + texture_path + " for manifest " + manifest_path);
         return false;
@@ -97,4 +97,9 @@ bool Texture_Atlas::get_sprite_pixel_rect(const std::string& sprite_name, glm::v
     if (it == m_sprites.end()) return false;
     out_rect = glm::vec4(it->second.x, it->second.y, it->second.w, it->second.h);
     return true;
+}
+
+bool Texture_Atlas::upload_to_opengl() {
+    // Сохраняем сам объект: HUD и менеджер чанков уже используют его UV.
+    return m_texture.get_id() != 0 || m_texture.load_from_file(m_texture_path, true, true);
 }

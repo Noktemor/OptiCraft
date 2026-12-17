@@ -3,14 +3,12 @@
 #include "rendering/vulkan/streaming/GpuOwnedAdmissionBridge.h"
 #include "rendering/vulkan/streaming/OwnedChunkPersistence.h"
 #include "rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h"
-#include "rendering/vulkan/lighting/ResidentSkylightScheduler.h"
 #include "world/generation/OwnedWorldgenPreparationQueue.h"
 #include <algorithm>
 #include "rendering/vulkan/streaming/WorldResidencyBudget.h"
 #include "rendering/vulkan/streaming/GpuOwnedReservePolicy.h"
 #include "rendering/vulkan/streaming/AdaptiveWorldWorkBudget.h"
 #include "rendering/vulkan/core/DeviceMemoryUsage.h"
-#include "rendering/vulkan/lighting/PreviewLightInvalidation.h"
 #include "world/generation/Gpu_Village_Streaming_Queue.h"
 #include "world/generation/Gpu_Village_Preview_Target.h"
 #include "world/generation/Gpu_Village_Change_Propagation.h"
@@ -30,9 +28,9 @@ namespace OptiCraft::Vulkan {
 // One owner-thread coordinator per world. Bounded experimental admission;
 // workers and GPU resources are quiesced before the manager is destroyed.
 class OwnedWorldRuntime {
-    struct Entry { ClaimedGpuChunk chunk; std::array<uint32_t,32> top;
+    struct Entry { ClaimedGpuChunk chunk; 
         std::weak_ptr<OverlaySnapshot> villageWitness;
-        bool previewed=false,blockPreviewed=false; unsigned queuedFrames=0; };
+        unsigned queuedFrames=0; };
 public:
     // Reserve a bounded fraction of the shared table; no slot migration.
     static constexpr uint32_t reservedCapacity(uint32_t total) noexcept {
@@ -54,7 +52,7 @@ public:
        persistence_(std::make_unique<OwnedChunkPersistence>(manager,stream)),
        capacity_(reserve),cpuRadiusAtAttach_(manager.gpu_generation_cpu_radius()),
        residency_(limits(reserve,voxelBudget)) {
-        entries_.reserve(capacity_); candidates_.reserve(capacity_);outside_.reserve(capacity_);previewSeeds_.reserve(capacity_);
+        entries_.reserve(capacity_); candidates_.reserve(capacity_);outside_.reserve(capacity_);
         admission_ = AdmissionBridge::bind(prep_);
         // GPU memory/residency admission is computed by the Vulkan owner. The
         // Chunk_Manager callback cannot touch stream_, runtime_, entries_, or
@@ -306,15 +304,14 @@ public:
         }
 #endif
         if(producer_.busy()){
-            std::optional<ClaimedGpuChunk> result;std::array<uint32_t,32> top{};
+            std::optional<ClaimedGpuChunk> result;
             std::weak_ptr<OverlaySnapshot> witness;
             // Continue an already owned column under spare GPU headroom even
             // when the rotating allocator does not admit a *new* column.
-            const auto status=producer_.poll(result,&top,&witness,
+            const auto status=producer_.poll(result,nullptr,&witness,
                 accepting_ && (allowStart || backend_.continuationHasHeadroom()));
             if(result){
-                if(!hasSky_)top.fill(0);
-                entries_.push_back({*result,top,std::move(witness)});
+                entries_.push_back({*result,std::move(witness)});
                 const auto key=result->owner().key;
                 villageProbe_.note_column(key.x,key.z);
             }
@@ -424,21 +421,6 @@ public:
             }
         }
     }
-    template<class BlockScheduler>
-    void recordBlockPreview(VkCommandBuffer cmd,uint32_t slot,StreamBatch& batch,VulkanResidentLight& light,
-            const BlockScheduler& block,std::span<const uint32_t> bits,std::span<const uint8_t> emission){
-        if(light.busy())return;
-        for(size_t i=0,n=entries_.size();i<n;++i){
-            auto& e=entries_[blockCursor_++%n];
-            const auto key=e.chunk.owner().key;
-            if(e.blockPreviewed || stream_.ownershipState(e.chunk.owner())!=VulkanChunkStreamGpu::OwnershipState::Resident)continue;
-            if(block.recordedCurrent(stream_,batch,key)){e.blockPreviewed=true;continue;}
-            auto r=stream_.plan().lookup(key);if(!r)continue;
-            if(light.recordStreamPreviewBlock(cmd,slot,stream_,{r->slot,r->generation},bits,emission,true) &&
-               light.publishStreamCore(cmd,slot,stream_,batch))e.blockPreviewed=true;
-            if(light.busy())break;
-        }
-    }
     void observe(const StreamBatch& batch){
         if(batch.streamOwner!=&stream_ || !stream_.currentStreamBatch(batch)){
             // Never advance our source revision based on an unowned or
@@ -450,24 +432,8 @@ public:
             villageCertifiedWorld_=nullptr;
             return;
         }
-        sky_.observe(stream_,batch);sky_.setBoundary(dimension_,{hasSky_,Config::world_max_chunk_y});
-        // Exact and provisional tracking are independent. Recompute previews
-        // when a neighbour arrives/leaves or changes geometry, not when light
-        // itself is published. A missed committed batch invalidates all.
         if(previewSerial_ && batch.streamRecordSerial==previewSerial_)return;
         const uint64_t previousSerial=previewSerial_;
-        const bool missed=previewSerial_ && batch.streamRecordSerial!=previewSerial_+1;
-        for(auto& e:entries_){
-            const auto core=e.chunk.owner().key;
-            const auto affected=[&](auto predicate){
-                return missed || std::any_of(batch.releases.begin(),batch.releases.end(),[&](const auto& r){
-                    return predicate(core,r.key);}) ||
-                    std::any_of(batch.uploads.begin(),batch.uploads.end(),[&](const auto& u){
-                    return u.uploadVoxels && !u.packet.lightOnly && predicate(core,u.packet.position);});
-            };
-            if(affected(previewLightAffected<decltype(e.chunk.owner().key)>))e.blockPreviewed=false;
-            if(hasSky_?affected(previewSkyAffected<decltype(e.chunk.owner().key)>):affected(previewLightAffected<decltype(e.chunk.owner().key)>))e.previewed=false;
-        }
         // A background village probe may span several stream frames. Exact
         // source tickets only guard the source buffer; neighbouring voxel
         // revisions can invalidate both the CPU oracle and the GPU overlay.
@@ -502,33 +468,7 @@ public:
         }
         previewSerial_=batch.streamRecordSerial;
     }
-    void recordSky(VkCommandBuffer cmd,uint32_t slot,StreamBatch& batch,VulkanResidentLight& light,
-                   std::span<const uint32_t> transparency){
-        auto selection=sky_.select(stream_,light.capacity(),ResidentSkylightScheduler::defaultProbeBudget,transparency);
-        if(!selection.keys.empty()&&sky_.record(cmd,slot,stream_,batch,light,selection,transparency))return;
-        if(light.busy() || !hasSky_)return;
-        // No-sky dimensions use the exact core-only scheduler exclusively.
-        // Render-only provisional sky. Never acknowledge the exact scheduler.
-        // Snapshot the known procedural masks of currently resident owners.
-        previewSeeds_.clear();
-        for(const auto& e:entries_){
-            if(stream_.ownershipState(e.chunk.owner())!=VulkanChunkStreamGpu::OwnershipState::Resident)continue;
-            if(auto r=stream_.plan().lookup(e.chunk.owner().key))previewSeeds_.push_back({{r->slot,r->generation},e.top});
-        }
-        for(size_t i=0,n=entries_.size();i<n;++i){
-            auto& e=entries_[skyCursor_++%n];
-            auto key=e.chunk.owner().key;
-            if(e.previewed || stream_.ownershipState(e.chunk.owner())!=VulkanChunkStreamGpu::OwnershipState::Resident)continue;
-            if(sky_.recordedCurrent(stream_,batch,key)){e.previewed=true;continue;}
-            auto r=stream_.plan().lookup(key);if(!r)continue;
-            if(light.recordStreamPreviewSky(cmd,slot,stream_,{r->slot,r->generation},transparency,e.top,previewSeeds_,true,
-                    hasSky_?std::optional<int32_t>{Config::world_max_chunk_y}:std::nullopt) &&
-               light.publishStreamCore(cmd,slot,stream_,batch))e.previewed=true;
-            if(light.busy())break;
-        }
-    }
-    template<class BlockScheduler>
-    bool pumpOwnership(VkCommandBuffer cmd,uint32_t slot,const StreamBatch& batch,const BlockScheduler& block,bool allowNew=true){
+    bool pumpOwnership(VkCommandBuffer cmd,uint32_t slot,const StreamBatch& batch,bool allowNew=true){
         const auto window=manager_.gpu_world_window();
         candidates_.clear();outside_.clear();
         for(auto& e:entries_){
@@ -625,7 +565,7 @@ public:
                     std::to_string(chunk.owner().key.y)+","+
                     std::to_string(chunk.owner().key.z)+")");
         };
-        auto p=promotion_.pump(cmd,slot,batch,window,dimension_,candidates_,block,sky_,allowNew,true,certified,completed);
+        auto p=promotion_.pump(cmd,slot,batch,window,dimension_,candidates_,allowNew,certified,completed);
         const auto saved=persistence_->pump(cmd,slot,batch,outside_,allowNew&&!p.recorded);
         // The schedulers acknowledge committed retirement themselves. Also
         // acknowledge explicit discards of never-admitted or durably saved sources.
@@ -661,7 +601,7 @@ public:
         // allocate retirement commands for a stream that can never record again.
         // The world owner revokes every residual claim after device destruction.
         entries_.clear();villagePreviewWitness_.reset();villagePreviewOwner_.reset();
-        sky_.reset();closed_=true;
+        closed_=true;
     }
     // Runtime light allocation failure must not admit additional GPU-only
     // chunks. Existing tokens continue through promotion/persistence.
@@ -711,7 +651,7 @@ private:
     Chunk_Manager::Gpu_Producer_Session producerSession_;
     OwnedColumnProducer producer_;
     OwnedChunkPromotionScheduler promotion_;std::unique_ptr<OwnedChunkPersistence> persistence_;
-    ResidentSkylightScheduler sky_;std::vector<Entry> entries_;std::vector<ClaimedGpuChunk> candidates_,outside_;
+    std::vector<Entry> entries_;std::vector<ClaimedGpuChunk> candidates_,outside_;
     Gpu_Village_Streaming_Queue villageProbe_;
     std::shared_ptr<OverlaySnapshot> villagePreviewWitness_;
     // A ticket alone identifies GPU buffer bytes, not current gameplay
@@ -739,9 +679,7 @@ private:
     bool villageAwaitingOracle_=false;
     bool villageProbeStale_=false;
     uint32_t capacity_;int cpuRadiusAtAttach_;WorldResidencyBudget residency_;DeviceMemoryAdmission memoryAdmission_;
-    std::vector<VulkanResidentLight::PreviewSkySeed> previewSeeds_;
     uint64_t previewSerial_=0;
-    size_t blockCursor_=0,skyCursor_=0;
     bool pressure_=false,accepting_=true,closed_=false;
 };
 }

@@ -89,7 +89,7 @@ struct OwnedRecoveryBatch {
 };
 struct OverlaySnapshot{bool ready=true;uint64_t ticket=8;glm::ivec3 villageChunk;uint64_t villageWorldEpoch=0;};
 struct ChunkKey{int32_t dimension=0,x=0,y=0,z=0;};
-struct LiveChunkPacket{ChunkKey position;uint64_t chunkInstance=0,blocksVersion=0,meshVersion=0,priority=0;uint32_t meshKinds=0;std::vector<uint32_t> lightWords,blockWords,metaWords;bool gpuBlockLightOwned=false;uint64_t lightOwnershipRevision=0;struct Ref{std::weak_ptr<OverlaySnapshot> source;uint64_t ticket=0;} overlayReference;};
+struct LiveChunkPacket{ChunkKey position;uint64_t chunkInstance=0,blocksVersion=0,meshVersion=0,priority=0;uint32_t meshKinds=0;std::vector<uint32_t> lightWords,blockWords,metaWords;struct Ref{std::weak_ptr<OverlaySnapshot> source;uint64_t ticket=0;} overlayReference;};
 inline constexpr uint32_t kSurfaceLodFlag=4;
 class VulkanChunkStreamGpu{public:
  struct OwnershipToken{ChunkKey key;};bool accept=true,throws=false;int submissions=0;std::shared_ptr<OverlaySnapshot> retained;LiveChunkPacket captured;

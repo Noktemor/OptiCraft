@@ -14,7 +14,7 @@ namespace Config {
     constexpr float player_sneak_speed_multiplier = 0.3f;  // Shift: скорость ходьбы × это значение
     constexpr float player_step_height = 0.5f;             // подъём без прыжка: полублок (ступеньки, плиты)
     constexpr float player_sneak_edge_drop = 0.6f;         // Shift: не шагать туда, где под ногами пусто глубже этого
-    constexpr float player_fly_speed = 198.0f;
+    constexpr float player_fly_speed = 8.0f;
     constexpr float double_jump_window_seconds = 0.35f;
     // Бег: удержание Ctrl на земле при движении вперёд. Не работает при приседе и в полёте.
     constexpr float player_sprint_speed_multiplier = 1.3f;

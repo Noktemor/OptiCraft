@@ -15,6 +15,7 @@ flat in vec4 Rect;
 
 uniform sampler2D textureAtlas;
 uniform float ambient;
+uniform vec4 solarLight; // xyz центра, w интенсивность
 uniform float maxLightLevel;
 uniform float time;
 uniform vec3 cameraPosition;
@@ -181,6 +182,13 @@ void main() {
 
     float range=distance(FragPos,cameraPosition);
     vec3 lighting=atmosphericLight(SkyLight/15.0,BlockLight/max(maxLightLevel,1.0),ambient,WorldNormal,sunDirection,atmosphericDistance(range));
+    if (solarLight.w > 0.0) {
+        vec3 delta=solarLight.xyz-FragPos;
+        float distanceToSun=length(delta);
+        float attenuation=max(0.0,1.0-distanceToSun/38.0);
+        float incidence=.58+.42*max(dot(WorldNormal,delta/max(distanceToSun,.001)),0.0);
+        lighting+=vec3(1.0,.85,.48)*(solarLight.w*attenuation*attenuation*incidence);
+    }
     vec3 lit_color=tex_color.rgb*shimmer*lighting;
     float fog_amount=smoothstep(fogRange.x,fogRange.y,range);
     vec3 shaded=mix(lit_color,atmosphericFogColor(fogColor,FragPos-cameraPosition,sunDirection,fog_amount),fog_amount);

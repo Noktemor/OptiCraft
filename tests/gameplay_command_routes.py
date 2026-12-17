@@ -1,7 +1,8 @@
+from game_source_files import read_game_sources
 from pathlib import Path
 import sys
 r=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
-s=(r/'src/core/game/Game.cpp').read_text();a=(r/'src/core/app/Application.cpp').read_text()
+s=read_game_sources(Path(__file__).resolve().parents[1]);a=(r/'src/core/app/Application.cpp').read_text()
 f=s.split('void Game::handle_gameplay_input() {',1)[1].split('bool Game::process_gameplay_frame_commands()',1)[0].split('void Game::set_gameplay_input_active(',1)[0]
 c=s.split('bool Game::apply_gameplay_frame_commands(',1)[-1].split('void Game::set_gameplay_input_active(',1)[0]
 checks={

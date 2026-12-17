@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static callsite audit, not proof of concurrency freedom or a full game build."""
 from pathlib import Path
 import re
 root=Path(__file__).resolve().parents[1]
-game=(root/'src/core/game/Game.cpp').read_text()
+game=read_game_sources(Path(__file__).resolve().parents[1])
 header=(root/'src/core/game/Game.h').read_text()
 feed=(root/'src/rendering/vulkan/streaming/VulkanGameChunkFeed.cpp').read_text()
 inbox=(root/'src/rendering/vulkan/streaming/VulkanFeedLifecycleInbox.h').read_text()
@@ -27,7 +28,7 @@ route={
     'failed unload acknowledged after GPU callback': bool(re.search(r'void VulkanGameChunkFeed::chunkUnloaded.*?if\(evict_\)evict_\(key\);\s*sent_\.erase\(it\);',feed,re.S)),
     'partial reset erases after each accepted callback': 'if(evict_)evict_(it->first);\n        it=sent_.erase(it);' in feed,
     'GPU callback route unchanged': 'm_vulkan_game_mirror->evictSink()' in game,
-    'world residency data still immutable': 'render_frame->prepared' in render and 'm_prepared_chunk_exchange.acquire()' not in render,
+    'world residency data still immutable': 'render_frame->prepared' in render and 'm_vulkan_chunk_capture.exchange().acquire()' not in render,
 }
 for n,passed in route.items():print(('PASS ' if passed else 'FAIL ')+n)
 print('RESULT %d/%d'%(sum(route.values()),len(route)))

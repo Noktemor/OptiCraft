@@ -47,6 +47,17 @@ public:
         const auto hi=(dense_->high[i>>5]>>((i&31u)*2u))&3u;
         return int(lo|(hi<<4u))-1;
     }
+    // Dense scratch for streaming light reduction. Persistent heightmap stays packed.
+    void unpack(std::array<int8_t,count>& out) const noexcept {
+        if(!dense_){out.fill(uniform_);return;}
+        for(size_t i=0;i<count;i+=32){
+            const uint64_t a=dense_->low[i>>4],b=dense_->low[(i>>4)+1],hi=dense_->high[i>>5];
+            for(unsigned j=0;j<16;++j){
+                out[i+j]=int8_t(((a>>(4*j))&15u)|(((hi>>(2*j))&3u)<<4u))-1;
+                out[i+16+j]=int8_t(((b>>(4*j))&15u)|(((hi>>(32+2*j))&3u)<<4u))-1;
+            }
+        }
+    }
     // Память выделяется до изменения блока, включая составные транзакции.
     void prepare_write() {
         if(dense_)return;

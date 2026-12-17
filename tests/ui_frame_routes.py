@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse,zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive',type=Path);a=p.parse_args();root=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (root/n).read_text()
-g=read('src/core/game/Game.cpp'); app=read('src/core/app/Application.cpp'); f=read('src/core/game/Game_Frame_Exchange.h')
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z')); app=read('src/core/app/Application.cpp'); f=read('src/core/game/Game_Frame_Exchange.h')
 section=lambda start,end:g[g.index(start):g.index(end,g.index(start)+1)]
 inv=section('void Game::draw_inventory_overlay(','void Game::draw_inventory_model_preview(')
 con=section('void Game::draw_container_overlay(','void Game::container_click(')
@@ -18,7 +19,7 @@ checks={
 'anvil display state owned by simulation':'remember_anvil_display()' in pub and 'remember_anvil_display()' not in con,
 'enchant and anvil display use captured values':all(x in con for x in ('m_frame_input_targets.draft().anvil_token=v.anvil_token','m_frame_input_targets.draft().enchant_seed=v.enchant_seed','m_frame_input_targets.draft().enchant_generation=v.generation')),
 'UI session validation':'m_frame_input_targets.shown().panel.accepts(' in post and 'm_frame_input_targets.draft().panel.presented(' in inv and 'm_frame_input_targets.draft().panel.presented(' in con,
-'chat captured without live reads in render':'m_chat_presentation.capture()' in pub and 'ui->chat=std::move(*chat)' in pub and all(x not in render for x in ('m_chat_log','m_chat_input','m_chat_open')),
+'chat captured without live reads in render':'m_chat.capture()' in pub and 'ui->chat=std::move(*chat)' in pub and all(x not in render for x in ('m_chat_log','m_chat_input','m_chat_open')),
 'F3 captures simulation values without live reads':all(x in pub and x not in render for x in ('m_tick.backlog_ticks()','m_mobs.debug_counts()','m_mobs.debug_target_lines()','get_biome_name(','get_work_stats()')),
 'render uses captured chunk count':'log_stats(frame_view->logical_feet,frame_view->chunks_loaded)' in render,
 'one retained frame supplies panels and main HUD':'draw_inventory_overlay(*frame_view)' in render and 'draw_container_overlay(*frame_view)' in render and render.count('m_render_frame.acquire()')==1 and 'render_frame->game' in render and 'm_frame_view.acquire()' not in render,

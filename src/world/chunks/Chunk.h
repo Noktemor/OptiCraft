@@ -6,6 +6,10 @@
 #define OPTICRAFT_CHUNK_H
 
 #include "world/chunks/Chunk_Height_Map.h"
+#include "world/lighting/Chunk_Light_Grid.h"
+#include "world/lighting/Initial_Sky_Cache.h"
+#include "world/lighting/Resolved_Light_Proof.h"
+#include "world/lighting/Resolved_Sky_Proof.h"
 #include "utils/configs/Config_Render.h"
 #include "utils/configs/Config_World.h"
 #include <algorithm>
@@ -251,6 +255,8 @@ private:
     // Порядок индексов сохраняется; дисковый и GPU форматы кодируются отдельно.
     static_assert(voxel_count-1<=Chunk_MetaWord::index_mask);
     std::vector<uint32_t> m_meta;
+    // Optional immutable disk/IO seed only. Consumed before resident publication.
+    Initial_Sky_Cache::Snapshot m_initial_sky_cache;
 
     size_t lower_meta_slot(uint32_t i) const noexcept {
         if(m_meta.size()<=8){
@@ -332,6 +338,33 @@ public:
         return static_cast<Block_Types>(m_palette[index_at(index(x, y, z))]);
     }
 
+    // Conservative exact fast path for cache reuse. Different palette layouts
+    // may still represent identical blocks; callers then compare decoded rows.
+    bool same_palette_field(const Chunk_Block_Grid& other) const noexcept {
+        if(m_bits!=other.m_bits||m_palette!=other.m_palette)return false;
+        if(!m_bits)return true;
+        if(!m_word_dict&&!other.m_word_dict)return m_words==other.m_words;
+        const size_t words=voxel_count/(64u/m_bits);
+        for(size_t i=0;i<words;++i)if(word_at(i)!=other.word_at(i))return false;
+        return true;
+    }
+
+    // Decode just one contiguous X row. Compressed palette words are resolved
+    // once per word, rather than once per queried voxel.
+    void unpack_row(int y,int z,Block_ID* out) const noexcept {
+        constexpr size_t n=Config::chunk_size;
+        if(!m_bits){std::fill_n(out,n,m_palette[0]);return;}
+        const size_t start=index(0,y,z),end=start+n;
+        const size_t per_word=size_t{1}<<m_word_shift;
+        for(size_t i=start;i<end;){
+            const size_t offset=i&(per_word-1);
+            uint64_t word=word_at(i>>m_word_shift)>>(offset*m_bits);
+            const size_t limit=std::min(end-i,per_word-offset);
+            for(size_t k=0;k<limit;++k,word>>=m_bits)out[i-start+k]=m_palette[word&m_value_mask];
+            i+=limit;
+        }
+    }
+
     // Замена блока сбрасывает его метаданные: новый блок не должен унаследовать
     // ориентацию/активность от прежнего.
     void set(int x, int y, int z, Block_Types type) {
@@ -347,12 +380,14 @@ public:
             if(matches_meta_slot(j,key))m_meta[j]=Chunk_MetaWord::make(key,0);
         }
         // old_index не меняется при перепаковке "на месте" (записи не переупорядочиваются)
+        m_initial_sky_cache.reset();
         --m_counts[old_index];
         ++m_counts[new_index];
         write_index(i, new_index);
     }
 
     void fill(Block_Types type) {
+        m_initial_sky_cache.reset();
         m_palette.assign(1, static_cast<Block_ID>(type));
         m_counts.assign(1, static_cast<uint16_t>(voxel_count));
         // Оставляем буфер упакованных слов у чанка: при повторном использовании
@@ -417,6 +452,13 @@ public:
 
     // Блоки, записанные в палитре (могут включать уже не используемые записи).
     const std::vector<Block_ID>& palette() const { return m_palette; }
+    template<class Predicate> bool any_used_block(Predicate&& predicate) const {
+        for(size_t i=0;i<m_palette.size();++i)if(m_counts[i]&&predicate(m_palette[i]))return true;
+        return false;
+    }
+    const Initial_Sky_Cache::Snapshot& initial_sky_cache() const noexcept {return m_initial_sky_cache;}
+    void set_initial_sky_cache(Initial_Sky_Cache::Snapshot cache) noexcept {m_initial_sky_cache=std::move(cache);}
+    Initial_Sky_Cache::Snapshot take_initial_sky_cache() noexcept {return std::exchange(m_initial_sky_cache,{}); }
     // Read-only view for value snapshots; callers copy before leaving the owner.
     void copy_palette_words(std::vector<uint64_t>& out) const;
     // Only sealed generation/load results use this format. The first edit
@@ -451,365 +493,6 @@ public:
     // Optional diagnostic: consumers can count shared payload only once.
     const std::vector<uint64_t>* shared_word_payload() const noexcept {return m_shared_words.get();}
     constexpr size_t size_bytes() const { return voxel_count * sizeof(Block_ID); }  // размер распакованного вида
-};
-
-// Each voxel stores BOTH Minecraft-style block light and sky light in one byte:
-// low nibble = block light (0..15), high nibble = sky light (0..15).
-//
-// Полностью однородный чанк хранит байт; с однородными горизонтальными
-// слоями — байт на слой. Разреженные правки при необходимости разворачивают
-// полный массив; compact() сжимает его обратно без потери значений.
-class Chunk_Light_Grid {
-public:
-    static constexpr size_t voxel_count = Chunk_Block_Grid::voxel_count;
-    static constexpr size_t byte_count = voxel_count;
-
-private:
-    uint8_t m_uniform = 0;
-    // Empty: one byte for the chunk. H bytes: one uniform value per Y
-    // layer. One byte per X/Z column is a direct-sky cutoff with a
-    // constant block-light nibble. Otherwise dense. Wire layouts are unchanged.
-    std::vector<uint8_t> m_data;
-    static constexpr size_t layer_bytes=Config::chunk_size*Config::chunk_size;
-    static constexpr size_t layers=Config::chunk_height;
-    static_assert(layers<layer_bytes && layers<=255);
-    bool layered() const noexcept {return m_data.size()==layers;}
-    bool direct_sky() const noexcept {return m_data.size()==layer_bytes;}
-    uint8_t value_at(size_t i) const noexcept {
-        const auto size=m_data.size();
-        if(size==0)return m_uniform;
-        if(size==byte_count)return m_data[i];
-        if(size==layers)return m_data[i/layer_bytes];
-        return uint8_t(m_uniform | (i/layer_bytes>=m_data[i%layer_bytes]?0xf0u:0u));
-    }
-    void unpack_direct_sky(uint8_t* out) const noexcept {
-        const auto* heights=m_data.data();
-        for(size_t y=0;y<layers;++y)
-            for(size_t xz=0;xz<layer_bytes;++xz)
-                out[y*layer_bytes+xz]=uint8_t(m_uniform | (y>=heights[xz]?0xf0u:0u));
-    }
-    void ensure_dense() {
-        if(m_data.empty())m_data.assign(byte_count,m_uniform);
-        else if(layered()){
-            std::vector<uint8_t> dense(byte_count);
-            for(size_t y=0;y<layers;++y)
-                std::memset(dense.data()+y*layer_bytes,m_data[y],layer_bytes);
-            m_data.swap(dense);
-        }else if(direct_sky()){
-            std::vector<uint8_t> dense(byte_count);
-            unpack_direct_sky(dense.data());
-            m_data.swap(dense);
-        }
-    }
-
-    static constexpr size_t index(int x, int y, int z) {
-        return (static_cast<size_t>(y) * Config::chunk_size + static_cast<size_t>(z)) *
-               Config::chunk_size + static_cast<size_t>(x);
-    }
-
-    void write(size_t i, uint8_t value) {
-        if (m_data.size()!=byte_count) {
-            if (value == value_at(i)) return;
-            ensure_dense();
-        }
-        m_data[i] = value;
-    }
-
-public:
-    // Full packed byte for this voxel: low nibble = block light, high nibble = sky light.
-    uint8_t get(int x, int y, int z) const {
-        return value_at(index(x, y, z));
-    }
-
-    uint8_t get_block(int x, int y, int z) const {
-        return static_cast<uint8_t>(get(x, y, z) & 0x0Fu);
-    }
-
-    uint8_t get_sky(int x, int y, int z) const {
-        return static_cast<uint8_t>(get(x, y, z) >> 4);
-    }
-
-    void set_block(int x, int y, int z, uint8_t level) {
-        const uint8_t packed = get(x, y, z);
-        write(index(x, y, z), static_cast<uint8_t>((packed & 0xF0u) | (level & 0x0Fu)));
-    }
-
-    void set_sky(int x, int y, int z, uint8_t level) {
-        const uint8_t packed = get(x, y, z);
-        write(index(x, y, z), static_cast<uint8_t>((packed & 0x0Fu) | ((level & 0x0Fu) << 4)));
-    }
-
-    // Private generation-only path: set direct sky in y,z,x order, preserving
-    // existing light in unlit cells and the block-light nibble everywhere.
-    void set_initial_direct_sky(std::span<const uint32_t> cutoffs, int base_y) {
-        if(cutoffs.size()!=layer_bytes)return;
-        if(m_data.empty() && (m_uniform&0xf0u)==0xf0u)return;
-        // Clamp using wide coordinates before converting to a local index.
-        const uint32_t first=uint32_t(std::clamp(
-            int64_t(Config::world_min_y)-base_y,int64_t(0),int64_t(layers)));
-        const uint32_t end=uint32_t(std::clamp(
-            int64_t(Config::world_max_y)-base_y+1,int64_t(0),int64_t(layers)));
-        if(first>=end)return;
-        const auto [lo,hi]=std::minmax_element(cutoffs.begin(),cutoffs.end());
-        const uint32_t begin=std::max(first,*lo);
-        if(begin>=end)return;
-        if(begin==0 && end==layers && *hi==0){fill_sky(15);return;}
-        if(*lo==*hi && (m_data.empty()||layered())) {
-            // Straight sky cutoff: each whole Y plane has one value.
-            if(m_data.empty())m_data.assign(layers,m_uniform);
-            for(uint32_t y=begin;y<end;++y)m_data[y]|=0xf0u;
-            compact();
-            return;
-        }
-        if(m_data.empty() && !(m_uniform&0xf0u) && first==0 && end==layers){
-            m_data.resize(layer_bytes);
-            for(size_t i=0;i<layer_bytes;++i)
-                m_data[i]=uint8_t(std::min(uint32_t(layers),cutoffs[i]));
-            return;
-        }
-        ensure_dense();
-        for(uint32_t y=begin;y<end;++y){
-            auto* dst=m_data.data()+size_t(y)*layer_bytes;
-            if(y>=*hi){
-                for(size_t c=0;c<layer_bytes;++c)dst[c]|=0xf0u;
-            }else{
-                for(size_t c=0;c<layer_bytes;++c)if(y>=cutoffs[c])dst[c]|=0xf0u;
-            }
-        }
-    }
-
-    // Generation only: validate every packed light byte against the authoritative
-    // direct sky and finalized block IDs before changing the grid. This is an
-    // initial seed field, not propagated light. On failure the grid is unchanged.
-    bool adopt_initial_seeds(std::span<const uint32_t> words,
-                             std::span<const uint32_t> blocks, const uint8_t* emission) {
-        if (words.size()!=voxel_count/4 || blocks.size()!=voxel_count/2 || !emission) return false;
-        const uint8_t first=static_cast<uint8_t>(words.front());
-        bool uniform=true;
-        bool keep_cutoffs=direct_sky();
-        for (size_t w=0; w<words.size(); ++w) {
-            for (unsigned lane=0; lane<4; ++lane) {
-                const size_t i=w*4+lane;
-                const uint16_t id=static_cast<uint16_t>(blocks[i/2] >> ((i&1u)*16u));
-                const uint8_t old=value_at(i);
-                // Only a private, unpropagated grid can adopt this seed field.
-                if ((old&15u)!=0u || emission[id]>15u) return false;
-                const uint8_t value=static_cast<uint8_t>(words[w]>>(lane*8u));
-                if (value!=static_cast<uint8_t>((old&0xf0u)|emission[id])) return false;
-                uniform &= value==first;
-                keep_cutoffs &= (value&0xfu)==0;
-            }
-        }
-        if(keep_cutoffs)return true;
-        if (uniform) { m_uniform=first; m_data.clear(); m_data.shrink_to_fit(); }
-        else {
-            m_data.resize(voxel_count);
-            for (size_t w=0; w<words.size(); ++w)
-                for (unsigned lane=0; lane<4; ++lane)
-                    m_data[w*4+lane]=static_cast<uint8_t>(words[w]>>(lane*8u));
-        }
-        return true;
-    }
-
-    // Called only after authoritative seed adoption, before the chunk is shared.
-    // Validate the isolated block solution and unchanged sky seed nibble.
-    // The world-column skylight pass is authoritative for the high nibble.
-    bool adopt_local_block_light(std::span<const uint32_t> seeds,
-                                 std::span<const uint32_t> result,
-                                 std::span<const uint32_t> blocks, const bool* transparent) {
-        using namespace Generation_Light_Propagation;
-        if (!matches<true>(seeds,result,blocks,transparent)) return false;
-        for(size_t i=0;i<voxel_count;++i)
-            if (value_at(i)!=byte_at(seeds,i)) return false;
-        const uint8_t first=static_cast<uint8_t>((byte_at(seeds,0)&240u)|(byte_at(result,0)&15u));
-        bool uniform=true;
-        bool keep_cutoffs=direct_sky();
-        for(size_t i=0;i<voxel_count;++i) {
-            const uint8_t value=static_cast<uint8_t>((byte_at(seeds,i)&240u)|(byte_at(result,i)&15u));
-            uniform &= value==first;
-            keep_cutoffs &= (value&0xfu)==0;
-        }
-        if(keep_cutoffs)return true;
-        if(uniform) { m_uniform=first; m_data.clear(); m_data.shrink_to_fit(); }
-        else {
-            m_data.resize(voxel_count);
-            for(size_t i=0;i<voxel_count;++i)
-                m_data[i]=static_cast<uint8_t>((byte_at(seeds,i)&240u)|(byte_at(result,i)&15u));
-        }
-        return true;
-    }
-
-    // Resident snapshot: one repeated word or the complete packed byte volume.
-    // Unlike seed adoption, preserve both already-propagated nibbles verbatim.
-    bool assign_resident_words(std::span<const uint32_t> words) {
-        if (words.size()!=1 && words.size()!=voxel_count/4) return false;
-        const uint8_t first=uint8_t(words.front());
-        const uint32_t repeated=uint32_t(first)*0x01010101u;
-        if (std::all_of(words.begin(),words.end(),[&](uint32_t w){return w==repeated;})) {
-            m_uniform=first;
-            std::vector<uint8_t>().swap(m_data);
-        } else {
-            m_data.resize(voxel_count);
-            for (size_t i=0;i<voxel_count;++i)
-                m_data[i]=uint8_t(words[words.size()==1?0:i/4]>>((i&3u)*8u));
-        }
-        return true;
-    }
-
-    void clear_block() {
-        if (m_data.empty() || direct_sky()) { m_uniform &= 0xF0u; return; }
-        for (auto& b : m_data) b &= 0xF0u;
-    }
-
-    void clear_sky() {
-        if (m_data.empty() || direct_sky()) {
-            m_uniform &= 0x0Fu;
-            std::vector<uint8_t>().swap(m_data);
-            return;
-        }
-        for (auto& b : m_data) b &= 0x0Fu;
-    }
-
-    // Устанавливает прямой небесный свет сразу для всего чанка, не трогая нижний
-    // полубайт блочного света. Возвращает true только если хотя бы один воксель изменился.
-    bool fill_sky(uint8_t level, std::array<bool, 6>* changed_faces = nullptr) {
-        level &= 0x0Fu;
-        const uint8_t sky_bits = static_cast<uint8_t>(level << 4);
-        if (m_data.empty()) {
-            const uint8_t next = static_cast<uint8_t>((m_uniform & 0x0Fu) | sky_bits);
-            if (next == m_uniform) return false;
-            m_uniform = next;
-            if (changed_faces) changed_faces->fill(true);
-            return true;
-        }
-        bool changed = false;
-        if(layered()){
-            for(size_t y=0;y<layers;++y){
-                auto& value=m_data[y];
-                const uint8_t next=static_cast<uint8_t>((value&0x0fu)|sky_bits);
-                if(next==value)continue;
-                value=next;changed=true;
-                if(changed_faces){
-                    auto& faces=*changed_faces;
-                    faces[0]=faces[1]=faces[4]=faces[5]=true;
-                    if(y==0)faces[2]=true;
-                    if(y+1==layers)faces[3]=true;
-                }
-            }
-            return changed;
-        }
-        if(direct_sky()){
-            constexpr size_t side=Config::chunk_size;
-            for(size_t i=0;i<layer_bytes;++i){
-                const auto cutoff=m_data[i];
-                const bool changed_below=cutoff>0 && level!=0;
-                const bool changed_above=cutoff<layers && level!=15;
-                if(!changed_below && !changed_above)continue;
-                changed=true;
-                if(changed_faces){
-                    auto& faces=*changed_faces;
-                    const auto x=i%side,z=i/side;
-                    if(x==0)faces[0]=true;
-                    if(x+1==side)faces[1]=true;
-                    if(changed_below || (cutoff==0 && changed_above))faces[2]=true;
-                    if(changed_above || (cutoff==layers && changed_below))faces[3]=true;
-                    if(z==0)faces[4]=true;
-                    if(z+1==side)faces[5]=true;
-                }
-            }
-            m_uniform=uint8_t((m_uniform&0x0fu)|sky_bits);
-            std::vector<uint8_t>().swap(m_data);
-            return changed;
-        }
-        constexpr size_t layer=layer_bytes;
-        for (size_t i = 0; i < m_data.size(); ++i) {
-            uint8_t& value = m_data[i];
-            const uint8_t next = static_cast<uint8_t>((value & 0x0Fu) | sky_bits);
-            if (next != value) {
-                changed = true;
-                if (changed_faces) {
-                    const size_t x = i % Config::chunk_size;
-                    const size_t z = (i / Config::chunk_size) % Config::chunk_size;
-                    const size_t y = i / layer;
-                    if (x == 0) (*changed_faces)[0] = true;
-                    if (x == Config::chunk_size - 1) (*changed_faces)[1] = true;
-                    if (y == 0) (*changed_faces)[2] = true;
-                    if (y == Config::chunk_height - 1) (*changed_faces)[3] = true;
-                    if (z == 0) (*changed_faces)[4] = true;
-                    if (z == Config::chunk_size - 1) (*changed_faces)[5] = true;
-                }
-            }
-            value = next;
-        }
-        return changed;
-    }
-
-    void fill(uint8_t level) {
-        level &= 0x0Fu;
-        m_uniform = static_cast<uint8_t>(level | (level << 4));
-        m_data.clear();
-        m_data.shrink_to_fit();
-    }
-
-    // Compact only lossless shapes. Most non-layered grids fail on the
-    // first non-uniform plane and keep their original fast dense lookup.
-    void compact() {
-        if (m_data.empty() || direct_sky()) return;
-        const uint8_t first=m_data[0];
-        if(layered()){
-            if(!std::all_of(m_data.begin(),m_data.end(),[&](uint8_t b){return b==first;}))return;
-            m_uniform=first;
-            std::vector<uint8_t>().swap(m_data);
-            return;
-        }
-        std::array<uint8_t,layers> planes{};
-        for(size_t y=0;y<layers;++y){
-            auto* start=m_data.data()+y*layer_bytes;
-            const auto value=*start;
-            if(!std::all_of(start,start+layer_bytes,[&](uint8_t b){return b==value;}))return;
-            planes[y]=value;
-        }
-        if(std::all_of(planes.begin(),planes.end(),[&](uint8_t b){return b==first;})){
-            m_uniform=first;
-            std::vector<uint8_t>().swap(m_data);
-        }else{
-            std::vector<uint8_t> packed(planes.begin(),planes.end());
-            m_data.swap(packed);
-        }
-    }
-
-    // Flat y,z,x bytes for shader uploads and cross-owner snapshots.
-    void unpack(uint8_t* out) const {
-        if (m_data.empty()) std::memset(out,m_uniform,byte_count);
-        else if(layered()){
-            for(size_t y=0;y<layers;++y)std::memset(out+y*layer_bytes,m_data[y],layer_bytes);
-        }else if(direct_sky())unpack_direct_sky(out);
-        else std::memcpy(out,m_data.data(),byte_count);
-    }
-
-    // Prepared CPU snapshots may retain compact planes; the graphics
-    // admission path expands only when a GPU upload actually needs bytes.
-    void pack_capture_words(std::vector<uint32_t>& out) const {
-        if(m_data.empty()){out.assign(1,uint32_t(m_uniform)*0x01010101u);return;}
-        if(layered()){
-            out.resize(layers);
-            for(size_t y=0;y<layers;++y)out[y]=uint32_t(m_data[y])*0x01010101u;
-            return;
-        }
-        static_assert(byte_count%4==0);
-        out.resize(byte_count/4);
-        if constexpr(std::endian::native==std::endian::little) {
-            unpack(reinterpret_cast<uint8_t*>(out.data()));
-        }else{
-            for(size_t j=0;j<byte_count;j+=4)
-                out[j/4]=uint32_t(value_at(j))|(uint32_t(value_at(j+1))<<8u)|
-                    (uint32_t(value_at(j+2))<<16u)|(uint32_t(value_at(j+3))<<24u);
-        }
-    }
-
-    bool is_uniform() const { return m_data.empty(); }
-    size_t memory_bytes() const { return m_data.size() + 1; }
-    constexpr size_t size_bytes() const { return byte_count; }
 };
 
 using Chunk_Neighbor_Lookup = std::function<Block_Types(int world_x, int world_y, int world_z)>;
@@ -879,6 +562,7 @@ Gpu_Mesh_Tables gpu_mesh_tables();
 // связность секций (Section_Connectivity) и проверяется, не стоит ли глаз камеры внутри такого блока.
 bool block_occludes_view(Block_Types type);
 
+struct Light_Saved_Roofs;
 class Chunk {
     friend class Chunk_Manager; // transfer private, unpublished promotion data into a pool slot
 private:
@@ -888,6 +572,13 @@ private:
 
     Chunk_Block_Grid m_blocks;
     Chunk_Light_Grid m_block_light; // packed: low nibble block light, high nibble sky light
+    bool m_worker_local_light_ready=false; // one-shot arrival proof
+    std::optional<Resolved_Light_Proof::Digest> m_optical_digest;
+    std::unique_ptr<Resolved_Light_Proof::Candidate> m_resolved_light_candidate;
+    std::unique_ptr<Resolved_Sky_Proof::Candidate> m_resolved_sky_candidate;
+    std::shared_ptr<const Light_Saved_Roofs> m_worker_roofs;
+    // Compact proof for subsequent direct-sun passes.
+    std::optional<Resolved_Sky_Proof::Live_Proof> m_resolved_sky_direct_proof;
     static_assert(Config::chunk_size*Config::chunk_size<=UINT16_MAX);
     std::array<uint16_t, Config::chunk_height> m_layer_block_count{};
     // Локальная карта высот: индекс z*chunk_size+x хранит максимальный Y непрозрачного
@@ -968,10 +659,25 @@ public:
         if (x < 0 || x >= Config::chunk_size || z < 0 || z >= Config::chunk_size) return -1;
         return m_column_top_opaque[static_cast<size_t>(z) * Config::chunk_size + x];
     }
+    const Chunk_Height_Map& opaque_tops() const noexcept { return m_column_top_opaque; }
+    void unpack_opaque_tops(std::array<int8_t,Chunk_Height_Map::count>& out) const noexcept {
+        m_column_top_opaque.unpack(out);
+    }
     // Bulk direct-sunlight update used by the column heightmap pass.
     bool set_all_sky_light(uint8_t level, std::array<bool, 6>& changed_faces) {
         changed_faces.fill(false);
-        return m_block_light.fill_sky(level, &changed_faces);
+        try {
+            const bool changed=m_block_light.fill_sky(level, &changed_faces);
+            if(changed)m_resolved_sky_direct_proof.reset();
+            return changed;
+        } catch(...) {m_resolved_sky_direct_proof.reset();throw;}
+    }
+    bool replace_direct_sky(std::span<const int16_t> tops,int base_y,std::array<bool,6>& changed_faces) {
+        try {
+            const bool changed=m_block_light.replace_direct_sky(tops,base_y,changed_faces);
+            if(changed)m_resolved_sky_direct_proof.reset();
+            return changed;
+        } catch(...) {m_resolved_sky_direct_proof.reset();throw;}
     }
     bool apply_mesh(Chunk_Meshes meshes);
     void touch_mesh_version();
@@ -991,7 +697,27 @@ public:
         m_blocks.prepare_pair_write(type, meta_pairs, reuse_empty);
     }
     const Chunk_Block_Grid& get_blocks() const { return m_blocks; }
-    Chunk_Block_Grid& get_blocks_mutable() { m_overlay_reference={}; return m_blocks; }
+    Chunk_Block_Grid& get_blocks_mutable() { m_overlay_reference={}; m_worker_local_light_ready=false; invalidate_optical_proof(); return m_blocks; }
+    void invalidate_optical_proof() noexcept {m_worker_roofs.reset();m_optical_digest.reset();m_resolved_light_candidate.reset();m_resolved_sky_candidate.reset();m_resolved_sky_direct_proof.reset();}
+    void set_optical_digest(Resolved_Light_Proof::Digest digest) noexcept {m_optical_digest=digest;}
+    const auto& optical_digest() const noexcept {return m_optical_digest;}
+    void set_resolved_light_candidate(std::unique_ptr<Resolved_Light_Proof::Candidate> value) noexcept {m_resolved_light_candidate=std::move(value);}
+    auto take_resolved_light_candidate() noexcept {return std::move(m_resolved_light_candidate);}
+    bool has_resolved_light_candidate() const noexcept {return bool(m_resolved_light_candidate);}
+    bool has_resolved_sky_candidate() const noexcept {return bool(m_resolved_sky_candidate);}
+    void set_worker_roofs(std::shared_ptr<const Light_Saved_Roofs> value) noexcept {m_worker_roofs=std::move(value);}
+    auto take_worker_roofs() noexcept {return std::move(m_worker_roofs);}
+    void set_resolved_sky_candidate(std::unique_ptr<Resolved_Sky_Proof::Candidate> value) noexcept {m_resolved_sky_candidate=std::move(value);}
+    auto take_resolved_sky_candidate() noexcept {return std::move(m_resolved_sky_candidate);}
+    void set_resolved_sky_direct_proof(Resolved_Sky_Proof::Live_Proof value) noexcept {m_resolved_sky_direct_proof=value;}
+    const auto& resolved_sky_direct_proof() const noexcept {return m_resolved_sky_direct_proof;}
+    void clear_resolved_sky_direct_proof() noexcept {m_resolved_sky_direct_proof.reset();}
+    void assign_resolved_sky_light(std::span<const uint8_t,Chunk_Light_Grid::voxel_count> levels) {
+        auto next=m_block_light;
+        next.assign_resolved_sky_levels(levels);
+        m_block_light=std::move(next);
+        m_resolved_sky_direct_proof.reset();
+    }
     void set_overlay_reference(OptiCraft::Vulkan::OverlayReference ref) noexcept {
         m_overlay_reference=std::move(ref);m_overlay_reference_version=m_blocks_version;
     }
@@ -1001,25 +727,55 @@ public:
 
     uint8_t get_light(int x, int y, int z) const;
     void set_light(int x, int y, int z, uint8_t level);
+    int constant_block_level() const noexcept {return m_block_light.constant_block_level();}
+    void read_light_row(int y,int z,Block_ID* ids,uint8_t* levels) const noexcept {
+        m_blocks.unpack_row(y,z,ids);m_block_light.read_block_row(y,z,levels);
+    }
     uint8_t get_sky_light(int x, int y, int z) const { return m_block_light.get_sky(x, y, z); }
-    void set_sky_light(int x, int y, int z, uint8_t level) { m_block_light.set_sky(x, y, z, level); }
+    void set_sky_light(int x, int y, int z, uint8_t level) {
+        // set_sky commits only after successful densification; no second read.
+        if(m_block_light.set_sky(x,y,z,level))m_resolved_sky_direct_proof.reset();
+    }
     uint8_t get_packed_light(int x, int y, int z) const { return m_block_light.get(x, y, z); }
-    void clear_light() { m_block_light.fill(0); }
-    void clear_block_light() { m_block_light.clear_block(); }
-    void clear_sky_light() { m_block_light.clear_sky(); }
+    void clear_light() { m_worker_local_light_ready=false; m_resolved_sky_direct_proof.reset(); m_block_light.fill(0); }
+    void clear_block_light() { m_worker_local_light_ready=false; m_block_light.clear_block(); }
+    void clear_sky_light() { m_resolved_sky_direct_proof.reset(); m_block_light.clear_sky(); }
     void set_initial_direct_sky(std::span<const uint32_t> cutoffs, int base_y) {
+        m_resolved_sky_direct_proof.reset();
         m_block_light.set_initial_direct_sky(cutoffs,base_y);
     }
     bool adopt_initial_light_seeds(std::span<const uint32_t> words,
                                   std::span<const uint32_t> blocks, const uint8_t* emission) {
+        m_resolved_sky_direct_proof.reset();
         return m_block_light.adopt_initial_seeds(words,blocks,emission);
     }
     bool adopt_local_block_light(std::span<const uint32_t> seeds,std::span<const uint32_t> result,
                                  std::span<const uint32_t> blocks,const bool* transparent) {
         return m_block_light.adopt_local_block_light(seeds,result,blocks,transparent);
     }
+    void assign_worker_local_block_light(std::span<const uint8_t,Chunk_Light_Grid::voxel_count> levels) {
+        m_block_light.assign_local_block_levels(levels);
+        m_worker_local_light_ready=true;
+    }
+    // Optional final field is installed transactionally: compact() can allocate.
+    // An allocation failure must leave the original local/sky seed intact.
+    void assign_resolved_block_light(std::span<const uint8_t,Chunk_Light_Grid::voxel_count> levels) {
+        auto next=m_block_light;
+        next.assign_local_block_levels(levels);
+        m_block_light=std::move(next);
+        m_worker_local_light_ready=true;
+    }
+    bool take_worker_local_light_ready() noexcept {return std::exchange(m_worker_local_light_ready,false);}
+    void invalidate_worker_local_light() noexcept {m_worker_local_light_ready=false;}
+    void set_worker_light_cache(Initial_Sky_Cache::Snapshot cache) noexcept {m_blocks.set_initial_sky_cache(std::move(cache));}
     void compact_light() { m_block_light.compact(); }
     const Chunk_Light_Grid& get_light_grid() const { return m_block_light; }
+    Initial_Sky_Cache::Snapshot take_initial_sky_cache() noexcept {return m_blocks.take_initial_sky_cache();}
+    bool restore_initial_sky_cache(std::span<const uint8_t> bytes,const Initial_Sky_Cache::Context& context,
+                                   std::span<const bool> transparent) {
+        m_resolved_sky_direct_proof.reset();
+        return Initial_Sky_Cache::restore(bytes,context,m_blocks.palette(),transparent,m_block_light);
+    }
 
     int get_chunk_x() const { return m_chunk_x; }
     int get_chunk_y() const { return m_chunk_y; }

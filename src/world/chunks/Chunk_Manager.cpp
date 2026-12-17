@@ -48,6 +48,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <string_view>
+#include <span>
 #include <algorithm>
 #include <chrono>
 #include <exception>
@@ -74,33 +75,6 @@ namespace {
         return q;
     }
 
-    // Pack signed chunk X/Z coordinates without losing their bit patterns.
-    inline uint64_t sunlight_column_key(int cx, int cz) {
-        return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
-               static_cast<uint32_t>(cz);
-    }
-
-    inline uint64_t sunlight_world_column_key(int wx, int wz) {
-        return (static_cast<uint64_t>(static_cast<uint32_t>(wx)) << 32) |
-               static_cast<uint32_t>(wz);
-    }
-
-    // Compact local light-source coordinates. Works for negative chunk positions
-    // because the chunk origin is computed using floor-divided coordinates.
-    constexpr uint16_t light_source_index(int lx, int ly, int lz) {
-        return static_cast<uint16_t>((ly * Config::chunk_size + lz) * Config::chunk_size + lx);
-    }
-    inline glm::ivec3 light_source_local(uint16_t index) {
-        constexpr int N = Config::chunk_size;
-        return {index % N, index / (N * N), (index / N) % N};
-    }
-    inline glm::ivec3 light_source_world(int cx, int cy, int cz, uint16_t index) {
-        const glm::ivec3 local = light_source_local(index);
-        return {cx * Config::chunk_size + local.x,
-                cy * Config::chunk_height + local.y,
-                cz * Config::chunk_size + local.z};
-    }
-
     // Nether occupies Y=[0,127]; End occupies Y=[24,112]. Outside those bounds
     // there are no procedural blocks, but the old loader requested thousands of
     // air-only vertical chunks at larger render distances.
@@ -122,199 +96,8 @@ namespace {
         return static_cast<int64_t>(packed);
     }
 
-    // Первичный небесный свет нового чанка. Вызывается на воркере, пока чанк принадлежит только ему.
-    //
-    // Раньше чанк приходил на главный поток с нулевым светом: первый меш рисовался тёмным, свет догонялся
-    // отложенным пересчётом колонки (две колонки за кадр, ближайшие первыми) и ещё одной сборкой меша. Пока до
-    // чанка не доходила очередь, участок оставался тёмным — появление чанка шло раньше его освещения.
-    // Теперь свет приходит вместе с чанком, поэтому первый меш уже освещён, а пересчёт колонки на главном потоке
-    // только уточняет его там, где оценка не совпала (см. recompute_sky_lighting).
-    //
-    // Правило то же, что у recompute_sky_lighting: клетка открыта небу (15), если она выше самого высокого блока
-    // колонки, не пропускающего солнце. Высота берётся из генератора (пока чанк с поверхностью не загружен, так
-    // делает и главный поток) и из собственной карты высот чанка. known_open_sky — чанк целиком выше рельефа.
-    void init_chunk_sky_light(Chunk& chunk, const World_Generator& generator, bool known_open_sky,
-                              const int* prepared_terrain_heights = nullptr,
-                              std::span<const uint32_t> gpu_sky = {}) {
-        OC_ZONE("ChunkWorker::initial skylight");
-        const Dimension_Info& dim = generator.get_dimension();
-        if (!dim.has_sky_light) return;
-        std::array<bool, 6> faces{};
-        if (known_open_sky) {
-            chunk.set_all_sky_light(15u, faces);
-            return;
-        }
-        const int base_y = chunk.get_chunk_y() * Config::chunk_height;
-        const int chunk_top = base_y + Config::chunk_height - 1;
-        const int empty_height = Config::world_min_y - 1;
-        const int start_x = chunk.get_chunk_x() * Config::chunk_size;
-        const int start_z = chunk.get_chunk_z() * Config::chunk_size;
-        std::array<uint32_t, Generation_Sky::columns> cutoffs{};
-        int min_top = std::numeric_limits<int>::max();
-        int max_top = std::numeric_limits<int>::min();
-        for (int z = 0; z < Config::chunk_size; ++z) {
-            for (int x = 0; x < Config::chunk_size; ++x) {
-                int column_top = empty_height;
-                if (dim.ground) {
-                    // The generated column already contains these exact heights; copying them
-                    // through 9 independent Y workers used to repeat thousands of noise calls.
-                    const int terrain_height = prepared_terrain_heights
-                        ? prepared_terrain_heights[static_cast<size_t>(z) * Config::chunk_size + x]
-                        : generator.get_height(start_x + x, start_z + z);
-                    column_top = std::clamp(terrain_height, empty_height, Config::world_max_y);
-                }
-                const int local_top = chunk.get_column_top_opaque(x, z);
-                if (local_top >= 0) column_top = std::max(column_top, base_y + local_top);
-                cutoffs[static_cast<size_t>(z) * Config::chunk_size + x] = Generation_Sky::cutoff(column_top,base_y,-1);
-                min_top = std::min(min_top, column_top);
-                max_top = std::max(max_top, column_top);
-            }
-        }
-        // GPU output is advisory until checked against the finalized CPU heightmap.
-        // A bad light result must never invalidate correctly generated geometry.
-#ifdef OPTICRAFT_WORLDGEN_PARITY_AUDIT
-        if (!gpu_sky.empty() && !Generation_Sky::matches(gpu_sky, cutoffs)) {
-            LOG_WARN("GPU worldgen: direct skylight parity failed, CPU fallback");
-            gpu_sky = {};
-        }
-#endif
-        if (min_top >= chunk_top) return;   // весь чанк ниже самой низкой поверхности: свет 0
-        if (max_top < base_y) {             // весь чанк выше самой высокой
-            chunk.set_all_sky_light(15u, faces);
-            return;
-        }
-        chunk.set_initial_direct_sky(gpu_sky.empty() ? std::span<const uint32_t>(cutoffs) : gpu_sky,
-                                     base_y);
-        chunk.compact_light();
-    }
 
-    // Есть ли ненулевой свет в слое чанка, обращённом к соседу с этой стороны (порядок: -X, +X, -Y, +Y, -Z, +Z).
-    // Меш соседа читает именно эти клетки.
-    bool light_face_nonzero(const Chunk_Light_Grid& light, int face) {
-        if (light.is_uniform()) return light.get(0, 0, 0) != 0;
-        const int axis = face >> 1;
-        const int fixed = (face & 1) ? Config::chunk_size - 1 : 0;
-        for (int a = 0; a < Config::chunk_size; ++a) {
-            for (int b = 0; b < Config::chunk_size; ++b) {
-                int x = fixed, y = a, z = b;
-                if (axis == 1) { x = a; y = fixed; z = b; }
-                else if (axis == 2) { x = a; y = b; z = fixed; }
-                if (light.get(x, y, z) != 0) return true;
-            }
-        }
-        return false;
-    }
 
-    // --- Освещение: общие быстрые примитивы для recompute_lighting и recompute_sky_lighting ---
-    //
-    // Раньше оба BFS носили в узле очереди только мировые координаты (wx,wy,wz). Чтобы
-    // прочитать/записать свет соседа, код КАЖДЫЙ раз проделывал: get_chunk_coords_for_world
-    // (три целочисленных деления, Math_Helpers::floor_div) -> Chunk_Manager::get_chunk
-    // (поиск в unordered_map<glm::ivec3, ...> — хэш + пробинг) -> вычесть chunk*size, чтобы
-    // получить локальные координаты. И так на КАЖДОГО из 6 соседей КАЖДОГО узла очереди —
-    // то есть на каждый распространённый воксель до шести обращений к hash-map и восемнадцать
-    // делений. Voxel_Cursor ниже хранит уже разложенные (chunk-координаты + локальные
-    // координаты + указатель на сам Chunk), а step_cursor двигает его на ±1 по одной оси
-    // чистым сложением/вычитанием и лезет в get_chunk (hash-map) ТОЛЬКО когда локальная
-    // координата реально вышла за границу чанка. Так как offsets всегда меняют ровно одну
-    // ось на ±1, пересечь можно не больше одной границы чанка за шаг. На практике на границу
-    // чанка попадает только внешний слой вокселей (6*32*32 из 32768 = ~19%), так что для
-    // подавляющего большинства шагов BFS вообще не трогает unordered_map.
-    struct Voxel_Cursor {
-        int cx, cy, cz;    // координаты чанка
-        int lx, ly, lz;    // локальные координаты внутри чанка, [0, chunk_size)/[0, chunk_height)
-        Chunk* chunk;      // закэшированный указатель на этот чанк (может быть nullptr)
-    };
-
-    // Чанки, у которых сменился свет. Мешу нужен свет его собственных клеток и граничных клеток
-    // шести соседей, поэтому клетка на стыке добавляет и соседа с этой стороны.
-    struct Light_Dirty_Set {
-        std::unordered_set<glm::ivec3, Chunk_Key_Hash> chunks;
-        glm::ivec3 last{std::numeric_limits<int>::min()};
-
-        void note(int cx, int cy, int cz, int lx, int ly, int lz) {
-            const bool border = lx == 0 || lx == Config::chunk_size - 1 ||
-                                ly == 0 || ly == Config::chunk_height - 1 ||
-                                lz == 0 || lz == Config::chunk_size - 1;
-            if (!border && last.x == cx && last.y == cy && last.z == cz) return;
-            last = {cx, cy, cz};
-            chunks.insert(last);
-            if (lx == 0) chunks.insert({cx - 1, cy, cz});
-            if (lx == Config::chunk_size - 1) chunks.insert({cx + 1, cy, cz});
-            if (ly == 0) chunks.insert({cx, cy - 1, cz});
-            if (ly == Config::chunk_height - 1) chunks.insert({cx, cy + 1, cz});
-            if (lz == 0) chunks.insert({cx, cy, cz - 1});
-            if (lz == Config::chunk_size - 1) chunks.insert({cx, cy, cz + 1});
-        }
-    };
-
-    inline Voxel_Cursor cursor_at(Chunk_Manager& mgr, int wx, int wy, int wz) {
-        const int cx = floor_div_chunk(wx, Config::chunk_size);
-        const int cy = floor_div_chunk(wy, Config::chunk_height);
-        const int cz = floor_div_chunk(wz, Config::chunk_size);
-        return {cx, cy, cz, wx - cx * Config::chunk_size, wy - cy * Config::chunk_height,
-                wz - cz * Config::chunk_size, mgr.get_chunk(cx, cy, cz)};
-    }
-
-    // Scratch relight callbacks run synchronously within one world-owner
-    // slice. Cache resident and absent chunks only for that slice, never
-    // across an arrival, eviction or world switch.
-    struct Light_Slice_Chunks {
-        struct Entry { glm::ivec3 key{}; Chunk* chunk=nullptr; bool valid=false; };
-        std::array<Entry,8> entries{};
-
-        Voxel_Cursor at(Chunk_Manager& mgr,int x,int y,int z) {
-            const int cx=floor_div_chunk(x,Config::chunk_size);
-            const int cy=floor_div_chunk(y,Config::chunk_height);
-            const int cz=floor_div_chunk(z,Config::chunk_size);
-            auto& e=entries[(unsigned(cx)&1u)|((unsigned(cy)&1u)<<1u)|((unsigned(cz)&1u)<<2u)];
-            if(!e.valid || e.key.x!=cx || e.key.y!=cy || e.key.z!=cz)
-                e={glm::ivec3{cx,cy,cz},mgr.get_chunk(cx,cy,cz),true};
-            return {cx,cy,cz,x-cx*Config::chunk_size,y-cy*Config::chunk_height,
-                    z-cz*Config::chunk_size,e.chunk};
-        }
-    };
-
-    inline Voxel_Cursor step_cursor(const Voxel_Cursor& from, int dx, int dy, int dz, Chunk_Manager& mgr) {
-        Voxel_Cursor to = from;
-        to.lx += dx;
-        to.ly += dy;
-        to.lz += dz;
-
-        bool crossed = false;
-        if (to.lx < 0)                          { to.lx += Config::chunk_size;   --to.cx; crossed = true; }
-        else if (to.lx >= Config::chunk_size)   { to.lx -= Config::chunk_size;   ++to.cx; crossed = true; }
-        if (to.ly < 0)                          { to.ly += Config::chunk_height; --to.cy; crossed = true; }
-        else if (to.ly >= Config::chunk_height) { to.ly -= Config::chunk_height; ++to.cy; crossed = true; }
-        if (to.lz < 0)                          { to.lz += Config::chunk_size;   --to.cz; crossed = true; }
-        else if (to.lz >= Config::chunk_size)   { to.lz -= Config::chunk_size;   ++to.cz; crossed = true; }
-
-        // Остались в том же чанке — переиспользуем указатель без повторного get_chunk().
-        to.chunk = crossed ? mgr.get_chunk(to.cx, to.cy, to.cz) : from.chunk;
-        return to;
-    }
-
-    // Плоская очередь на замену std::queue<T> (у которого контейнер по умолчанию —
-    // std::deque<T>: данные хранятся не одним куском, а цепочкой отдельно аллоцируемых
-    // "чанков" фиксированного размера, и каждый push/pop — это лишний уровень косвенности
-    // плюс рваная для кэша память). Flat_Queue — один непрерывный std::vector<T> с курсором
-    // head: push — обычный push_back, pop — просто ++head, ничего не освобождается и не
-    // двигается. Для BFS, который и так идёт "уровень за уровнем" (level неубывающе
-    // уменьшается по FIFO), это даёт строго последовательный проход по памяти.
-    template <typename T>
-    struct Flat_Queue {
-        std::vector<T> data;
-        size_t head = 0;
-
-        void push(const T& v) { data.push_back(v); }
-        const T& front() const { return data[head]; }
-        void pop() { ++head; }
-        bool empty() const { return head >= data.size(); }
-    };
-
-    static constexpr int k_dx6[6] = {1, -1, 0, 0, 0, 0};
-    static constexpr int k_dy6[6] = {0, 0, 1, -1, 0, 0};
-    static constexpr int k_dz6[6] = {0, 0, 0, 0, 1, -1};
 }
 
 namespace { std::atomic<uint64_t> next_chunk_lookup_identity{1}; }
@@ -675,26 +458,12 @@ void Chunk_Manager::update_fluids(float delta_time) {
 
     // No unbounded synchronous lighting recalculation inside a fluid tick.
     // Tile granularity deduplicates neighbouring updates from one lava front.
-    constexpr int tile = 4;
-    for (int n = 0; n < 2 && !m_fluid_light_queue.empty(); ++n) {
-        const glm::ivec3 key = m_fluid_light_queue.front();
-        m_fluid_light_queue.pop_front();
-        const auto it = m_fluid_light_regions.find(key);
-        if (it == m_fluid_light_regions.end()) continue;
-        const int r = it->second;
-        m_fluid_light_regions.erase(it);
-        const glm::ivec3 lo = key * tile;
-        // Coalesce edits inside the 4^3 fluid tile into the same local-light task.
-        // Do not execute a destructive local BFS in the fluid tick.
-        const glm::ivec3 anchor{lo.x + tile/2, lo.y + tile/2, lo.z + tile/2};
-        queue_local_block_light_edit(anchor.x, anchor.y, anchor.z, r + tile/2);
-    }
-    OC_PLOT("Fluid light regions pending", m_fluid_light_regions.size());
+    m_light_system.drain_fluid_edits();
     OC_PLOT("Fluid save chunks pending", m_fluid_save_queue.size());
     OC_PLOT("Resident chunks", m_chunks.size());
     OC_PLOT("Chunk generation in-flight", m_requested_chunks.size());
     OC_PLOT("CPU mesh work outstanding", m_mesh_work_budget.outstanding());
-    OC_PLOT("Emissive source chunks", m_light_sources.size());
+    OC_PLOT("Emissive source chunks", m_light_system.source_chunk_count());
     OC_PLOT("Fluid pending cells", m_fluids.pending_count());
 }
 
@@ -824,7 +593,7 @@ int Chunk_Manager::expedition_beacon_level(glm::ivec3 p) {
         const auto ch=get_chunk_coords_for_world(at.x,at.y,at.z);
         return is_chunk_loaded(ch.x,ch.y,ch.z);
     };
-    if(!resident(p)||get_block_world(p.x,p.y,p.z)!=Beacon_Logic::block||sunlight_height_at(p.x,p.z)>p.y)return 0;
+    if(!resident(p)||get_block_world(p.x,p.y,p.z)!=Beacon_Logic::block||m_light_system.sunlight_height_at(p.x,p.z)>p.y)return 0;
     return Beacon_Logic::layers([&](int x,int y,int z){
         const glm::ivec3 at=p+glm::ivec3(x,y,z);
         if(at.y<Config::world_min_y||!resident(at))return Block_Types::Air;
@@ -1287,15 +1056,11 @@ void Chunk_Manager::validate_gpu_batch(Gpu_Validation_Job&& job, const World_Gen
     bool accepted = false;
     if (overlay_phase) {
         uint64_t edits=0;
-        accepted=job.batch.overlay->verify(job.materials,edits);
+        accepted=job.batch.overlay->sky_input.empty() && !job.batch.overlay->propagate &&
+                 !job.batch.overlay->propagation_passes && job.batch.overlay->verify(job.materials,edits);
         if (accepted) {
             for (auto& build : job.batch.builds) {
                 if (build.prepared_index != job.batch.overlay->level) continue;
-                if (!job.batch.overlay->sky_input.empty()) {
-                    const size_t lightWords=job.batch.overlay->light_words();
-                    build.overlay_sky.assign(job.materials.end()-lightWords,job.materials.end());
-                    job.materials.resize(job.materials.size()-lightWords);
-                }
                 build.overlay_result=std::move(job.materials);
                 build.overlay_edits=edits;
                 build.overlay_reference=job.batch.overlay_reference;
@@ -1344,23 +1109,6 @@ void Chunk_Manager::validate_gpu_batch(Gpu_Validation_Job&& job, const World_Gen
                         if(pos!=job.batch.gpu_indices.end()) {
                             const size_t ordinal=size_t(pos-job.batch.gpu_indices.begin());
                             if(ordinal<retained.size())work->reuse=retained[ordinal];
-                        }
-                        const auto& dim=generator->get_dimension();
-                        const int* heights=generator->prepared_terrain_heights(job.batch.prepared);
-                        if(dim.has_sky_light && dim.ground && heights) {
-                            Generation_Sky::prepare(work->sky_input,heights,build.chunk->get_chunk_y()*Config::chunk_height,
-                                Config::world_min_y,Config::world_max_y,Block_Registry::get_instance().sky_transparent_table());
-                            const char* seedMode=std::getenv("OPTICRAFT_VULKAN_WORLDGEN_LIGHT_SEEDS");
-                            if (!seedMode || std::string_view(seedMode)!="0")
-                                Generation_Sky::prepare_seeds(work->sky_input,Block_Registry::get_instance().light_emission_table(),
-                                    build.chunk->get_chunk_y()*Config::chunk_height,Config::world_min_y,Config::world_max_y);
-                            const char* propagationMode=std::getenv("OPTICRAFT_VULKAN_WORLDGEN_LIGHT_PROPAGATION");
-                            if (Generation_Sky::has_seeds(work->sky_input.size()) &&
-                                (!propagationMode || std::string_view(propagationMode)!="0")) {
-                                const char* spatialMode=std::getenv("OPTICRAFT_VULKAN_WORLDGEN_LIGHT_SPATIAL");
-                                work->prepare_propagation(Block_Registry::get_instance().light_emission_table(),
-                                    !spatialMode || std::string_view(spatialMode)!="0");
-                            }
                         }
                         job.batch.overlay=std::move(work); break;
                     }
@@ -1627,7 +1375,9 @@ void Chunk_Manager::disk_reader_loop() {
                 owners.push_back(i);
             }
 
-            if (!keys.empty()) m_chunk_io->read_batch(region, keys, stages);
+            std::vector<Resolved_Block_Light_Cache::Snapshot> resolved;
+            std::vector<Resolved_Sky_Light_Cache::Snapshot> resolved_sky;
+            if (!keys.empty()) m_chunk_io->read_batch(region, keys, stages,&resolved,&resolved_sky);
 
             // Задачи, которые не удалось прочитать или построить, уходят генератору; устаревшие — отбрасываются.
             for (size_t k = 0; k < keys.size(); ++k) {
@@ -1654,7 +1404,9 @@ void Chunk_Manager::disk_reader_loop() {
                 chunk->recalculate_metadata();
                 chunk->clear_modified();
                 chunk->set_texture_atlas(atlas);
-                init_chunk_sky_light(*chunk, *generator, false);
+                // Cache misses are resolved by the live Light_System only.
+                // OPCR receives a verified snapshot after the live wave finishes.
+                Light_System::initialize_disk_worker_light(*chunk,*generator,*m_chunk_io,region,std::move(resolved[k]),std::move(resolved_sky[k]));
 
                 publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
                 handled[owners[k]] = true;
@@ -1766,7 +1518,6 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                     // Discard only the uncommitted overlay. Validated prepared data
                     // is immutable here; the CPU build can finish without GPU readback.
                     build.overlay_result.clear();
-                    build.overlay_sky.clear();
                     build.overlay_edits = 0;
                     build.overlay_reference = {};
                     Generation_Job item{std::move(build)};
@@ -1859,7 +1610,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
             OC_ZONE("ChunkWorker::generate chunk");
             if (!generator) throw std::runtime_error("Missing world generator");
             const auto save_and_publish = [&](const Chunk_Job& job, Chunk_Ptr chunk,
-                                              const std::shared_ptr<Region_File>& region) {
+                                              const std::shared_ptr<Region_File>& region, bool cache_seed=true) {
                 if (!chunk) {
                     publish_chunk_result({job.position, job.generation_id, nullptr});
                     return;
@@ -1867,7 +1618,15 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                 const Region_File::Key key{job.position.x, job.position.y, job.position.z};
                 // Procedural cache is optional under IO backpressure. These chunks were
                 // just generated and have no player edits; never bypass pending revisions.
-                if (region) { try { m_chunk_io->enqueue_procedural_write(region, key, chunk->get_blocks()); } catch (const std::bad_alloc&) {} }
+                if (region) {
+                    Light_System::prepare_saved_roofs(*chunk,*generator,region);
+                    Initial_Sky_Cache::Snapshot seed;
+                    // Known-air fast path uses a different seed rule; do not
+                    // substitute its result for the ordinary exact-height path.
+                    if(cache_seed)seed=chunk->take_initial_sky_cache();
+                    try { m_chunk_io->enqueue_procedural_write(region,key,chunk->get_blocks(),std::move(seed)); }
+                    catch (const std::bad_alloc&) {}
+                }
                 publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
             };
 
@@ -1884,22 +1643,8 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                         *build_job.chunk);
                     build_job.chunk->finish_generation(false, true);
                 }
-                const std::span<const uint32_t> lightPayload(build_job.overlay_sky);
-                const auto cutoffs=lightPayload.first(std::min(lightPayload.size(),Generation_Sky::columns));
-                init_chunk_sky_light(*build_job.chunk, *generator, false,
-                    generator->prepared_terrain_heights(build_job.prepared),cutoffs);
-                constexpr size_t seedEnd=Generation_Sky::columns+Generation_Sky::seed_words;
-                if ((lightPayload.size()==seedEnd || lightPayload.size()==seedEnd+Generation_Sky::seed_words) &&
-                    build_job.overlay_result.size()>=Gpu_Overlay_Work::block_words) {
-                    const auto seeds=lightPayload.subspan(Generation_Sky::columns,Generation_Sky::seed_words);
-                    const auto blocks=std::span<const uint32_t>(build_job.overlay_result).first(Gpu_Overlay_Work::block_words);
-                    if (!build_job.chunk->adopt_initial_light_seeds(seeds,blocks,
-                        Block_Registry::get_instance().light_emission_table()))
-                        LOG_WARN("GPU worldgen: packed light seed parity failed, CPU fallback");
-                    else if(lightPayload.size()>seedEnd && !build_job.chunk->adopt_local_block_light(
-                        seeds,lightPayload.subspan(seedEnd),blocks,Block_Registry::get_instance().sky_transparent_table()))
-                        LOG_WARN("GPU worldgen: local light parity failed, CPU propagation");
-                }
+                Light_System::initialize_worker_light(*build_job.chunk, *generator, false,
+                    generator->prepared_terrain_heights(build_job.prepared),true);
                 const auto region = world_file->open_region(generation_folder);
                 save_and_publish(build_job.job, std::move(build_job.chunk), region);
             } else {
@@ -1932,7 +1677,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                                               generation_folder, chunk->get_blocks_mutable())) {
                         chunk->recalculate_metadata();
                         chunk->clear_modified();
-                        init_chunk_sky_light(*chunk, *generator, false);
+                        Light_System::initialize_worker_light(*chunk, *generator, false);
                         publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
                         completed(job);
                         continue;
@@ -1955,8 +1700,8 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                                                             job.position.z, column_air_ceiling)) {
                         chunk->get_blocks_mutable().fill(Block_Types::Air);
                         chunk->finish_generation(true);
-                        init_chunk_sky_light(*chunk, *generator, true);
-                        save_and_publish(job, std::move(chunk), region);
+                        Light_System::initialize_worker_light(*chunk, *generator, true);
+                        save_and_publish(job, std::move(chunk), region, false);
                         completed(job);
                     } else {
                         fresh.push_back({job, std::move(chunk)});
@@ -2100,7 +1845,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                 }
 
                 // Над верхней границей загруженного столба небо открыто (та же логика, что у
-                // прямого света в recompute_sky_lighting): иначе грани у края окна темнеют.
+                // прямого света в m_light_system.recompute_sky_lighting): иначе грани у края окна темнеют.
                 if (neighbor_index == 3) return 0xF0;
 
                 return 0;
@@ -2186,7 +1931,7 @@ bool Chunk_Manager::save_chunk_to_disk(const Chunk& chunk) const {
     // Главный поток не ждёт диск: блоки копируются в буфер, а пачку пишет писатель Chunk_IO.
     const Region_File::Key key{chunk.get_chunk_x(), chunk.get_chunk_y(), chunk.get_chunk_z()};
     const auto region = m_world_file.open_region(m_generation_folder);
-    if (region && m_chunk_io->enqueue_write(region, key, chunk.get_blocks())) return true;
+    if (region && m_chunk_io->enqueue_live_write(region, key, chunk.get_blocks(),m_light_system.capture_save_light(chunk))) return true;
 
     // Backpressure: keep the live chunk dirty. Never drain or synchronously write in a tick.
     return false;
@@ -2208,17 +1953,8 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
                 const auto size = m_unloaded_since_last_query.size();
                 m_unloaded_since_last_query.reserve(size + std::max<size_t>(size, 16));
             }
-            m_local_sky_light.residency_changed({
-                cx*Config::chunk_size,cy*Config::chunk_height,cz*Config::chunk_size,
-                cx*Config::chunk_size+Config::chunk_size-1,
-                cy*Config::chunk_height+Config::chunk_height-1,
-                cz*Config::chunk_size+Config::chunk_size-1});
-            m_local_block_light.residency_changed({
-                cx*Config::chunk_size,cy*Config::chunk_height,cz*Config::chunk_size,
-                cx*Config::chunk_size+Config::chunk_size-1,
-                cy*Config::chunk_height+Config::chunk_height-1,
-                cz*Config::chunk_size+Config::chunk_size-1});
-            if (column_still_loaded) queue_sunlight_rebuild(cx, cz);
+            m_light_system.checkpoint_before_unload(*existing);
+            m_light_system.prepare_unload(cx,cy,cz,column_still_loaded);
             set_hopper_chunk_active(cx, cy, cz, false); // transactional, last allocating step
         } catch (const std::bad_alloc&) {
             m_unload_backlog = true;
@@ -2228,14 +1964,7 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
         m_processing_entities.set_resident({cx, cy, cz}, false);
         m_chunks.erase(cx, cy, cz);
         ++m_chunk_set_epoch;
-        m_light_sources.erase({cx, cy, cz});
-        m_torch_sources.erase({cx, cy, cz});
-        if (!column_still_loaded) {
-            m_pending_sky_edits.set_column_resident(cx, cz, false);
-            const uint64_t column_key = (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
-                                        static_cast<uint32_t>(cz);
-            m_sunlight_heightmap.erase(column_key);
-        }
+        m_light_system.commit_unload(cx,cy,cz,column_still_loaded);
         m_unloaded_since_last_query.push_back({cx, cy, cz});
     }
     m_requested_chunks.erase(cx, cy, cz);
@@ -2937,6 +2666,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
     // Build and sort the window only when its key changes. Follow-up calls merely
     // drain this queue; they never rescan thousands of already-known columns.
     if (!backlog_matches) {
+        OC_ZONE("Streaming::rebuild load queues");
         m_column_load_backlog.clear();
         m_column_load_backlog_cursor = 0;
         m_column_backlog_center = {player_cx, player_cz};
@@ -2997,6 +2727,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             m_gpu_visual_vertical_half != m_vertical_half ||
             m_gpu_visual_generation != m_generation_id;
         if(gpu_window_changed){
+            OC_ZONE("Streaming::rebuild GPU queue");
             // Carry the fair scan forward by POSITION when this moving window
             // overlaps the previous one. The main cursor still starts at the
             // new nearest section. Without the second cursor, rapid flight can
@@ -3330,6 +3061,7 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
         return;
     }
 
+    { OC_ZONE("Streaming::player chunk changed");
     m_player_chunk = {player_cx, player_cz};
     m_player_chunk_y = player_cy;
     m_gpu_world_window_view.publish(gpu_world_window_owner());
@@ -3354,6 +3086,7 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
     load_around(player_cx, player_cz);
     pump_gpu_visual_streaming();
     rebuild_dirty_chunks();
+    }
 }
 
 // Both worker arrivals and GPU promotion use the same registration path.
@@ -3467,43 +3200,35 @@ void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t 
         m_processing_entities.set_resident({position.x,position.y,position.z},true);
         break;
     case 2:
-        m_local_block_light.residency_changed({
-            position.x*Config::chunk_size,position.y*Config::chunk_height,position.z*Config::chunk_size,
-            position.x*Config::chunk_size+Config::chunk_size-1,position.y*Config::chunk_height+Config::chunk_height-1,position.z*Config::chunk_size+Config::chunk_size-1});
+        m_light_system.arrival_invalidate(position,false);
         break;
     case 3:
-        m_local_sky_light.residency_changed({
-            position.x*Config::chunk_size,position.y*Config::chunk_height,position.z*Config::chunk_size,
-            position.x*Config::chunk_size+Config::chunk_size-1,position.y*Config::chunk_height+Config::chunk_height-1,position.z*Config::chunk_size+Config::chunk_size-1});
+        m_light_system.arrival_invalidate(position,true);
         break;
     case 4:
-        m_pending_sky_edits.set_column_resident(position.x,position.z,true);
-        queue_sunlight_rebuild(position.x,position.z);
+        m_light_system.arrival_column(position);
         break;
     case 5: {
-    // Discover light emitters and active liquid boundaries without allocating a
-    // 65K-entry temporary vector for every incoming chunk. The registry exposes compact
-    // ID-indexed tables, so the hot voxel loop performs only byte lookups.
+    // Discover active liquid boundaries. Light_System owns emitter discovery;
+    // share the already unpacked block snapshot when liquids need it.
     {
-{ OC_ZONE("apply: light/liquid scan of new chunk");
+{ OC_ZONE("apply: liquid scan and light arrival");
         const Block_Registry& registry = Block_Registry::get_instance();
-        const uint8_t* emission = registry.light_emission_table();
         const uint8_t* liquid = registry.liquid_table();
         const uint8_t* fluid_passable = registry.fluid_passable_table();
         const uint16_t* fluid_delay = registry.fluid_tick_delay_table();
         const size_t id_capacity = registry.id_capacity();
 
-        bool has_interesting_blocks = false;
+        bool has_liquids = false;
         for (const Block_ID id : new_chunk->get_blocks().palette()) {
-            if (static_cast<size_t>(id) < id_capacity && (emission[id] > 0 || liquid[id] != 0u || Torch_Flame::active(static_cast<Block_Types>(id)))) {
-                has_interesting_blocks = true;
+            if (static_cast<size_t>(id) < id_capacity && liquid[id] != 0u) {
+                has_liquids = true;
                 break;
             }
         }
 
-        std::vector<uint16_t> found_sources,found_torches;
-        if (has_interesting_blocks) {
-            static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
+        static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
+        if (has_liquids) {
             new_chunk->get_blocks().unpack(flat.data());
             const int base_x = position.x * Config::chunk_size;
             const int base_y = position.y * Config::chunk_height;
@@ -3539,11 +3264,6 @@ void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t 
                     for (int lx = 0; lx < Config::chunk_size; ++lx, ++i) {
                         const Block_ID id = flat[i];
                         if (static_cast<size_t>(id) >= id_capacity) continue;
-                        if (emission[id] > 0u) {
-                            found_sources.push_back(light_source_index(lx, ly, lz));
-                        }
-                        if (Torch_Flame::active(static_cast<Block_Types>(id)))
-                            found_torches.push_back(light_source_index(lx,ly,lz));
                         if (liquid[id] == 0u) continue;
 
                         for (const glm::ivec3& d : k_open_side) {
@@ -3560,11 +3280,8 @@ void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t 
                 }
             }
         }
-        if (found_sources.empty()) m_light_sources.erase(position);
-        else m_light_sources[position] = std::move(found_sources);
-        if(found_torches.empty())m_torch_sources.erase(position);
-        else m_torch_sources[position]=std::move(found_torches);
-        m_chunks_pending_block_light.push_back(position);
+        m_light_system.arrival_sources(position,new_chunk->get_blocks(),
+            has_liquids ? std::span<const Block_ID>(flat) : std::span<const Block_ID>{});
     }
 }
 
@@ -3644,26 +3361,20 @@ if (!m_vulkan_primary || capture_active()) { OC_ZONE("apply: mark affected neigh
         }
     }
 
-    // Небесный свет приходит вместе с чанком (init_chunk_sky_light), поэтому recompute_sky_lighting его уже не
-    // меняет и не помечает соседей: меши соседей брали у общей грани нулевой свет, пока этого чанка не было.
-    // Помечаем здесь: каждый загруженный сосед, на чью грань падает свет нового чанка, пересоберёт свет.
-    if (!m_vulkan_primary || capture_active()) {
-        static constexpr glm::ivec3 kFaceOffset[6] = {
-            {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}
-        };
-        const Chunk_Light_Grid& new_light = new_chunk->get_light_grid();
-        for (int face = 0; face < 6; ++face) {
-            Chunk* neighbor = get_chunk(position.x + kFaceOffset[face].x,
-                                        position.y + kFaceOffset[face].y,
-                                        position.z + kFaceOffset[face].z);
-            if (neighbor && light_face_nonzero(new_light, face)) neighbor->mark_light_dirty();
-        }
-    }
+
 }
         break;
     }
     case 8:
         new_chunk->set_view_ring(view_ring_of(position),m_view_generation);
+        // Last journal stage only: an earlier failure can leave this chunk
+        // private across ticks. Validate current optics immediately before
+        // publication, and defer mesh submission (which may allocate/fail).
+        if(m_light_system.finish_arrival(*new_chunk,position)){
+            new_chunk->mark_mesh_dirty();
+            m_dirty_scan_clean=false;
+            break;
+        }
         if (new_chunk->get_mesh_version()==0) {
             new_chunk->mark_mesh_dirty();
             enqueue_mesh_rebuild(position.x,position.y,position.z,false,0,new_chunk);
@@ -3879,6 +3590,9 @@ uint64_t Chunk_Manager::claim_gpu_chunk(const glm::ivec3& position, Dimension_Id
         !promotion_eligible(position,0,restore)) return 0;
     const uint64_t claim=allocate_promotion_ticket();
     if (!claim) return 0;
+    // Foreign authority may replace a previously observed CPU layer.
+    // Never let its old roof summary stand in for the new GPU state.
+    m_light_system.discard_evicted_roof(position.x,position.y,position.z);
     m_gpu_chunk_claims.emplace(position,Gpu_Chunk_Claim{claim,false,false,restore});
     if(!m_gpu_claim_read_view->grant(position.x,position.y,position.z,claim,m_generation_id)) {
         // A failed mirror insertion must not produce a GPU-usable claim.
@@ -4090,13 +3804,13 @@ size_t Chunk_Manager::drain_gpu_promotion_commits(bool closing) {
         if(zone!=Gpu_World_Streaming::Zone::Cpu && zone!=Gpu_World_Streaming::Zone::Guard)return Outcome::Rejected;
         try {
             if(!promotion_eligible(p,r.claim))return Outcome::Rejected;
-            // GPU lighting can evolve while the asynchronous handoff waits.
+            // The material snapshot carries no authoritative light.
             // Transfer only immutable voxel data and rebuild CPU lighting here.
             constexpr uint32_t dark=0;
             auto prepared=Chunk::from_resident_words(p.x,p.y,p.z,static_cast<Dimension_Id>(r.dimension),
                 *m_world_generator,r.blocks,r.meta,std::span<const uint32_t>(&dark,1));
             if(!prepared)return Outcome::Rejected;
-            init_chunk_sky_light(*prepared,*m_world_generator,false);
+            Light_System::init_chunk_sky_light(*prepared,*m_world_generator,false);
             if(!commit_gpu_chunk_promotion(r.ticket,std::move(prepared),[]{return true;}))return Outcome::Rejected;
             return m_gpu_arrival_ticket==r.ticket?Outcome::Accepted:Outcome::Committed;
         }catch(...){
@@ -4217,88 +3931,8 @@ void Chunk_Manager::collect_finished_chunks() {
 
     if (m_chunk_arrival.pending()) return; // do not advance invalidated light scratch before retry
 
-    // Новые чанки родились с пустой (нулевой) сеткой света — если рядом уже есть источники,
-    // их свет должен "дотянуться" и в свежезагруженные соседние чанки. Пересчёт
-    // инкрементальный (только добавляет свет, см. relight_block_light_new_chunks) и запускается только
-    // когда реально что-то догрузилось.
-    // Do not rebuild the entire skylight field after every generated chunk. Only the loaded
-    // part of the affected X/Z column is recalculated; later chunk arrivals enqueue it again.
-    // Захват области делает свет отдельной фазой (pump_capture_region): после загрузки ВСЕХ
-    // чанков, один раз, а не на каждой волне.
-    // Local relighting never performs a complete destructive BFS here.
-    // Each frame processes a bounded portion of a scratch calculation.
-    process_local_block_light();
-    if (capture_active()) return;
-
-    // Nether and End have no sky lighting. Block light still needs its own
-    // incremental propagation and must not be disabled here.
-    if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) {
-        m_columns_pending_sky_recompute.clear();
-        m_sky_column_slices.clear();
-        m_pending_sky_edits.clear();
-        m_local_sky_light.clear();
-        relight_block_light_new_chunks(8);
-        return;
-    }
-
-    // User edits use a local, deferred relight job. It is separate from the full-column
-    // direct-sun pass used when a chunk streams in, so a block edit never forces every
-    // vertical chunk in its 32x32 column to rebuild its mesh.
-    if (!m_pending_sky_edits.empty()) process_pending_sky_edits(1);
-    process_local_sky_light();
-
-    // Keep block-light propagation progressing even on frames where no new sky column was added.
-    if (m_columns_pending_sky_recompute.empty() && !m_sky_column_slices.active()) {
-        relight_block_light_new_chunks(8);
-        return;
-    }
-
-    // A previously selected column continues from its next vertical chunk.
-    // One complete vertical chunk is the atomic unit: no saved Chunk* or half-
-    // updated chunk survives between calls, and re-arrivals reschedule the column.
-    const auto sky_start = std::chrono::steady_clock::now();
-    constexpr auto sky_budget = std::chrono::milliseconds(2);
-    constexpr double sky_defer_after_ms = 2.0;
-    constexpr int sky_max_defer_frames = 2;
-    if (!m_sky_column_slices.active()) {
-        const bool have_player = m_player_chunk.x != std::numeric_limits<int>::min();
-        uint64_t closest_key = 0;
-        int64_t closest_score = std::numeric_limits<int64_t>::max();
-        bool found = false;
-        for (const uint64_t key : m_columns_pending_sky_recompute) {
-            const int cx = static_cast<int>(static_cast<int32_t>(key >> 32));
-            const int cz = static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu));
-            const int64_t dx = static_cast<int64_t>(cx) - m_player_chunk.x;
-            const int64_t dz = static_cast<int64_t>(cz) - m_player_chunk.y;
-            const int64_t score = have_player ? dx * dx + dz * dz : 0;
-            if (!found || score < closest_score || (score == closest_score && key < closest_key)) {
-                found = true;
-                closest_score = score;
-                closest_key = key;
-            }
-        }
-        if (!found) { relight_block_light_new_chunks(8); return; }
-        if (m_sky_defer_frames < sky_max_defer_frames &&
-            std::chrono::duration<double, std::milli>(sky_start - chunk_apply_start).count() >= sky_defer_after_ms) {
-            ++m_sky_defer_frames;
-            relight_block_light_new_chunks(8);
-            return;
-        }
-        m_columns_pending_sky_recompute.erase(closest_key);
-        m_sky_column_slices.start(closest_key);
-    }
-    const auto completed = m_sky_column_slices.advance(2, sky_start + sky_budget,
-        [&](uint64_t key, int cy) {
-            const int cx = static_cast<int>(static_cast<int32_t>(key >> 32));
-            const int cz = static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu));
-            return get_chunk(cx,cy,cz) != nullptr;
-        },
-        [&](uint64_t key, int cy, bool first) {
-            recompute_sky_lighting(std::unordered_set<uint64_t>{key}, cy, first);
-        });
-    m_frames_since_sky_recompute = 0;
-    if (completed) m_sky_defer_frames = 0;
-    relight_block_light_new_chunks(8);
+    m_light_system.advance(chunk_apply_start);
+    m_light_system.advance_light_checkpoints(chunk_apply_start);
 
 }
 
@@ -4452,8 +4086,8 @@ void Chunk_Manager::rebuild_dirty_chunks() {
         if (m_pending_mesh_rebuilds.contains(key.x, key.y, key.z)) return;
         ++dirty_seen;
         const bool first_mesh = chunk->get_mesh_version() == 0;
-        if (!first_mesh && !capture_active() && !m_columns_pending_sky_recompute.empty() &&
-            m_columns_pending_sky_recompute.count(
+        if (!first_mesh && !capture_active() && m_light_system.pending_sky_columns()!=0 &&
+            m_light_system.has_pending_sky_column(
                 (static_cast<uint64_t>(static_cast<uint32_t>(key.x)) << 32) |
                 static_cast<uint32_t>(key.z))) return;   // для повторной сборки ждём готовый свет
         if (!first_mesh && !neighbors_settled(key)) return;
@@ -4556,24 +4190,11 @@ void Chunk_Manager::clear() {
     m_gpu_cpu_handoff_dirty=false;
     m_pending_mesh_rebuilds.clear();
     m_mesh_rebuild_requeue.clear();
-    m_light_sources.clear();
-    m_torch_sources.clear();
-    m_chunks_pending_block_light.clear();
-    m_block_light_seed_progress.reset();
-    m_block_light_frontier.clear();
-    m_local_block_light.clear();
-    m_local_sky_light.clear();
+    m_light_system.clear();
     m_fluids.clear();
     m_processing_fluid_ticks = false;
     m_fluid_save_pending.clear();
     m_fluid_save_queue.clear();
-    m_fluid_light_regions.clear();
-    m_fluid_light_queue.clear();
-    m_columns_pending_sky_recompute.clear();
-    m_sky_column_slices.clear();
-    m_pending_sky_edits.clear();
-    m_sunlight_heightmap.clear();
-    m_frames_since_sky_recompute = 0;
     m_player_chunk = {std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
     m_player_chunk_y = 0;
     m_gpu_world_window_view.publish(gpu_world_window_owner());
@@ -4731,10 +4352,11 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     // Зафиксировать старый top ДО изменения блока: от него зависит диапазон, который
     // придётся перелить после правки. Кэш остаётся прежним до обработки отложенной задачи.
     if (sky_opacity_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-        (void)sunlight_height_at(wx, wz);
+        (void)m_light_system.sunlight_height_at(wx, wz);
     // Reserve metadata before changing the ID, so a failed allocation cannot
     // leave a newly placed block with its orientation/half bit missing.
     const auto old_meta=chunk->get_meta(lx,ly,lz);
+    if (old_type == type && old_meta == meta) return false;
     chunk->prepare_meta_write(lx,ly,lz,meta);
     const bool geometry_changed = chunk->set_block(lx, ly, lz, type);
     // Метаданные применяются ВСЕГДА, в том числе нулевые. Chunk::set_block у того же самого блока выходит
@@ -4767,46 +4389,21 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     }
 
     // Источники света (блоки с light_emission > 0: Sun Stone, факел, лава) хранятся по чанкам
-    // (см. m_light_sources). Правка пересчитывает свет только в кубе вокруг себя: свет блока не
-    // уходит дальше Config::max_light_level клеток (см. relight_block_light_near).
+    // (см. Light_System source index). Правка пересчитывает свет только в кубе вокруг себя: свет блока не
+    // уходит дальше Config::max_light_level клеток.
     const glm::ivec3 world_pos{wx, wy, wz};
 
     if (old_type != type) {
-        remove_light_source(world_pos,old_type);
-        add_light_source(world_pos,type);
+        m_light_system.remove_light_source(world_pos,old_type);
+        m_light_system.add_light_source(world_pos,type);
     }
 
-    // Changing ONLY lava flow metadata must not delete/reinsert an emitter or
-    // relight a 29x29x29 region. Light propagation changes only if emission or
-    // light transparency actually changes, regardless of whether the block emits.
-    const bool* transparency = registry.transparent_table();
-    const bool same_transparency =
-        transparency[static_cast<Block_ID>(old_type)] == transparency[static_cast<Block_ID>(type)];
-    const uint8_t old_emission = get_block_props(old_type).light_emission;
-    const uint8_t new_emission = get_block_props(type).light_emission;
-    const bool light_unaffected = same_transparency && old_emission == new_emission;
-    if (!light_unaffected) {
-        if (m_processing_fluid_ticks) {
-            constexpr int tile = 4;
-            const glm::ivec3 region{
-                floor_div_chunk(wx, tile), floor_div_chunk(wy, tile), floor_div_chunk(wz, tile)};
-            // If transparency is unchanged, only the emitter's own light radius
-            // can change (lava = 5). Otherwise other nearby light may reroute.
-            const int radius = same_transparency
-                ? std::max<int>(old_emission, new_emission) : Config::max_light_level;
-            const auto [it, inserted] = m_fluid_light_regions.try_emplace(
-                region, static_cast<uint8_t>(radius));
-            if (inserted) m_fluid_light_queue.push_back(region);
-            else it->second = std::max<uint8_t>(it->second, static_cast<uint8_t>(radius));
-        } else {
-            queue_local_block_light_edit(wx,wy,wz);
-        }
-    }
+    m_light_system.block_changed(world_pos,old_type,type,m_processing_fluid_ticks);
 
     // Прямой солнечный свет пересчитывается от карты высот, а не синхронно в обработчике
     // правки. Колонка попадёт в frame-budget очередь; меши этой колонки не отправятся на
     // перестройку, пока новая карта света не будет применена.
-    if (sky_opacity_changed) queue_sunlight_edit(wx, wy, wz);
+    if (sky_opacity_changed) m_light_system.queue_sunlight_edit(wx, wy, wz);
 
     // Отмечаем чанк изменённым и сразу ставим актуальный снимок в асинхронную очередь.
     // Главный поток копирует данные в stage, но сам файл пишет отдельный writer-поток.
@@ -4853,12 +4450,12 @@ bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::iv
     try {
         const auto& registry=Block_Registry::get_instance();
         const auto* sky=registry.sky_transparent_table();
-        const auto* transparency=registry.transparent_table();
+        const auto* transparency=registry.sky_transparent_table();
         e.sky_changed=sky[static_cast<Block_ID>(old_type)]!=sky[static_cast<Block_ID>(type)];
         e.light_changed=transparency[static_cast<Block_ID>(old_type)]!=transparency[static_cast<Block_ID>(type)] ||
             get_block_props(old_type).light_emission!=get_block_props(type).light_emission;
         if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-            (void)sunlight_height_at(pos.x,pos.z);
+            (void)m_light_system.sunlight_height_at(pos.x,pos.z);
         chunk.prepare_pair_write(type,size_t(meta!=0));
         if (new_entity!=Block_Entity_Type::None) {
             // All entity/index allocations precede the grid commit. No observer
@@ -4899,12 +4496,12 @@ bool Chunk_Manager::set_plant_block_world(glm::ivec3 pos, Block_Types type, uint
     try {
         const auto& registry=Block_Registry::get_instance();
         const auto* sky=registry.sky_transparent_table();
-        const auto* transparent=registry.transparent_table();
+        const auto* transparent=registry.sky_transparent_table();
         e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(type)];
         e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(type)] ||
             get_block_props(e.old_type).light_emission!=get_block_props(type).light_emission;
         if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-            (void)sunlight_height_at(pos.x,pos.z);
+            (void)m_light_system.sunlight_height_at(pos.x,pos.z);
         if (e.old_type!=type) chunk->prepare_pair_write(type,size_t(meta!=0));
         else chunk->prepare_meta_write(l.x,l.y,l.z,meta);
     } catch (const std::bad_alloc&) { return false; }
@@ -4966,7 +4563,7 @@ bool Chunk_Manager::set_block_pair_world(glm::ivec3 a, glm::ivec3 b, Block_Types
     std::array<Chunk*,2> chunks{};
     const auto& registry=Block_Registry::get_instance();
     const auto* sky=registry.sky_transparent_table();
-    const auto* transparent=registry.transparent_table();
+    const auto* transparent=registry.sky_transparent_table();
     try {
         for (size_t i=0;i<2;++i) {
             auto& e=journal.cells[i];
@@ -4984,7 +4581,7 @@ bool Chunk_Manager::set_block_pair_world(glm::ivec3 a, glm::ivec3 b, Block_Types
             e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(type)] ||
                 get_block_props(e.old_type).light_emission!=get_block_props(type).light_emission;
             if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-                (void)sunlight_height_at(e.pos.x,e.pos.z);
+                (void)m_light_system.sunlight_height_at(e.pos.x,e.pos.z);
         }
         if (chunks[0]==chunks[1]) chunks[0]->prepare_pair_write(type,size_t(meta_a!=0)+size_t(meta_b!=0));
         else for (size_t i=0;i<2;++i) chunks[i]->prepare_pair_write(type,size_t(metas[i]!=0));
@@ -5015,7 +4612,7 @@ bool Chunk_Manager::set_piston_blocks_world(
     std::array<Chunk*,64> chunks{};
     const auto& registry=Block_Registry::get_instance();
     const auto* sky=registry.sky_transparent_table();
-    const auto* transparent=registry.transparent_table();
+    const auto* transparent=registry.sky_transparent_table();
     try {
         for (size_t i=0;i<journal.count;++i) {
             auto& e=journal.cells[i];
@@ -5034,7 +4631,7 @@ bool Chunk_Manager::set_piston_blocks_world(
             e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
                 get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
             if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-                (void)sunlight_height_at(e.pos.x,e.pos.z);
+                (void)m_light_system.sunlight_height_at(e.pos.x,e.pos.z);
         }
         for (size_t i=0;i<journal.count;++i) {
             if (!journal.cells[i].changed) continue;
@@ -5072,7 +4669,7 @@ bool Chunk_Manager::set_blast_blocks_world(
         std::map<Chunk*,size_t> meta_capacity;
         const auto& registry=Block_Registry::get_instance();
         const auto* sky=registry.sky_transparent_table();
-        const auto* transparent=registry.transparent_table();
+        const auto* transparent=registry.sky_transparent_table();
         for (size_t i=0;i<j.count;++i) {
             auto& e=j.blast_cells[i]; e.pos=writes[i].first; e.new_type=writes[i].second;
             if (e.pos.y<Config::world_min_y || e.pos.y>Config::world_max_y ||
@@ -5094,7 +4691,7 @@ bool Chunk_Manager::set_blast_blocks_world(
             e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
                 get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
             if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-                (void)sunlight_height_at(e.pos.x,e.pos.z);
+                (void)m_light_system.sunlight_height_at(e.pos.x,e.pos.z);
         }
         // Prepare Air and the optional primed TNT destination. Retractions keep their ID.
         for (auto [chunk,metas]:meta_capacity) chunk->prepare_pair_write(Block_Types::Air,metas,false);
@@ -5141,7 +4738,7 @@ bool Chunk_Manager::set_structure_blocks_world(
         std::map<Chunk*,std::set<Block_Types>> targets;
         const auto& registry=Block_Registry::get_instance();
         const auto* sky=registry.sky_transparent_table();
-        const auto* transparent=registry.transparent_table();
+        const auto* transparent=registry.sky_transparent_table();
         size_t changed=0, chest_count=0;
         for(size_t i=0;i<j.count;++i) {
             auto& e=j.blast_cells[i];
@@ -5171,7 +4768,7 @@ bool Chunk_Manager::set_structure_blocks_world(
             e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
                 get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
             if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
-                (void)sunlight_height_at(e.pos.x,e.pos.z);
+                (void)m_light_system.sunlight_height_at(e.pos.x,e.pos.z);
         }
         if (prepared_chests && (prepared_chests->size()!=chest_count ||
             !Prepared_Chest_Publication::prepare(m_block_entities,*prepared_chests))) return false;
@@ -5227,12 +4824,12 @@ bool Chunk_Manager::resume_pair_edit(size_t max_blast_visits) noexcept {
                     break;
                 case 1:
                     if (e.old_type!=e.new_type) {
-                        remove_light_source(p,e.old_type);
-                        add_light_source(p,e.new_type);
+                        m_light_system.remove_light_source(p,e.old_type);
+                        m_light_system.add_light_source(p,e.new_type);
                     }
                     break;
-                case 2: if (e.light_changed) queue_local_block_light_edit(p.x,p.y,p.z); break;
-                case 3: if (e.sky_changed) queue_sunlight_edit(p.x,p.y,p.z); break;
+                case 2: if (e.light_changed) m_light_system.queue_local_block_light_edit(p.x,p.y,p.z); break;
+                case 3: if (e.sky_changed) m_light_system.queue_sunlight_edit(p.x,p.y,p.z); break;
                 case 4: m_fluids.notify_changed(*this,p); break;
                 case 5: if (j.notify_listener && m_block_change_listener) m_block_change_listener(p,std::nullopt); break;
                 case 6: {
@@ -5259,11 +4856,7 @@ bool Chunk_Manager::resume_pair_edit(size_t max_blast_visits) noexcept {
 void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
                                            std::vector<glm::ivec3>& out_changed, const std::vector<uint8_t>* metadata) {
     if (metadata && metadata->size()!=writes.size()) return;
-    const Block_Registry& registry = Block_Registry::get_instance();
-    const bool* transparency = registry.transparent_table();
-    const bool* sky_transparent = registry.sky_transparent_table();
-    std::unordered_map<uint64_t, Pending_Sky_Edit> sky_edits_to_rebuild;
-    std::vector<glm::ivec3> light_changed_positions;
+    const auto* sky_transparent=Block_Registry::get_instance().sky_transparent_table();
     // Несколько клеток одной массовой операции часто лежат в одном чанке.
     // Сохраним каждый затронутый чанк один раз после завершения пакетного изменения.
     std::unordered_set<Chunk*> chunks_to_save;
@@ -5291,18 +4884,12 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
             if (set_block_world(pos.x,pos.y,pos.z,type,metadata?(*metadata)[i]:0)) out_changed.push_back(pos);
             continue;
         }
+        if (old_type == type && (!metadata || chunk->get_meta(lx,ly,lz)==(*metadata)[i])) continue;
         const bool sky_opacity_changed = sky_transparent[static_cast<Block_ID>(old_type)] !=
                                          sky_transparent[static_cast<Block_ID>(type)];
         if (sky_opacity_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light)) {
             // Сохраняем старую высоту до первого блока пакетной операции в этой X/Z-колонке.
-            (void)sunlight_height_at(pos.x, pos.z);
-            const uint64_t key = sunlight_world_column_key(pos.x, pos.z);
-            auto [it, inserted] = sky_edits_to_rebuild.try_emplace(
-                key, Pending_Sky_Edit{pos.x, pos.z, pos.y, pos.y});
-            if (!inserted) {
-                it->second.min_y = std::min(it->second.min_y, pos.y);
-                it->second.max_y = std::max(it->second.max_y, pos.y);
-            }
+            (void)m_light_system.sunlight_height_at(pos.x, pos.z);
         }
         const auto old_meta=chunk->get_meta(lx,ly,lz);
         if (metadata) chunk->prepare_meta_write(lx,ly,lz,(*metadata)[i]);
@@ -5332,16 +4919,13 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
 
         // Источники света: учитываются по клетке, как в set_block_world.
         if (old_type != type) {
-            remove_light_source(pos,old_type);
-            add_light_source(pos,type);
+            m_light_system.remove_light_source(pos,old_type);
+            m_light_system.add_light_source(pos,type);
         }
 
-        const bool light_unaffected =
-            transparency[static_cast<Block_ID>(old_type)] == transparency[static_cast<Block_ID>(type)] &&
-            get_block_props(old_type).light_emission == get_block_props(type).light_emission;
-        if (!light_unaffected) {
-            light_changed_positions.push_back(pos);
-        }
+        // Light_System already coalesces edits by sky column and local tile.
+        m_light_system.block_changed(pos,old_type,type,false);
+        if(sky_opacity_changed)m_light_system.queue_sunlight_edit(pos.x,pos.y,pos.z);
 
         m_fluids.notify_changed(*this, pos);
         out_changed.push_back(pos);
@@ -5349,21 +4933,6 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
     }
 
     for(const auto& p:dirty_meshes) request_urgent_mesh_rebuild(p.x,p.y,p.z);
-
-    // Avoid a huge bounding box for distant edits in one batch. A local job
-    // is grouped by the edited chunk and is at most (32+2*radius)^3.
-    if (!light_changed_positions.empty()) {
-        for (const glm::ivec3& pos : light_changed_positions) {
-            queue_local_block_light_edit(pos.x,pos.y,pos.z);
-        }
-    }
-    for (const auto& [key, edit] : sky_edits_to_rebuild) {
-        (void)key;
-        queue_sunlight_edit(edit.world_x, edit.min_y, edit.world_z);
-        if (edit.max_y != edit.min_y) {
-            queue_sunlight_edit(edit.world_x, edit.max_y, edit.world_z);
-        }
-    }
 
     // После пакетной операции в очередь попадает только последний снимок каждого чанка.
     for (Chunk* chunk : chunks_to_save) {
@@ -5385,992 +4954,9 @@ glm::ivec3 Chunk_Manager::get_chunk_coords_for_world(int wx, int wy, int wz) con
     };
 }
 
-uint8_t Chunk_Manager::get_light_world(int wx, int wy, int wz) const {
-    if (wy < Config::world_min_y || wy > Config::world_max_y) {
-        return 0;
-    }
-    const glm::ivec3 c = get_chunk_coords_for_world(wx, wy, wz);
-    const Chunk* chunk = get_chunk(c.x, c.y, c.z);
-    if (!chunk) {
-        return 0;
-    }
-    const int lx = wx - c.x * Config::chunk_size;
-    const int ly = wy - c.y * Config::chunk_height;
-    const int lz = wz - c.z * Config::chunk_size;
-    return chunk->get_light(lx, ly, lz);
-}
-
-uint8_t Chunk_Manager::get_packed_light_world(int wx, int wy, int wz) const {
-    if (wy < Config::world_min_y || wy > Config::world_max_y) return 0;
-    const glm::ivec3 c = get_chunk_coords_for_world(wx, wy, wz);
-    const Chunk* chunk = get_chunk(c.x, c.y, c.z);
-    if (!chunk) return 0;
-    const int lx = wx - c.x * Config::chunk_size;
-    const int ly = wy - c.y * Config::chunk_height;
-    const int lz = wz - c.z * Config::chunk_size;
-    return chunk->get_packed_light(lx, ly, lz);
-}
-
-int Chunk_Manager::get_rift_sensor_sky(glm::ivec3 origin) const {
-    using Rift_Sensor_Sky::Cell;
-    const bool* transparent=Block_Registry::get_instance().sky_transparent_table();
-    const auto column_top=[&](int cx,int cz,int lx,int lz,int first_cy){
-        // Читаются только резидентные копии. Не запрашиваем генерацию,
-        // дисковый I/O и глобальный пересчёт визуального света.
-        for(int cy=Config::world_max_chunk_y;cy>=first_cy;--cy){
-            if(const auto* c=get_chunk(cx,cy,cz)){
-                const int top=c->get_column_top_opaque(lx,lz);
-                if(top>=0)return cy*Config::chunk_height+top;
-            }
-        }
-        return Config::world_min_y-1;
-    };
-    const auto start=get_chunk_coords_for_world(origin.x,origin.y,origin.z);
-    if(!get_chunk(start.x,start.y,start.z))return 0;
-    const int local_x=origin.x-start.x*Config::chunk_size;
-    const int local_z=origin.z-start.z*Config::chunk_size;
-    if(column_top(start.x,start.z,local_x,local_z,start.y)<origin.y)return 15;
-    // Для теневой ветви высоту каждой посещённой колонки получаем один раз.
-    // Прямой путь выше никогда не выделяет память и не обходит окрестность.
-    constexpr int radius=14,side=2*radius+1;
-    constexpr int16_t unset=std::numeric_limits<int16_t>::min();
-    std::array<int16_t,side*side> tops;
-    tops.fill(unset);
-    const int bottom_cy=std::max(Config::world_min_chunk_y,
-        floor_div_chunk(origin.y-radius,Config::chunk_height));
-    return Rift_Sensor_Sky::sample(origin,[&](glm::ivec3 p){
-        if(p.y>Config::world_max_y)return Cell::Sky;
-        if(p.y<Config::world_min_y)return Cell::Closed;
-        const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);
-        const auto* chunk=get_chunk(c.x,c.y,c.z);
-        if(!chunk)return Cell::Closed;
-        const int lx=p.x-c.x*Config::chunk_size,ly=p.y-c.y*Config::chunk_height,
-                  lz=p.z-c.z*Config::chunk_size;
-        if(!transparent[static_cast<Block_ID>(chunk->get_block(lx,ly,lz))])return Cell::Closed;
-        auto& top=tops[(p.z-origin.z+radius)*side+p.x-origin.x+radius];
-        if(top==unset)top=static_cast<int16_t>(column_top(c.x,c.z,lx,lz,bottom_cy));
-        return p.y>top?Cell::Sky:Cell::Shaded;
-    });
-}
-
-bool Chunk_Manager::set_light_world(int wx, int wy, int wz, uint8_t level) {
-    if (wy < Config::world_min_y || wy > Config::world_max_y) {
-        return false;
-    }
-    const glm::ivec3 c = get_chunk_coords_for_world(wx, wy, wz);
-    Chunk* chunk = get_chunk(c.x, c.y, c.z);
-    if (!chunk) {
-        return false;
-    }
-    const int lx = wx - c.x * Config::chunk_size;
-    const int ly = wy - c.y * Config::chunk_height;
-    const int lz = wz - c.z * Config::chunk_size;
-    chunk->set_light(lx, ly, lz, level);
-    return true;
-}
-
-void Chunk_Manager::refresh_sunlight_height_column(int chunk_x, int chunk_z) {
-    const uint64_t key = sunlight_column_key(chunk_x, chunk_z);
-    auto [column_it, inserted] = m_sunlight_heightmap.try_emplace(key);
-    Sunlight_Height_Column& column = column_it->second;
-    const bool has_sky = m_world_generator && m_world_generator->get_dimension().has_sky_light;
-    const bool has_ground = has_sky && m_world_generator->get_dimension().ground;
-    const int empty_height = Config::world_min_y - 1;
-
-    // Сначала разрешаем вертикальный стек один раз. Локальные heightmap чанков уже построены
-    // при генерации/чтении с диска, поэтому в цикле по 1024 столбцам нет чтения самих блоков.
-    std::array<Chunk*, Config::world_height_chunks> vertical_chunks{};
-    struct Loaded_Height_Chunk { Chunk* chunk; int base_y; };
-    std::array<Loaded_Height_Chunk, Config::world_height_chunks> loaded_chunks{};
-    size_t loaded_count = 0;
-    for (int cy = Config::world_min_chunk_y; cy <= Config::world_max_chunk_y; ++cy) {
-        Chunk* chunk = get_chunk(chunk_x, cy, chunk_z);
-        vertical_chunks[static_cast<size_t>(cy - Config::world_min_chunk_y)] = chunk;
-        if (chunk) loaded_chunks[loaded_count++] = {chunk, cy * Config::chunk_height};
-    }
-
-    if (has_ground && !column.generated_valid) {
-        for (int z = 0; z < Config::chunk_size; ++z) {
-            for (int x = 0; x < Config::chunk_size; ++x) {
-                const int wx = chunk_x * Config::chunk_size + x;
-                const int wz = chunk_z * Config::chunk_size + z;
-                column.generated[static_cast<size_t>(z) * Config::chunk_size + x] = static_cast<int16_t>(
-                    std::clamp(m_world_generator->get_height(wx, wz), empty_height, Config::world_max_y));
-            }
-        }
-        column.generated_valid = true;
-    }
-
-    for (int z = 0; z < Config::chunk_size; ++z) {
-        for (int x = 0; x < Config::chunk_size; ++x) {
-            int generated_top = empty_height;
-            int generated_surface_cy = std::numeric_limits<int>::min();
-            if (has_ground) {
-                generated_top = column.generated[static_cast<size_t>(z) * Config::chunk_size + x];
-                generated_surface_cy = floor_div_chunk(generated_top, Config::chunk_height);
-            }
-            // Когда чанк, содержащий сгенерированную поверхность, загружен, его карта
-            // становится авторитетной. Это важно после добычи верхнего блока: нельзя
-            // оставлять прежнюю высоту генератора как вечный «пол» heightmap.
-            const bool surface_chunk_loaded = generated_surface_cy >= Config::world_min_chunk_y &&
-                generated_surface_cy <= Config::world_max_chunk_y &&
-                vertical_chunks[static_cast<size_t>(generated_surface_cy - Config::world_min_chunk_y)] != nullptr;
-            const size_t column_index = static_cast<size_t>(z) * Config::chunk_size + x;
-            // Пока чанк с исходной поверхностью выгружен, сохраняем последний известный
-            // (возможно изменённый игроком) уровень. Иначе временная выгрузка верхнего
-            // чанка вернула бы в heightmap исходную высоту генератора и дала бы вспышку света.
-            int top = surface_chunk_loaded ? empty_height
-                     : (inserted ? generated_top : static_cast<int>(column.top[column_index]));
-            for (size_t i = 0; i < loaded_count; ++i) {
-                const auto& loaded = loaded_chunks[i];
-                const int local_top = loaded.chunk->get_column_top_opaque(x, z);
-                if (local_top >= 0) top = std::max(top, loaded.base_y + local_top);
-            }
-            column.top[column_index] = static_cast<int16_t>(top);
-        }
-    }
-}
-
-int Chunk_Manager::sunlight_height_at(int world_x, int world_z) {
-    const int cx = floor_div_chunk(world_x, Config::chunk_size);
-    const int cz = floor_div_chunk(world_z, Config::chunk_size);
-    const uint64_t key = sunlight_column_key(cx, cz);
-    auto it = m_sunlight_heightmap.find(key);
-    if (it == m_sunlight_heightmap.end()) {
-        refresh_sunlight_height_column(cx, cz);
-        it = m_sunlight_heightmap.find(key);
-    }
-    const int lx = world_x - cx * Config::chunk_size;
-    const int lz = world_z - cz * Config::chunk_size;
-    return it->second.top[static_cast<size_t>(lz) * Config::chunk_size + lx];
-}
-
-void Chunk_Manager::queue_sunlight_rebuild(int chunk_x, int chunk_z) {
-    // Nether and End have no sunlight. A full-column skylight pass in those
-    // dimensions is pure wasted work (many thousands of voxels per arrival).
-    if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) return;
-    m_columns_pending_sky_recompute.insert(sunlight_column_key(chunk_x, chunk_z));
-}
-
-void Chunk_Manager::queue_sunlight_edit(int world_x, int world_y, int world_z) {
-    if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) return;
-    m_pending_sky_edits.enqueue(world_x, world_y, world_z);
-}
-
-void Chunk_Manager::process_pending_sky_edits(size_t max_jobs) {
-    if (m_pending_sky_edits.empty() || max_jobs == 0) return;
-
-    const bool have_player = m_player_chunk.x != std::numeric_limits<int>::min();
-    const auto start = std::chrono::steady_clock::now();
-    size_t processed = 0;
-    constexpr double budget_ms = 2.0;
-
-    // Выбираем среди резидентных X/Z-колонок; спящие правки не сканируются.
-    while (processed < max_jobs) {
-        const auto next = m_pending_sky_edits.pop_nearest(m_player_chunk.x, m_player_chunk.y, have_player);
-        if (!next) break;
-        const Pending_Sky_Edit edit = *next;
-        const int cx = floor_div_chunk(edit.world_x, Config::chunk_size);
-        const int cz = floor_div_chunk(edit.world_z, Config::chunk_size);
-        const int lx = edit.world_x - cx * Config::chunk_size;
-        const int lz = edit.world_z - cz * Config::chunk_size;
-        const uint64_t chunk_column = sunlight_column_key(cx, cz);
-        auto height_it = m_sunlight_heightmap.find(chunk_column);
-        if (height_it == m_sunlight_heightmap.end()) {
-            // Callers warm the old map before changing a block. This fallback handles
-            // edits restored by external systems that bypassed that path.
-            refresh_sunlight_height_column(cx, cz);
-            height_it = m_sunlight_heightmap.find(chunk_column);
-        }
-        const int old_top = height_it->second.top[static_cast<size_t>(lz) * Config::chunk_size + lx];
-        refresh_sunlight_height_column(cx, cz);
-        const int new_top = m_sunlight_heightmap.at(chunk_column).top[
-            static_cast<size_t>(lz) * Config::chunk_size + lx];
-
-        constexpr int radius = Config::max_light_level;
-        int y0 = edit.min_y - radius;
-        int y1 = edit.max_y + radius;
-        if (old_top != new_top) {
-            y0 = std::min(y0, std::min(old_top, new_top) - radius);
-            y1 = std::max(y1, std::max(old_top, new_top) + radius);
-        }
-        y0 = std::max(Config::world_min_y, y0);
-        y1 = std::min(Config::world_max_y, y1);
-        if (y0 <= y1) {
-            // The expensive relight now runs against a scratch field, with a bounded
-            // amount of work per frame.  Only fully propagated results publish.
-            auto safe_add=[](int a,int b){return static_cast<int>(std::clamp(int64_t(a)+b,
-                int64_t(std::numeric_limits<int>::min())+16,
-                int64_t(std::numeric_limits<int>::max())-16));};
-            const Cooperative_Local_Sky_Light::Key key{cx, 0, cz};
-            m_local_sky_light.enqueue(key,{
-                safe_add(edit.world_x,-radius),y0,safe_add(edit.world_z,-radius),
-                safe_add(edit.world_x,radius),y1,safe_add(edit.world_z,radius)});
-        }
-
-        ++processed;
-        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= budget_ms) {
-            break;
-        }
-    }
-}
-
-void Chunk_Manager::process_local_sky_light() {
-    OC_ZONE("ChunkMgr::local_sky_light");
-    if(m_local_sky_light.empty())return;
-    const bool* transparent=Block_Registry::get_instance().sky_transparent_table();
-    Light_Dirty_Set dirty;
-    Light_Slice_Chunks slice_chunks;
-    m_local_sky_light.advance(8192,std::chrono::steady_clock::now()+std::chrono::milliseconds(2),
-        [&](int x,int y,int z) -> Cooperative_Local_Sky_Light::Sample {
-            if(y<Config::world_min_y||y>Config::world_max_y)return {};
-            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
-            if(!c.chunk)return {};
-            const Block_ID id=static_cast<Block_ID>(c.chunk->get_block(c.lx,c.ly,c.lz));
-            return {true,transparent[id],c.chunk->get_sky_light(c.lx,c.ly,c.lz)};
-        },
-        [&](int x,int z){return sunlight_height_at(x,z);},
-        [&](int x,int y,int z,uint8_t level) {
-            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
-            if(!c.chunk||c.chunk->get_sky_light(c.lx,c.ly,c.lz)==level)return;
-            c.chunk->set_sky_light(c.lx,c.ly,c.lz,level);
-            dirty.note(c.cx,c.cy,c.cz,c.lx,c.ly,c.lz);
-        });
-    for(const glm::ivec3& key:dirty.chunks) {
-        if(Chunk* c=get_chunk(key.x,key.y,key.z)) {
-            c->mark_light_dirty();
-            c->compact_light();
-        }
-    }
-    OC_PLOT("Local sky-light jobs pending",m_local_sky_light.pending());
-}
-
-void Chunk_Manager::recompute_sky_lighting(
-    const std::unordered_set<uint64_t>& changed_chunk_columns, int only_chunk_y, bool refresh_heightmap
-) {
-    OC_ZONE("ChunkMgr::recompute_sky_lighting");
-    if (m_world_generator && !m_world_generator->get_dimension().has_sky_light) return;
-    // Rebuild skylight only for the (chunk_x, chunk_z) columns that gained a newly loaded
-    // chunk since the last call - NOT the whole currently loaded voxel volume.
-    // IMPORTANT: an earlier version of this function rebuilt the entire loaded world every
-    // time it ran, on the theory that it would only ever run once per load wave (see the
-    // call site). Once it also had to run periodically as a fallback - so lighting can't
-    // stay stuck dark while the request queue never quite empties, e.g. while the player
-    // keeps walking - a full-world redo running several times a second is what made the
-    // game hang and get killed by the OS. Scoping the final-value scan to just changed columns
-    // keeps the cost proportional to newly streamed terrain and avoids dirtying unchanged meshes.
-    if (changed_chunk_columns.empty()) {
-        return;
-    }
-
-    // Отдельно храним чанки, где свет реально изменился, и чанки, чьи меши читают
-    // изменённые граничные значения. Не добавляем все 6/26 соседей для каждого touched chunk.
-    std::unordered_set<glm::ivec3, Chunk_Key_Hash> changed_chunks;
-    std::unordered_set<glm::ivec3, Chunk_Key_Hash> dirty_chunks;
-    const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
-    auto note_changed_voxel = [&](int cx, int cy, int cz, int lx, int ly, int lz) {
-        changed_chunks.insert({cx, cy, cz});
-        dirty_chunks.insert({cx, cy, cz});
-        if (lx == 0) dirty_chunks.insert({cx - 1, cy, cz});
-        if (lx == Config::chunk_size - 1) dirty_chunks.insert({cx + 1, cy, cz});
-        if (ly == 0) dirty_chunks.insert({cx, cy - 1, cz});
-        if (ly == Config::chunk_height - 1) dirty_chunks.insert({cx, cy + 1, cz});
-        if (lz == 0) dirty_chunks.insert({cx, cy, cz - 1});
-        if (lz == Config::chunk_size - 1) dirty_chunks.insert({cx, cy, cz + 1});
-    };
-    auto note_whole_chunk = [&](int cx, int cy, int cz, const std::array<bool, 6>& changed_faces) {
-        changed_chunks.insert({cx, cy, cz});
-        dirty_chunks.insert({cx, cy, cz});
-        if (changed_faces[0]) dirty_chunks.insert({cx - 1, cy, cz});
-        if (changed_faces[1]) dirty_chunks.insert({cx + 1, cy, cz});
-        if (changed_faces[2]) dirty_chunks.insert({cx, cy - 1, cz});
-        if (changed_faces[3]) dirty_chunks.insert({cx, cy + 1, cz});
-        if (changed_faces[4]) dirty_chunks.insert({cx, cy, cz - 1});
-        if (changed_faces[5]) dirty_chunks.insert({cx, cy, cz + 1});
-    };
-
-    for (const uint64_t packed_cc : changed_chunk_columns) {
-        const int cx = static_cast<int>(static_cast<int32_t>(packed_cc >> 32));
-        const int cz = static_cast<int>(static_cast<int32_t>(packed_cc & 0xFFFFFFFFu));
-        m_local_sky_light.residency_changed({
-            cx*Config::chunk_size, Config::world_min_y, cz*Config::chunk_size,
-            cx*Config::chunk_size+Config::chunk_size-1, Config::world_max_y,
-            cz*Config::chunk_size+Config::chunk_size-1});
-        if (refresh_heightmap || !m_sunlight_heightmap.contains(packed_cc))
-            refresh_sunlight_height_column(cx, cz);
-        const Sunlight_Height_Column& height_column = m_sunlight_heightmap.at(packed_cc);
-
-        std::array<Chunk*, Config::world_height_chunks> vertical_chunks{};
-        for (int cy = Config::world_min_chunk_y; cy <= Config::world_max_chunk_y; ++cy) {
-            vertical_chunks[static_cast<size_t>(cy - Config::world_min_chunk_y)] = get_chunk(cx, cy, cz);
-        }
-        const auto [min_it, max_it] = std::minmax_element(height_column.top.begin(), height_column.top.end());
-        const int min_top = *min_it;
-        const int max_top = *max_it;
-        const bool has_sky = !m_world_generator || m_world_generator->get_dimension().has_sky_light;
-
-        for (int cy = Config::world_min_chunk_y; cy <= Config::world_max_chunk_y; ++cy) {
-            if (only_chunk_y != std::numeric_limits<int>::max() && cy != only_chunk_y) continue;
-            Chunk* chunk = vertical_chunks[static_cast<size_t>(cy - Config::world_min_chunk_y)];
-            if (!chunk) continue;
-            const int chunk_bottom = std::max(Config::world_min_y, cy * Config::chunk_height);
-            const int chunk_top = std::min(Config::world_max_y, cy * Config::chunk_height + Config::chunk_height - 1);
-            if (!has_sky || min_top >= chunk_top) {
-                // Весь чанк ниже верхних непрозрачных блоков — одним проходом по байтам
-                // обнуляем только старший полубайт, сохраняя блочный свет.
-                std::array<bool, 6> changed_faces{};
-                if (chunk->set_all_sky_light(0u, changed_faces)) {
-                    note_whole_chunk(cx, cy, cz, changed_faces);
-                }
-                continue;
-            }
-            if (max_top < chunk_bottom) {
-                // Весь чанк выше карты высот: все его клетки имеют прямой доступ к небу.
-                std::array<bool, 6> changed_faces{};
-                if (chunk->set_all_sky_light(15u, changed_faces)) {
-                    note_whole_chunk(cx, cy, cz, changed_faces);
-                }
-                continue;
-            }
-
-            // Только один (переходный) слой чанка обычно пересекает карту высот.
-            // Блоки при этом не читаются: для каждого (x,z) порог Y уже есть в heightmap.
-            for (int z = 0; z < Config::chunk_size; ++z) {
-                for (int x = 0; x < Config::chunk_size; ++x) {
-                    const int top = height_column.top[static_cast<size_t>(z) * Config::chunk_size + x];
-                    for (int ly = 0; ly < Config::chunk_height; ++ly) {
-                        const int wy = cy * Config::chunk_height + ly;
-                        if (wy < Config::world_min_y || wy > Config::world_max_y) continue;
-                        const uint8_t desired = (has_sky && wy > top) ? 15u : 0u;
-                        if (chunk->get_sky_light(x, ly, z) == desired) continue;
-                        chunk->set_sky_light(x, ly, z, desired);
-                        note_changed_voxel(cx, cy, cz, x, ly, z);
-                    }
-                }
-            }
-        }
-    }
-
-    for (const auto& pos : changed_chunks) {
-        if (Chunk* chunk = get_chunk(pos.x, pos.y, pos.z)) chunk->compact_light();
-    }
-    for (const auto& pos : dirty_chunks) {
-        if (Chunk* chunk = get_chunk(pos.x, pos.y, pos.z)) chunk->mark_light_dirty();
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Блочный свет и свет неба: ЛОКАЛЬНЫЕ пересчёты.
-//
-// Раньше любая правка блока запускала пересчёт по ВСЕМ источникам света мира (по 125 чанков
-// на источник, все они и их соседи помечались грязными) и перескан всей колонки чанков (около
-// 2.6 млн чтений вокселей). Теперь правка пересчитывает только куб вокруг себя:
-//  * свет от источника с яркостью <= max_light_level не уходит дальше max_light_level клеток,
-//    поэтому правка меняет свет только внутри куба такого радиуса, а за ним значения верны и
-//    служат «входящим» светом;
-//  * грязными помечаются только чанки, где значение света реально изменилось.
-// ---------------------------------------------------------------------------------------------
-namespace {
-    // Обходит чанки, пересекающие куб [x0..x1]x[y0..y1]x[z0..z1] (мировые координаты, включительно),
-    // и отдаёт каждому локальные диапазоны. Чанк может быть nullptr (не загружен).
-    template <class F>
-    void for_each_chunk_in_box(Chunk_Manager& mgr, int x0, int y0, int z0, int x1, int y1, int z1, F&& f) {
-        const int cx0 = floor_div_chunk(x0, Config::chunk_size), cx1 = floor_div_chunk(x1, Config::chunk_size);
-        const int cy0 = floor_div_chunk(y0, Config::chunk_height), cy1 = floor_div_chunk(y1, Config::chunk_height);
-        const int cz0 = floor_div_chunk(z0, Config::chunk_size), cz1 = floor_div_chunk(z1, Config::chunk_size);
-        for (int cy = cy0; cy <= cy1; ++cy) {
-            for (int cz = cz0; cz <= cz1; ++cz) {
-                for (int cx = cx0; cx <= cx1; ++cx) {
-                    const int bx = cx * Config::chunk_size;
-                    const int by = cy * Config::chunk_height;
-                    const int bz = cz * Config::chunk_size;
-                    Chunk* chunk = mgr.get_chunk(cx, cy, cz);
-                    f(chunk, cx, cy, cz,
-                      std::max(x0, bx) - bx, std::min(x1, bx + Config::chunk_size - 1) - bx,
-                      std::max(y0, by) - by, std::min(y1, by + Config::chunk_height - 1) - by,
-                      std::max(z0, bz) - bz, std::min(z1, bz + Config::chunk_size - 1) - bz);
-                }
-            }
-        }
-    }
-
-    struct Light_BFS_Node { Voxel_Cursor at; uint8_t level; };
-
-    // Распространение блочного света: уровень падает на 1 за клетку, через непрозрачное не идёт.
-    // Только ПОВЫШАЕТ значения. on_set вызывается для каждой изменённой клетки.
-    template <class OnSet>
-    void run_block_light_bfs(Chunk_Manager& mgr, Flat_Queue<Light_BFS_Node>& queue, OnSet&& on_set) {
-        const bool* transparent = Block_Registry::get_instance().sky_transparent_table();
-        while (!queue.empty()) {
-            const Light_BFS_Node node = queue.front();
-            queue.pop();
-            if (node.level <= 1) continue;
-            for (int d = 0; d < 6; ++d) {
-                const Voxel_Cursor nc = step_cursor(node.at, k_dx6[d], k_dy6[d], k_dz6[d], mgr);
-                if (!nc.chunk) continue;
-                const Block_ID nid = static_cast<Block_ID>(nc.chunk->get_block(nc.lx, nc.ly, nc.lz));
-                if (!transparent[nid]) continue;
-                const auto new_level = static_cast<uint8_t>(node.level - 1);
-                if (new_level <= nc.chunk->get_light(nc.lx, nc.ly, nc.lz)) continue;
-                nc.chunk->set_light(nc.lx, nc.ly, nc.lz, new_level);
-                on_set(nc);
-                queue.push({nc, new_level});
-            }
-        }
-    }
-
-    // Ставит узел источника в очередь, если на этой позиции всё ещё стоит светящийся блок.
-    inline bool seed_light_source(Chunk_Manager& mgr, const glm::ivec3& pos, Flat_Queue<Light_BFS_Node>& queue,
-                                  Voxel_Cursor* out_cursor = nullptr) {
-        const uint8_t* emission = Block_Registry::get_instance().light_emission_table();
-        const Voxel_Cursor c = cursor_at(mgr, pos.x, pos.y, pos.z);
-        if (!c.chunk) return false;
-        const int level = emission[static_cast<Block_ID>(c.chunk->get_block(c.lx, c.ly, c.lz))];
-        if (level <= 0) return false;
-        if (c.chunk->get_light(c.lx, c.ly, c.lz) < level) c.chunk->set_light(c.lx, c.ly, c.lz, static_cast<uint8_t>(level));
-        queue.push({c, static_cast<uint8_t>(level)});
-        if (out_cursor) *out_cursor = c;
-        return true;
-    }
-}
-
-void Chunk_Manager::relight_sky_light_box(int x0, int y0, int z0, int x1, int y1, int z1) {
-    x0 = std::max(x0, std::numeric_limits<int>::min() + 16);
-    x1 = std::min(x1, std::numeric_limits<int>::max() - 16);
-    y0 = std::max(Config::world_min_y, y0);
-    y1 = std::min(Config::world_max_y, y1);
-    if (x0 > x1 || y0 > y1 || z0 > z1) return;
-
-    const int nx = x1 - x0 + 1;
-    const int ny = y1 - y0 + 1;
-    const int nz = z1 - z0 + 1;
-    auto at = [&](int x, int y, int z) {
-        return (static_cast<size_t>(y - y0) * static_cast<size_t>(nz) +
-                static_cast<size_t>(z - z0)) * static_cast<size_t>(nx) +
-               static_cast<size_t>(x - x0);
-    };
-    auto in_box = [&](const Voxel_Cursor& c) {
-        const int wx = c.cx * Config::chunk_size + c.lx;
-        const int wy = c.cy * Config::chunk_height + c.ly;
-        const int wz = c.cz * Config::chunk_size + c.lz;
-        return wx >= x0 && wx <= x1 && wy >= y0 && wy <= y1 && wz >= z0 && wz <= z1;
-    };
-
-    // Снимок старого света нужен, чтобы помечать только чанки, в которых конечный свет
-    // действительно поменялся. Само очищение не вызывает mesh rebuild.
-    static thread_local std::vector<uint8_t> old_sky;
-    old_sky.assign(static_cast<size_t>(nx) * static_cast<size_t>(ny) * static_cast<size_t>(nz), 0);
-    for_each_chunk_in_box(*this, x0, y0, z0, x1, y1, z1,
-        [&](Chunk* chunk, int cx, int cy, int cz,
-            int xa, int xb, int ya, int yb, int za, int zb) {
-            if (!chunk) return;
-            const int bx = cx * Config::chunk_size;
-            const int by = cy * Config::chunk_height;
-            const int bz = cz * Config::chunk_size;
-            for (int ly = ya; ly <= yb; ++ly) {
-                for (int lz = za; lz <= zb; ++lz) {
-                    for (int lx = xa; lx <= xb; ++lx) {
-                        const uint8_t value = chunk->get_sky_light(lx, ly, lz);
-                        old_sky[at(bx + lx, by + ly, bz + lz)] = value;
-                        if (value != 0) chunk->set_sky_light(lx, ly, lz, 0);
-                    }
-                }
-            }
-        });
-
-    // Прямой солнечный свет восстанавливается из 2D heightmap. На каждый (x,z) ищется
-    // только одна высота, а не выполняется повторный проход по блокам вверх от каждого
-    // затронутого вокселя.
-    static thread_local std::vector<int16_t> direct_top;
-    direct_top.resize(static_cast<size_t>(nx) * static_cast<size_t>(nz));
-    for (int z = z0; z <= z1; ++z) {
-        for (int x = x0; x <= x1; ++x) {
-            direct_top[static_cast<size_t>(z - z0) * static_cast<size_t>(nx) +
-                       static_cast<size_t>(x - x0)] = static_cast<int16_t>(sunlight_height_at(x, z));
-        }
-    }
-    const bool has_sky = !m_world_generator || m_world_generator->get_dimension().has_sky_light;
-    for_each_chunk_in_box(*this, x0, y0, z0, x1, y1, z1,
-        [&](Chunk* chunk, int cx, int cy, int cz,
-            int xa, int xb, int ya, int yb, int za, int zb) {
-            if (!chunk) return;
-            const int by = cy * Config::chunk_height;
-            for (int lz = za; lz <= zb; ++lz) {
-                const int wz = cz * Config::chunk_size + lz;
-                for (int lx = xa; lx <= xb; ++lx) {
-                    const int wx = cx * Config::chunk_size + lx;
-                    const int top = direct_top[static_cast<size_t>(wz - z0) * static_cast<size_t>(nx) +
-                                               static_cast<size_t>(wx - x0)];
-                    for (int ly = ya; ly <= yb; ++ly) {
-                        const int wy = by + ly;
-                        const uint8_t direct = (has_sky && wy > top) ? 15u : 0u;
-                        if (direct != 0) chunk->set_sky_light(lx, ly, lz, direct);
-                    }
-                }
-            }
-        });
-
-    const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
-    Flat_Queue<Light_BFS_Node> queue;
-    // Обычно пересчитывается коробка 31x31x31. Предварительное резервирование избавляет
-    // BFS от серии мелких realloc во время первого распространения после правки блока.
-    queue.data.reserve(std::min(old_sky.size(), static_cast<size_t>(32768)));
-    static constexpr int hdx[4] = {1, -1, 0, 0};
-    static constexpr int hdz[4] = {0, 0, 1, -1};
-    auto try_seed = [&](const Voxel_Cursor& here, uint8_t level) {
-        for (int d = 0; d < 4; ++d) {
-            const Voxel_Cursor neighbor = step_cursor(here, hdx[d], 0, hdz[d], *this);
-            if (!neighbor.chunk) continue;
-            if (neighbor.chunk->get_sky_light(neighbor.lx, neighbor.ly, neighbor.lz) >= level - 1) continue;
-            const Block_ID neighbor_id = static_cast<Block_ID>(
-                neighbor.chunk->get_block(neighbor.lx, neighbor.ly, neighbor.lz));
-            if (sky_transparent[neighbor_id]) {
-                queue.push({here, level});
-                return;
-            }
-        }
-    };
-
-    for_each_chunk_in_box(*this, x0, y0, z0, x1, y1, z1,
-        [&](Chunk* chunk, int cx, int cy, int cz,
-            int xa, int xb, int ya, int yb, int za, int zb) {
-            if (!chunk) return;
-            for (int ly = ya; ly <= yb; ++ly) {
-                for (int lz = za; lz <= zb; ++lz) {
-                    for (int lx = xa; lx <= xb; ++lx) {
-                        const uint8_t level = chunk->get_sky_light(lx, ly, lz);
-                        if (level > 1) try_seed(Voxel_Cursor{cx, cy, cz, lx, ly, lz, chunk}, level);
-                    }
-                }
-            }
-        });
-
-    // Сохранённый свет за границей коробки не очищался — он служит входящим источником.
-    auto shell = [&](int wx, int wy, int wz, int dx, int dy, int dz) {
-        if (wy < Config::world_min_y || wy > Config::world_max_y) return;
-        const Voxel_Cursor from = cursor_at(*this, wx, wy, wz);
-        if (!from.chunk) return;
-        const uint8_t level = from.chunk->get_sky_light(from.lx, from.ly, from.lz);
-        if (level <= 1) return;
-        const Voxel_Cursor to = step_cursor(from, dx, dy, dz, *this);
-        if (!to.chunk) return;
-        const Block_ID id = static_cast<Block_ID>(to.chunk->get_block(to.lx, to.ly, to.lz));
-        if (to.chunk->get_sky_light(to.lx, to.ly, to.lz) <
-            Sky_Light_Rules::propagate(level, dy < 0, sky_transparent[id])) {
-            queue.push({from, level});
-        }
-    };
-    for (int y = y0; y <= y1; ++y) {
-        for (int z = z0; z <= z1; ++z) {
-            shell(x0 - 1, y, z, 1, 0, 0);
-            shell(x1 + 1, y, z, -1, 0, 0);
-        }
-        for (int x = x0; x <= x1; ++x) {
-            shell(x, y, z0 - 1, 0, 0, 1);
-            shell(x, y, z1 + 1, 0, 0, -1);
-        }
-    }
-    for (int z = z0; z <= z1; ++z) {
-        for (int x = x0; x <= x1; ++x) {
-            shell(x, y0 - 1, z, 0, 1, 0);
-            shell(x, y1 + 1, z, 0, -1, 0);
-        }
-    }
-
-    Light_Dirty_Set dirty;
-    while (!queue.empty()) {
-        const Light_BFS_Node node = queue.front();
-        queue.pop();
-        if (node.level <= 1) continue;
-        for (int d = 0; d < 6; ++d) {
-            const Voxel_Cursor neighbor = step_cursor(node.at, k_dx6[d], k_dy6[d], k_dz6[d], *this);
-            if (!neighbor.chunk) continue;
-            const Block_ID id = static_cast<Block_ID>(
-                neighbor.chunk->get_block(neighbor.lx, neighbor.ly, neighbor.lz));
-            if (!sky_transparent[id]) continue;
-            const uint8_t next = Sky_Light_Rules::propagate(node.level, k_dy6[d] < 0, sky_transparent[id]);
-            if (next <= neighbor.chunk->get_sky_light(neighbor.lx, neighbor.ly, neighbor.lz)) continue;
-            neighbor.chunk->set_sky_light(neighbor.lx, neighbor.ly, neighbor.lz, next);
-            if (!in_box(neighbor)) {
-                dirty.note(neighbor.cx, neighbor.cy, neighbor.cz,
-                           neighbor.lx, neighbor.ly, neighbor.lz);
-            }
-            queue.push({neighbor, next});
-        }
-    }
-
-    // Только фактически изменившийся свет в регионе и за его границей делает меш грязным.
-    for_each_chunk_in_box(*this, x0, y0, z0, x1, y1, z1,
-        [&](Chunk* chunk, int cx, int cy, int cz,
-            int xa, int xb, int ya, int yb, int za, int zb) {
-            if (!chunk) return;
-            const int bx = cx * Config::chunk_size;
-            const int by = cy * Config::chunk_height;
-            const int bz = cz * Config::chunk_size;
-            for (int ly = ya; ly <= yb; ++ly) {
-                for (int lz = za; lz <= zb; ++lz) {
-                    for (int lx = xa; lx <= xb; ++lx) {
-                        if (chunk->get_sky_light(lx, ly, lz) != old_sky[at(bx + lx, by + ly, bz + lz)]) {
-                            dirty.note(cx, cy, cz, lx, ly, lz);
-                        }
-                    }
-                }
-            }
-            chunk->compact_light();
-        });
-
-    for (const glm::ivec3& pos : dirty.chunks) {
-        if (Chunk* chunk = get_chunk(pos.x, pos.y, pos.z)) chunk->mark_light_dirty();
-    }
-}
-
-void Chunk_Manager::add_light_source(const glm::ivec3& world_pos,Block_Types type) {
-    const bool light=get_block_props(type).light_emission!=0,flame=Torch_Flame::active(type);
-    if(!light&&!flame)return;
-    const glm::ivec3 key = get_chunk_coords_for_world(world_pos.x, world_pos.y, world_pos.z);
-    const uint16_t local_index = light_source_index(
-        world_pos.x - key.x * Config::chunk_size,
-        world_pos.y - key.y * Config::chunk_height,
-        world_pos.z - key.z * Config::chunk_size);
-    auto add=[&](auto& table){
-        auto& bucket=table[key];
-        const auto it=std::lower_bound(bucket.begin(),bucket.end(),local_index);
-        if(it==bucket.end()||*it!=local_index)bucket.insert(it,local_index);
-    };
-    if(light)add(m_light_sources);
-    if(flame)add(m_torch_sources);
-}
-
-void Chunk_Manager::remove_light_source(const glm::ivec3& world_pos,Block_Types type) {
-    const bool light=get_block_props(type).light_emission!=0,flame=Torch_Flame::active(type);
-    if(!light&&!flame)return;
-    const glm::ivec3 key = get_chunk_coords_for_world(world_pos.x, world_pos.y, world_pos.z);
-    const uint16_t local_index = light_source_index(
-        world_pos.x - key.x * Config::chunk_size,
-        world_pos.y - key.y * Config::chunk_height,
-        world_pos.z - key.z * Config::chunk_size);
-    auto remove=[&](auto& table){
-        const auto it=table.find(key);
-        if(it==table.end())return;
-        auto& bucket=it->second;
-        const auto entry=std::lower_bound(bucket.begin(),bucket.end(),local_index);
-        if(entry!=bucket.end()&&*entry==local_index)bucket.erase(entry);
-        if(bucket.empty())table.erase(it);
-    };
-    if(light)remove(m_light_sources);
-    if(flame)remove(m_torch_sources);
-}
-
-void Chunk_Manager::queue_local_block_light_edit(int wx,int wy,int wz,int radius) {
-    // Integer-safe coordinates for edits near the world coordinate limits.
-    auto clamp_add=[](int a,int b) {
-        return static_cast<int>(std::clamp(int64_t(a)+b,
-            int64_t(std::numeric_limits<int>::min())+16,
-            int64_t(std::numeric_limits<int>::max())-16));
-    };
-    const int y0=std::max(Config::world_min_y,clamp_add(wy,-radius));
-    const int y1=std::min(Config::world_max_y,clamp_add(wy,radius));
-    if(y0>y1)return;
-    const Cooperative_Local_Block_Light::Key key{
-        floor_div_chunk(wx,Config::chunk_size),
-        floor_div_chunk(wy,Config::chunk_height),
-        floor_div_chunk(wz,Config::chunk_size)};
-    m_local_block_light.enqueue(key,{
-        clamp_add(wx,-radius),y0,clamp_add(wz,-radius),
-        clamp_add(wx,radius),y1,clamp_add(wz,radius)});
-}
-
-void Chunk_Manager::process_local_block_light() {
-    OC_ZONE("ChunkMgr::local_block_light");
-    if(m_local_block_light.empty())return;
-    // An in-progress sample must not publish a result computed against a
-    // different resident set. The task re-resolves voxels on restart.
-    const bool* transparent=Block_Registry::get_instance().sky_transparent_table();
-    const uint8_t* emission=Block_Registry::get_instance().light_emission_table();
-    Light_Dirty_Set dirty;
-    Light_Slice_Chunks slice_chunks;
-    m_local_block_light.advance(8192,std::chrono::steady_clock::now()+std::chrono::milliseconds(2),
-        [&](int x,int y,int z) -> Cooperative_Local_Block_Light::Sample {
-            if(y<Config::world_min_y||y>Config::world_max_y)return {};
-            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
-            if(!c.chunk)return {};
-            const Block_ID id=static_cast<Block_ID>(c.chunk->get_block(c.lx,c.ly,c.lz));
-            return {true,transparent[id],emission[id],c.chunk->get_light(c.lx,c.ly,c.lz)};
-        },
-        [&](int x,int y,int z,uint8_t level) {
-            const Voxel_Cursor c=slice_chunks.at(*this,x,y,z);
-            if(!c.chunk)return;
-            if(c.chunk->get_light(c.lx,c.ly,c.lz)==level)return;
-            c.chunk->set_light(c.lx,c.ly,c.lz,level);
-            dirty.note(c.cx,c.cy,c.cz,c.lx,c.ly,c.lz);
-        });
-    for(const glm::ivec3& key:dirty.chunks) {
-        if(Chunk* c=get_chunk(key.x,key.y,key.z)) {
-            c->mark_light_dirty();
-            c->compact_light();
-        }
-    }
-    OC_PLOT("Local block-light jobs pending",m_local_block_light.pending());
-}
-
-void Chunk_Manager::relight_block_light_near(const glm::ivec3& p) {
-    OC_ZONE("ChunkMgr::relight_block_light_near");
-    // Свет источника (<= max_light_level) за N шагов даёт max_light_level - N, поэтому правка в p
-    // может изменить клетки не дальше чем в max_light_level - 1 от себя; берём радиус с запасом.
-    constexpr int r = Config::max_light_level;
-    relight_block_light_box(p.x - r, std::max(Config::world_min_y, p.y - r), p.z - r,
-                            p.x + r, std::min(Config::world_max_y, p.y + r), p.z + r);
-}
-
-void Chunk_Manager::relight_block_light_box(int x0, int y0, int z0, int x1, int y1, int z1) {
-    const int nx = x1 - x0 + 1, ny = y1 - y0 + 1, nz = z1 - z0 + 1;
-    auto at = [&](int x, int y, int z) {
-        return (static_cast<size_t>(y - y0) * nz + static_cast<size_t>(z - z0)) * nx + static_cast<size_t>(x - x0);
-    };
-    auto in_box = [&](const Voxel_Cursor& c) {
-        const int wx = c.cx * Config::chunk_size + c.lx;
-        const int wy = c.cy * Config::chunk_height + c.ly;
-        const int wz = c.cz * Config::chunk_size + c.lz;
-        return wx >= x0 && wx <= x1 && wy >= y0 && wy <= y1 && wz >= z0 && wz <= z1;
-    };
-
-    // 1. Снимок прежних значений (чтобы потом найти реально изменившиеся клетки) и очистка куба.
-    static thread_local std::vector<uint8_t> old_light;
-    old_light.assign(static_cast<size_t>(nx) * ny * nz, 0);
-    for_each_chunk_in_box(*this, x0, y0, z0, x1, y1, z1,
-        [&](Chunk* c, int cx, int cy, int cz, int xa, int xb, int ya, int yb, int za, int zb) {
-            if (!c) return;
-            const int bx = cx * Config::chunk_size, by = cy * Config::chunk_height, bz = cz * Config::chunk_size;
-            for (int ly = ya; ly <= yb; ++ly)
-                for (int lz = za; lz <= zb; ++lz)
-                    for (int lx = xa; lx <= xb; ++lx) {
-                        const uint8_t v = c->get_light(lx, ly, lz);
-                        old_light[at(bx + lx, by + ly, bz + lz)] = v;
-                        if (v) c->set_light(lx, ly, lz, 0);
-                    }
-        });
-
-    Flat_Queue<Light_BFS_Node> queue;
-
-    // 2a. Источники внутри куба.
-    {
-        const int cx0 = floor_div_chunk(x0, Config::chunk_size), cx1 = floor_div_chunk(x1, Config::chunk_size);
-        const int cy0 = floor_div_chunk(y0, Config::chunk_height), cy1 = floor_div_chunk(y1, Config::chunk_height);
-        const int cz0 = floor_div_chunk(z0, Config::chunk_size), cz1 = floor_div_chunk(z1, Config::chunk_size);
-        for (int cy = cy0; cy <= cy1; ++cy)
-            for (int cz = cz0; cz <= cz1; ++cz)
-                for (int cx = cx0; cx <= cx1; ++cx) {
-                    const auto it = m_light_sources.find({cx, cy, cz});
-                    if (it == m_light_sources.end()) continue;
-                    for (const uint16_t source : it->second) {
-                        const glm::ivec3 world = light_source_world(cx, cy, cz, source);
-                        if (world.x < x0 || world.x > x1 || world.y < y0 || world.y > y1 ||
-                            world.z < z0 || world.z > z1) continue;
-                        seed_light_source(*this, world, queue);
-                    }
-                }
-    }
-
-    // 2b. Свет, входящий в куб снаружи: клетки сразу за гранью куба не менялись, их значения верны.
-    auto inflow = [&](int wx, int wy, int wz) {
-        if (wy < Config::world_min_y || wy > Config::world_max_y) return;
-        const Voxel_Cursor c = cursor_at(*this, wx, wy, wz);
-        if (!c.chunk) return;
-        const uint8_t level = c.chunk->get_light(c.lx, c.ly, c.lz);
-        if (level > 1) queue.push({c, level});
-    };
-    for (int y = y0; y <= y1; ++y) {
-        for (int z = z0; z <= z1; ++z) { inflow(x0 - 1, y, z); inflow(x1 + 1, y, z); }
-        for (int x = x0; x <= x1; ++x) { inflow(x, y, z0 - 1); inflow(x, y, z1 + 1); }
-    }
-    for (int z = z0; z <= z1; ++z)
-        for (int x = x0; x <= x1; ++x) { inflow(x, y0 - 1, z); inflow(x, y1 + 1, z); }
-
-    // 3. Распространение. Клетки вне куба менялись бы только при неконсистентных данных, но
-    // отметить их всё равно нужно.
-    Light_Dirty_Set dirty;
-    run_block_light_bfs(*this, queue, [&](const Voxel_Cursor& c) {
-        if (!in_box(c)) dirty.note(c.cx, c.cy, c.cz, c.lx, c.ly, c.lz);
-    });
-
-    // 4. Что изменилось внутри куба — те чанки и пересобираем.
-    for_each_chunk_in_box(*this, x0, y0, z0, x1, y1, z1,
-        [&](Chunk* c, int cx, int cy, int cz, int xa, int xb, int ya, int yb, int za, int zb) {
-            if (!c) return;
-            const int bx = cx * Config::chunk_size, by = cy * Config::chunk_height, bz = cz * Config::chunk_size;
-            for (int ly = ya; ly <= yb; ++ly)
-                for (int lz = za; lz <= zb; ++lz)
-                    for (int lx = xa; lx <= xb; ++lx) {
-                        if (c->get_light(lx, ly, lz) != old_light[at(bx + lx, by + ly, bz + lz)]) {
-                            dirty.note(cx, cy, cz, lx, ly, lz);
-                        }
-                    }
-            c->compact_light();   // выровнявшийся свет снова занимает 1 байт, а не 32 КБ
-        });
-    for (const glm::ivec3& key : dirty.chunks) {
-        if (Chunk* chunk = get_chunk(key.x, key.y, key.z)) chunk->mark_light_dirty();
-    }
-}
-
-void Chunk_Manager::relight_block_light_new_chunks(size_t max_chunks) {
-    OC_ZONE("ChunkMgr::relight_block_light_new_chunks");
-    if (max_chunks == 0 || (m_chunks_pending_block_light.empty() &&
-        !m_block_light_seed_progress && m_block_light_frontier.empty())) return;
-
-    // All work stays on the world owner thread. Seeds and BFS are both resumable:
-    // a large lava sea or a long propagation frontier cannot consume an entire frame.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
-    constexpr size_t max_seed_operations = 4096;
-    constexpr size_t max_bfs_nodes = 8192;
-    size_t seed_operations = 0;
-    size_t completed_chunks = 0;
-    Light_Dirty_Set dirty;
-    const uint8_t* emission = Block_Registry::get_instance().light_emission_table();
-    const bool* transparent = Block_Registry::get_instance().sky_transparent_table();
-    static constexpr glm::ivec3 faces[6] = {
-        {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}
-    };
-
-    auto push = [&](const Voxel_Cursor& cursor, uint8_t level) {
-        m_block_light_frontier.push({cursor.cx, cursor.cy, cursor.cz,
-            light_source_index(cursor.lx, cursor.ly, cursor.lz), level});
-    };
-    const auto time_up = [&]() {
-        return seed_operations >= max_seed_operations ||
-            ((seed_operations & 63u) == 0 && std::chrono::steady_clock::now() >= deadline);
-    };
-
-    while (completed_chunks < max_chunks) {
-        if (!m_block_light_seed_progress) {
-            if (m_chunks_pending_block_light.empty()) break;
-            m_block_light_seed_progress.emplace();
-            m_block_light_seed_progress->chunk = m_chunks_pending_block_light.front();
-            m_chunks_pending_block_light.erase(m_chunks_pending_block_light.begin());
-        }
-        auto& progress = *m_block_light_seed_progress;
-        const glm::ivec3 pos = progress.chunk;
-        Chunk* chunk = get_chunk(pos.x, pos.y, pos.z);
-        if (!chunk) {
-            m_block_light_seed_progress.reset();
-            ++completed_chunks;
-            continue;
-        }
-
-        if (!progress.sources_done) {
-            const auto it = m_light_sources.find(pos);
-            const size_t count = it == m_light_sources.end() ? 0 : it->second.size();
-            while (progress.source_cursor < count) {
-                const uint16_t source = it->second[progress.source_cursor++];
-                const glm::ivec3 local = light_source_local(source);
-                const uint8_t level = emission[static_cast<Block_ID>(
-                    chunk->get_block(local.x, local.y, local.z))];
-                if (level) {
-                    if (chunk->get_light(local.x, local.y, local.z) < level) {
-                        chunk->set_light(local.x, local.y, local.z, level);
-                        dirty.note(pos.x, pos.y, pos.z, local.x, local.y, local.z);
-                    }
-                    if (level > 1u) {
-                        const Voxel_Cursor c{pos.x, pos.y, pos.z, local.x, local.y, local.z, chunk};
-                        for (int side = 0; side < 6; ++side) {
-                            const Voxel_Cursor nb = step_cursor(c, k_dx6[side], k_dy6[side], k_dz6[side], *this);
-                            if (!nb.chunk) continue;
-                            const Block_ID id = static_cast<Block_ID>(
-                                nb.chunk->get_block(nb.lx, nb.ly, nb.lz));
-                            if (transparent[id] && nb.chunk->get_light(nb.lx, nb.ly, nb.lz) < level - 1u) {
-                                push(c, level);
-                                break;
-                            }
-                        }
-                    }
-                }
-                ++seed_operations;
-                if (time_up()) break;
-            }
-            if (progress.source_cursor < count) break;
-            progress.sources_done = true;
-        }
-
-        while (progress.face < 6) {
-            const glm::ivec3 delta = faces[progress.face];
-            Chunk* neighbor = get_chunk(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z);
-            if (!neighbor) {
-                ++progress.face;
-                progress.face_cursor = 0;
-                continue;
-            }
-            const unsigned axis = progress.face / 2u;
-            const unsigned side = (progress.face & 1u) ? 31u : 0u;
-            const size_t stride = axis == 0 ? 1u : axis == 1 ? 1024u : 32u;
-            while (progress.face_cursor < 1024) {
-                const size_t a = progress.face_cursor / 32u;
-                const size_t b = progress.face_cursor % 32u;
-                const size_t x = axis == 0 ? side : a;
-                const size_t y = axis == 1 ? side : (axis == 0 ? a : b);
-                const size_t z = axis == 2 ? side : b;
-                const size_t i = y * 1024u + z * 32u + x;
-                const size_t j = (progress.face & 1u) ? i - 31u * stride : i + 31u * stride;
-                const int ax = static_cast<int>(i & 31u);
-                const int ay = static_cast<int>(i >> 10u);
-                const int az = static_cast<int>((i >> 5u) & 31u);
-                const int bx = static_cast<int>(j & 31u);
-                const int by = static_cast<int>(j >> 10u);
-                const int bz = static_cast<int>((j >> 5u) & 31u);
-                const uint8_t la = chunk->get_light(ax, ay, az);
-                const uint8_t lb = neighbor->get_light(bx, by, bz);
-                if (Generation_Light_Propagation::can_cross(la, lb) &&
-                    transparent[static_cast<Block_ID>(neighbor->get_block(bx, by, bz))]) {
-                    push(Voxel_Cursor{pos.x, pos.y, pos.z, ax, ay, az, chunk}, la);
-                }
-                if (Generation_Light_Propagation::can_cross(lb, la) &&
-                    transparent[static_cast<Block_ID>(chunk->get_block(ax, ay, az))]) {
-                    push(Voxel_Cursor{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z,
-                                      bx, by, bz, neighbor}, lb);
-                }
-                ++progress.face_cursor;
-                ++seed_operations;
-                if (time_up()) break;
-            }
-            if (progress.face_cursor < 1024) break;
-            progress.face_cursor = 0;
-            ++progress.face;
-        }
-        if (progress.face < 6) break;
-        m_block_light_seed_progress.reset();
-        ++completed_chunks;
-        if (time_up()) break;
-    }
-
-    // No pointer to a Chunk survives a call. Any evicted chunk is re-resolved
-    // and skipped. Reloading a chunk schedules a fresh seed pass on arrival.
-    m_block_light_frontier.drain(max_bfs_nodes, deadline,
-        [&](const Resumable_Light_BFS::Node& node, auto&& enqueue) {
-            Chunk* chunk = get_chunk(node.cx, node.cy, node.cz);
-            if (!chunk) return;
-            const glm::ivec3 local = light_source_local(node.voxel);
-            const uint8_t actual = chunk->get_light(local.x, local.y, local.z);
-            if (actual < node.level || actual <= 1u) return;
-            const Voxel_Cursor here{node.cx, node.cy, node.cz, local.x, local.y, local.z, chunk};
-            for (int d = 0; d < 6; ++d) {
-                const Voxel_Cursor nb = step_cursor(here, k_dx6[d], k_dy6[d], k_dz6[d], *this);
-                if (!nb.chunk) continue;
-                const Block_ID id = static_cast<Block_ID>(nb.chunk->get_block(nb.lx, nb.ly, nb.lz));
-                if (!transparent[id]) continue;
-                const uint8_t candidate = static_cast<uint8_t>(actual - 1);
-                if (candidate <= nb.chunk->get_light(nb.lx, nb.ly, nb.lz)) continue;
-                nb.chunk->set_light(nb.lx, nb.ly, nb.lz, candidate);
-                dirty.note(nb.cx, nb.cy, nb.cz, nb.lx, nb.ly, nb.lz);
-                enqueue(Resumable_Light_BFS::Node{nb.cx, nb.cy, nb.cz,
-                    light_source_index(nb.lx, nb.ly, nb.lz), candidate});
-            }
-        });
-
-    for (const glm::ivec3& key : dirty.chunks) {
-        if (Chunk* chunk = get_chunk(key.x, key.y, key.z)) {
-            chunk->mark_light_dirty();
-            chunk->compact_light();
-        }
-    }
-}
+uint8_t Chunk_Manager::get_light_world(int wx,int wy,int wz) const {return m_light_system.get_light_world(wx,wy,wz);}
+uint8_t Chunk_Manager::get_packed_light_world(int wx,int wy,int wz) const {return m_light_system.get_packed_light_world(wx,wy,wz);}
+int Chunk_Manager::get_rift_sensor_sky(glm::ivec3 p) const {return m_light_system.get_rift_sensor_sky(p);}
 
 namespace {
 // Отсечение укрытий по связности граничных позиций секций (см. Section_Connectivity). Узел обхода — компонента
@@ -7022,7 +5608,7 @@ void Chunk_Manager::pump_capture_region() {
             }
         }
         if (loaded >= m_capture.chunks_total) {
-            m_capture.lighting_columns_total = m_columns_pending_sky_recompute.size();
+            m_capture.lighting_columns_total = m_light_system.pending_sky_columns();
             m_capture.phase = static_cast<int>(Capture_Phase::Lighting);
         }
         return;
@@ -7030,17 +5616,7 @@ void Chunk_Manager::pump_capture_region() {
 
     if (phase == Capture_Phase::Lighting) {
         // Небесный свет — пачками по колонкам; каждая пачка помечает затронутые меши грязными.
-        std::unordered_set<uint64_t> batch;
-        for (auto it = m_columns_pending_sky_recompute.begin();
-             it != m_columns_pending_sky_recompute.end() && batch.size() < capture_sky_columns_per_frame;) {
-            const uint64_t key = *it;
-            batch.insert(key);
-            it = m_columns_pending_sky_recompute.erase(it);
-        }
-        recompute_sky_lighting(batch);
-
-        if (m_columns_pending_sky_recompute.empty()) {
-            relight_block_light_new_chunks();
+        if (m_light_system.advance_capture(capture_sky_columns_per_frame)) {
             // Меши строятся один раз, после того как весь свет посчитан.
             size_t dirty = 0;
             m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk) {
@@ -7114,7 +5690,7 @@ Chunk_Manager::Capture_Status Chunk_Manager::get_capture_status() const {
         }
         case Capture_Phase::Lighting: {
             const float total = static_cast<float>(std::max<size_t>(m_capture.lighting_columns_total, 1));
-            const float left = static_cast<float>(m_columns_pending_sky_recompute.size());
+            const float left = static_cast<float>(m_light_system.pending_sky_columns());
             status.chunks_loaded = m_capture.chunks_total;
             status.progress = 0.65f + 0.05f * std::clamp(1.0f - left / total, 0.0f, 1.0f);
             break;
@@ -7181,107 +5757,5 @@ std::vector<glm::ivec3> Chunk_Manager::take_unloaded_chunk_positions() {
     return unloaded;
 }
 
-// Frame-local visual point lights. This lookup is intentionally read-only and
-// does not mutate the block-light BFS or mesh rebuild queues.
-std::vector<Chunk_Manager::Visual_Block_Light> Chunk_Manager::collect_visual_block_lights(
-        const glm::vec3& eye,size_t max_lights) const {
-    struct Candidate { Visual_Block_Light light;float score; };
-    std::vector<Candidate> nearest;
-    max_lights=std::min<size_t>(max_lights,16);
-    if(!max_lights)return {};
-    nearest.reserve(max_lights);
-    const auto& registry=Block_Registry::get_instance();
-    const uint8_t* emissions=registry.light_emission_table();
-    constexpr int search=32;
-    constexpr float maxDistanceSquared=40.f*40.f;
-    const int baseX=int(std::floor(eye.x)),baseY=int(std::floor(eye.y)),baseZ=int(std::floor(eye.z));
-    for(int cy=floor_div_chunk(baseY-search,Config::chunk_height);
-        cy<=floor_div_chunk(baseY+search,Config::chunk_height);++cy)
-        for(int cz=floor_div_chunk(baseZ-search,Config::chunk_size);
-            cz<=floor_div_chunk(baseZ+search,Config::chunk_size);++cz)
-            for(int cx=floor_div_chunk(baseX-search,Config::chunk_size);
-                cx<=floor_div_chunk(baseX+search,Config::chunk_size);++cx){
-                auto it=m_light_sources.find({cx,cy,cz});
-                if(it==m_light_sources.end())continue;
-                const Chunk* chunk=get_chunk(cx,cy,cz);
-                if(!chunk)continue;
-                const auto& indices=it->second;
-                // Lakes of lava can contain tens of thousands of emitters in
-                // one chunk: sample a deterministic bounded subset instead.
-                const size_t stride=std::max<size_t>(1,(indices.size()+255)/256);
-                for(size_t j=0;j<indices.size();j+=stride){
-                    const glm::ivec3 local=light_source_local(indices[j]);
-                    const glm::vec3 p{float(cx*Config::chunk_size+local.x)+0.5f,
-                        float(cy*Config::chunk_height+local.y)+0.5f,
-                        float(cz*Config::chunk_size+local.z)+0.5f};
-                    const glm::vec3 delta=p-eye;
-                    const float d2=glm::dot(delta,delta);
-                    if(d2>maxDistanceSquared)continue;
-                    const Block_ID id=static_cast<Block_ID>(chunk->get_block(local.x,local.y,local.z));
-                    const float level=float(emissions[id]);
-                    if(level<=0.f)continue;
-                    const auto type=static_cast<Block_Types>(id);
-                    glm::vec3 tint{1.f,0.82f,0.60f};
-                    if(type==Block_Types::Torch)tint={1.f,0.66f,0.34f};
-                    else if(type==Block_Types::Sun_Stone)tint={1.f,0.95f,0.78f};
-                    else if(type==Block_Types::Lava)tint={1.f,0.43f,0.18f};
-                    const float radius=std::clamp(level*0.90f+2.0f,4.0f,15.0f);
-                    const float strength=std::clamp(level/14.f,0.20f,1.f);
-                    const float score=strength/(1.f+0.035f*d2);
-                    if(nearest.size()==max_lights && score<=nearest.back().score)continue;
-                    Visual_Block_Light light{{p.x,p.y,p.z,radius},
-                        {tint.x,tint.y,tint.z,strength}};
-                    const auto pos=std::lower_bound(nearest.begin(),nearest.end(),score,
-                        [](const Candidate& a,float v){return a.score>v;});
-                    nearest.insert(pos,{light,score});
-                    if(nearest.size()>max_lights)nearest.pop_back();
-                }
-            }
-    std::vector<Visual_Block_Light> output;
-    output.reserve(nearest.size());
-    for(const auto& candidate:nearest)output.push_back(candidate.light);
-    return output;
-}
-
-std::vector<Torch_Flame::Emitter> Chunk_Manager::collect_torch_flames(glm::vec3 eye) const {
-    if(m_torch_sources.empty())return {};
-    constexpr float radius=18.f;
-    constexpr size_t budget=32;
-    struct Candidate { float distance; Torch_Flame::Emitter value; };
-    std::array<Candidate,budget> near{};
-    size_t count=0;
-    const auto lo=get_chunk_coords_for_world(int(std::floor(eye.x-radius)),
-        int(std::floor(eye.y-radius)),int(std::floor(eye.z-radius)));
-    const auto hi=get_chunk_coords_for_world(int(std::floor(eye.x+radius)),
-        int(std::floor(eye.y+radius)),int(std::floor(eye.z+radius)));
-    for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
-        const auto it=m_torch_sources.find({x,y,z});
-        if(it==m_torch_sources.end())continue;
-        const Chunk* chunk=get_chunk(x,y,z);
-        if(!chunk)continue;
-        const glm::ivec3 origin{x*Config::chunk_size,y*Config::chunk_height,z*Config::chunk_size};
-        const auto& indices=it->second;
-        // More than 256 flames in the same chunk is a stress case; decimate
-        // deterministically instead of scanning the whole bucket each tick.
-        const size_t stride=std::max<size_t>(1,(indices.size()+255)/256);
-        for(size_t i=0;i<indices.size();i+=stride){
-            const auto local=light_source_local(indices[i]);
-            const glm::ivec3 p=origin+local;
-            const glm::vec3 delta=glm::vec3(p)+glm::vec3(.5f)-eye;
-            const float d=glm::dot(delta,delta);
-            if(d>radius*radius||(count==budget&&d>=near.back().distance))continue;
-            const auto type=chunk->get_block(local.x,local.y,local.z);
-            if(!Torch_Flame::active(type))continue; // deferred journal or switched off
-            const auto end=near.begin()+count;
-            auto pos=std::lower_bound(near.begin(),end,d,
-                [](const Candidate& a,float next){return a.distance<next;});
-            std::move_backward(pos,count==budget?end-1:end,count==budget?end:end+1);
-            *pos={d,{p,chunk->get_meta(local.x,local.y,local.z),type==Block_Types::Signal_Clamp}};
-            count=std::min(budget,count+1);
-        }
-    }
-    std::vector<Torch_Flame::Emitter> result;
-    result.reserve(count);
-    for(size_t i=0;i<count;++i)result.push_back(near[i].value);
-    return result;
-}
+std::vector<Chunk_Manager::Visual_Block_Light> Chunk_Manager::collect_visual_block_lights(const glm::vec3& eye,size_t max_lights) const { return m_light_system.collect_visual_block_lights(eye,max_lights); }
+std::vector<Torch_Flame::Emitter> Chunk_Manager::collect_torch_flames(glm::vec3 eye) const { return m_light_system.collect_torch_flames(eye); }

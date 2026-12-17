@@ -7,7 +7,7 @@
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
-#include "world/chunks/Cooperative_Local_Sky_Light.h"
+#include "world/lighting/Cooperative_Local_Sky_Light.h"
 #include "utils/configs/Config_World.h"
 #define OC_ZONE(...) ((void)0)
 #define OC_PLOT(...) ((void)0)
@@ -32,6 +32,7 @@ struct Block_Registry {
     const bool* sky_transparent_table()const{return table;}
 };
 struct Chunk_Manager {
+    void note_light_checkpoint(glm::ivec3) noexcept {}
     std::unordered_map<glm::ivec3,Chunk,Chunk_Key_Hash> chunks;
     Cooperative_Local_Sky_Light m_local_sky_light;
     Chunk* get_chunk(int x,int y,int z){auto it=chunks.find({x,y,z});return it==chunks.end()?nullptr:&it->second;}

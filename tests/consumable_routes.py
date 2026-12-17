@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static integration contracts, separate from the executable transaction tests."""
 import argparse
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));p.add_argument('--baseline',type=Path);a=p.parse_args();r=a.project
 read=lambda path: (a.baseline/Path(path).name if a.baseline else r/path).read_text()
-g=read('src/core/game/Game.cpp');m=read('src/mobs/Mobs_Update.cpp');b=read('src/world/blocks/Block_Interaction.cpp')
+g=read_game_sources(Path(__file__).resolve().parents[1]);m=read('src/mobs/Mobs_Update.cpp');b=read('src/world/blocks/Block_Interaction.cpp')
 drink=g[g.index('if(is_drinkable(held)&&m_use_item==held)'):g.index('if(holding_projectile&&usable')]
 shot=g[g.index('if(holding_projectile&&usable'):g.index('if(usable&&(held==B::Bow')]
 eye=g[g.index('} else if (portal_item == Block_Types::Eye_Of_Ender)'):g.index('// Spawn eggs work')]

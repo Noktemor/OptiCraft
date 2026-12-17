@@ -89,7 +89,7 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
         std::unordered_set<ChunkKey,ChunkKeyHash> legacyNonempty;
         // Prepared membership and solid/air status cannot change without
         // a capture revision. Save the air-halo classification across
-        // camera and budget changes; distance/lighting ownership still move.
+        // camera and budget changes; only the distance ranking still moves.
         if constexpr(std::is_same_v<World,PreparedChunkFrame>) {
             if(published) {
                 const Prepared_Eligibility_Key key{world.worldGeneration,world.world_identity,
@@ -108,7 +108,6 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
                         return !nonempty.contains(c) && !needsAirHalo(c,nonempty);
                     });
                     preparedCandidates_=std::move(candidates);
-                    preparedNonempty_=std::move(nonempty);
                     preparedEligibility_=key;
                 }
                 remoteAirSkipped_=preparedAirSkipped_;
@@ -128,7 +127,6 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
                 return !legacyNonempty.contains(c) && !needsAirHalo(c,legacyNonempty);
             });
         }
-        const auto& nonempty=published?preparedNonempty_:legacyNonempty;
         // Materialize one distance per candidate, not two per comparator.
         struct Ranked { ChunkKey key; double distance; };
         std::vector<Ranked> ranked;
@@ -149,38 +147,6 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
         selected.clear();selected.reserve(ranked.size());
         for(const auto& candidate:ranked)selected.push_back(candidate.key);
         std::unordered_set<ChunkKey,ChunkKeyHash> visible(selected.begin(),selected.end());
-        // One conservative render-only pilot core. Keep CPU snapshots complete;
-        // do not request extra resident slots or force uniform pages dense.
-        auto eligible=[&](const ChunkKey& k,int radius){
-            if(!visible.contains(k) || !nonempty.contains(k))return false;
-            const auto dx=std::abs(int64_t(k.x)-centerChunk_[0]);
-            const auto dz=std::abs(int64_t(k.z)-centerChunk_[2]);
-            if(std::max(dx,dz)<radius)return false;
-            const auto* c=world.get_chunk(k.x,k.y,k.z);
-            if(!c)return false;
-            const bool lightUniform=[&]{
-                if constexpr(std::is_same_v<World,PreparedChunkFrame>)return c->lightUniform;
-                else return c->get_light_grid().is_uniform();
-            }();
-            if(lightUniform)return false;
-            for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
-                const int64_t nx=int64_t(k.x)+x,ny=int64_t(k.y)+y,nz=int64_t(k.z)+z;
-                if(nx<INT32_MIN||nx>INT32_MAX||ny<INT32_MIN||ny>INT32_MAX||nz<INT32_MIN||nz>INT32_MAX ||
-                   !visible.contains({k.dimension,int32_t(nx),int32_t(ny),int32_t(nz)}))return false;
-            }
-            return true;
-        };
-        if(!residentLightPilot_)lightCore_.reset();
-        else if(!lightCore_ || !eligible(*lightCore_,6)){
-            lightCore_.reset();
-            for(const auto& k:selected)if(eligible(k,8)){lightCore_=k;break;}
-        }
-        // Hand back the previous owner before a new promotion or ordinary
-        // snapshots consume the bounded packet budget.
-        std::stable_partition(selected.begin(),selected.end(),[&](const ChunkKey& k){
-            const auto old=sent_.find(k);
-            return old!=sent_.end() && old->second.gpuLight && (!lightCore_ || k!=*lightCore_);
-        });
         for(auto it=sent_.begin();it!=sent_.end();){
             if(!visible.contains(it->first)){
                 if(evict_)evict_(it->first);
@@ -238,9 +204,8 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
         const bool sameInstance=found!=sent_.end() && !found->second.needsFull && found->second.instance==inst;
         const uint32_t wasLod=sameInstance?found->second.lod:0u;
         const double dist=distance(key);
-        const bool gpuLight=residentLightPilot_ && lightCore_ && key==*lightCore_;
         if(!interactive && sameInstance &&
-           found->second.blocks==bv && found->second.mesh==mv && found->second.gpuLight==gpuLight &&
+           found->second.blocks==bv && found->second.mesh==mv &&
            found->second.lod==selectSurfaceLod(dist,wasLod,found->second.opaque,found->second.geometryEligible,lodEnabled,geometryEnabled))continue;
         LiveChunkPacket pkt{};
         pkt.position=key;pkt.chunkInstance=inst;pkt.blocksVersion=bv;pkt.meshVersion=mv;
@@ -276,19 +241,16 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
         const uint32_t lod=selectSurfaceLod(dist,wasLod,opaque,geometryEligible,lodEnabled,geometryEnabled);
         pkt.meshKinds|=lod;
         pkt.lodRevision=++nextLodRevision_;
-        pkt.gpuBlockLightOwned=gpuLight;
-        pkt.lightOwnershipRevision=sameInstance && found->second.gpuLight==gpuLight
-            ?found->second.lightOwnershipRevision:pkt.lodRevision;
         // The same producer revision already has a full snapshot queued or
         // resident. Camera-only changes need neither unpacking nor a snapshot lease.
         if(compactLod && sameInstance && found->second.blocks==bv && found->second.mesh==mv &&
-           found->second.gpuLight==gpuLight && found->second.opaque==opaque &&
+           found->second.opaque==opaque &&
            found->second.geometryEligible==geometryEligible && found->second.lod!=lod){
             pkt.lodOnly=true;
             pkt.overlayReference={};
         } else {
             pkt.lightOnly=compactLight && sameInstance && found->second.blocks==bv &&
-                (found->second.mesh!=mv || found->second.gpuLight!=gpuLight) &&
+                found->second.mesh!=mv &&
                 found->second.opaque==opaque && found->second.geometryEligible==geometryEligible;
             if constexpr(std::is_same_v<World,PreparedChunkFrame>) {
                 // All CPU block, metadata and light words were packed on the
@@ -342,7 +304,7 @@ void VulkanGameChunkFeed::acceptImpl(const std::vector<Renderable_Chunk>* render
         }
         changes.push_back(std::move(pkt));
         // The sink's packets must be accepted before this revision is marked sent.
-        sent_[key]={inst,bv,mv,lod,opaque,geometryEligible,gpuLight,changes.back().lightOwnershipRevision};
+        sent_[key]={inst,bv,mv,lod,opaque,geometryEligible};
         sent_[key].interactiveEpoch=chunk->interactive_mesh_epoch();
         if(interactive)++sentEdits;
     }
@@ -380,8 +342,8 @@ void VulkanGameChunkFeed::clear(){
         if(evict_)evict_(it->first);
         it=sent_.erase(it);
     }
-    selectedKeys_.clear();lightCore_.reset();selectionEpoch_=UINT64_MAX;remoteAirSkipped_=0;
-    preparedEligibility_.reset();preparedCandidates_.clear();preparedNonempty_.clear();
+    selectedKeys_.clear();selectionEpoch_=UINT64_MAX;remoteAirSkipped_=0;
+    preparedEligibility_.reset();preparedCandidates_.clear();
     preparedAirSkipped_=0;selectionPublished_=false;
     seenInteractiveEpoch_=drainedInteractiveEpoch_=0;
     lastSnapshot_={};lastSelection_={};lastCompleteScan_={};selectionDirtyEpoch_=snapshotDirtyEpoch_=UINT64_MAX;

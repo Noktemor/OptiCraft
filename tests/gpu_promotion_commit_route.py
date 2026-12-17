@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Route contract: verify owner-only CPU publication and deferred GPU retirement."""
 from pathlib import Path
 import argparse
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));root=p.parse_args().project
 read=lambda n:(root/n).read_text()
-h=read('src/world/chunks/Chunk_Manager.h');c=read('src/world/chunks/Chunk_Manager.cpp');g=read('src/core/game/Game.cpp');o=read('src/rendering/vulkan/streaming/OwnedChunkPromotion.h');s=read('src/rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h');r=read('src/rendering/vulkan/streaming/ResidentChunkPromotionCommit.h');w=read('src/rendering/vulkan/streaming/OwnedWorldRuntime.h')
+h=read('src/world/chunks/Chunk_Manager.h');c=read('src/world/chunks/Chunk_Manager.cpp');g=read_game_sources(Path(__file__).resolve().parents[1]);o=read('src/rendering/vulkan/streaming/OwnedChunkPromotion.h');s=read('src/rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h');r=read('src/rendering/vulkan/streaming/ResidentChunkPromotionCommit.h');w=read('src/rendering/vulkan/streaming/OwnedWorldRuntime.h')
 g=g.replace('detachWorld(true);','detachWorld();')
 def body(t,k):
  i=t.find(k);return t[i:t.find('\n}',i)+2] if i>=0 else ''

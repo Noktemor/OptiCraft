@@ -53,9 +53,6 @@ public:
     const auto& entityStats() const noexcept {return scene_.entityStats();}
     const auto& itemStats() const noexcept {return scene_.itemStats();}
     bool compactDraws() const {return scene_.compactDraws();}
-    bool residentLightPilotAvailable() const noexcept {return scene_.residentLightPilotAvailable();}
-    size_t residentLightPending() const noexcept {return scene_.residentLightPending();}
-    uint64_t residentLightRecordedCores() const noexcept {return scene_.residentLightRecordedCores();}
     uint32_t residentCapacity() const { return scene_.residentCapacity(); }
     size_t pendingUploads() const { return scene_.pendingUploads(); }
     const auto& uploadStats() const {return scene_.uploadStats();}
@@ -73,13 +70,6 @@ public:
     uint32_t residentCount() const {return scene_.residentCount();}
     uint32_t workBudget() const {return scene_.workBudget();}
     DeviceMemoryUsage deviceMemoryUsage() const {return runtime_.deviceMemoryUsage();}
-    uint32_t ownedCapacity()const noexcept{return scene_.ownedCapacity();}
-    int ownedCpuRadiusAtAttach()const noexcept{return scene_.ownedCpuRadiusAtAttach();}
-    size_t ownedCount()const noexcept{return scene_.ownedCount();}
-    size_t ownedGenerationPending()const noexcept{return scene_.ownedGenerationPending();}
-    bool ownedPressure()const noexcept{return scene_.ownedPressure();}
-    double ownedQuotaMs()const noexcept{return scene_.ownedQuotaMs();}
-    const auto& ownedGrants()const noexcept{return scene_.ownedGrants();}
     double lastMeshGpuMs() const {return scene_.lastMeshGpuMs();}
     const auto& gpuTimes() const {return scene_.gpuTimes();}
     bool reusedMiscCommands() const {return scene_.reusedMiscCommands();}

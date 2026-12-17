@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static integration checks: use --archive for the unmodified baseline."""
 from pathlib import Path
 import argparse,zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive');a=p.parse_args();r=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (r/n).read_text()
-c=read('src/world/chunks/Chunk_Manager.cpp');g=read('src/core/game/Game.cpp');h=read('src/world/chunks/Chunk_Manager.h');p=read('src/core/game/Simulation_Backend_Policy.h')
+c=read('src/world/chunks/Chunk_Manager.cpp');g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));h=read('src/world/chunks/Chunk_Manager.h');p=read('src/core/game/Simulation_Backend_Policy.h')
 def part(s,x,y):
     i=s.find(x);j=s.find(y,i+len(x));return s[i:j] if i>=0 and j>=0 else ''
 ctor=part(c,'Chunk_Manager::Chunk_Manager(','Chunk_Manager::~Chunk_Manager(')

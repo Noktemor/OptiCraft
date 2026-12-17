@@ -61,6 +61,13 @@ private:
     // см. константы в Config.h и update_hunger(). В Creative не тратится (m_hunger_enabled).
     int m_food_level = Config::player_max_food;
     Status_Effects m_effects;
+    bool m_thorn_crown=false;
+    float m_crown_sprint=0.f;
+    float m_halo_sprint=0.f;
+    bool m_sun_halo=false;
+    bool m_moon_mantle=false;
+    bool m_moon_amulet=false;
+    void take_damage_impl(int amount,bool direct);
     float m_saturation = Config::player_initial_saturation;
     float m_exhaustion = 0.0f;
     float m_hunger_regen_timer = 0.0f;
@@ -152,6 +159,11 @@ public:
     int get_max_health() const { return m_max_health; }
     bool is_alive() const { return m_health > 0; }
     void take_damage(int amount);
+    void set_thorn_crown(bool equipped,bool pay_transition=true);
+    bool wears_thorn_crown() const {return m_thorn_crown;}
+    bool wears_sun_halo() const noexcept { return m_sun_halo; }
+    bool wears_moon_mantle() const noexcept { return m_moon_mantle; }
+    void set_celestial_equipment(bool sun_halo,bool moon_mantle,bool moon_amulet) noexcept;
     void set_lethal_damage_rescue(bool(*hook)(void*) noexcept,void* context) noexcept {
         m_rescue_hook=hook;m_rescue_ctx=context;
     }

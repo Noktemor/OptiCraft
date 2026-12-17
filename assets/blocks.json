@@ -19609,6 +19609,91 @@
         "bottom": "dirt"
       },
       "effective_tool": "shovel"
+    },
+    {
+      "id": 1015,
+      "name": "Thorn Crown",
+      "item": true,
+      "solid": false,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_thorn_crown",
+        "side": "oc_thorn_crown",
+        "bottom": "oc_thorn_crown"
+      },
+      "armor_slot": "head",
+      "armor_points": 0
+    },
+    {
+      "id": 1016,
+      "name": "Sun Halo",
+      "item": true,
+      "solid": false,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_sun_halo",
+        "side": "oc_sun_halo",
+        "bottom": "oc_sun_halo"
+      }
+    },
+    {
+      "id": 1017,
+      "name": "Moon Mantle",
+      "item": true,
+      "solid": false,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_moon_mantle",
+        "side": "oc_moon_mantle",
+        "bottom": "oc_moon_mantle"
+      },
+      "armor_slot": "chest",
+      "armor_points": 10,
+      "durability": 650
+    },
+    {
+      "id": 1018,
+      "name": "Moon Amulet",
+      "item": true,
+      "solid": false,
+      "opaque": false,
+      "transparent": true,
+      "can_update": false,
+      "hardness": 0.0,
+      "blast_resistance": 0,
+      "mesh_type": "Flora",
+      "mesh_style": "XStyle",
+      "state": "Solid",
+      "texture": {
+        "atlas": "blocks_main",
+        "top": "oc_moon_amulet",
+        "side": "oc_moon_amulet",
+        "bottom": "oc_moon_amulet"
+      }
     }
   ]
 }

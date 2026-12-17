@@ -28,7 +28,7 @@ Block_Types splash_variant(Block_Types type);
 Block_Types extended_variant(Block_Types type);
 bool is_extended_potion(Block_Types type);
 
-inline const char* effect_name(Status_Effect effect){switch(effect){case Status_Effect::Regeneration:return "Regeneration";case Status_Effect::Speed:return "Speed";case Status_Effect::Jump_Boost:return "Jump Boost";case Status_Effect::Slowness:return "Slowness";case Status_Effect::Poison:return "Poison";case Status_Effect::Resistance:return "Resistance";case Status_Effect::Water_Breathing:return "Water Breathing";case Status_Effect::Fire_Resistance:return "Fire Resistance";case Status_Effect::Invisibility:return "Invisibility";case Status_Effect::Night_Vision:return "Night Vision";default:return "Unknown";}}
+inline const char* effect_name(Status_Effect effect){switch(effect){case Status_Effect::Regeneration:return "Regeneration";case Status_Effect::Speed:return "Speed";case Status_Effect::Jump_Boost:return "Jump Boost";case Status_Effect::Slowness:return "Slowness";case Status_Effect::Poison:return "Poison";case Status_Effect::Resistance:return "Resistance";case Status_Effect::Water_Breathing:return "Water Breathing";case Status_Effect::Fire_Resistance:return "Fire Resistance";case Status_Effect::Invisibility:return "Invisibility";case Status_Effect::Night_Vision:return "Night Vision";case Status_Effect::Strength:return "Strength";default:return "Unknown";}}
 
 class Status_Effects {
 public:
@@ -40,9 +40,10 @@ public:
     bool deserialize(std::string_view data);
 
     // Уменьшает таймеры. Возвращает число тиков регенерации за этот шаг (1 тик = 1 HP).
-    int update(float dt);
+    int update(float dt,float negative_timer_rate=1.f);
 
     bool has(Status_Effect effect) const;
+    void set_equipment_fire_resistance(bool active) noexcept { m_equipment_fire_resistance=active; }
     // Уровень эффекта, или -1, если эффекта нет.
     int amplifier(Status_Effect effect) const;
     float visibility_factor() const {const int level=amplifier(Status_Effect::Invisibility);return level<0?1.f:(level==0?.30f:.15f);}
@@ -58,6 +59,7 @@ public:
 
 private:
     std::vector<Effect_Slot> m_slots;
+    bool m_equipment_fire_resistance=false; // Не таймер зелья и не часть сохранения.
     uint64_t m_cloud_target_key=0;
     float m_poison_progress=0.f;
     int m_poison_ticks=0;

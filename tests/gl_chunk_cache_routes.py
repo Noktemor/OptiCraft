@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse,zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive',type=Path);a=p.parse_args();root=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (root/n).read_text()
-g=read('src/core/game/Game.cpp');r=read('src/rendering/Renderer.cpp');h=read('src/rendering/Renderer.h');e=read('src/core/game/Game_World_Frame_Exchange.h');iso=read('src/rendering/capture/Isometric_Capture.cpp')
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));r=read('src/rendering/Renderer.cpp');h=read('src/rendering/Renderer.h');e=read('src/core/game/Game_World_Frame_Exchange.h');iso=read('src/rendering/capture/Isometric_Capture.cpp')
 checks={
  'world owner posts only':'void invalidate_chunk_cache(const glm::ivec3& chunk_pos) { m_chunk_cache_inbox.post(chunk_pos); }' in h and 'void Renderer::invalidate_chunk_cache(' not in r,
  'owner-only cache mutation':'void Renderer::erase_chunk_cache_on_graphics_owner(' in r and 'void Renderer::apply_chunk_cache_batch(' in r,

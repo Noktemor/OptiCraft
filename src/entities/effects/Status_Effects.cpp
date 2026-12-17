@@ -142,21 +142,23 @@ void Status_Effects::clear() noexcept {
     m_regen_progress = 0.0f;m_poison_progress=0;m_poison_ticks=0;
 }
 
-int Status_Effects::update(float dt) {
+int Status_Effects::update(float dt,float negative_timer_rate) {
     if(!std::isfinite(dt)||dt<=0.f)return 0;
     int ticks=0;
     // Only accrue during the part of this step for which the effect was alive.
     for(auto& slot:m_slots){
-        const float active=std::min(dt,slot.remaining);
+        const bool negative=slot.effect==Status_Effect::Poison||slot.effect==Status_Effect::Slowness;
+        const float timer_step=dt*(negative?std::clamp(negative_timer_rate,.01f,1.f):1.f);
+        const float active=negative?std::min(dt,slot.remaining*dt/timer_step):std::min(dt,slot.remaining);
         if(slot.effect==Status_Effect::Regeneration||slot.effect==Status_Effect::Poison){
             const bool poison=slot.effect==Status_Effect::Poison;
             auto& progress=poison?m_poison_progress:m_regen_progress;
             const float interval=(poison?2.f:Config::potion_regen_interval)/float(slot.amplifier+1);
             progress+=active;const int n=static_cast<int>((progress+1e-6f)/interval);progress=std::max(0.f,progress-n*interval);
             if(poison)m_poison_ticks+=n;else ticks+=n;
-            if(slot.remaining<=dt)progress=0.f;
+            if(slot.remaining<=timer_step)progress=0.f;
         }
-        slot.remaining-=dt;
+        slot.remaining-=timer_step;
     }
     std::erase_if(m_slots,[](const Effect_Slot& s){return s.remaining<=0.f;});
     return ticks;
@@ -170,7 +172,7 @@ int Status_Effects::amplifier(Status_Effect effect) const {
     for (const Effect_Slot& slot : m_slots) {
         if (slot.effect == effect) return slot.amplifier;
     }
-    return -1;
+    return effect == Status_Effect::Fire_Resistance && m_equipment_fire_resistance ? 0 : -1;
 }
 
 float Status_Effects::speed_factor() const {

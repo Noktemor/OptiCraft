@@ -58,6 +58,22 @@ int main(){
     for(int i=0;i<200;i++)f.update(chunks,Config::fluid_tick_seconds);
     check(chunks.chunk.get_block(16,2,16)==Block_Types::Air && chunks.chunk.get_block(17,1,16)==Block_Types::Air,"real water recedes after source removal");
     f.clear();check(f.pending_count()==0 && f.queued_storage_count()==0,"clear resets physical and logical queue");
+    // При отказе записи губка не должна осушить воду частично.
+    chunks.chunk.cells.clear();
+    chunks.chunk.cells[{10,4,10}]={Block_Types::Sponge,0};
+    chunks.chunk.cells[{11,4,10}]={Block_Types::Water,0};
+    chunks.reject_structure_writes=true;
+    f.schedule({10,4,10},1);
+    f.update(chunks,Config::fluid_tick_seconds);
+    check(chunks.chunk.get_block(10,4,10)==Block_Types::Sponge &&
+          chunks.chunk.get_block(11,4,10)==Block_Types::Water && f.pending_count()==1,
+          "rejected sponge transaction leaves water and schedules retry");
+    chunks.reject_structure_writes=false;
+    f.update(chunks,Config::fluid_tick_seconds);
+    check(chunks.chunk.get_block(10,4,10)==Block_Types::Wet_Sponge &&
+          chunks.chunk.get_block(11,4,10)==Block_Types::Air,
+          "sponge retry commits both writes");
+    f.clear();
     chunks.loaded=false;chunks.sim=nullptr;
     std::vector<double> sched,drain;size_t physical=0;
     constexpr int cells=5000, rewrites=32;

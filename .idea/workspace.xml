@@ -18,7 +18,7 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="BackendCodeEditorMiscSettings">
-    <option name="/Default/Environment/Hierarchy/GeneratedFilesCacheKey/Timestamp/@EntryValue" value="8" type="long" />
+    <option name="/Default/Environment/Hierarchy/GeneratedFilesCacheKey/Timestamp/@EntryValue" value="12" type="long" />
     <option name="/Default/Housekeeping/FeatureSuggestion/FeatureSuggestionManager/DisabledSuggesters/=SwitchToGoToActionSuggester/@EntryIndexedValue" value="true" type="bool" />
     <option name="/Default/Housekeeping/RefactoringsMru/CppRenameRefactoring/DoRenameRelatedFiles/@EntryValue" value="false" type="bool" />
     <option name="/Default/Housekeeping/RefactoringsMru/RenameRefactoring/DoQuickRename/@EntryValue" value="true" type="bool" />
@@ -35,113 +35,182 @@
   <component name="CMakeRunConfigurationManager">
     <generated>
       <config projectName="OptiCraft" targetName="opticraft_armor_stands_test" />
-      <config projectName="OptiCraft" targetName="treepack" />
       <config projectName="OptiCraft" targetName="ExperimentalTest" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_milk_use_test" />
+      <config projectName="OptiCraft" targetName="treepack" />
       <config projectName="OptiCraft" targetName="opticraft_brew_batch_test" />
       <config projectName="OptiCraft" targetName="ContinuousCoverage" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="NightlyUpdate" folderName="CTestDashboardTargets" />
-      <config projectName="OptiCraft" targetName="opticraft_resumable_worldgen_budget_test" />
+      <config projectName="OptiCraft" targetName="Nightly" />
+      <config projectName="OptiCraft" targetName="Python3::Interpreter" />
       <config projectName="OptiCraft" targetName="opticraft_carved_pumpkin_test" />
+      <config projectName="OptiCraft" targetName="opticraft_resumable_worldgen_budget_test" />
       <config projectName="OptiCraft" targetName="opticraft_gpu_mesh_geometry_test" />
       <config projectName="OptiCraft" targetName="ExperimentalBuild" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_shield_offhand_test" />
       <config projectName="OptiCraft" targetName="NightlyBuild" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="NightlySubmit" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="OpenGL::GLES3" />
+      <config projectName="OptiCraft" targetName="NightlyMemoryCheck" />
+      <config projectName="OptiCraft" targetName="opticraft_celestial_death_test" />
       <config projectName="OptiCraft" targetName="ContinuousSubmit" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="glfw" />
       <config projectName="OptiCraft" targetName="opticraft_cake_test" />
+      <config projectName="OptiCraft" targetName="ExperimentalMemCheck" />
       <config projectName="OptiCraft" targetName="ContinuousUpdate" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_chicken_egg_test" />
+      <config projectName="OptiCraft" targetName="Threads::Threads" />
+      <config projectName="OptiCraft" targetName="ExperimentalCoverage" />
       <config projectName="OptiCraft" targetName="opticraft_rift_observatory_vulkan_test" />
       <config projectName="OptiCraft" targetName="opticraft_fishing_line_test" />
       <config projectName="OptiCraft" targetName="opticraft_gpu_mesh_transaction_oom_test" />
       <config projectName="OptiCraft" targetName="opticraft_knight_visual_fit_test" />
+      <config projectName="OptiCraft" targetName="NightlySubmit" />
       <config projectName="OptiCraft" targetName="opticraft_tamped_path_test" />
       <config projectName="OptiCraft" targetName="ExperimentalSubmit" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_expedition_beacon_test" />
       <config projectName="OptiCraft" targetName="ContinuousBuild" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="ExperimentalCoverage" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="X11::X11" />
+      <config projectName="OptiCraft" targetName="NightlyTest" />
       <config projectName="OptiCraft" targetName="opticraft_square_chunk_window_test" />
+      <config projectName="OptiCraft" targetName="Vulkan::Vulkan" />
+      <config projectName="OptiCraft" targetName="ContinuousCoverage" />
+      <config projectName="OptiCraft" targetName="Vulkan::Headers" />
       <config projectName="OptiCraft" targetName="opticraft_banner_test" />
       <config projectName="OptiCraft" targetName="NightlyTest" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_airfoil_flight_test" />
       <config projectName="OptiCraft" targetName="opticraft_copper_wire_shape_test" />
+      <config projectName="OptiCraft" targetName="X11::Xcursor" />
       <config projectName="OptiCraft" targetName="Nightly" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="OpenGL::OpenGL" />
       <config projectName="OptiCraft" targetName="OptiCraft_VulkanWindow" />
       <config projectName="OptiCraft" targetName="opticraft_amber_slide_test" />
+      <config projectName="OptiCraft" targetName="ContinuousBuild" />
+      <config projectName="OptiCraft" targetName="X11::Xdmcp" />
       <config projectName="OptiCraft" targetName="opticraft_cauldron_rain_test" />
+      <config projectName="OptiCraft" targetName="X11::Xrender" />
       <config projectName="OptiCraft" targetName="opticraft_tick_queue_test" />
       <config projectName="OptiCraft" targetName="opticraft_rift_coffer_test" />
+      <config projectName="OptiCraft" targetName="Vulkan::glslangValidator" />
+      <config projectName="OptiCraft" targetName="ExperimentalConfigure" />
+      <config projectName="OptiCraft" targetName="X11::Xext" />
       <config projectName="OptiCraft" targetName="OptiCraft_VulkanCore" />
+      <config projectName="OptiCraft" targetName="opticraft_game_owner_clocks_test" />
+      <config projectName="OptiCraft" targetName="X11::Xrandr" />
       <config projectName="OptiCraft" targetName="opticraft_color_workshop_test" />
+      <config projectName="OptiCraft" targetName="NightlyBuild" />
       <config projectName="OptiCraft" targetName="opticraft_expedition_journal_test" />
       <config projectName="OptiCraft" targetName="opticraft_mesh_transactions_test" />
+      <config projectName="OptiCraft" targetName="ExperimentalStart" />
       <config projectName="OptiCraft" targetName="OptiCraft_Vulkan_Shaders" />
       <config projectName="OptiCraft" targetName="opticraft_crested_whistler_test" />
       <config projectName="OptiCraft" targetName="ContinuousMemCheck" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="ContinuousSubmit" />
       <config projectName="OptiCraft" targetName="OptiCraft_Vulkan" />
       <config projectName="OptiCraft" targetName="NightlyConfigure" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="opticraft_solar_afterimage_test" />
       <config projectName="OptiCraft" targetName="opticraft_rail_carts_test" />
+      <config projectName="OptiCraft" targetName="OpenGL::GLES2" />
       <config projectName="OptiCraft" targetName="opticraft_chest_visual_test" />
       <config projectName="OptiCraft" targetName="Experimental" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="NightlyCoverage" />
+      <config projectName="OptiCraft" targetName="X11::Xt" />
+      <config projectName="OptiCraft" targetName="ContinuousMemCheck" />
+      <config projectName="OptiCraft" targetName="opticraft_light_dod_test" />
+      <config projectName="OptiCraft" targetName="OpenGL::GLU" />
       <config projectName="OptiCraft" targetName="opticraft_liquid_bucket_test" />
+      <config projectName="OptiCraft" targetName="opticraft_knight_axe_contact_test" />
+      <config projectName="OptiCraft" targetName="Experimental" />
       <config projectName="OptiCraft" targetName="json2bin" />
       <config projectName="OptiCraft" targetName="opticraft_survey_map_test" />
+      <config projectName="OptiCraft" targetName="NightlyConfigure" />
       <config projectName="OptiCraft" targetName="opticraft_cobweb_test" />
       <config projectName="OptiCraft" targetName="ExperimentalConfigure" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="NightlyCoverage" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="X11::Xfixes" />
       <config projectName="OptiCraft" targetName="ContinuousStart" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_golem_assembly_test" />
+      <config projectName="OptiCraft" targetName="X11::Xutil" />
+      <config projectName="OptiCraft" targetName="Python3::InterpreterMultiConfig" />
+      <config projectName="OptiCraft" targetName="OpenGL::EGL" />
+      <config projectName="OptiCraft" targetName="ContinuousTest" />
+      <config projectName="OptiCraft" targetName="opticraft_light_sky_masks_payload_test" />
+      <config projectName="OptiCraft" targetName="OpenGL::GLX" />
+      <config projectName="OptiCraft" targetName="X11::Xkb" />
+      <config projectName="OptiCraft" targetName="NightlyMemCheck" />
+      <config projectName="OptiCraft" targetName="ContinuousConfigure" />
       <config projectName="OptiCraft" targetName="opticraft_gpu_region_streaming_order_test" />
+      <config projectName="OptiCraft" targetName="opticraft_local_block_light_cache_test" />
       <config projectName="OptiCraft" targetName="OptiCraft_VulkanBackend" />
+      <config projectName="OptiCraft" targetName="OpenGL::GL" />
       <config projectName="OptiCraft" targetName="opticraft_worldgen_ore_simd_test" />
+      <config projectName="OptiCraft" targetName="X11::Xi" />
       <config projectName="OptiCraft" targetName="NightlyMemCheck" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_tick_latency_test" />
       <config projectName="OptiCraft" targetName="ContinuousConfigure" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="NightlyStart" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="ExperimentalStart" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_gpu_mesh_queue_arena_safety_test" />
+      <config projectName="OptiCraft" targetName="ContinuousStart" />
       <config projectName="OptiCraft" targetName="opticraft_mob_name_tag_test" />
+      <config projectName="OptiCraft" targetName="ExperimentalSubmit" />
+      <config projectName="OptiCraft" targetName="X11::xcb" />
       <config projectName="OptiCraft" targetName="opticraft_crypt_expeditions_test" />
+      <config projectName="OptiCraft" targetName="X11::xkbcommon" />
       <config projectName="OptiCraft" targetName="Continuous" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="NightlyMemoryCheck" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="embed" folderName="ExternalProjectTargets/embed" />
       <config projectName="OptiCraft" targetName="opticraft_item_frames_test" />
+      <config projectName="OptiCraft" targetName="NightlyStart" />
       <config projectName="OptiCraft" targetName="ContinuousTest" folderName="CTestDashboardTargets" />
+      <config projectName="OptiCraft" targetName="ContinuousUpdate" />
+      <config projectName="OptiCraft" targetName="OptiAnim" />
       <config projectName="OptiCraft" targetName="opticraft_color_recipes_test" />
       <config projectName="OptiCraft" targetName="opticraft_row_boats_test" />
       <config projectName="OptiCraft" targetName="opticraft_sign_text_test" />
+      <config projectName="OptiCraft" targetName="opticraft_light_height_reduction_test" />
+      <config projectName="OptiCraft" targetName="X11::ICE" />
       <config projectName="OptiCraft" targetName="opticraft_torch_mount_test" />
+      <config projectName="OptiCraft" targetName="ExperimentalBuild" />
       <config projectName="OptiCraft" targetName="ExperimentalMemCheck" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_golden_food_test" />
+      <config projectName="OptiCraft" targetName="X11::Xau" />
       <config projectName="OptiCraft" targetName="opticraft_chunk_height_map_test" />
+      <config projectName="OptiCraft" targetName="X11::Xinerama" />
       <config projectName="OptiCraft" targetName="opticraft_gourd_rules_test" />
+      <config projectName="OptiCraft" targetName="opticraft_pressure_contact_sampler_test" />
+      <config projectName="OptiCraft" targetName="opticraft_game_chat_test" />
+      <config projectName="OptiCraft" targetName="ExperimentalUpdate" />
       <config projectName="OptiCraft" targetName="opticraft_slime_landing_test" />
       <config projectName="OptiCraft" targetName="opticraft_sponge_test" />
+      <config projectName="OptiCraft" targetName="ExperimentalTest" />
+      <config projectName="OptiCraft" targetName="opticraft_portal_transit_test" />
+      <config projectName="OptiCraft" targetName="Continuous" />
+      <config projectName="OptiCraft" targetName="NightlyUpdate" />
       <config projectName="OptiCraft" targetName="opticraft_record_player_test" />
       <config projectName="OptiCraft" targetName="ExperimentalUpdate" folderName="CTestDashboardTargets" />
       <config projectName="OptiCraft" targetName="opticraft_rift_observatory_test" />
       <config projectName="OptiCraft" targetName="OptiCraft" />
+      <config projectName="OptiCraft" targetName="X11::SM" />
     </generated>
   </component>
   <component name="CMakeSettings">
     <configurations>
-      <configuration PROFILE_NAME="Debug" ENABLED="true" CONFIG_NAME="Debug" />
+      <configuration PROFILE_NAME="Debug" ENABLED="true" CONFIG_NAME="Debug" BUILD_OPTIONS="-j 4" />
       <configuration PROFILE_NAME="Debug-event-trace" ENABLED="true" CONFIG_NAME="Debug" GENERATION_OPTIONS="--profiling-format=google-trace --profiling-output=CMakeFiles/clion-event-trace.json" />
       <configuration PROFILE_NAME="Release" ENABLED="true" CONFIG_NAME="Release" />
       <configuration PROFILE_NAME="GPU-Parity-Intel" ENABLED="true" GENERATION_DIR="cmake-build-gpu-parity-intel" CONFIG_NAME="RelWithDebInfo" GENERATION_OPTIONS="-DOPTICRAFT_WORLDGEN_PARITY_AUDIT=ON -DOPTICRAFT_VULKAN_DEVICE_TESTS=ON" BUILD_OPTIONS="-j 1" />
     </configurations>
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="86fc7975-7bbf-4ee9-ba8c-e9e24bdf05d8" name="Changes" comment="alpha 0.14">
+    <list default="true" id="86fc7975-7bbf-4ee9-ba8c-e9e24bdf05d8" name="Changes" comment="0,14,0">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/CMakeLists.txt" beforeDir="false" afterPath="$PROJECT_DIR$/CMakeLists.txt" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/VERSION" beforeDir="false" afterPath="$PROJECT_DIR$/VERSION" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.json" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/atlases/blocks_main.atlas.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/atlases/ui_main.atlas.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/atlases/ui_main.atlas.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/atlases/ui_main.atlas.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/atlases/ui_main.atlas.ocb" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/blocks.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/blocks.json" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/blocks.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/blocks.ocb" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/lang/en.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/en.json" afterDir="false" />
@@ -149,254 +218,357 @@
       <change beforePath="$PROJECT_DIR$/assets/lang/ru.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/ru.json" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/lang/ru.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/lang/ru.ocb" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/mobs/knight.glb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/mobs/knight.glb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/mobs/knight_atlas.png" beforeDir="false" afterPath="$PROJECT_DIR$/assets/mobs/knight_atlas.png" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/knight_cracked.glb" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/knight_fur.glb" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/moon_princess.glb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/mobs/moon_princess.glb" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/moon_shield.glb" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/moon_wind_blade.glb" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/sun_hand.glb" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/mobs/sun_princess.glb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/mobs/sun_princess.glb" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/recipe.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/recipe.json" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/recipe.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/recipe.ocb" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/gpu_build_meshlets.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/gpu_build_meshlets.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/item_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/item_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/mesh_misc.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/mesh_misc.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/mob_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/mob_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/sky_object_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/sky_object_fragment.glsl" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_gpu_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_gpu_fragment.glsl" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_fragment.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_fragment.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_vertex.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_gpu_misc_vertex.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh.mesh" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh.mesh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh_nv.mesh" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/terrain_misc_mesh_nv.mesh" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/shaders/worldgen_material.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/shaders/worldgen_material.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/smelting.json" beforeDir="false" afterPath="$PROJECT_DIR$/assets/smelting.json" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/smelting.ocb" beforeDir="false" afterPath="$PROJECT_DIR$/assets/smelting.ocb" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/texture/texture_atlas.png" beforeDir="false" afterPath="$PROJECT_DIR$/assets/texture/texture_atlas.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/texture/ui_atlas.png" beforeDir="false" afterPath="$PROJECT_DIR$/assets/texture/ui_atlas.png" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/trees/trees.tree" beforeDir="false" afterPath="$PROJECT_DIR$/assets/trees/trees.tree" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/entity.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/entity.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/entity.vert" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/entity.vert" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/item.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/item.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/sky.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/sky.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_alpha_sort.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_alpha_sort.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_hiz.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_hiz.comp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/texture/vanilla_plus_sources/blocks.json" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/texture/vanilla_plus_sources/blocks_main.atlas.json" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/texture/vanilla_plus_sources/texture_atlas.png" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/texture/vanilla_plus_sources/ui_atlas.png" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/dynamic_light.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/dynamic_light.glsl" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.vert" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc.vert" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc_common.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_misc_common.glsl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_row_runs.glsl" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_row_runs.glsl" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_textured.frag" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_textured.frag" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_textured.vert" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/voxel_textured.vert" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_stamps.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_cave_stamps.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_climate.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_climate.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_dimension.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_dimension.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_flora_columns.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_flora_columns.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_material.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_material.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_region_height.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_region_height.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_sky_columns.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_sky_columns.comp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_sky_decor.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_sky_decor.comp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_light_propagate.comp" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_light_resident.comp" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_overlay.comp" beforeDir="false" afterPath="$PROJECT_DIR$/assets/vulkan_shaders/worldgen_overlay.comp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/documentation/TECHNICAL_DOCUMENTATION.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/TECHNICAL_DOCUMENTATION.md" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/documentation/WORLDGEN.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/WORLDGEN.md" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/documentation/history_version.md" beforeDir="false" afterPath="$PROJECT_DIR$/documentation/history_version.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/external/opensimplex/OpenSimplex2S.c" beforeDir="false" afterPath="$PROJECT_DIR$/external/opensimplex/OpenSimplex2S.c" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/external/opensimplex/OpenSimplex2S.h" beforeDir="false" afterPath="$PROJECT_DIR$/external/opensimplex/OpenSimplex2S.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/main.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/main.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/audio/WorldAudio.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/audio/WorldAudio.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/audio/WorldAudio.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/audio/WorldAudio.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/commands/Command_System.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/commands/Command_System.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/app/Application.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/app/Application.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/app/Application.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/app/Application.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/app/Window.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/app/Window.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/app/Window.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/app/Window.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/game/Game.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Game.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/game/Game.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Game.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Tick.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Tick.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/game/Tick.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Tick.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Horse.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Horse.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Horse.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Horse.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Passive_Animal.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Pig.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Pig.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/animals/Pig.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/animals/Pig.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/game/Game_Frame_Exchange.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/game/Game_Frame_Exchange.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/entities/effects/Status_Effect_Types.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/effects/Status_Effect_Types.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/effects/Status_Effects.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/effects/Status_Effects.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/effects/Status_Effects.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/effects/Status_Effects.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/hostile/Hostile_Mob.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/items/Dropped_Item.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/items/Dropped_Item.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/items/Dropped_Item.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/items/Dropped_Item.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Camera.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Camera.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/player/Inventory.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Inventory.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/player/Inventory.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Inventory.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/player/Player.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/entities/player/Player.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Player_Model.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player_Model.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/entities/player/Player_Model.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/entities/player/Player_Model.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/hud/Hud.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Hud.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/hud/Hud.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Hud.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/hud/Minimap.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Minimap.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/hud/Minimap.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Minimap.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/hud/Hud_Screens.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/Hud_Screens.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/hud/layouts/Panel_Layouts.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/input/Input_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/input/Input_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/input/Input_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/input/Input_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Aquatic_Mob.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Aquatic_Mob.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Boss.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Boss.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Boss.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Boss.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Carrier_Save.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Carrier_Save.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/mobs/Boss_State_Save.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Boss_State_Save.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/mobs/Celestial_Boss_Rules.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Celestial_Boss_Rules.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Effect_Particles.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Effect_Particles.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Fauna_Spawn_Rules.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Fauna_Spawn_Rules.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Horse_Save.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Horse_Save.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Knight_Ai.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Knight_Ai.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Knight_Ai.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Knight_Ai.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Mob.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Mob.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Mob_Equipment.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob_Equipment.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Mob_Model.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob_Model.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Mob_Model.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mob_Model.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Mobs_Update.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mobs_Update.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/mobs/Mobs_Update.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Mobs_Update.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Pet_Save.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Pet_Save.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/Wild_Mob_Save.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/Wild_Mob_Save.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/navigation/Navigation_System.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/navigation/Navigation_System.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/navigation/Navigation_System.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/navigation/Navigation_System.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/village/Village_Farming.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/village/Village_Farming.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/village/Village_System.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/village/Village_System.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mobs/village/Village_System.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/mobs/village/Village_System.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Falling_Blocks.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Falling_Blocks.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Fire_Simulation.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Fire_Simulation.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Liquid_Physics.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Liquid_Physics.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Liquid_Physics.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Liquid_Physics.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Raycast.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Raycast.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Raycast.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Raycast.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/physics/Tnt_Queue.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/physics/Tnt_Queue.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/Frustum.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/Frustum.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/Renderer.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/Renderer.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/Renderer.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/Renderer.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/atlas/Atlas_Registry.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/atlas/Atlas_Registry.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/atlas/Atlas_Registry.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/atlas/Atlas_Registry.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/atlas/Texture.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/atlas/Texture.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/atlas/Texture.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/atlas/Texture.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/capture/Isometric_Capture.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/capture/Isometric_Capture.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/DeviceMemoryUsage.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/DeviceMemoryUsage.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanAllocationLedger.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanAllocationLedger.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanDeviceBuffer.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanDeviceBuffer.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanDeviceBuffer.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanDeviceBuffer.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/atlas/Texture_Atlas.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/atlas/Texture_Atlas.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/atlas/Texture_Atlas.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/atlas/Texture_Atlas.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanFrameRuntime.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanFrameRuntime.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanFrameRuntime.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanFrameRuntime.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanGameMirror.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanGameMirror.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanGameMirror.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/core/VulkanGameMirror.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/entities/EntityDraw.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/entities/EntityDraw.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/ResidentLightBatch.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/lighting/ResidentLightBatch.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/VoxelChannelPages.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/lighting/VoxelChannelPages.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/VulkanSceneLights.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/lighting/VulkanSceneLights.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/meshing/GpuMeshTransactions.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/meshing/GpuMeshTransactions.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/meshing/GpuMeshTransactions.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/meshing/GpuMeshTransactions.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/meshing/MeshWorkBudget.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/meshing/MeshWorkBudget.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/meshing/VulkanChunkMeshing.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/meshing/VulkanChunkMeshing.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/meshing/VulkanChunkMeshing.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/meshing/VulkanChunkMeshing.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/LightVerticalBounds.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/PreviewLightInvalidation.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/ResidentLightBatch.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/ResidentLightScheduler.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/ResidentSkylightScheduler.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/SkyRoofPalette.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/VulkanResidentLight.cpp" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/lighting/VulkanResidentLight.h" beforeDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/resources/VulkanBlockAtlas.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/resources/VulkanBlockAtlas.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/resources/VulkanBlockAtlas.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/resources/VulkanBlockAtlas.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/resources/VulkanBlockCatalog.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/resources/VulkanBlockCatalog.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/BoundedPersistenceWorker.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/BoundedPersistenceWorker.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/GpuWorldCore.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/GpuWorldCore.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/GpuWorldCore.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/GpuWorldCore.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedChunkPersistence.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedChunkPersistence.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedChunkPromotion.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedChunkPromotion.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/ExactVoxelSpanCache.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/ExactVoxelSpanCache.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OverlaySnapshot.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OverlaySnapshot.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedColumnProducer.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedColumnProducer.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedWorldRuntime.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedWorldRuntime.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedWorldStartup.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/OwnedWorldStartup.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/PreparedOwnedOverlayProducer.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/PreparedOwnedOverlayProducer.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/ResidentChunkPromotionCommit.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/ResidentChunkPromotionCommit.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/ResidentChunkPromotion.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/ResidentChunkPromotion.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamGpu.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamGpu.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamGpu.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamGpu.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamPlan.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamPlan.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamPlan.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanChunkStreamPlan.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanGameChunkFeed.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanGameChunkFeed.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanGameChunkFeed.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/streaming/VulkanGameChunkFeed.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ui/VulkanSkyPipeline.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/ui/VulkanSkyPipeline.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/ui/VulkanSkyPipeline.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/ui/VulkanSkyPipeline.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/visibility/VulkanHiZ.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/visibility/VulkanHiZ.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/visibility/VulkanHiZ.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/visibility/VulkanHiZ.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/worldgen/VulkanColumnMaterialRuntime.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/utils/concurrency/Mpmc_Queue.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/concurrency/Mpmc_Queue.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/utils/concurrency/Priority_Bucket_Queue.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/concurrency/Priority_Bucket_Queue.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/utils/concurrency/Render_Worker_Pool.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/concurrency/Render_Worker_Pool.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/utils/configs/Config_Items.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/configs/Config_Items.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/utils/configs/Config_Mobs.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/configs/Config_Mobs.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/utils/configs/Config_World.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/configs/Config_World.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Entity.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Entity.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Entity.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Entity.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Entity_Store.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Entity_Store.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Interaction.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Shapes.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Types.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Types.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/utils/configs/Config_Player.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/utils/configs/Config_Player.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/blocks/Block_Types.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Block_Types.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/blocks/Container_Session.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/blocks/Container_Session.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk_Height_Map.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk_Height_Map.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/chunks/Chunk_Table.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/chunks/Chunk_Table.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Crop_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Farming_Rules.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Farming_Rules.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Infusion.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Infusion.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/world/chunks/Cooperative_Local_Block_Light.h" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/world/chunks/Cooperative_Local_Sky_Light.h" beforeDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/crafting/Recipe.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Recipe.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Recipe.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Recipe.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Sapling_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Smelting.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Smelting.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/crafting/Smelting.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/crafting/Smelting.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/enchanting/Anvil.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/enchanting/Anvil.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/enchanting/Enchanting.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/enchanting/Enchanting.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/fluids/Fluid_Simulator.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/fluids/Fluid_Simulator.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/fluids/Fluid_Simulator.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/fluids/Fluid_Simulator.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Cave_Network.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Cave_Network.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Cave_Network.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Cave_Network.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Cave_Stamps_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Cave_Stamps_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Climate_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Climate_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Dimensions_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Dimensions_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Generation_Light_Propagation.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Generation_Light_Propagation.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Generation_Sky.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Generation_Sky.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Gpu_Overlay_Work.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Gpu_Overlay_Work.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Gpu_Worldgen.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Gpu_Worldgen.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/OpenSimplex_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/OpenSimplex_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/OwnedWorldgenPreparationQueue.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/OwnedWorldgenPreparationQueue.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Region_Cache.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Region_Cache.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/River_Network.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/River_Network.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/River_Network.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/River_Network.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Sky_FP32.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Sky_FP32.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/Tree_Generator.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/Tree_Generator.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/World_Generator.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/World_Generator.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/World_Generator.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/World_Generator.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/shared/Climate_FP32.inl" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/shared/Climate_FP32.inl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/shared/Dimension_FP32.inl" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/shared/Dimension_FP32.inl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/shared/OpenSimplex_FP32.inl" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/shared/OpenSimplex_FP32.inl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/generation/shared/Sky_FP32.inl" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/generation/shared/Sky_FP32.inl" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Copper_Automation.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Copper_Automation.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Copper_Meter.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Copper_Meter.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Copper_Wire_Topology.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Copper_Wire_Topology.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Hopper.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Hopper.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Hopper_Schedule.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Hopper_Schedule.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Logic_Manager.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Logic_Manager.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Logic_Manager.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Logic_Manager.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Piston_Entities.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Piston_Entities.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/logic/Piston_Motion.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/logic/Piston_Motion.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/portals/Portal_Ignition.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/portals/Portal_Ignition.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/portals/Portal_Link_Registry.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/portals/Portal_Link_Registry.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/storage/Chunk_IO.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/Chunk_IO.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/storage/Chunk_IO.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/Chunk_IO.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/world/storage/Inventory_Codec.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/Inventory_Codec.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/storage/Region_File.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/Region_File.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/storage/Region_File.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/Region_File.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/world/storage/World_Checkpoint.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/World_Checkpoint.h" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/storage/World_File.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/World_File.cpp" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/world/storage/World_File.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/storage/World_File.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Dungeon_Layout.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Dungeon_Loot.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Dungeon_Loot.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Mine_Layout.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Mine_Layout.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Mine_Loot.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Mine_Loot.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Ocean_Loot.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Ocean_Loot.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/world/structures/Temple_Loot.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/world/structures/Temple_Loot.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/mesh_transactions.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/mesh_transactions.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/anvil_text_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/anvil_text_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/anvil_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/anvil_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/automation_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/automation_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/block_entity_admission.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/block_entity_admission.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/block_grid_faults.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/block_grid_faults.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/broken_block_effect_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/broken_block_effect_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/carrier_death_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/carrier_death_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/chat_presentation_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/chat_presentation_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/checkpoint_background_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/checkpoint_background_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/chunk_arrival_faults.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/chunk_arrival_faults.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/chunk_arrival_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/chunk_arrival_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/chunk_arrival_visibility.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/chunk_arrival_visibility.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/chunk_arrival_visibility_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/chunk_arrival_visibility_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/chunk_unload_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/chunk_unload_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/color_recipes.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/color_recipes.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/combat_reward_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/combat_reward_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/consumable_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/consumable_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/consumable_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/consumable_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/cooperative_local_block_light.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/cooperative_local_block_light.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/cooperative_local_sky_light.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/cooperative_local_sky_light.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/creative_combat_guard.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/creative_combat_guard.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/deferred_break_persistence_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/deferred_break_persistence_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/device_loss_signal_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/device_loss_signal_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/diagnostic_wal_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/diagnostic_wal_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/dimension_transition_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/dimension_transition_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/enchant_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/enchant_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/entity_frame_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/entity_frame_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/environmental_death.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/environmental_death.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/farming_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/farming_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/fluid_queue.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/fluid_queue.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/furniture_pair_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/furniture_pair_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/furniture_residency.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/furniture_residency.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gameplay_command_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gameplay_command_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gameplay_step_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gameplay_step_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gl_chunk_cache_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gl_chunk_cache_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gl_mesh_frame_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gl_mesh_frame_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gl_misc_shader_variants.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gl_misc_shader_variants.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gl_mob_frame_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gl_mob_frame_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gl_model_owner_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gl_model_owner_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gl_readback_recovery_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gl_readback_recovery_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_accelerator_stop_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_accelerator_stop_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_checkpoint_barrier_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_checkpoint_barrier_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_claim_cancel_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_claim_cancel_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_claim_publication_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_claim_publication_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_claim_read_view_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_claim_read_view_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_claim_retirement_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_claim_retirement_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_device_loss_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_device_loss_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_persistence_region_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_persistence_region_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_producer_attach_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_producer_attach_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_promotion_cancel_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_promotion_cancel_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_promotion_commit_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_promotion_commit_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_promotion_request.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_promotion_request.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_promotion_request_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_promotion_request_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_promotion_visibility_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_promotion_visibility_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_recovery_direct_restore_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_recovery_direct_restore_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_recovery_readback_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_recovery_readback_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_recovery_snapshot_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_recovery_snapshot_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/gpu_world_window_view_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/gpu_world_window_view_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/item_rest_physics.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/item_rest_physics.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/legacy_gpu_service_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/legacy_gpu_service_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/local_sky_integration.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/local_sky_integration.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/minimap_frame_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/minimap_frame_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/minimap_gpu_boundary_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/minimap_gpu_boundary_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/mob_entity_frame_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/mob_entity_frame_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/mob_item_interaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/mob_item_interaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/multi_owner_hardening_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/multi_owner_hardening_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/panel_command_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/panel_command_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/player_break_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/player_break_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/player_frame_status_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/player_frame_status_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/player_model_frame_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/player_model_frame_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/presentation_frame_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/presentation_frame_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/processing_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/processing_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/region_recovery.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/region_recovery.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/region_spatial_index.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/region_spatial_index.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/render_frame_bundle_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/render_frame_bundle_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/resident_processing.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/resident_processing.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/resident_sky_edits.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/resident_sky_edits.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/resumable_light_bfs.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/resumable_light_bfs.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/run_device_loss_signal.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/run_device_loss_signal.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/run_gpu_device_loss_recovery.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/run_gpu_device_loss_recovery.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/run_gpu_producer_attach.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/run_gpu_producer_attach.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/run_vulkan_frame_submission_failure.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/run_vulkan_frame_submission_failure.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/run_vulkan_submission_retirement.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/run_vulkan_submission_retirement.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/simulation_camera_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/simulation_camera_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/simulation_dispatch_owner_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/simulation_dispatch_owner_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/simulation_telemetry_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/simulation_telemetry_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/sliced_direct_sky.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/sliced_direct_sky.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/slime_split_persistence.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/slime_split_persistence.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/smelting_recipe_validation.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/smelting_recipe_validation.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/stubs/owned_column_publication/common.h" beforeDir="false" afterPath="$PROJECT_DIR$/tests/stubs/owned_column_publication/common.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/threaded_backend_policy_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/threaded_backend_policy_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/trade_transaction.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/trade_transaction.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/ui_frame_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/ui_frame_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/ui_route_contract.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/ui_route_contract.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_async_recording_boundary.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_async_recording_boundary.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_feed_lifecycle_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_feed_lifecycle_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_owned_admission_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_owned_admission_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_prepared_chunk_feed.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_prepared_chunk_feed.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_prepared_chunk_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_prepared_chunk_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_submission_retirement_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_submission_retirement_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/vulkan_world_lifecycle_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/vulkan_world_lifecycle_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/world_autosave.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/world_autosave.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/world_autosave_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/world_autosave_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/world_checkpoint.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tests/world_checkpoint.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/world_chunk_frame_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/world_chunk_frame_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/world_lifecycle_barrier_routes.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/world_lifecycle_barrier_routes.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/world_overlay_route.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/world_overlay_route.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/compile_dimension_shader.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/compile_dimension_shader.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/copper_logic/generate_textures.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/copper_logic/generate_textures.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/models/rig_celestial_bosses.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/models/rig_celestial_bosses.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/profiling/capture_session.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/capture_session.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/profiling/run_with_profiler.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/run_with_profiler.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/profiling/summarize_trace.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/profiling/summarize_trace.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_0140_light_regressions.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_0140_light_regressions.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_anvil_text_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_anvil_text_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_bounded.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_bounded.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_broken_block_effects.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_broken_block_effects.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_chat_presentation_exchange.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_chat_presentation_exchange.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_checkpoint_background.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_checkpoint_background.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_checkpoint_hash_bench.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_checkpoint_hash_bench.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_cooperative_local_light.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_cooperative_local_light.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_cooperative_local_sky.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_cooperative_local_sky.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_copper_door_pair.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_copper_door_pair.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_copper_index_sanitizer.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_copper_index_sanitizer.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_copper_nc_dense_cleanup.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_copper_nc_dense_cleanup.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_copper_nc_journal.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_copper_nc_journal.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_copper_piston_cascade.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_copper_piston_cascade.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_copper_resident.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_copper_resident.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_diagnostic_wal.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_diagnostic_wal.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_dimension_storage.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_dimension_storage.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_dimension_transition_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_dimension_transition_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_entity_frame_exchange.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_entity_frame_exchange.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_entity_mesh_parity.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_entity_mesh_parity.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_feed_revision_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_feed_revision_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_fluid_latency.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_fluid_latency.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_fluid_queue.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_fluid_queue.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_frame_state_exchange.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_frame_state_exchange.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_game_command_route.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_game_command_route.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gameplay_command_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gameplay_command_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gameplay_step_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gameplay_step_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_chunk_cache_inbox.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_chunk_cache_inbox.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_context_failure_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_context_failure_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_mesh_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_mesh_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_mob_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_mob_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_model_owner.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_model_owner.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_readback_contract.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_readback_contract.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gl_submission_limits.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gl_submission_limits.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_accelerator_stop.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_accelerator_stop.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_checkpoint_barrier.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_checkpoint_barrier.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_claim_cancel_owner.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_claim_cancel_owner.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_claim_publication.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_claim_publication.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_claim_read_view.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_claim_read_view.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_claim_retirement.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_claim_retirement.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_persistence_region.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_persistence_region.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_promotion_cancel.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_promotion_cancel.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_promotion_commit.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_promotion_commit.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_promotion_geometry.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_promotion_geometry.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_promotion_request.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_promotion_request.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_recovery_batch.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_recovery_batch.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_recovery_dedup.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_recovery_dedup.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_recovery_persistent_provenance.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_recovery_persistent_provenance.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_recovery_readback.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_recovery_readback.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_gpu_world_window_view.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_gpu_world_window_view.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_input_owner_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_input_owner_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_inventory_transfer_transaction.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_inventory_transfer_transaction.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_item_dense_merge.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_item_dense_merge.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_legacy_gpu_service.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_legacy_gpu_service.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_local_sky_integration.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_local_sky_integration.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_minimap_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_minimap_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_minimap_gpu_inbox.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_minimap_gpu_inbox.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_mob_entity_frame_exchange.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_mob_entity_frame_exchange.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_mob_render_parity.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_mob_render_parity.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_owned_column_publication.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_owned_column_publication.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_panel_command_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_panel_command_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_physical_item_persistence.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_physical_item_persistence.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_piston_drop_staging.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_piston_drop_staging.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_player_frame_status.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_player_frame_status.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_player_placement_payment.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_player_placement_payment.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_portal_pet_transfer.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_portal_pet_transfer.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_presentation_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_presentation_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_region_recovery.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_region_recovery.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_region_spatial_index.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_region_spatial_index.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_render_frame_bundle.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_render_frame_bundle.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_render_worker_pool_safety.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_render_worker_pool_safety.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_resident_plants.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_resident_plants.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_resident_processing.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_resident_processing.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_resident_sky_edits.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_resident_sky_edits.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_resumable_light_bfs.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_resumable_light_bfs.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_simulation_camera_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_simulation_camera_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_simulation_command_inbox.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_simulation_command_inbox.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_simulation_dispatch_owner.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_simulation_dispatch_owner.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_simulation_input_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_simulation_input_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_simulation_worker_lifecycle.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_simulation_worker_lifecycle.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_sliced_direct_sky.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_sliced_direct_sky.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_sliced_sky_columns.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_sliced_sky_columns.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_storage_regressions.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_storage_regressions.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_threaded_backend_policy.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_threaded_backend_policy.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_tick_exception_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_tick_exception_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_tick_io_isolation.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_tick_io_isolation.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_tick_latency.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_tick_latency.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_tick_parallel_dispatch.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_tick_parallel_dispatch.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_tick_queue.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_tick_queue.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_ui_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_ui_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_ui_input_boundary.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_ui_input_boundary.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_feed_allocation_fault.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_feed_allocation_fault.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_feed_lifecycle.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_feed_lifecycle.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_generation_race.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_generation_race.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_graphics_world_executor.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_graphics_world_executor.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_owned_admission_bridge.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_owned_admission_bridge.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_prepared_chunk_cache.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_prepared_chunk_cache.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_prepared_chunk_feed.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_prepared_chunk_feed.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_vulkan_world_capture_harness.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_vulkan_world_capture_harness.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_wild_population.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_wild_population.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_autosave.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_autosave.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_checkpoint.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_checkpoint.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_checkpoint_admission.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_checkpoint_admission.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_checkpoint_integrity.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_checkpoint_integrity.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_checkpoint_pointer.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_checkpoint_pointer.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_checkpoint_reuse.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_checkpoint_reuse.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_chunk_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_chunk_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_lifecycle_barrier.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_lifecycle_barrier.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_overlay_frame.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_overlay_frame.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_overlay_visual_parity.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_overlay_visual_parity.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_replay.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_replay.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_transaction.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_transaction.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_world_wal.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_world_wal.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/run_worldgen_lifetime.sh" beforeDir="false" afterPath="$PROJECT_DIR$/tools/run_worldgen_lifetime.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/structurepack/build_structures.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/structurepack/build_structures.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_cave_stamp_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_cave_stamp_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_climate_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_climate_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_decoration_halo_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_decoration_halo_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_decoration_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_decoration_kernel.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/tools/sync_dimension_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_dimension_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_flora_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_flora_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_layer_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_layer_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_ocean_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_ocean_kernel.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_river_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_river_kernel.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/tools/sync_sky_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_sky_kernel.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tools/treepack/treepack.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/tools/treepack/treepack.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/sync_worldgen_kernel.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/sync_worldgen_kernel.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -428,7 +600,8 @@
   }
 }</component>
   <component name="HighlightingSettingsPerFile">
-    <setting file="mock:///dummy.cpp" root0="SKIP_HIGHLIGHTING" />
+    <setting file="file:///usr/include/glm/gtx/component_wise.hpp" root0="FORCE_HIGHLIGHTING" />
+    <setting file="file:///usr/include/glm/gtx/norm.hpp" root0="FORCE_HIGHLIGHTING" />
   </component>
   <component name="MacroExpansionManager">
     <option name="directoryName" value="7SCk5Smy" />
@@ -439,23 +612,23 @@
   </component>
   <component name="NextEditCompletionFeaturesState">
     <decayedCancelled>
-      <entry key="MS100" value="1.0000865602474964" />
-      <entry key="MS500" value="1.23036102847208" />
-      <entry key="S2" value="2.8210892551393223" />
-      <entry key="S5" value="5.3154429243352395" />
-      <entry key="S10" value="8.399445001173504" />
-      <entry key="S30" value="13.535927174147252" />
-      <entry key="S60" value="17.60410087186067" />
-      <entry key="M2" value="26.06022494659847" />
-      <entry key="M5" value="41.506200618858934" />
-      <entry key="M10" value="52.259305895907" />
-      <entry key="M15" value="60.544872800609454" />
-      <entry key="M30" value="91.52805224962641" />
-      <entry key="H1" value="176.32375894232686" />
-      <entry key="H2" value="404.31093549128695" />
-      <entry key="H4" value="1084.588660914459" />
-      <entry key="D1" value="4653.329690291729" />
-      <entry key="W1" value="6332.610473756728" />
+      <entry key="MS100" value="1.0009175182187295" />
+      <entry key="MS500" value="1.2743321465366406" />
+      <entry key="S2" value="2.1118762291076245" />
+      <entry key="S5" value="2.567417217255375" />
+      <entry key="S10" value="2.76788641288584" />
+      <entry key="S30" value="2.930966353770304" />
+      <entry key="S60" value="3.7385284238090604" />
+      <entry key="M2" value="9.450905286248302" />
+      <entry key="M5" value="30.37307784259527" />
+      <entry key="M10" value="58.379086639210044" />
+      <entry key="M15" value="80.36102816630094" />
+      <entry key="M30" value="125.19575784327876" />
+      <entry key="H1" value="168.7078369847132" />
+      <entry key="H2" value="204.94378310585944" />
+      <entry key="H4" value="326.28566662976294" />
+      <entry key="D1" value="3410.866738288212" />
+      <entry key="W1" value="6303.10980727063" />
     </decayedCancelled>
     <decayedSelected>
       <entry key="MS100" value="0.0" />
@@ -464,36 +637,36 @@
       <entry key="S5" value="0.0" />
       <entry key="S10" value="0.0" />
       <entry key="S30" value="0.0" />
-      <entry key="S60" value="1.7808324720925376E-286" />
-      <entry key="M2" value="1.3344783520508884E-143" />
-      <entry key="M5" value="7.081489462146435E-58" />
-      <entry key="M10" value="2.661118822762481E-29" />
-      <entry key="M15" value="8.916734329684258E-20" />
-      <entry key="M30" value="3.083655498720789E-10" />
-      <entry key="H1" value="2.2666348167755293E-5" />
-      <entry key="H2" value="0.008169604552856747" />
-      <entry key="H4" value="0.17414077547020382" />
-      <entry key="D1" value="2.3613963536293636" />
-      <entry key="W1" value="3.7094991434224998" />
+      <entry key="S60" value="0.0" />
+      <entry key="M2" value="2.9912860070329447E-269" />
+      <entry key="M5" value="3.893526866099008E-108" />
+      <entry key="M10" value="1.9732110921352566E-54" />
+      <entry key="M15" value="1.5737848057604846E-36" />
+      <entry key="M30" value="1.2954946200965046E-18" />
+      <entry key="H1" value="1.4691510021435974E-9" />
+      <entry key="H2" value="6.577236758063087E-5" />
+      <entry key="H4" value="0.015625060015956066" />
+      <entry key="D1" value="1.5799951662266416" />
+      <entry key="W1" value="3.5025539058299775" />
     </decayedSelected>
     <decayedShown>
-      <entry key="MS100" value="0.9139122179815613" />
-      <entry key="MS500" value="1.2094778852444976" />
-      <entry key="S2" value="2.809906023051433" />
-      <entry key="S5" value="5.306681377142246" />
-      <entry key="S10" value="8.392536605462876" />
-      <entry key="S30" value="13.532265864861174" />
-      <entry key="S60" value="17.601624117618925" />
-      <entry key="M2" value="26.058101622404834" />
-      <entry key="M5" value="41.504608063853446" />
-      <entry key="M10" value="52.25824257109544" />
-      <entry key="M15" value="60.54403418192055" />
-      <entry key="M30" value="91.52734627044529" />
-      <entry key="H1" value="176.32286432466933" />
-      <entry key="H2" value="404.317913670062" />
-      <entry key="H4" value="1084.761426436258" />
-      <entry key="D1" value="4655.690210730707" />
-      <entry key="W1" value="6336.319801483943" />
+      <entry key="MS100" value="0.8897167428946364" />
+      <entry key="MS500" value="1.24801739846888" />
+      <entry key="S2" value="2.1019030381801396" />
+      <entry key="S5" value="2.562577039373973" />
+      <entry key="S10" value="2.7652725827224183" />
+      <entry key="S30" value="2.930042421781517" />
+      <entry key="S60" value="3.7379549022523735" />
+      <entry key="M2" value="9.450228599929309" />
+      <entry key="M5" value="30.372197304467242" />
+      <entry key="M10" value="58.37802467108307" />
+      <entry key="M15" value="80.35982200045193" />
+      <entry key="M30" value="125.19451560823492" />
+      <entry key="H1" value="168.70687949366584" />
+      <entry key="H2" value="204.9432332471219" />
+      <entry key="H4" value="326.3008173866968" />
+      <entry key="D1" value="3412.4460722206595" />
+      <entry key="W1" value="6306.612187719219" />
     </decayedShown>
   </component>
   <component name="ProjectApplicationVersion">
@@ -511,194 +684,54 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent">{
-  &quot;keyToString&quot;: {
-    &quot;CMake Application.OptiCraft GPU Parity Intel.executor&quot;: &quot;Run&quot;,
-    &quot;CMake Application.OptiCraft.executor&quot;: &quot;Run&quot;,
-    &quot;CMake Application.OptiCraft_Vulkan.executor&quot;: &quot;Run&quot;,
-    &quot;CidrDebugProfileConversion&quot;: &quot;true&quot;,
-    &quot;CidrDebugProfileConversion262&quot;: &quot;true&quot;,
-    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.MCP Project settings loaded&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.RadMigrateCodeStyle&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.cidr.known.project.marker&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.readMode.enableVisualFormatting&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
-    &quot;Shell Script.OptiCraft + Tracy.executor&quot;: &quot;Run&quot;,
-    &quot;Shell Script.OptiCraft session + report.executor&quot;: &quot;Run&quot;,
-    &quot;cf.first.check.clang-format&quot;: &quot;false&quot;,
-    &quot;cidr.known.project.marker&quot;: &quot;true&quot;,
-    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
-    &quot;ctest.advertisement.all.test.configuration.is.created&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
-    &quot;last_opened_file_path&quot;: &quot;/home/noktemor/Изображения/Снимки экрана/Снимок экрана от 2026-11-17 10-20-05.png&quot;,
-    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
-    &quot;node.js.detected.package.jshint&quot;: &quot;true&quot;,
-    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
-    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
-    &quot;node.js.selected.package.jshint&quot;: &quot;&quot;,
-    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
-    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
-    &quot;python.packages.toolwindow.project.migrated.to.right.top.v2&quot;: &quot;true&quot;,
-    &quot;settings.editor.selected.configurable&quot;: &quot;CMakeSettings&quot;
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "CMake Application.OptiCraft GPU Parity Intel.executor": "Run",
+    "CMake Application.OptiCraft.executor": "Run",
+    "CMake Application.OptiCraft_Vulkan.executor": "Run",
+    "CidrDebugProfileConversion": "true",
+    "CidrDebugProfileConversion262": "true",
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RunOnceActivity.MCP Project settings loaded": "true",
+    "RunOnceActivity.RadMigrateCodeStyle": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.cidr.known.project.marker": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "RunOnceActivity.readMode.enableVisualFormatting": "true",
+    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
+    "Shell Script.OptiCraft + Tracy.executor": "Run",
+    "Shell Script.OptiCraft session + report.executor": "Run",
+    "cf.first.check.clang-format": "false",
+    "cidr.known.project.marker": "true",
+    "codeWithMe.voiceChat.enabledByDefault": "false",
+    "ctest.advertisement.all.test.configuration.is.created": "true",
+    "git-widget-placeholder": "main",
+    "last_opened_file_path": "/home/noktemor/CLionProjects/OptiCraft/CMakeLists.txt",
+    "node.js.detected.package.eslint": "true",
+    "node.js.detected.package.jshint": "true",
+    "node.js.detected.package.tslint": "true",
+    "node.js.selected.package.eslint": "(autodetect)",
+    "node.js.selected.package.jshint": "",
+    "node.js.selected.package.tslint": "(autodetect)",
+    "nodejs_package_manager_path": "npm",
+    "python.packages.toolwindow.project.migrated.to.right.top.v2": "true",
+    "settings.editor.selected.configurable": "CMakeSettings"
   }
-}</component>
+}]]></component>
   <component name="RecentsManager">
     <key name="CopyFile.RECENT_KEYS">
       <recent name="$PROJECT_DIR$/cmake-build-debug/assets/mobs" />
     </key>
   </component>
   <component name="RunManager" selected="CMake Application.OptiCraft">
-    <configuration default="true" type="CLionExternalRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
-      <method v="2">
-        <option name="CLION.EXTERNAL.BUILD" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="Continuous" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="Continuous" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousBuild" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousBuild" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousConfigure" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousConfigure" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousCoverage" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousCoverage" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousMemCheck" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousMemCheck" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousStart" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousStart" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousSubmit" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousSubmit" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousTest" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousTest" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ContinuousUpdate" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ContinuousUpdate" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="Experimental" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="Experimental" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalBuild" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalBuild" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalConfigure" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalConfigure" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalCoverage" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalCoverage" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalMemCheck" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalMemCheck" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalStart" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalStart" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalSubmit" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalSubmit" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalTest" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalTest" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="ExperimentalUpdate" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="ExperimentalUpdate" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="Nightly" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="Nightly" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyBuild" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyBuild" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyConfigure" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyConfigure" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyCoverage" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyCoverage" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyMemCheck" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyMemCheck" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyMemoryCheck" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyMemoryCheck" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyStart" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyStart" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlySubmit" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlySubmit" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyTest" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyTest" CONFIG_NAME="Debug">
-      <method v="2">
-        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
-      </method>
-    </configuration>
-    <configuration name="NightlyUpdate" type="CMakeRunConfiguration" factoryName="Application" folderName="CTestDashboardTargets" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="NightlyUpdate" CONFIG_NAME="Debug">
+    <configuration name="OptiAnim" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="OptiAnim" CONFIG_NAME="Debug">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
     </configuration>
     <configuration name="OptiCraft" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="OptiCraft" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="OptiCraft">
       <envs>
-        <env name="OPTICRAFT_VULKAN_GPU" value="integrated " />
+        <env name="OPTICRAFT_VULKAN_GPU" value="integrated" />
       </envs>
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
@@ -715,6 +748,11 @@
       </method>
     </configuration>
     <configuration name="OptiCraft_VulkanWindow" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="OptiCraft_VulkanWindow" CONFIG_NAME="Debug">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration default="true" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
@@ -765,6 +803,11 @@
       </method>
     </configuration>
     <configuration name="opticraft_cauldron_rain_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_cauldron_rain_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_cauldron_rain_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_celestial_death_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_celestial_death_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_celestial_death_test">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
@@ -829,6 +872,16 @@
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
     </configuration>
+    <configuration name="opticraft_game_chat_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_game_chat_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_game_chat_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_game_owner_clocks_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_game_owner_clocks_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_game_owner_clocks_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
     <configuration name="opticraft_golden_food_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_golden_food_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_golden_food_test">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
@@ -869,12 +922,37 @@
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
     </configuration>
+    <configuration name="opticraft_knight_axe_contact_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_knight_axe_contact_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_knight_axe_contact_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
     <configuration name="opticraft_knight_visual_fit_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_knight_visual_fit_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_knight_visual_fit_test">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
     </configuration>
+    <configuration name="opticraft_light_dod_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_light_dod_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_light_dod_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_light_height_reduction_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_light_height_reduction_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_light_height_reduction_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_light_sky_masks_payload_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_light_sky_masks_payload_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_light_sky_masks_payload_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
     <configuration name="opticraft_liquid_bucket_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_liquid_bucket_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_liquid_bucket_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_local_block_light_cache_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_local_block_light_cache_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_local_block_light_cache_test">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
@@ -890,6 +968,16 @@
       </method>
     </configuration>
     <configuration name="opticraft_mob_name_tag_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_mob_name_tag_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_mob_name_tag_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_portal_transit_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_portal_transit_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_portal_transit_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_pressure_contact_sampler_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_pressure_contact_sampler_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_pressure_contact_sampler_test">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
@@ -940,6 +1028,11 @@
       </method>
     </configuration>
     <configuration name="opticraft_slime_landing_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_slime_landing_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_slime_landing_test">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="opticraft_solar_afterimage_test" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="OptiCraft" TARGET_NAME="opticraft_solar_afterimage_test" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="OptiCraft" RUN_TARGET_NAME="opticraft_solar_afterimage_test">
       <method v="2">
         <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
       </method>
@@ -996,37 +1089,9 @@
       </method>
     </configuration>
     <list>
-      <item itemvalue="CMake Application.Continuous" />
-      <item itemvalue="CMake Application.ContinuousBuild" />
-      <item itemvalue="CMake Application.ContinuousConfigure" />
-      <item itemvalue="CMake Application.ContinuousCoverage" />
-      <item itemvalue="CMake Application.ContinuousMemCheck" />
-      <item itemvalue="CMake Application.ContinuousStart" />
-      <item itemvalue="CMake Application.ContinuousSubmit" />
-      <item itemvalue="CMake Application.ContinuousTest" />
-      <item itemvalue="CMake Application.ContinuousUpdate" />
-      <item itemvalue="CMake Application.Experimental" />
-      <item itemvalue="CMake Application.ExperimentalBuild" />
-      <item itemvalue="CMake Application.ExperimentalConfigure" />
-      <item itemvalue="CMake Application.ExperimentalCoverage" />
-      <item itemvalue="CMake Application.ExperimentalMemCheck" />
-      <item itemvalue="CMake Application.ExperimentalStart" />
-      <item itemvalue="CMake Application.ExperimentalSubmit" />
-      <item itemvalue="CMake Application.ExperimentalTest" />
-      <item itemvalue="CMake Application.ExperimentalUpdate" />
-      <item itemvalue="CMake Application.Nightly" />
-      <item itemvalue="CMake Application.NightlyBuild" />
-      <item itemvalue="CMake Application.NightlyConfigure" />
-      <item itemvalue="CMake Application.NightlyCoverage" />
-      <item itemvalue="CMake Application.NightlyMemCheck" />
-      <item itemvalue="CMake Application.NightlyMemoryCheck" />
-      <item itemvalue="CMake Application.NightlyStart" />
-      <item itemvalue="CMake Application.NightlySubmit" />
-      <item itemvalue="CMake Application.NightlyTest" />
-      <item itemvalue="CMake Application.NightlyUpdate" />
       <item itemvalue="CMake Application.embed" />
-      <item itemvalue="CMake Application.OptiCraft GPU Parity Intel" />
       <item itemvalue="CMake Application.json2bin" />
+      <item itemvalue="CMake Application.OptiCraft GPU Parity Intel" />
       <item itemvalue="CMake Application.OptiCraft" />
       <item itemvalue="CMake Application.opticraft_airfoil_flight_test" />
       <item itemvalue="CMake Application.opticraft_amber_slide_test" />
@@ -1036,6 +1101,7 @@
       <item itemvalue="CMake Application.opticraft_cake_test" />
       <item itemvalue="CMake Application.opticraft_carved_pumpkin_test" />
       <item itemvalue="CMake Application.opticraft_cauldron_rain_test" />
+      <item itemvalue="CMake Application.opticraft_celestial_death_test" />
       <item itemvalue="CMake Application.opticraft_chest_visual_test" />
       <item itemvalue="CMake Application.opticraft_chicken_egg_test" />
       <item itemvalue="CMake Application.opticraft_chunk_height_map_test" />
@@ -1048,6 +1114,8 @@
       <item itemvalue="CMake Application.opticraft_expedition_beacon_test" />
       <item itemvalue="CMake Application.opticraft_expedition_journal_test" />
       <item itemvalue="CMake Application.opticraft_fishing_line_test" />
+      <item itemvalue="CMake Application.opticraft_game_chat_test" />
+      <item itemvalue="CMake Application.opticraft_game_owner_clocks_test" />
       <item itemvalue="CMake Application.opticraft_golden_food_test" />
       <item itemvalue="CMake Application.opticraft_golem_assembly_test" />
       <item itemvalue="CMake Application.opticraft_gourd_rules_test" />
@@ -1056,11 +1124,18 @@
       <item itemvalue="CMake Application.opticraft_gpu_mesh_transaction_oom_test" />
       <item itemvalue="CMake Application.opticraft_gpu_region_streaming_order_test" />
       <item itemvalue="CMake Application.opticraft_item_frames_test" />
+      <item itemvalue="CMake Application.opticraft_knight_axe_contact_test" />
       <item itemvalue="CMake Application.opticraft_knight_visual_fit_test" />
+      <item itemvalue="CMake Application.opticraft_light_dod_test" />
+      <item itemvalue="CMake Application.opticraft_light_height_reduction_test" />
+      <item itemvalue="CMake Application.opticraft_light_sky_masks_payload_test" />
       <item itemvalue="CMake Application.opticraft_liquid_bucket_test" />
+      <item itemvalue="CMake Application.opticraft_local_block_light_cache_test" />
       <item itemvalue="CMake Application.opticraft_mesh_transactions_test" />
       <item itemvalue="CMake Application.opticraft_milk_use_test" />
       <item itemvalue="CMake Application.opticraft_mob_name_tag_test" />
+      <item itemvalue="CMake Application.opticraft_portal_transit_test" />
+      <item itemvalue="CMake Application.opticraft_pressure_contact_sampler_test" />
       <item itemvalue="CMake Application.opticraft_rail_carts_test" />
       <item itemvalue="CMake Application.opticraft_record_player_test" />
       <item itemvalue="CMake Application.opticraft_resumable_worldgen_budget_test" />
@@ -1071,6 +1146,7 @@
       <item itemvalue="CMake Application.opticraft_shield_offhand_test" />
       <item itemvalue="CMake Application.opticraft_sign_text_test" />
       <item itemvalue="CMake Application.opticraft_slime_landing_test" />
+      <item itemvalue="CMake Application.opticraft_solar_afterimage_test" />
       <item itemvalue="CMake Application.opticraft_sponge_test" />
       <item itemvalue="CMake Application.opticraft_square_chunk_window_test" />
       <item itemvalue="CMake Application.opticraft_survey_map_test" />
@@ -1083,18 +1159,12 @@
       <item itemvalue="CMake Application.OptiCraft_VulkanWindow" />
       <item itemvalue="CMake Application.opticraft_worldgen_ore_simd_test" />
       <item itemvalue="CMake Application.treepack" />
+      <item itemvalue="CMake Application.OptiAnim" />
       <item itemvalue="CTest Application.All CTest" />
     </list>
   </component>
   <component name="SelectedDebugProfileService">{
   &quot;profileIdByStamp&quot;: [
-    {
-      &quot;first&quot;: {
-        &quot;##RUN_CONFIGURATION##&quot;: &quot;CMake Application.embed&quot;,
-        &quot;cmake&quot;: null
-      },
-      &quot;second&quot;: &quot;60d91498-5adc-4d2b-8faf-05c41025995f&quot;
-    },
     {
       &quot;first&quot;: {
         &quot;##RUN_CONFIGURATION##&quot;: &quot;CMake Application.OptiCraft&quot;,
@@ -1112,26 +1182,12 @@
     {
       &quot;first&quot;: {
         &quot;##RUN_CONFIGURATION##&quot;: &quot;CMake Application.OptiCraft&quot;,
-        &quot;cmake&quot;: &quot;CMakeBuildProfile:Debug-event-trace&quot;
-      },
-      &quot;second&quot;: &quot;60d91498-5adc-4d2b-8faf-05c41025995f&quot;
-    },
-    {
-      &quot;first&quot;: {
-        &quot;##RUN_CONFIGURATION##&quot;: &quot;CMake Application.OptiCraft&quot;,
         &quot;cmake&quot;: null
-      },
-      &quot;second&quot;: &quot;60d91498-5adc-4d2b-8faf-05c41025995f&quot;
-    },
-    {
-      &quot;first&quot;: {
-        &quot;##RUN_CONFIGURATION##&quot;: &quot;CMake Application.OptiCraft&quot;,
-        &quot;cmake&quot;: &quot;CMakeBuildProfile:Debug&quot;
       },
       &quot;second&quot;: &quot;60d91498-5adc-4d2b-8faf-05c41025995f&quot;
     }
   ],
-  &quot;modificationCount&quot;: 61
+  &quot;modificationCount&quot;: 70
 }</component>
   <component name="TaskManager">
     <task active="true" id="Default" summary="Default task">
@@ -1196,7 +1252,8 @@
     <MESSAGE value="0.13,2 - full Gpu world gen" />
     <MESSAGE value="0.13,3" />
     <MESSAGE value="alpha 0.14" />
-    <option name="LAST_COMMIT_MESSAGE" value="alpha 0.14" />
+    <MESSAGE value="0,14,0" />
+    <option name="LAST_COMMIT_MESSAGE" value="0,14,0" />
   </component>
   <component name="XDebuggerManager">
     <breakpoint-manager>

@@ -152,7 +152,13 @@ void Recipe_Registry::load_from_file(const std::string& path) {
                 continue;
             }
             for (const Json_Value& ingredient : ingredients->array_value) {
-                if (!ingredient.is_object()) continue;
+                // Нельзя игнорировать битый ингредиент: это удешевляет рецепт,
+                // а при единственном ингредиенте позволяет крафтить из пустой сетки.
+                if (!ingredient.is_object()) {
+                    LOG_ERROR("Recipe_Registry: invalid ingredient in \"" + recipe.name + "\", recipe skipped");
+                    valid = false;
+                    break;
+                }
                 const std::string item_name = json_read_string(
                     ingredient.find("item") ? *ingredient.find("item") : Json_Value{}, "");
                 const int count = std::max(1, json_read_int(

@@ -3119,7 +3119,8 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
                             glm::vec3 camera_position,
                             glm::vec3 fog_color,
                             glm::vec3 sun_direction,
-                            bool enable_fog) {
+                            bool enable_fog,
+                            glm::vec4 solar_light) {
     OC_ZONE("Renderer::render_chunks");
     gl_frame_trace("chunks begin");
     m_gpu_sync_residency_complete = false;
@@ -3284,6 +3285,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             glUniform3fv(m_gpu_loc_mesh_fog_color_solid, 1, &fog_color[0]);
             glUniform2fv(m_gpu_loc_mesh_fog_range_solid, 1, &fog_range[0]);
             glUniform3fv(m_gpu_loc_mesh_sun_direction_solid, 1, &sun_direction[0]);
+            glUniform4fv(glGetUniformLocation(m_gpu_mesh_solid_program,"solarLight"),1,&solar_light[0]);
         } else {
             m_gpu_terrain_shader_ptr->use();
             m_gpu_terrain_shader_ptr->set_mat4("view_projection", view_projection);
@@ -3296,6 +3298,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             m_gpu_terrain_shader_ptr->set_vec3("fogColor", fog_color);
             m_gpu_terrain_shader_ptr->set_vec2("fogRange", fog_range);
             m_gpu_terrain_shader_ptr->set_vec3("sunDirection", sun_direction);
+            m_gpu_terrain_shader_ptr->set_vec4("solarLight", solar_light);
         }
     };
 
@@ -3313,6 +3316,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             glUniform3fv(m_gpu_loc_mesh_fog_color_misc, 1, &fog_color[0]);
             glUniform2fv(m_gpu_loc_mesh_fog_range_misc, 1, &fog_range[0]);
             glUniform3fv(m_gpu_loc_mesh_sun_direction_misc, 1, &sun_direction[0]);
+            glUniform4fv(glGetUniformLocation(m_gpu_mesh_misc_program,"solarLight"),1,&solar_light[0]);
         } else {
             misc.use();
             misc.set_mat4("view_projection", view_projection);
@@ -3325,6 +3329,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             misc.set_vec3("fogColor", fog_color);
             misc.set_vec2("fogRange", fog_range);
             misc.set_vec3("sunDirection", sun_direction);
+            misc.set_vec4("solarLight", solar_light);
         }
     };
 

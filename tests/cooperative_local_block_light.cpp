@@ -12,7 +12,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include "world/chunks/Cooperative_Local_Block_Light.h"
+#include "world/lighting/Cooperative_Local_Block_Light.h"
 #define OC_ZONE(...) ((void)0)
 namespace glm {
 struct ivec3 {
@@ -290,6 +290,16 @@ int main(){
             [&](int x,int y,int z,uint8_t l){newer.write_light(x,y,z,l);});
         check(next_x==first_x&&next_y==first_y&&next_z==first_z,
               "overlapping chunk streaming invalidates active scratch light");
+    }
+    {
+        Cooperative_Local_Block_Light solver;solver.enqueue({0,0,0},{0,0,0,31,31,31});
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        int last=-1;auto probe=[&](int x,int,int){last=x;return Cooperative_Local_Block_Light::Sample{};};
+        auto publish=[](int,int,int,uint8_t){};
+        solver.advance(64,deadline,probe,publish);
+        solver.residency_changed({32,0,0,63,31,31}); // shell only
+        solver.advance(1,deadline,probe,publish);
+        check(last==0,"adjacent shell residency change restarts snapshot");
     }
     std::cout<<"RESULT "<<passed<<"/"<<tests<<'\n';
     return passed==tests?0:1;

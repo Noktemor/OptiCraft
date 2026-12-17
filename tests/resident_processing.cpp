@@ -17,6 +17,9 @@
 #include "world/blocks/Block_Entity_Admission.h"
 #include "world/crafting/Smelting.h"
 #include "world/crafting/Infusion.h"
+#if __has_include("world/blocks/Record_Player.h")
+#include "world/blocks/Record_Player.h"
+#endif
 #if __has_include("world/crafting/Furnace.h")
 #include "world/crafting/Furnace.h"
 #endif
@@ -59,7 +62,7 @@ public:
     Resident_Tick_Index<Block_Entity> m_processing_entities;
     void index_processing_entity(const glm::ivec3&,Block_Entity&);
 #endif
-    struct Furnace_Audio_Batch {struct Event{glm::ivec3 pos;bool completed;};std::array<Event,8> events{};size_t count=0;glm::vec3 listener{};};
+    struct Furnace_Audio_Batch {struct Event{glm::ivec3 pos;bool completed;int record_track=-1;};std::array<Event,8> events{};size_t count=0;glm::vec3 listener{};};
     glm::ivec3 get_chunk_coords_for_world(int x,int y,int z) const {return {floor32(x),floor32(y),floor32(z)};}
     bool is_chunk_loaded(int x,int y,int z) const {++residency_queries;return loaded.contains({x,y,z});}
     uint8_t get_block_meta_world(int x,int y,int z){++metadata_queries;auto i=metadata.find({x,y,z});return i==metadata.end()?0:i->second;}

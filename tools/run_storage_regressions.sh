@@ -18,7 +18,11 @@ CPP
 } >"$tmp/grid.cpp"
 cat >"$tmp/registry.cpp" <<'CPP'
 #include "world/blocks/Block_Types.h"
-Block_Registry::Block_Registry(){m_properties.resize(6);for(auto& p:m_properties)p.name="test";}
+Block_Registry::Block_Registry(){m_properties.resize(6);for(auto& p:m_properties)p.name="test";
+#ifdef OPTICRAFT_TEST_LOCAL_LIGHT_REGISTRY
+m_sky_transparent_flat[0]=true;m_light_emission_flat[3]=15;
+#endif
+}
 Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;}
 CPP
 "${CXX:-g++}" -std=c++20 -O2 -DNDEBUG -pthread ${CXXFLAGS:-} -I"$tmp" -I"$root/src" "$test_src" \

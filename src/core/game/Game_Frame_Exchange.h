@@ -24,6 +24,7 @@
 #include "world/decoration/Item_Frame_Visual.h"
 #include "hud/Minimap.h"
 #include "physics/Raycast.h"
+#include "rendering/Solar_Afterimage.h"
 #include "entities/effects/Status_Effect_Types.h"
 
 // A small immutable boundary between the simulation's mutable player state
@@ -44,9 +45,20 @@ struct Game_Player_Frame_Status {
     std::array<Effect_Slot, status_effect_count> effect_slots{};
     std::size_t effect_count = 0;
 
-    void capture_effects(std::span<const Effect_Slot> source) noexcept {
+    void capture_effects(std::span<const Effect_Slot> source,bool strength=false,bool fire_resistant=false) noexcept {
         effect_count = std::min(source.size(), effect_slots.size());
         std::copy_n(source.begin(), effect_count, effect_slots.begin());
+        if (strength&&effect_count<effect_slots.size())
+            effect_slots[effect_count++]={Status_Effect::Strength,-1.f,0};
+        if (fire_resistant) {
+            const auto end=effect_slots.begin()+effect_count;
+            const auto fire=std::find_if(effect_slots.begin(),end,[](const auto& slot) {
+                return slot.effect==Status_Effect::Fire_Resistance;
+            });
+            if (fire!=end) fire->remaining=-1.f;
+            else if (effect_count<effect_slots.size())
+                effect_slots[effect_count++]={Status_Effect::Fire_Resistance,-1.f,0};
+        }
     }
     [[nodiscard]] std::span<const Effect_Slot> effects() const noexcept {
         return {effect_slots.data(), effect_count};
@@ -56,6 +68,7 @@ struct Game_Player_Frame_Status {
 
 // All values are owned by the frame; no mutable gameplay objects are retained.
 struct Game_Environment_Frame {
+    Solar_Afterimage::Visual solar_afterimage;
     glm::vec3 sky_color{0}, sun_direction{0}, moon_direction{0};
     float ambient = 1, daylight = 1, moon_illumination = 0;
     float sun_darkness = 0, moon_darkness = 0, cloudiness = .18f, time = 0;

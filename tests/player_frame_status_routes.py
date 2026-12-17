@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Source contracts only; they do not execute a complete Game frame."""
 from pathlib import Path
 import argparse,zipfile
@@ -6,7 +7,7 @@ p=argparse.ArgumentParser();p.add_argument('--archive',type=Path);a=p.parse_args
 root=Path(__file__).resolve().parents[1]
 z=zipfile.ZipFile(a.archive) if a.archive else None
 def read(name):return z.read('OptiCraft/'+name).decode() if z else (root/name).read_text()
-g=read('src/core/game/Game.cpp');h=read('src/core/game/Game.h');r=read('src/rendering/vulkan/core/VulkanFrameRuntime.h')
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));h=read('src/core/game/Game.h');r=read('src/rendering/vulkan/core/VulkanFrameRuntime.h')
 f=g[g.index('void Game::render_gameplay('):g.index('bool Game::start_iso_capture(')]
 pub=g[g.index('void Game::publish_frame_view('):g.index('void Game::reset_player_interpolation(')]
 run=g[g.index('void Game::run()'):g.index('void Game::',g.index('void Game::run()')+len('void Game::run()'))]

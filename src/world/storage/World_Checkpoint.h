@@ -12,6 +12,7 @@
 #include <chrono>
 #include <mutex>
 #include "world/storage/Checkpoint_Integrity.h"
+#include "world/storage/Checkpoint_Region_Source.h"
 #include "world/storage/Atomic_File.h"
 #if defined(__linux__)
 #include <sys/ioctl.h>
@@ -144,19 +145,29 @@ class World_Checkpoint {
         }
         return !durable || Durable_File::sync(to);
     }
-    static bool copy_file_synced(const Path& from, const Path& to,bool durable = true) {
+    // Попытка клонирования без чтения полезной нагрузки. При отказе
+    // не оставляем пустой файл, чтобы обычный путь мог создать его сам.
+    static bool try_clone_file(const Path& from, const Path& to) {
 #if defined(__linux__)
         const int src = ::open(from.c_str(), O_RDONLY | O_CLOEXEC);
         if (src < 0) return false;
         const int dst = ::open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (dst < 0) { ::close(src); return false; }
         const bool cloned = ::ioctl(dst, FICLONE, src) == 0;
-        ::close(src); ::close(dst);
-        if (cloned) return sync_copied_file(from,to,durable);
-        std::error_code remove_error;
-        std::filesystem::remove(to, remove_error);
-        if (remove_error) return false;
+        ::close(src);
+        ::close(dst);
+        if (!cloned) {
+            std::error_code ec;
+            std::filesystem::remove(to, ec);
+        }
+        return cloned;
+#else
+        (void)from; (void)to;
+        return false;
 #endif
+    }
+    static bool copy_file_synced(const Path& from, const Path& to,bool durable = true) {
+        if (try_clone_file(from,to)) return sync_copied_file(from,to,durable);
         std::error_code ec;
         return std::filesystem::copy_file(from, to, ec) && !ec && sync_copied_file(from,to,durable);
     }
@@ -195,7 +206,9 @@ class World_Checkpoint {
     // stays immutable, and the final destination fingerprint is still computed
     // from disk before publication. Never write through existing links.
     static bool copy_tree(const Path& from, const Path& to, bool legacy = false,
-                          bool reuse = false, bool top = true, bool durable = true) {
+                          bool reuse = false, bool top = true, bool durable = true,
+                          const Checkpoint_Region_Sources* deferred_regions = nullptr,
+                          const Path& relative = {}) {
         namespace fs = std::filesystem;
         std::error_code ec;
         if (!fs::is_directory(fs::symlink_status(from,ec)) || ec) return false;
@@ -234,9 +247,11 @@ class World_Checkpoint {
             if (excluded(name,legacy)) continue;
             const auto status = it->symlink_status(ec);
             if (ec) return false;
+            const auto child = deferred_regions ? relative/name : Path{};
             if (fs::is_directory(status)) {
-                if (!copy_tree(it->path(),to/name,false,reuse,false,durable)) return false;
+                if (!copy_tree(it->path(),to/name,false,reuse,false,durable,deferred_regions,child)) return false;
             } else if (fs::is_regular_file(status)) {
+                if (deferred_regions && deferred_regions->contains(child)) continue;
                 if (reuse && same_large_file(it->path(),to/name)) {
                     // A previous failed save may have left this file behind.
                     // Matching bytes alone do not establish durability.
@@ -250,6 +265,21 @@ class World_Checkpoint {
         // Each directory is synced once, after its entries and child trees.
         // Only the root additionally needs to persist its entry in .world_tx.
         return !ec && (!durable || (Durable_File::sync_parent(to/".") && (!top || Durable_File::sync_parent(to))));
+    }
+    static bool sync_staged_tree(const Path& directory) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::directory_iterator it(directory,ec),end;
+        if (ec) return false;
+        for (; it!=end; it.increment(ec)) {
+            if (ec) return false;
+            const auto status = it->symlink_status(ec);
+            if (ec) return false;
+            if (fs::is_directory(status)) {
+                if (!sync_staged_tree(it->path())) return false;
+            } else if (!fs::is_regular_file(status) || !Durable_File::sync(it->path())) return false;
+        }
+        return !ec && Durable_File::sync_parent(directory/".");
     }
     bool acquire(const Path& root) {
         std::error_code ec;
@@ -308,6 +338,21 @@ class World_Checkpoint {
         set_diagnostic_base(digest);
         return true;
     }
+    bool install_staged_slot(const Path& source, int inactive, const Digest& previous) const {
+        // Снимок уже принадлежит фоновому потоку. Переносим весь каталог
+        // вместо второй копии региона. Активный слот не трогаем до publish().
+        if (!sync_staged_tree(source)) return false;
+        const auto digest = Checkpoint_Integrity::snapshot(source);
+        if (!digest) return false;
+        const auto target = slot(root_,inactive);
+        std::error_code ec;
+        std::filesystem::remove_all(target,ec);
+        if (ec) return false;
+        std::filesystem::rename(source,target,ec);
+        if (ec || !Durable_File::sync_parent(target) || !publish(inactive,*digest,previous)) return false;
+        set_diagnostic_base(digest);
+        return true;
+    }
 public:
     World_Checkpoint() = default;
     World_Checkpoint(const World_Checkpoint&) = delete;
@@ -357,37 +402,22 @@ public:
                 p = current(root_);
                 i = select(root_,p,true);
             }
-            std::error_code ec;
-            if (i >= 0) {
-                const bool recovered_pointer=read_pointer(store(root_)/"current").active<0;
-                if (!ensure_mirror(p,i)) { close(); return false; }
-                // Re-read the upgraded pointer to obtain the verified digest even for TX_1.
-                p=current(root_);
-                if (recovered_pointer) {
-                    try { LOG_WARN("Checkpoint: restored pointer from verified backup; latest unconfirmed revision may be unavailable"); } catch (...) {}
-                }
-                // Keep one uncommitted tree for manual salvage. If it already exists,
-                // keep both via a unique name rather than destroying unsaved data.
-                if (std::filesystem::exists(working(), ec) && !ec) {
-                    Path abandoned = store(root_)/"uncommitted";
-                    for (unsigned n=1; std::filesystem::exists(abandoned,ec) && !ec; ++n)
-                        abandoned = store(root_)/("uncommitted-"+std::to_string(n));
-                    if (!ec) std::filesystem::rename(working(),abandoned,ec);
-                    if (!ec && !Durable_File::sync_parent(abandoned)) { close(); return false; }
-                }
-                if (!ec && copy_tree(slot(root_,i),working())) {
-                    const auto expected = i==p.active ? p.primary : p.previous;
-                    if (valid_slot(working(),expected,true)) {
-                        set_diagnostic_base(expected);
-                        if (i!=p.active) {
-                            try { LOG_WARN("Checkpoint: restored previous verified revision; latest snapshot failed integrity checks"); } catch (...) {}
-                        }
-                        return true;
-                    }
-                }
-            }
+            if (i >= 0 && restore_work(i,p)) return true;
             close(); return false;
         } catch (...) { close(); return false; }
+    }
+    // Восстановление в открытой сессии. Никогда не отпускаем session.lock
+    // между отбрасыванием рабочей копии и проверкой исходной ревизии.
+    bool restore_current(const Digest& expected) {
+        if (lock_ < 0) return false;
+        wait_background();
+        try {
+            const auto pointer=current(root_);
+            const int selected=select(root_,pointer,true);
+            if (selected<0 || (selected==pointer.active?pointer.primary:pointer.previous)!=expected) return false;
+            set_diagnostic_base(std::nullopt);
+            return restore_work(selected,pointer);
+        } catch (...) { return false; }
     }
     // Identity of the actual loaded/last confirmed revision, cached from
     // existing checkpoint validation. No additional scan on the gameplay path.
@@ -407,19 +437,39 @@ public:
         if (!background_.valid()) return std::nullopt;
         try { return background_.get(); } catch (...) { return false; }
     }
-    bool start_background() const {
+    bool start_background(Checkpoint_Region_Sources regions) const {
         if (lock_<0 || background_.valid()) return false;
         const auto stage=staging();
         try {
             std::error_code ec;
             std::filesystem::remove_all(stage,ec);
-            // The stage is disposable. Only the published slot needs durable writes.
-            if (ec || !has_metadata(working()) || !copy_tree(working(),stage,false,false,true,false)) {
+            // Сторонние файлы захватываем под барьером. Большие OPCR-файлы
+            // читаются отдельно, уже после возобновления симуляции.
+            if (ec || !has_metadata(working()) ||
+                !copy_tree(working(),stage,false,false,true,false,&regions)) {
                 std::filesystem::remove_all(stage,ec);
                 return false;
             }
-            background_=std::async(std::launch::async,[this,stage] {
-                const bool ok=commit_from(stage);
+            // На ФС с reflink получаем независимый inode без копирования
+            // данных. На прочих ФС pin остаётся до чтения в фоне.
+            for (auto it=regions.begin(); it!=regions.end();) {
+                if (try_clone_file(working()/it->first,stage/it->first)) it=regions.erase(it);
+                else ++it;
+            }
+            background_=std::async(std::launch::async,[this,stage,regions=std::move(regions)]() mutable {
+                bool ok = false;
+                try {
+                    std::vector<char> buffer;
+                    if (!regions.empty()) buffer.resize(1024 * 1024);
+                    ok = true;
+                    while (!regions.empty() && ok) {
+                        auto current = regions.extract(regions.begin());
+                        ok = current.mapped().copy_to(stage/current.key(),buffer);
+                        // Секторы этого региона сразу можно использовать снова.
+                    }
+                    regions.clear();
+                    if (ok) ok = commit_from(stage, true);
+                } catch (...) { regions.clear(); ok = false; }
                 std::error_code cleanup;
                 std::filesystem::remove_all(stage,cleanup);
                 return ok;
@@ -436,7 +486,32 @@ public:
         return commit_from(working());
     }
 private:
-    bool commit_from(const Path& source) const {
+    bool restore_work(int selected,const Pointer& pointer) {
+        const bool recovered_pointer=read_pointer(store(root_)/"current").active<0;
+        if (!ensure_mirror(pointer,selected)) return false;
+        const auto upgraded=current(root_);
+        if (recovered_pointer) {
+            try { LOG_WARN("Checkpoint: restored pointer from verified backup; latest unconfirmed revision may be unavailable"); } catch (...) {}
+        }
+        std::error_code ec;
+        // Не удаляем работу неудавшегося перехода: она может пригодиться
+        // для ручного восстановления. Новый work берём только из слота.
+        if (std::filesystem::exists(working(),ec) && !ec) {
+            Path abandoned=store(root_)/"uncommitted";
+            for (unsigned n=1; std::filesystem::exists(abandoned,ec) && !ec; ++n)
+                abandoned=store(root_)/("uncommitted-"+std::to_string(n));
+            if (!ec) std::filesystem::rename(working(),abandoned,ec);
+            if (ec || !Durable_File::sync_parent(abandoned)) return false;
+        }
+        const auto expected=selected==upgraded.active?upgraded.primary:upgraded.previous;
+        if (ec || !copy_tree(slot(root_,selected),working()) || !valid_slot(working(),expected,true)) return false;
+        set_diagnostic_base(expected);
+        if (selected!=upgraded.active) {
+            try { LOG_WARN("Checkpoint: restored previous verified revision; latest snapshot failed integrity checks"); } catch (...) {}
+        }
+        return true;
+    }
+    bool commit_from(const Path& source, bool owns_staged_tree = false) const {
         try {
             if (lock_ < 0) return false;
             set_diagnostic_base(std::nullopt); // publication failure may leave the visible pointer uncertain
@@ -451,7 +526,8 @@ private:
             // If the previous publish reported a directory-sync failure, establish
             // durability of whichever pointer is visible before recycling its peer.
             if (!Durable_File::sync_parent(store(root_)/"current")) return false;
-            return replace_slot(source,1-i,false,previous);
+            return owns_staged_tree ? install_staged_slot(source,1-i,*previous)
+                                    : replace_slot(source,1-i,false,previous);
         } catch (...) { return false; }
     }
 };

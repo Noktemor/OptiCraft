@@ -11,7 +11,7 @@
 #include <cstdint>
 #if __has_include("world/chunks/Resident_Sky_Edit_Queue.h")
 #include "world/chunks/Resident_Sky_Edit_Queue.h"
-#include "world/chunks/Cooperative_Local_Sky_Light.h"
+#include "world/lighting/Cooperative_Local_Sky_Light.h"
 #define INDEXED_SKY 1
 #endif
 static int floor_div_chunk(int v,int n){return v/n-(v%n<0);}
@@ -27,7 +27,7 @@ public:
     struct Pending_Sky_Edit {int world_x,world_z,min_y,max_y;};
     std::unordered_map<uint64_t,Pending_Sky_Edit> m_pending_sky_edits;
 #endif
-    struct Height {std::array<int16_t,Config::chunk_size*Config::chunk_size> top{};};
+    struct Height {std::array<int16_t,Config::chunk_size*Config::chunk_size> top{};bool top_valid=true;};
     std::unordered_map<uint64_t,Height> m_sunlight_heightmap;
     struct Pos {int x=0,y=0;} m_player_chunk;
     Generator gen;Generator* m_world_generator=&gen;
@@ -52,6 +52,8 @@ public:
     }
     bool get_chunk(int cx,int cy,int cz){++probes;return cy==0&&loaded.contains(sunlight_column_key(cx,cz));}
     void refresh_sunlight_height_column(int cx,int cz){m_sunlight_heightmap.try_emplace(sunlight_column_key(cx,cz));}
+    // Recording adapter: actual per-cell height reduction is covered by initial_sky_integration.
+    void refresh_sunlight_height_cell(int cx,int cz,int,int){refresh_sunlight_height_column(cx,cz); }
     void relight_sky_light_box(int x0,int y0,int z0,int x1,int y1,int z1){boxes.push_back({x0,y0,z0,x1,y1,z1});}
     void queue_sunlight_edit(int,int,int);
     void process_pending_sky_edits(size_t);

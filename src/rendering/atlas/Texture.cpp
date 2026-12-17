@@ -38,11 +38,22 @@ bool Texture::load_from_file(const std::string& path, bool flip_vertically, bool
     }
     stbi_set_flip_vertically_on_load_thread(flip_vertically);
 
-    unsigned char* data = stbi_load(path.c_str(), &m_width, &m_height, &m_channels, 4);
+    int width=0,height=0,channels=0;
+    unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 4);
     if (!data) {
         LOG_ERROR("Failed to load texture: " + path + " - " + stbi_failure_reason());
         return false;
     }
+
+    // У атласа уже могут читать UV фоновые рабочие чанков. При ленивой
+    // загрузке GL не переписываем опубликованные размеры и флаг готовности.
+    const bool has_metadata = m_is_loaded && m_texture_id==0;
+    if (has_metadata && (width!=m_width || height!=m_height)) {
+        stbi_image_free(data);
+        LOG_ERROR("Atlas dimensions changed after metadata load: " + path);
+        return false;
+    }
+    if (!has_metadata) { m_width=width; m_height=height; m_channels=channels; }
 
     glGenTextures(1, &m_texture_id);
     glBindTexture(GL_TEXTURE_2D, m_texture_id);
@@ -63,7 +74,7 @@ bool Texture::load_from_file(const std::string& path, bool flip_vertically, bool
     if(!flip_vertically) m_model_rgba.assign(data,data+size_t(m_width)*m_height*4);
     stbi_image_free(data);
 
-    m_is_loaded = true;
+    if (!has_metadata) m_is_loaded = true;
     LOG_INFO("Texture loaded: " + path + " (" + std::to_string(m_width) + "x" + std::to_string(m_height) + ")");
     return true;
 }

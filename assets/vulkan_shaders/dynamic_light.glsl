@@ -110,6 +110,15 @@ layout(std430,set=SCENE_LIGHT_SET,binding=0) readonly buffer SceneLights {
     uvec4 sceneCount;
     SceneLight sceneLights[16];
 };
+vec3 sceneSolarLighting(vec3 p,vec3 n) {
+    if(sceneCount.x==0u||sceneLights[0].colorIntensity.w>=0.0)return vec3(0.0);
+    SceneLight source=sceneLights[0];
+    vec3 delta=source.centerRadius.xyz-p;
+    float distanceToSun=length(delta);
+    float attenuation=max(0.0,1.0-distanceToSun/source.centerRadius.w);
+    float incidence=.58+.42*max(dot(n,delta/max(distanceToSun,.001)),0.0);
+    return source.colorIntensity.rgb*(-source.colorIntensity.w*attenuation*attenuation*incidence);
+}
 vec3 scenePointLightingAtRange(vec3 p,vec3 n,float bakedBlockLight,float rangeSquared){
     // Sources are selected within 40 blocks of the camera; max radius is 15.
     if(rangeSquared>3025.0 || bakedBlockLight<=0.0 || sceneCount.x==0u)return vec3(0.0);
@@ -118,7 +127,7 @@ vec3 scenePointLightingAtRange(vec3 p,vec3 n,float bakedBlockLight,float rangeSq
     float visibility=smoothstep(0.0,0.20,bakedBlockLight);
     if(visibility<=0.0)return vec3(0.0);
     vec3 result=vec3(0.0);
-    for(uint i=0u;i<min(sceneCount.x,16u);++i){
+    for(uint i=sceneLights[0].colorIntensity.w<0.0?1u:0u;i<min(sceneCount.x,16u);++i){
         vec3 delta=sceneLights[i].centerRadius.xyz-p;
         float radius=sceneLights[i].centerRadius.w;
         float d2=dot(delta,delta);

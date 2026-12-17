@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse,zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive',type=Path);a=p.parse_args();root=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (root/n).read_text()
-g=read('src/core/game/Game.cpp');h=read('src/core/game/Game.h');app=read('src/core/app/Application.cpp');q=read('src/input/Simulation_Ui_Action_Inbox.h')
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));h=read('src/core/game/Game.h');app=read('src/core/app/Application.cpp');q=read('src/input/Simulation_Ui_Action_Inbox.h')
 def part(s,start,end):
     if start not in s:return ''
     i=s.index(start);j=s.find(end,i+len(start));return s[i:j] if j!=-1 else s[i:]
 front=part(g,'void Game::handle_minimap_panel()', 'void Game::apply_minimap_panel(' if 'void Game::apply_minimap_panel(' in g else 'void Game::handle_gameplay_input()')
-owner=part(g,'void Game::apply_minimap_panel(', 'void Game::handle_gameplay_input()')
+owner=g.split('void Game::apply_minimap_panel(',1)[1].split('\n}\n',1)[0]
 handle=part(app,'class State_Playing', 'void update(float delta_time) override')
 update=part(app,'// Frontend captures input and viewport only','void render() override')
 render=part(g,'void Game::render_gameplay(', 'bool Game::start_iso_capture(')

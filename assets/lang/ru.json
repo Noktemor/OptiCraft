@@ -1,4 +1,9 @@
 {
+  "block.sun_halo": "Ореол принцессы Солнца",
+  "block.moon_mantle": "Плащ Луны",
+  "block.moon_amulet": "Амулет принцессы Луны",
+  "panel.amulets": "Амулеты",
+  "block.thorn_crown": "Терновый венец",
   "block.tamped_path": "Утоптанная тропа",
   "panel.assembler_toggle": "ПКМ: блокировка",
   "block.signal_chest": "Сигнальный сундук",

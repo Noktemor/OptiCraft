@@ -30,7 +30,7 @@ struct Chunk_Manager {
  uint64_t m_column_backlog_generation=8;bool m_load_backlog=false,eligible=true;
  static inline uint64_t next=0;static uint64_t allocate_promotion_ticket(){return ++next;}
  bool promotion_reserved(glm::ivec3 p)const{return std::any_of(m_promotions.begin(),m_promotions.end(),[&](auto r){return r.ticket&&r.position==p;});}
- bool promotion_eligible(glm::ivec3)const{return eligible;}
+ bool promotion_eligible(glm::ivec3 p,uint64_t claim)const{return eligible&&gpu_chunk_claim_current(p,claim);}
  bool gpu_chunk_claim_current(glm::ivec3 p,uint64_t c)const{auto i=m_gpu_chunk_claims.find(p);return i!=m_gpu_chunk_claims.end()&&i->second.serial==c;}
  uint64_t reserve_gpu_chunk_promotion(const glm::ivec3&,Dimension_Id,uint64_t);
  bool cancel_gpu_chunk_promotion(uint64_t);void cancel_all_gpu_promotions();
@@ -88,14 +88,13 @@ using namespace OptiCraft::Vulkan;
 inline bool worldgenParityAuditEnabled(){return false;}
 #define LOG_INFO(...) ((void)0)
 #include "promotion_scheduler_extracted.inc"
-struct Light {bool recordedCurrent(VulkanChunkStreamGpu&,const StreamBatch&,ChunkKey)const{return true;}};
 int n=0,passed=0;void check(bool b,const char* s){++n;passed+=b;std::cout<<(b?"PASS ":"FAIL ")<<s<<'\n';}
 struct Scenario {
  Chunk_Manager m;VulkanChunkStreamGpu stream;OwnedChunkPromotionScheduler scheduler{m,stream};
  glm::ivec3 p{1,0,0};std::array<ClaimedGpuChunk,1> candidates{{{&m,{&stream,{1,1,0,0}},101}}};
- Gpu_World_Streaming::Window window{0,0,0,8,4,4};uint64_t serial=0;Light light;
+ Gpu_World_Streaming::Window window{0,0,0,8,4,4};uint64_t serial=0;
  Scenario(){m.m_gpu_chunk_claims[p]={101,true};}
- auto pump(bool admit=true){return scheduler.pump(0,0,{++serial},window,1,candidates,light,light,admit);}
+ auto pump(bool admit=true){return scheduler.pump(0,0,{++serial},window,1,candidates,admit);}
  auto complete(){auto first=pump();m.update();if(first.recorded)return first;return pump();}
  auto submit(){complete();stream.readbackReady=true;return pump();}
  size_t apply(bool ok=true){return m.m_gpu_promotion_commit_inbox.drain([&](const auto& r){

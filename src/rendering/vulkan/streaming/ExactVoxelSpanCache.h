@@ -13,10 +13,8 @@ namespace OptiCraft::Vulkan {
 
 // Exact CPU-owned voxel delta cache. Decides which bytes to upload; never
 // generates geometry or approximates block, metadata or light values.
-// Only block/meta channels are cacheable: resident lighting may write light
-// on the GPU independently of CPU packet traffic.
-// The cache is an optimization. An eviction, page relocation, slot reuse or
-// external GPU source ALWAYS falls back to a complete authoritative upload.
+// Block and metadata share this cache. Light has a separate upload channel.
+// An external GPU source always requires a complete upload.
 class ExactVoxelSpanCache final {
 public:
     static constexpr std::size_t kSpanWords = 64; // 256-byte pages; uint32_t-aligned Vulkan copies

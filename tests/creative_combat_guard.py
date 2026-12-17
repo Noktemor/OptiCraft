@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Compile the real combat damage delivery function against minimal owner stubs."""
 from pathlib import Path
 import os
@@ -11,10 +12,10 @@ root=Path(__file__).resolve().parents[1]
 relative='OptiCraft/src/core/game/Game.cpp'
 if len(sys.argv)>1:
     with zipfile.ZipFile(sys.argv[1]) as source:
-        text=source.read(relative).decode()
+        text=read_game_sources(root, source)
 else:
-    text=(root/'src/core/game/Game.cpp').read_text()
-fn=text.split('void Game::apply_combat_damage(',1)[1].split('\nPlayer_Visual_Pose',1)[0]
+    text=read_game_sources(Path(__file__).resolve().parents[1])
+fn=text.split('void Game::apply_combat_damage(',1)[1].split('\n}\n',1)[0]+'\n}\n'
 with tempfile.TemporaryDirectory() as d:
     d=Path(d)
     cpp=d/'test.cpp'
@@ -23,12 +24,32 @@ with tempfile.TemporaryDirectory() as d:
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <cstdlib>
+#include <optional>
+#include <string>
+#define LOG_INFO(...) ((void)0)
 namespace Config {constexpr int armor_points_cap=20;constexpr float armor_points_divisor=25.f;}
-namespace glm {struct vec3 {explicit vec3(int) {}};}
-namespace Audio {enum class Sound {Hurt};}
+namespace glm {struct vec3 {vec3()=default;explicit vec3(int) {}};}
+namespace Audio {enum class Sound {Hurt,ToolBreak,Metal};}
 enum class Game_Mode {Creative,Survival};
+enum class Block_Types { Air, Banded_Shield };
+struct Potion_Info {int effect=0;float duration=0;int amplifier=0;};
+namespace Advancements {enum class Id {Guard};}
+struct Shield_Guard {
+    enum class Hand {Off};
+    bool blocks(glm::vec3, glm::vec3)const{return false;}
+    bool active()const{return false;}
+    Hand hand()const{return Hand::Off;}
+    static int wear(int){return 0;}
+    void reset(){}
+};
 struct Player {
     int health=20;
+    struct Effects {void apply(int,float,int){}};
+    Effects active_effects;
+    Effects& effects(){return active_effects;}
+    int get_health()const{return health;}
+    int absorption_health()const{return 0;}
     bool is_alive()const{return health>0;}
     void take_damage(int d){health=std::max(0,health-d);}
 };
@@ -36,6 +57,11 @@ struct Inventory {
     int wear=0;
     int armor_points()const{return 0;}
     int total_enchant_protection()const{return 0;}
+    struct Stack {Block_Types type=Block_Types::Air;};
+    Stack offhand()const{return {};}
+    Block_Types get_selected_block()const{return Block_Types::Air;}
+    bool damage_offhand(int){return false;}
+    bool damage_selected_tool(int){return false;}
     void damage_armor(int n){wear+=n;}
 };
 struct Mixer {
@@ -50,7 +76,11 @@ struct Game {
     Mixer m_audio;
     Player* m_player_ptr=&p;
     Inventory* m_inventory_ptr=&inv;
-    void apply_combat_damage(int);
+    Shield_Guard m_shield_guard;
+    struct Actions { Shield_Guard guard; Shield_Guard& shield() {return guard;} void reset_shield(){guard.reset();} } m_player_actions;
+    glm::vec3 tick_look_front()const{return glm::vec3(0);}
+    void award_advancement(Advancements::Id){}
+    void apply_combat_damage(int''' + (',std::optional<glm::vec3> = {},std::optional<Potion_Info> = {}' if 'toward_attacker' in fn else '') + r''');
 };
 void Game::apply_combat_damage('''+fn+r'''
 int main(){

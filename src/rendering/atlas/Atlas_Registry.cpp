@@ -61,3 +61,8 @@ const Texture_Atlas* Atlas_Registry::get_atlas(const std::string& name) const {
     }
     return it->second.get();
 }
+
+bool Atlas_Registry::upload_to_opengl() {
+    for (auto& [name,atlas] : m_atlases) if (!atlas->upload_to_opengl()) return false;
+    return true;
+}

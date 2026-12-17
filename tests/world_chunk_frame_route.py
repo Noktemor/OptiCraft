@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static wiring checks: never a substitute for a full graphics build."""
 from pathlib import Path
 import sys
 root=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
-game=(root/'src/core/game/Game.cpp').read_text()
+game=read_game_sources(root)
 head=(root/'src/core/game/Game.h').read_text()
 exchange=(root/'src/core/game/Game_World_Frame_Exchange.h').read_text() if (root/'src/core/game/Game_World_Frame_Exchange.h').exists() else ''
 render=game[game.index('void Game::render_gameplay('):]

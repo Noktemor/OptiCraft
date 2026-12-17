@@ -32,8 +32,7 @@ bool equalPkt(const LiveChunkPacket& a,const LiveChunkPacket& b){
     return a.position==b.position&&a.chunkInstance==b.chunkInstance&&a.blocksVersion==b.blocksVersion&&
         a.meshKinds==b.meshKinds&&a.priority==b.priority&&a.meshVersion==b.meshVersion&&
         a.blockWords==b.blockWords&&a.metaWords==b.metaWords&&a.lightWords==b.lightWords&&
-        a.lodOnly==b.lodOnly&&a.lightOnly==b.lightOnly&&a.interactive==b.interactive&&
-        a.gpuBlockLightOwned==b.gpuBlockLightOwned;
+        a.lodOnly==b.lodOnly&&a.lightOnly==b.lightOnly&&a.interactive==b.interactive&&a.lodRevision==b.lodRevision;
 }
 int main(){
     for(unsigned bits:{1u,2u,4u,8u}){
@@ -86,6 +85,7 @@ int main(){
     check("same initial packet count",a.size()==b.size()&&a.size()>2);
     bool same=a.size()==b.size();for(size_t i=0;i<std::min(a.size(),b.size());++i)same&=equalPkt(a[i],b[i]);
     check("initial full block/meta/light packets equivalent",same);
+    check("CPU mirrored packets carry valid light channels",std::all_of(a.begin(),a.end(),[](const auto& p){return p.lightWords.size()==1||p.lightWords.size()==kChunkVoxels/4;})&&std::all_of(b.begin(),b.end(),[](const auto& p){return p.lightWords.size()==1||p.lightWords.size()==kChunkVoxels/4;}));
     check("uniform blocks retain one packed word",std::any_of(b.begin(),b.end(),[](auto& p){return p.blockWords.size()==1;}));
     check("dense blocks retain full payload",std::any_of(b.begin(),b.end(),[](auto& p){return p.blockWords.size()==kChunkBlockWords;}));
     check("sparse metadata preserved",std::any_of(b.begin(),b.end(),[](auto& p){return p.metaWords.size()==kChunkVoxels/4;}));
@@ -102,6 +102,8 @@ int main(){
     newFeed.acceptPreparedFrame(members,frame,0,16);
     check("light-only status matches source path",a.size()==b.size()&&
         std::equal(a.begin(),a.end(),b.begin(),[](auto& x,auto& y){return equalPkt(x,y);}));
+    check("light update carries actual CPU bytes",std::any_of(b.begin(),b.end(),[](const auto& p){
+        return p.position==ChunkKey{0,1,0,0}&&!p.lightWords.empty()&&p.lightWords.front()==0xa3a3a3a3u;}));
     // Camera-only LOD controls do not reupload source arrays.
     oldFeed.setPriorityCenter({-18,0,0});newFeed.setPriorityCenter({-18,0,0});
     a.clear();b.clear();

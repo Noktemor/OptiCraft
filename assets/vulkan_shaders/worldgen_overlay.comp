@@ -14,39 +14,6 @@ layout(push_constant,std430) uniform Params {
     uint nativeFloraOffset;int nativeOriginY;
     uint nativeVillageOffset;int nativeOriginX,nativeOriginZ;
 };
-// Mode uses disjoint reserved tails: command capacity + input, change capacity
-// + output. One invocation owns a z,x column; block words are read-only here.
-void directSky(uint column) {
-    if (column >= 1024u) return;
-    const uint inputBase = 131072u;
-    uint first = commands[inputBase + column];
-    for (int y = 31; y >= int(first); --y) {
-        uint voxel = uint(y)*1024u + column;
-        uint id = (blocks[blockBase + voxel/2u] >> ((voxel&1u)*16u)) & 65535u;
-        uint bits = commands[inputBase + 1024u + id/32u];
-        if ((bits & (1u << (id&31u))) == 0u) { first = uint(y)+1u; break; }
-    }
-    changes[8192u + column] = first;
-}
-// Each invocation owns a packed word (four adjacent light bytes).
-// Direct sky cutoffs were produced in the preceding dispatch; host inserts a
-// compute-to-compute dependency. Emission is seeded, not propagated.
-void lightSeeds(uint word) {
-    if (word >= 8192u) return;
-    const uint emissionBase = 131072u + 3072u;
-    uint y = word >> 8u;
-    bool validY = (commands[emissionBase + 8192u] & (1u << y)) != 0u;
-    uint a = blocks[blockBase + word*2u], b = blocks[blockBase + word*2u+1u];
-    uint packedLight = 0u;
-    for (uint lane=0u; lane<4u; ++lane) {
-        uint id = ((lane < 2u ? a : b) >> ((lane&1u)*16u)) & 65535u;
-        uint emit = (commands[emissionBase + id/8u] >> ((id&7u)*4u)) & 15u;
-        uint column = (word*4u+lane)&1023u;
-        uint sky = validY && y >= changes[8192u+column] ? 240u : 0u;
-        packedLight |= (sky | emit) << (lane*8u);
-    }
-    changes[8192u+1024u+word] = packedLight;
-}
 // Stage134: immutable tree catalog in the disjoint tail of Commands.
 // No per-tree dispatch and no additional descriptors. Stage137 regular trees
 // use clipped candidate masks and test the immutable owner-local base.
@@ -293,46 +260,11 @@ void applyNativeScene(uint group,inout uint b[2],uint base[2],inout uint metadat
  applyNativeVillage(group,b,metadata,changed);
 }
 
-// One workgroup, bounded material-independent palette. All lanes probe
-// the same order and never remove entries. Overflow means unknown.
-shared uint roofIds[8];
-shared uint roofOverflow;
-void roofInsert(uint id){
-    for(uint k=0u;k<8u;++k){
-        uint prev=atomicCompSwap(roofIds[k],0xffffffffu,id);
-        if(prev==0xffffffffu||prev==id)return;
-    }
-    atomicOr(roofOverflow,1u);
-}
-void roofPalette(){
-    uint lane=gl_LocalInvocationID.x;
-    if(lane<8u)roofIds[lane]=0xffffffffu;
-    if(lane==0u)roofOverflow=0u;
-    barrier();
-    for(uint i=lane;i<512u;i+=64u){
-        uint w=blocks[15872u+i];roofInsert(w&65535u);roofInsert(w>>16u);
-    }
-    barrier();
-    if(lane==0u){
-        const uint offset=8192u+1024u+3u*8192u;
-        uint count=0u;
-        changes[offset+1u]=roofIds[0];count+=uint(roofIds[0]!=0xffffffffu);
-        changes[offset+2u]=roofIds[1];count+=uint(roofIds[1]!=0xffffffffu);
-        changes[offset+3u]=roofIds[2];count+=uint(roofIds[2]!=0xffffffffu);
-        changes[offset+4u]=roofIds[3];count+=uint(roofIds[3]!=0xffffffffu);
-        changes[offset+5u]=roofIds[4];count+=uint(roofIds[4]!=0xffffffffu);
-        changes[offset+6u]=roofIds[5];count+=uint(roofIds[5]!=0xffffffffu);
-        changes[offset+7u]=roofIds[6];count+=uint(roofIds[6]!=0xffffffffu);
-        changes[offset+8u]=roofIds[7];count+=uint(roofIds[7]!=0xffffffffu);
-        changes[offset]=roofOverflow!=0u?0u:count;
-    }
-}
 void main() {
     uint t = gl_GlobalInvocationID.x;
-    if (taskCount == 0x80000000u) { directSky(t); return; }
-    if (taskCount == 0x80000001u) { lightSeeds(t); return; }
+    // Retired lighting modes: never interpret an obsolete dispatch as a material packet.
+    if (taskCount == 0x80000000u || taskCount == 0x80000001u || taskCount == 0x80000003u) return;
     if (taskCount == 0x80000002u) { resolveTreeSelection(t); return; }
-    if (taskCount == 0x80000003u) { roofPalette(); return; }
     if (t >= taskCount) return;
     uint group = tasks[t*3u];
     uint begin = tasks[t*3u+1u], end = tasks[t*3u+2u];

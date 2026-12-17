@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Source contracts only; executable pose tests are in gl_mob_frame.cpp."""
 from pathlib import Path
 import sys
 root=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
 def read(p):return (root/'src'/p).read_text()
-g=read('core/game/Game.cpp'); f=read('core/game/Game_Frame_Exchange.h'); p=read('entities/player/Player_Model.cpp'); h=read('entities/player/Player_Model.h'); m=read('mobs/Mob.cpp')
+g=read_game_sources(root); f=read('core/game/Game_Frame_Exchange.h'); p=read('entities/player/Player_Model.cpp'); h=read('entities/player/Player_Model.h'); m=read('mobs/Mob.cpp')
 r=g[g.index('void Game::render_gameplay('):g.index('void Game::poll_iso_capture_result(')]
 pub=g[g.index('void Game::publish_frame_view('):g.index('void Game::reset_player_interpolation(')]
 preview=g[g.index('void Game::draw_inventory_overlay('):g.index('void Game::post_ui_action(')]

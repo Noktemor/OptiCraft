@@ -112,6 +112,7 @@ struct Mob_Vertex {
 // у каждого Mob своё только текущее состояние анимации и transform.
 // CPU assets are prepared before publication. GL upload is lazy and owner-only.
 // Use create() for shared ownership: final release may occur on a reader thread.
+class Boss_Motion_Rig;
 class Mob_Model {
 public:
     Mob_Model() = default;
@@ -128,6 +129,7 @@ public:
 
     // Загружает модель из .glb (или .gltf — если рядом лежат .bin/текстуры).
     bool load_from_file(const std::string& path);
+    bool load_from_file(const std::string& path, const std::string& scene_name);
 
     bool is_loaded() const { return m_is_loaded; }
 
@@ -140,6 +142,7 @@ public:
     const std::vector<int>& get_bone_eval_order() const { return m_bone_eval_order; }
     const Animation_Clip* find_animation(const std::string& name) const;
     bool has_animation(const std::string& name) const { return find_animation(name) != nullptr; }
+    Boss_Motion_Rig& boss_motion_rig() const;
 
     Texture* get_texture(const std::string& role) const;
 
@@ -149,6 +152,7 @@ public:
     // Simulation-owner lazy cache, published only as immutable CPU data.
     std::shared_ptr<const OptiCraft::Vulkan::EntityRig> visual_rig() const;
     const std::vector<Mob_Vertex>& get_cpu_vertices() const { return m_cpu_vertices; }
+    const std::vector<uint32_t>& get_cpu_indices() const { return m_cpu_indices; }
 
     struct Hit_Region {
         int bone_index = -1;
@@ -206,6 +210,7 @@ private:
     glm::vec3 m_bounds_min{0.0f};
     glm::vec3 m_bounds_max{0.0f};
 
+    mutable std::shared_ptr<Boss_Motion_Rig> m_boss_motion_rig;
     std::vector<Mob_Bone> m_bones;
     std::vector<int> m_bone_eval_order;
     std::unordered_map<std::string, int> m_bone_name_to_index;

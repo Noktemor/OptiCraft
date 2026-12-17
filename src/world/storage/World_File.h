@@ -22,6 +22,7 @@ struct World_Settings {
     float player_x{0.0f}, player_y{0.0f}, player_z{0.0f};
     uint32_t enchant_seed{0x5A19F37Bu}; // player offer sequence, shared across dimensions
     uint32_t player_absorption=0; // packed current absorption buffer, not a fresh effect
+    std::uint32_t celestial_progress=0;
     std::string player_effects; // versioned fixed-tick status snapshot
     float day_time{0.0f};                // нормализованное время суток [0,1)
     int day_count{0};                    // сколько полных суток прошло (для фаз луны/солнца)
@@ -57,6 +58,7 @@ public:
     // Сбрасывает индекс region-файла на диск. Звать при выгрузке мира и выходе.
     bool flush_chunks(const std::string& generation_folder) const;
     bool checkpoint(const std::function<bool()>& copy) const;
+    bool capture_checkpoint(const std::function<bool(Checkpoint_Region_Sources)>& capture) const;
 
 private:
     std::filesystem::path m_path;

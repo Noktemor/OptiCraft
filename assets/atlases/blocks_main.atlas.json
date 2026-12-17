@@ -2,6 +2,30 @@
   "name": "blocks_main",
   "texture": "../texture/texture_atlas.png",
   "sprites": {
+    "oc_sun_halo": {
+      "x": 784,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_moon_mantle": {
+      "x": 800,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_moon_amulet": {
+      "x": 816,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_thorn_crown": {
+      "x": 768,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
     "air": {
       "x": 0,
       "y": 0,

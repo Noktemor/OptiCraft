@@ -152,7 +152,6 @@ private:
     std::array<Gpu_Certified_Base,9> certifiedLevels_{};
     bool reserveOverlaySnapshot(bool required);
     bool snapshotOnly_=false;
-    void initialize_propagation();
     void recordOverlaySnapshot();
     std::array<std::shared_ptr<OverlaySnapshot>,3> overlaySnapshots_;
     std::shared_ptr<OverlaySnapshot> pendingOverlaySnapshot_;
@@ -163,12 +162,8 @@ private:
     VkDescriptorSet overlaySet_=VK_NULL_HANDLE;
     VkPipelineLayout overlayPipelineLayout_=VK_NULL_HANDLE;
     VkPipeline overlayPipeline_=VK_NULL_HANDLE;
-    VkPipeline propagationPipeline_=VK_NULL_HANDLE;
-    bool overlayPropagated_=false;
     uint32_t nativeFloraOffset_=0,nativeVillageOffset_=0;
     size_t overlayCount_=0;
-    bool overlaySky_=false;
-    bool overlaySeeds_=false;
     bool overlayDisabled_=false;
     bool treeCatalogReady_=false,treeSelectionReported_=false;
     uint32_t treeReportOffset_=0,treeReportCount_=0;

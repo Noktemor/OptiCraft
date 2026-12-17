@@ -36,6 +36,15 @@ int main(){
         const auto* found=recipes.match(grid);
         assert(found&&found->output_type==type(product)&&found->output_count==amount);
     };
+    // Пустая сетка ничего не производит; плетёный шнур даёт две натяжные нити.
+    {
+        std::array<Item_Stack, 9> grid{};
+        assert(recipes.match(grid) == nullptr);
+        grid[4] = Item_Stack{type("Woven Cord"), 1};
+        matches(grid, "Tension Thread", 2);
+        grid[8] = stack("Sand");
+        assert(recipes.match(grid) == nullptr);
+    }
     const std::array<std::string,16> colors={"White","Orange","Magenta","Light Blue","Yellow","Lime","Pink",
         "Gray","Light Gray","Cyan","Purple","Blue","Brown","Green","Red","Black"};
     for(unsigned j=0;j<colors.size();++j){

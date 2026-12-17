@@ -11,10 +11,10 @@ namespace Panel_Layouts {
         constexpr float k_survival_height = 166.0f;
         constexpr glm::vec4 k_player_preview{32.0f, 8.0f, 44.0f, 70.0f};  // x, y, w, h (правее столбца брони)
         constexpr glm::vec2 k_armor_column{8.0f, 8.0f};                   // столбец слотов брони, шаг k_slot_pitch
-        constexpr glm::vec2 k_craft_label{80.0f, 6.0f};
-        constexpr glm::vec2 k_craft_grid_origin{80.0f, 18.0f};            // сетка 2x2, шаг k_slot_pitch
-        constexpr glm::vec2 k_craft_arrow{119.0f, 28.0f};
-        constexpr glm::vec2 k_craft_output{150.0f, 27.0f};
+        constexpr glm::vec2 k_craft_label{104.0f, 6.0f};
+        constexpr glm::vec2 k_craft_grid_origin{104.0f, 18.0f};            // сетка 2x2, шаг k_slot_pitch
+        constexpr glm::vec2 k_craft_arrow{139.0f, 28.0f};
+        constexpr glm::vec2 k_craft_output{156.0f, 27.0f};
         constexpr float k_survival_storage_y = 84.0f;
         constexpr float k_survival_hotbar_y = 142.0f;
 
@@ -81,13 +81,18 @@ namespace Panel_Layouts {
                     int k=slot.id-300;
                     slot.pos = {k<2?8.f:72.f, 12.f+float(k%2)*25.f};
                 }
-                if (slot.id >= 100 && slot.id < 104) slot.pos.x += 22.f;
-                if (slot.id == 200) slot.pos.x += 22.f;
+                if (slot.id >= 100 && slot.id < 104) slot.pos.x += 16.f;
+                if (slot.id == 200) slot.pos.x += 16.f;
                 slot.pos.y += 24.f;
             }
-            for(auto& label:layout.labels){label.pos.x+=22.f;label.pos.y+=24.f;}
-            for(auto& progress:layout.progress){progress.pos.x+=22.f;progress.pos.y+=24.f;}
+            for(auto& label:layout.labels){if(label.pos.y<20.f)label.pos.x+=16.f;label.pos.y+=24.f;}
+            for(auto& progress:layout.progress){progress.pos.x+=16.f;progress.pos.y+=24.f;}
             layout.preview_rect = {30.f,34.f,40.f,60.f};
+            for (auto& slot : layout.slots) {
+                if (slot.id >= Panel_Slot_Ids::k_inventory_amulet_base &&
+                    slot.id < Panel_Slot_Ids::k_inventory_amulet_base + Panel_Slot_Ids::k_inventory_amulet_count)
+                    slot.pos.x = 97.f;
+            }
             layout.slots.push_back({{176.f,166.f},Panel_Slot_Ids::k_creative_trash,false});
         } else {
             layout.labels.push_back({category_name,{8.f,29.f}});
@@ -120,7 +125,12 @@ namespace Panel_Layouts {
             layout.slots.push_back({{k_armor_column.x, k_armor_column.y + k_slot_pitch * static_cast<float>(i)},
                                     Panel_Slot_Ids::k_inventory_armor_base + i, false});
         }
-        layout.labels.push_back({tr("shield.offhand"),{114.f,63.f}});
+        for (int i = 0; i < Panel_Slot_Ids::k_inventory_amulet_count; ++i) {
+            layout.slots.push_back({{82.f,26.f+k_slot_pitch*static_cast<float>(i)},
+                                    Panel_Slot_Ids::k_inventory_amulet_base+i,false});
+        }
+        layout.labels.push_back({tr("panel.amulets"),{79.f,65.f}});
+        layout.labels.push_back({tr("shield.offhand"),{120.f,63.f}});
         layout.slots.push_back({{150.f,59.f},Panel_Slot_Ids::k_inventory_offhand,false});
         append_player_slots(layout, k_panel_margin, k_survival_storage_y, k_survival_hotbar_y, true, 0, hotbar_start);
         return layout;

@@ -29,6 +29,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "world/chunks/Chunk.h"
+#include "world/lighting/Light_System.h"
 #include "world/chunks/Chunk_Table.h"
 #include "world/chunks/Chunk_Retirement_Scan.h"
 #include "world/chunks/Chunk_Arrival_Journal.h"
@@ -40,11 +41,6 @@
 #include "world/chunks/Gpu_Promotion_Request_Inbox.h"
 #include "world/chunks/Gpu_Promotion_Commit_Inbox.h"
 #include "world/chunks/Gpu_Persistence_Region_Inbox.h"
-#include "world/chunks/Resident_Sky_Edit_Queue.h"
-#include "world/chunks/Resumable_Light_BFS.h"
-#include "world/chunks/Cooperative_Local_Block_Light.h"
-#include "world/chunks/Cooperative_Local_Sky_Light.h"
-#include "world/chunks/Sliced_Sky_Columns.h"
 #include "world/chunks/Chunk_Slot_Pool.h"
 #include "world/chunks/Mesh_Work_Budget.h"
 #include "world/chunks/Gpu_World_Streaming_Policy.h"
@@ -84,6 +80,7 @@ struct Renderable_Chunk {
 // the owner is at the barrier. No publication or chunk destruction during that batch.
 // Generation workers publish into protected result queues, not the resident table.
 class Chunk_Manager {
+    friend class Light_System;
     friend class Game; // guarded Vulkan frame borrow; no simulation access
 public:
     struct Gpu_Generation_Request {
@@ -178,7 +175,6 @@ private:
         std::vector<uint32_t> overlay_result;
         uint64_t overlay_edits = 0;
         OptiCraft::Vulkan::OverlayReference overlay_reference;
-        std::vector<uint32_t> overlay_sky;
     };
     struct Gpu_Column_Input {
         std::array<Gpu_Material_Column, Config::chunk_size * Config::chunk_size> columns{};
@@ -359,40 +355,7 @@ private:
     bool register_arrived_chunk(Chunk_Result& result);
     void apply_chunk_arrival_stage(const glm::ivec3& position, size_t stage);
 
-    // recompute_sky_lighting() normally runs once the whole load wave has drained (see the
-    // comment at its call site) — but m_requested_chunks can stay non-empty indefinitely
-    // during continuous exploration (load_around keeps adding new edge chunks faster than
-    // they finish) or with a large render distance, so "wait for exactly empty" alone could
-    // leave the world dark far longer than intended, or in the worst case never trigger at
-    // all for the whole session. This tracks which (chunk_x, chunk_z) columns have gained a
-    // newly loaded chunk since the last recompute — packed as (x<<32)|z, same scheme as the
-    // column_key used inside recompute_sky_lighting — so collect_finished_chunks can also
-    // force a recompute periodically as a fallback, scoped to just those columns rather than
-    // the whole loaded world (a full-world redo running several times a second is what
-    // previously made the game hang).
-    std::unordered_set<uint64_t> m_columns_pending_sky_recompute;
-    Sliced_Sky_Columns m_sky_column_slices;
-    // Изменённые игроком колонки нуждаются не только в прямом солнечном свете, но и в
-    // горизонтальном распространении в пещеры. Флаг идёт отдельно, чтобы обычная загрузка
-    // чанка оставалась дешёвой, а полная relight-работа выполнялась лениво по бюджету кадра.
-    struct Sunlight_Height_Column {
-        // Абсолютный Y верхнего блока, непрозрачного для солнечного света; world_min_y-1 = пусто.
-        std::array<int16_t, Config::chunk_size * Config::chunk_size> top{};
-        // Высоты рельефа из генератора — они не меняются, поэтому считаются один раз на колонку. Раньше каждый
-        // пересчёт колонки (а он идёт после прихода каждого её чанка) заново делал 1024 вызова get_height.
-        std::array<int16_t, Config::chunk_size * Config::chunk_size> generated{};
-        bool generated_valid = false;
-    };
-    // Кэш 2D heightmap на каждую загруженную/обновлявшуюся X/Z-колонку. Заполняется из
-    // локальных карт высот чанков + базовой высоты генератора, а не повторным проходом по Y.
-    std::unordered_map<uint64_t, Sunlight_Height_Column> m_sunlight_heightmap;
-    using Pending_Sky_Edit = Resident_Sky_Edit_Queue::Edit;
-    // Дедуплицированные X/Z-колонки правок: если игрок быстро ломает несколько блоков
-    // в одной вертикальной колонке, свет пересчитывается один раз по итоговому состоянию.
-    Resident_Sky_Edit_Queue m_pending_sky_edits;
-    int m_frames_since_sky_recompute = 0;
-    // Сколько кадров подряд колонку света неба откладывали, потому что приём чанков уже занял время кадра.
-    int m_sky_defer_frames = 0;
+    Light_System m_light_system{*this};
 
     // Горизонтальная позиция игрока в чанках (x, z) — вертикальный столбец загружается
     // целиком (см. Config::world_height_chunks), поэтому раньше здесь Y не хранился. Теперь
@@ -566,35 +529,6 @@ private:
     // Bits scheduled for this region/generation: caves=1, rivers=2. They can build in parallel.
     std::unordered_map<int64_t, uint8_t> m_region_prep_queued_mask;
 
-    // Позиции блоков-источников света (Sun Stone и любой будущий блок с light_emission > 0),
-    // сейчас размещённых игроком. Уровень не хранится тут отдельно — при пересчёте читается
-    // заново через get_block_world(pos), так что если блок под источником вдруг изменился
-    // (не должно происходить штатно, но на всякий случай) — пересчёт сам всё поправит.
-    // Хранятся ПО ЧАНКАМ (ключ — координаты чанка, значение — мировые позиции его источников):
-    // локальному пересчёту света нужны только источники в окрестности правки, а не весь список мира,
-    // и при загрузке чанка список его источников просто заменяется — без поиска дубликатов.
-    // Запись удаляется при выгрузке чанка и восстанавливается сканом при следующей загрузке.
-    // 32^3 = 32768 voxels: a local uint16 index is sufficient. Storing world
-    // ivec3 per glowing lava cell used 12 bytes/source and made Nether seas
-    // multiply the memory footprint of every loaded chunk.
-    std::unordered_map<glm::ivec3, std::vector<uint16_t>, Chunk_Key_Hash> m_light_sources, m_torch_sources;
-    // Чанки, пришедшие с пустой сеткой блочного света: свет соседей и их собственных источников
-    // дотягивается до них одним инкрементальным проходом (relight_block_light_new_chunks).
-    std::vector<glm::ivec3> m_chunks_pending_block_light;
-    // Persist only chunk coordinates between frames; never persist Chunk*.
-    Resumable_Light_BFS m_block_light_frontier;
-    Cooperative_Local_Block_Light m_local_block_light;
-    Cooperative_Local_Sky_Light m_local_sky_light;
-    struct Block_Light_Seed_Progress {
-        glm::ivec3 chunk{0};
-        size_t source_cursor = 0;
-        unsigned face = 0;
-        size_t face_cursor = 0;
-        bool sources_done = false;
-    };
-    std::optional<Block_Light_Seed_Progress> m_block_light_seed_progress;
-    void add_light_source(const glm::ivec3& world_pos,Block_Types type);
-    void remove_light_source(const glm::ivec3& world_pos,Block_Types type);
 
     // Содержимое блоков-контейнеров (сундук/верстак/печь), см. Block_Entity.h — плоская
     // карта по мировым координатам, а не часть Chunk, потому что таких блоков на весь мир
@@ -625,8 +559,6 @@ private:
     bool m_processing_fluid_ticks = false;
     Chunk_Coord_Set m_fluid_save_pending;
     std::deque<glm::ivec3> m_fluid_save_queue;
-    std::unordered_map<glm::ivec3, uint8_t, Chunk_Key_Hash> m_fluid_light_regions;
-    std::deque<glm::ivec3> m_fluid_light_queue;
     // Ставит/связывает/удаляет Block_Entity при постановке/поломке блока-контейнера —
     // вызывается из set_block_world, вынесено отдельно только чтобы не раздувать и без
     // того длинную функцию.
@@ -693,41 +625,9 @@ private:
     void stop_workers();
     void worker_loop(bool mesh_dedicated = false);
 
-    bool set_light_world(int wx, int wy, int wz, uint8_t level);
-    // Локальный пересчёт блочного света после правки блока в world_pos: очищается куб радиуса
-    // Config::max_light_level вокруг правки (дальше правка свет изменить не может) и заполняется
-    // заново от источников внутри куба и от неизменённых клеток сразу за его границей. Меши
-    // пересобираются только у чанков, где свет РЕАЛЬНО поменялся.
-    void relight_block_light_near(const glm::ivec3& world_pos);
-    // То же для произвольной коробки мировых координат (включительно). Пакетная запись
-    // (set_blocks_world_batch) пересчитывает свет один раз на всю коробку дерева.
-    void relight_block_light_box(int x0, int y0, int z0, int x1, int y1, int z1);
-    void queue_local_block_light_edit(int wx,int wy,int wz,int radius=Config::max_light_level);
-    void process_local_block_light();
-    void process_local_sky_light();
-    // Инкрементальный пересчёт для только что загруженных чанков (m_chunks_pending_block_light):
-    // свет только прибавляется, очистка не нужна; BFS и источники обрабатываются
-    // порциями, с возможностью продолжить после следующего кадра.
-    void relight_block_light_new_chunks(size_t max_chunks = 8);
-    // Локальный пересчёт света неба после правки: вертикальная тень пересчитывается только для
-    // колонки правки, горизонтальное растекание — в кубе вокруг неё (см. реализацию).
-    void refresh_sunlight_height_column(int chunk_x, int chunk_z);
-    int sunlight_height_at(int world_x, int world_z);
-    void queue_sunlight_rebuild(int chunk_x, int chunk_z);
-    void queue_sunlight_edit(int world_x, int world_y, int world_z);
-    void process_pending_sky_edits(size_t max_jobs = 1);
-    void relight_sky_light_box(int x0, int y0, int z0, int x1, int y1, int z1);
-    // Scoped to the given (chunk_x, chunk_z) columns (packed (x<<32)|z) rather than the whole
-    // loaded world - see the comment at the implementation and at m_columns_pending_sky_recompute.
-    void recompute_sky_lighting(const std::unordered_set<uint64_t>& changed_chunk_columns,
-                                int only_chunk_y = std::numeric_limits<int>::max(),
-                                bool refresh_heightmap = true);
 
 public:
-    struct Visual_Block_Light {
-        std::array<float,4> center_radius{};    // world xyz, radius
-        std::array<float,4> color_intensity{};  // RGB, intensity
-    };
+    using Visual_Block_Light = Light_System::Visual_Block_Light;
     // Select a bounded number of nearest known block emitters; never scan all
     // voxels or all loaded chunks per frame. Baked block-light remains present
     // for emitters not in this camera-local list (including GPU-only chunks).
@@ -762,11 +662,7 @@ public:
             m_world_generator = generator.get();
             m_generator_binding.bind(std::move(generator));
         }
-        m_sunlight_heightmap.clear();
-        m_columns_pending_sky_recompute.clear();
-        m_pending_sky_edits.clear();
-        m_local_block_light.clear();
-        m_local_sky_light.clear();
+        m_light_system.clear();
     }
     // Генератор мира (для запросов биома, например спавном мобов); nullptr, если не задан.
     const World_Generator* world_generator() const noexcept { return m_generator_binding.get(); }

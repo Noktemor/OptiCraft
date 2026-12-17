@@ -1,3 +1,4 @@
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));root=p.parse_args().project
@@ -10,10 +11,10 @@ def ordered(s,*parts):
   i=s.find(part,i+1)
   if i<0:return False
  return True
-g=read('src/core/game/Game.cpp');w=read('src/rendering/vulkan/streaming/BoundedPersistenceWorker.h');r=read('src/rendering/vulkan/streaming/OwnedChunkPersistence.h');t=read('src/world/chunks/Chunk_Table.h');o=read('src/rendering/vulkan/streaming/OwnedWorldRuntime.h')
-save=body(g,'bool Game::save_world()')+body(g,'bool Game::write_checkpoint_payload()');flush=r[r.find('bool flushAcceptedWrites()'): ] if 'bool flushAcceptedWrites()' in r else '';pump=r[r.find('Result pump('):r.find('bool flushAcceptedWrites()')] if 'bool flushAcceptedWrites()' in r else r
+g=read_game_sources(Path(__file__).resolve().parents[1]);w=read('src/rendering/vulkan/streaming/BoundedPersistenceWorker.h');r=read('src/rendering/vulkan/streaming/OwnedChunkPersistence.h');t=read('src/world/chunks/Chunk_Table.h');o=read('src/rendering/vulkan/streaming/OwnedWorldRuntime.h')
+save=body(g,'bool Game::save_world_impl(' if 'bool Game::save_world_impl(' in g else 'bool Game::save_world()')+body(g,'bool Game::write_checkpoint_payload(');flush=r[r.find('bool flushAcceptedWrites()'): ] if 'bool flushAcceptedWrites()' in r else '';pump=r[r.find('Result pump('):r.find('bool flushAcceptedWrites()')] if 'bool flushAcceptedWrites()' in r else r
 checks={
- 'GPU completion before CPU flush and publication':ordered(save,'flushOwnedWrites','m_chunk_manager_ptr->save_all()','m_world_file.checkpoint'),
+ 'GPU completion before CPU flush and publication':ordered(save,'flushOwnedWrites','m_chunk_manager_ptr->save_all()','m_world_session.file().checkpoint'),
  'failed GPU write aborts save':ordered(save,'if(!gpu_saved)','return false;','m_chunk_manager_ptr->save_all()'),
  'wait uses condition variable and terminal states':ordered(w,'State wait(','cv_.wait','State::Queued','State::Running'),
  'retry requires owner validation':ordered(flush,'worker_.settle','claimedChunkCurrent','ownedPromotionCurrent'),

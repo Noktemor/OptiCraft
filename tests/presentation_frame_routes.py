@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse,zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive',type=Path);a=p.parse_args();root=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (root/n).read_text()
-g=read('src/core/game/Game.cpp');exchange=read('src/core/game/Game_Frame_Exchange.h');h=read('src/hud/Hud.cpp');f=g[g.index('void Game::render_gameplay('):g.index('bool Game::start_iso_capture(')];pub=g[g.index('void Game::publish_frame_view('):g.index('void Game::reset_player_interpolation(')];hot=h[h.index('void Hud::draw_hotbar('):h.index('void Hud::draw_vignette(')]
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));exchange=read('src/core/game/Game_Frame_Exchange.h');h=read('src/hud/Hud.cpp');f=g[g.index('void Game::render_gameplay('):g.index('bool Game::start_iso_capture(')];pub=g[g.index('void Game::publish_frame_view('):g.index('void Game::reset_player_interpolation(')];hot=h[h.index('void Hud::draw_hotbar('):h.index('void Hud::draw_vignette(')]
 checks={
 'frontend orientation only; retained simulation position':'m_camera_ptr->get_position()' not in f and 'frame_view->visual_feet' in f and 'm_camera_ptr->get_front()' in f,
 'presentation uses current projection and tick captures its own view':'glm::lookAt(camera_position,camera_position+camera_front,camera_up)' in f and 'm_camera_ptr->get_projection_matrix(aspect_ratio)' in f and 'frame.fov = view.fov' in pub and 'Gameplay_Step_View::capture(*m_camera_ptr,*m_window_ptr)' in pub,

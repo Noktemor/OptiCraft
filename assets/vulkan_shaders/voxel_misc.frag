@@ -126,7 +126,7 @@ void main(){
     vec3 lighting=atmosphericLight(sky,block,projection.eyeAmbient.w,normal,sun,atmosphericDistance(range));
     vec3 local=scenePointLightingAtRange(worldPosition,normal,block,range2);
     vec3 held=dynamicLightAtRange(worldPosition,normal,projection.eyeAmbient.xyz,projection.heldLight,range);
-    vec3 shade=max(min(lighting+.40*local,vec3(1.55)),held);
+    vec3 shade=max(min(lighting+.40*local,vec3(1.55)),held)+sceneSolarLighting(worldPosition,normal);
     if(isBlended==0u && (kind&4u)==0u)shade*=ambientOcclusion(range);
     float fogAmount=smoothstep(projection.fogColorStart.w,projection.fogEnd.x,range);
     vec3 fogTint=atmosphericFogColor(projection.fogColorStart.rgb,eyeDelta,sun,fogAmount);

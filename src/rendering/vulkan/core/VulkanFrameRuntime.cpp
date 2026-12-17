@@ -1,3 +1,4 @@
+#include "OptiCraft_Version.h"
 #include <cstdlib>
 #include <cstdio>
 #include <thread>
@@ -167,8 +168,8 @@ void VulkanFrameRuntime::initialize(GLFWwindow* window, GpuPreference preference
                 })) throw std::runtime_error("--validation requested but VK_LAYER_KHRONOS_validation is absent");
         }
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "OptiCraft 0.14.0";
-        app.applicationVersion = VK_MAKE_VERSION(0, 14, 0);
+        app.pApplicationName = "OptiCraft " OPTICRAFT_VERSION_TEXT;
+        app.applicationVersion = VK_MAKE_VERSION(OPTICRAFT_VERSION_MAJOR, OPTICRAFT_VERSION_MINOR, OPTICRAFT_VERSION_PATCH);
         app.pEngineName = "OptiCraft";
         app.engineVersion = VK_MAKE_VERSION(0, 14, 0);
         app.apiVersion = VK_API_VERSION_1_2;

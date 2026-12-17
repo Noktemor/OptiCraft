@@ -142,15 +142,35 @@ bool Window::initialize(bool try_vulkan) {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         m_vk_window = glfwCreateWindow(m_width, m_height, m_title.c_str(), nullptr, nullptr);
-        if (m_vk_window) attach_callbacks(m_vk_window);
+        if (m_vk_window) {
+            m_window_ptr=m_vk_window;
+            attach_callbacks(m_vk_window);
+            int w=0,h=0;
+            glfwGetFramebufferSize(m_vk_window,&w,&h);
+            update_framebuffer_size(w,h);
+            m_is_open=true;
+            return true;
+        }
         else LOG_WARN("Vulkan window creation failed; selecting OpenGL");
     } else if (try_vulkan) {
         LOG_WARN("Vulkan loader unavailable; selecting OpenGL");
     }
 
+    return initialize_opengl();
+}
+
+bool Window::initialize_opengl() {
+    if (m_gl_window && m_gl_ready) return true;
     // Ask for a modern context first so EXT/NV mesh shading can be used when the driver
     // exposes it. Keep the GL 4.3 fallback because the existing compute mesher needs 4.3,
     // not 4.6; machines without mesh shaders therefore keep working unchanged.
+    int window_width=m_width, window_height=m_height;
+    int window_x=0, window_y=0;
+    const bool replacing_visible_vulkan=is_vulkan() && glfwGetWindowAttrib(m_vk_window,GLFW_VISIBLE);
+    if (replacing_visible_vulkan) {
+        glfwGetWindowSize(m_vk_window,&window_width,&window_height);
+        glfwGetWindowPos(m_vk_window,&window_x,&window_y);
+    }
     const char* present_mode=std::getenv("OPTICRAFT_ASYNC_GL_PRESENT");
     const bool request_async=!present_mode || std::strcmp(present_mode,"0")!=0;
     constexpr int requested_versions[][2] = {{4, 6}, {4, 5}, {4, 3}};
@@ -163,20 +183,19 @@ bool Window::initialize(bool try_vulkan) {
         // A release-triggered flush could move the original stall back to
         // the frontend. Enable hand-off only if the driver honors this hint.
         if (request_async) glfwWindowHint(GLFW_CONTEXT_RELEASE_BEHAVIOR,GLFW_RELEASE_BEHAVIOR_NONE);
-        m_window_ptr = glfwCreateWindow(m_width, m_height, m_title.c_str(), nullptr, nullptr);
-        if (m_window_ptr) {
-            m_gl_window = m_window_ptr;
+        m_gl_window = glfwCreateWindow(window_width, window_height, m_title.c_str(), nullptr, nullptr);
+        if (m_gl_window) {
             LOG_INFO("Created OpenGL context request " + std::to_string(version[0]) + "." +
                      std::to_string(version[1]));
             break;
         }
     }
-    if (!m_window_ptr) {
+    if (!m_gl_window) {
         LOG_ERROR("Failed to create an OpenGL 4.3+ core context");
         return false;
     }
 
-    glfwMakeContextCurrent(m_window_ptr);
+    glfwMakeContextCurrent(m_gl_window);
     m_async_present=request_async &&
         glfwGetWindowAttrib(m_gl_window,GLFW_CONTEXT_RELEASE_BEHAVIOR)==GLFW_RELEASE_BEHAVIOR_NONE;
     // Make VSync explicit: if swap time remains near 16.6 ms with this disabled,
@@ -184,7 +203,7 @@ bool Window::initialize(bool try_vulkan) {
     glfwSwapInterval(Config::vsync_enabled ? 1 : 0);
     LOG_INFO(std::string("VSync: ") + (Config::vsync_enabled ? "on" : "off"));
 
-    if (!gladLoadGL((GLADloadfunc)glfwGetProcAddress)) {
+    if (glfwGetCurrentContext()!=m_gl_window || !gladLoadGL((GLADloadfunc)glfwGetProcAddress)) {
         LOG_ERROR("Failed to initialize GLAD");
         return false;
     }
@@ -214,6 +233,9 @@ bool Window::initialize(bool try_vulkan) {
     glCullFace(GL_BACK);
     glFrontFace(GL_CCW);
 
+    if (replacing_visible_vulkan) glfwSetWindowPos(m_gl_window,window_x,window_y);
+    m_gl_ready=true;
+    if (!m_window_ptr) m_window_ptr=m_gl_window;
     attach_callbacks(m_gl_window);
     int framebuffer_width = 0, framebuffer_height = 0;
     glfwGetFramebufferSize(m_gl_window, &framebuffer_width, &framebuffer_height);
@@ -240,8 +262,7 @@ void Window::select_vulkan(bool enabled) {
     if (!next) return;
     if (m_window_ptr && m_window_ptr != next) glfwHideWindow(m_window_ptr);
     m_window_ptr = next;
-    // Keep the legacy resource context current, but never present it in Vulkan mode.
-    glfwMakeContextCurrent(m_gl_window);
+    glfwMakeContextCurrent(enabled ? nullptr : m_gl_window);
     int w=0,h=0;
     glfwGetFramebufferSize(next,&w,&h);
     update_framebuffer_size(w,h);

@@ -23,7 +23,7 @@ public:
         const auto eye=glm::vec3(m_view*glm::vec4(feet,1.f));
         if(glm::dot(eye,eye)>48.f*48.f)return;
         // Existing colored wool atlas tiles are fully opaque. Sample their centers.
-        constexpr int palette[]={468,465,466,469,475,463,471,262,470,472};
+        constexpr int palette[]={468,465,466,469,475,463,471,262,470,472,463};
         static_assert(sizeof(palette)/sizeof(*palette)==status_effect_count);
         const auto& slots=effects.slots();
         const double seed=double(feet.x)*.173+double(feet.z)*.319;

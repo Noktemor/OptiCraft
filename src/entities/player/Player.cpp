@@ -1,3 +1,4 @@
+#include "entities/player/Thorn_Crown.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -89,7 +90,7 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
     const bool continuing_amber_slide=m_amber_sliding;
     m_amber_sliding=false;
     if(m_health>0){
-        heal(m_effects.update(delta_time));
+        heal(m_effects.update(delta_time,m_thorn_crown?Thorn_Crown::negative_timer_rate:1.f));
         const int poison=m_effects.take_poison_ticks();
         if(poison>0&&m_fall_damage_enabled)
             m_health=std::max(1,m_health-m_absorption.pass_damage(poison));
@@ -158,10 +159,19 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
     const bool sneaking = !m_is_flying && m_pending_input.crouch;
     // Бег: Ctrl на земле при движении вперёд; при приседе и в полёте не работает.
     const bool sprinting = !m_is_flying && !sneaking && m_pending_input.sprint && m_pending_input.forward > 0.0f;
+    const bool sprint_ground=sprinting&&!wet.body_in_liquid&&!web&&m_on_ground;
+    const float mantle_factor=m_moon_mantle?.96f:1.f;
+    const float halo_acceleration=m_sun_halo?1.5f:1.f;
+    m_crown_sprint=Thorn_Crown::advance_sprint(m_crown_sprint,
+        delta_time*mantle_factor*halo_acceleration,m_thorn_crown&&sprint_ground);
+    // Разгон ореола действует и без венца, а зелья скорости считаются отдельно.
+    m_halo_sprint=m_sun_halo&&sprint_ground
+        ? std::min(1.f,m_halo_sprint+delta_time*mantle_factor*halo_acceleration) : 0.f;
     const float current_speed = (m_is_flying ? m_fly_speed
     : (sneaking ? m_move_speed * Config::player_sneak_speed_multiplier
            : (sprinting ? m_move_speed * Config::player_sprint_speed_multiplier : m_move_speed)))
-        * Liquid_Physics::horizontal_drag(wet) * m_effects.speed_factor();
+        * Liquid_Physics::horizontal_drag(wet) * m_effects.speed_factor()
+        * (m_is_flying?1.f:mantle_factor) * (Thorn_Crown::sprint_factor(m_crown_sprint)+.20f*m_halo_sprint);
 
     if (m_pending_input.forward != 0.0f || m_pending_input.strafe != 0.0f) {
         glm::vec3 move_direction = forward * m_pending_input.forward + right * m_pending_input.strafe;
@@ -239,7 +249,7 @@ void Player::update(float delta_time, const Chunk_Manager& chunk_manager) {
                 m_velocity.y, delta_time, m_pending_input.crouch, true);
         }
     } else {
-        m_velocity.y += m_gravity * delta_time;
+        m_velocity.y += m_gravity * delta_time * (m_moon_amulet?.55f:1.f);
     }
     if(web){m_velocity.y=Web_Contact::vertical(m_velocity.y);m_fall_start_height=m_position.y;}
     m_on_ground = false;
@@ -581,9 +591,29 @@ bool Player::would_fit_at_height(float height, const Chunk_Manager& chunk_manage
 }
 
 void Player::take_damage(int amount) {
+    take_damage_impl(amount,false);
+}
+
+void Player::set_celestial_equipment(bool sun_halo,bool moon_mantle,bool moon_amulet) noexcept {
+    m_sun_halo=sun_halo;
+    m_moon_mantle=moon_mantle;
+    m_moon_amulet=moon_amulet;
+    m_effects.set_equipment_fire_resistance(sun_halo);
+    if (!sun_halo) m_halo_sprint=0.f;
+}
+
+void Player::set_thorn_crown(bool equipped,bool pay_transition) {
+    if (equipped==m_thorn_crown) return;
+    m_thorn_crown=equipped;
+    m_crown_sprint=0.f;
+    if (pay_transition) take_damage_impl(Thorn_Crown::transition_damage,true);
+}
+
+void Player::take_damage_impl(int amount,bool direct) {
     if (amount <= 0 || !is_alive()) return;
-    const int reduced=std::max(1,int(std::lround(amount*m_effects.damage_factor())));
-    m_health=std::max(0,m_health-m_absorption.pass_damage(reduced));
+    const int hp_loss=direct?amount:m_absorption.pass_damage(
+        std::max(1,int(std::lround(amount*m_effects.damage_factor()))));
+    m_health=std::max(0,m_health-hp_loss);
     if(!m_health){
         m_absorption={};
         if(m_rescue_hook&&m_rescue_hook(m_rescue_ctx)){
@@ -605,7 +635,8 @@ void Player::heal(int amount) {
 }
 
 void Player::apply_fall_damage(float scale) {
-    const float fall_distance = m_fall_start_height - m_position.y;
+    // Сниженная гравитация позволяет прыгать выше и делает удар о землю слабее.
+    const float fall_distance = (m_fall_start_height - m_position.y)*(m_moon_amulet?.55f:1.f);
     if (fall_distance <= Config::fall_damage_safe_height) return;
 
     // Feather Falling: each level reduces fall damage by 12% (48% at level IV).
@@ -636,6 +667,7 @@ void Player::respawn(const glm::vec3& position) {
 
 void Player::add_exhaustion(float amount) {
     if (!m_hunger_enabled || amount <= 0.0f) return;
+    if (m_sun_halo) amount *= 1.35f;
     m_exhaustion += amount;
 }
 

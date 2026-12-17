@@ -83,15 +83,6 @@ public:
         job_->identity=std::move(input.identity_);
         return true;
     }
-    // Explicit GPU-light bootstrap. Zero is provisional, not authoritative light.
-    // Only call when both resident light schedulers are active for this world,
-    // with known sky boundary and a path to populate the required halo. Promotion
-    // must use Stage73 readiness checks. This does not register those schedulers.
-    bool start_prepared_gpu_lighting(const Chunk_Manager::Gpu_Generation_Request& request,
-                                    Gpu_Owned_Worldgen_Input&& input,uint64_t priority=0) {
-        if(!start_prepared(request,std::move(input),{0u},priority))return false;
-        job_->gpuLighting=true;return true;
-    }
     // Cancel only the pending CPU exclusion. GPU work, if submitted, is
     // drained by poll before a new request is accepted. No stale publication.
     void cancel() {
@@ -154,8 +145,6 @@ public:
         // uniform metadata promise or geometry LOD inferred from unknown bytes.
         packet.meshKinds=3;
         packet.lightWords=std::move(job.light);
-        packet.gpuBlockLightOwned=job.gpuLighting;
-        packet.lightOwnershipRevision=job.gpuLighting?1:0;
         packet.overlayReference={snapshot,snapshot->ticket};
         try {
             auto owned=submitClaimedGpuChunk(manager_,stream_,req.claim,std::move(packet));
@@ -176,7 +165,6 @@ private:
         const World_Generator* world;
         std::optional<Gpu_Overlay_Work> certifiedWork; // engaged while Base is in flight
         std::optional<Gpu_Owned_Worldgen_Identity> identity;
-        bool gpuLighting=false;
     };
     Chunk_Manager& manager_;
     std::shared_ptr<const OptiCraft::Gpu_Claim_Read_View> claimView_;

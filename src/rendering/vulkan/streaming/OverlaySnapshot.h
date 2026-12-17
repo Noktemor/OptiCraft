@@ -1,6 +1,5 @@
 #pragma once
 #include "world/generation/Gpu_Overlay_Reference.h"
-#include "rendering/vulkan/lighting/SkyRoofPalette.h"
 #include "world/generation/Gpu_Village_Readback_Proof.h"
 #include "world/generation/Gpu_Village_Parity_Reference.h"
 #include "rendering/vulkan/core/VulkanDeviceBuffer.h"
@@ -24,7 +23,6 @@ struct OverlaySnapshot {
     // Optional 96 KiB post-fence host proof, for the private village result only.
     // Never attached to normal streamed chunks.
     std::shared_ptr<const Gpu_Village_Readback_Proof::Proof> villageReadbackProof;
-    SkyRoofPalette skyRoof{};
 };
 inline std::shared_ptr<OverlaySnapshot> acquireOverlay(const OverlayReference& ref,VkDevice device) {
     auto p=ref.source.lock();

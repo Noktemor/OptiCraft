@@ -3,7 +3,6 @@
 #include "rendering/vulkan/meshing/VulkanGpuMesher.h"
 #include "rendering/vulkan/meshing/VulkanMiscMesher.h"
 #include "rendering/vulkan/rendering/SurfaceLod.h"
-#include "rendering/vulkan/lighting/LightVerticalBounds.h"
 
 #include <algorithm>
 #include <array>
@@ -97,7 +96,6 @@ void VulkanChunkStreamGpu::initialize(VkPhysicalDevice physical,VkDevice device,
         appearance_.resize(config.maxResident);
         miscFaces_.resize(config.maxResident);
         repeated_.resize(config.maxResident);
-        skyRoofs_.resize(config.maxResident);
         dataSerials_.resize(config.maxResident);
         dirtyGeometry_.reserve(config.maxResident);
         stagingBytes_.reserve(size_t(stagingCapacity));
@@ -105,9 +103,6 @@ void VulkanChunkStreamGpu::initialize(VkPhysicalDevice physical,VkDevice device,
 }
 void VulkanChunkStreamGpu::submit(std::vector<LiveChunkPacket>&& packets) {
     if (!planner_) throw std::logic_error("VulkanChunkStreamGpu not initialized");
-    if(!config_.indirectVoxelPages && std::any_of(packets.begin(),packets.end(),
-        [](const auto& p){return p.gpuBlockLightOwned;}))
-        throw std::invalid_argument("GPU block-light ownership requires indirect voxel pages");
     for(const auto& packet:packets)if(packet.gpuSourceLease &&
         acquireOverlay(packet.overlayReference,device_)!=packet.gpuSourceLease)
         throw LodControlSourceMissing("Vulkan stream: GPU source lease invalid");
@@ -125,8 +120,7 @@ void VulkanChunkStreamGpu::submit(std::vector<LiveChunkPacket>&& packets) {
 bool VulkanChunkStreamGpu::submitGpuSnapshot(LiveChunkPacket&& packet) {
     if(!planner_)throw std::logic_error("VulkanChunkStreamGpu not initialized");
     if(packet.lodOnly || packet.lightOnly || packet.gpuSourceLease ||
-       !packet.blockWords.empty() || packet.metaWords.size()>1 ||
-       (packet.gpuBlockLightOwned && !config_.indirectVoxelPages))
+       !packet.blockWords.empty() || packet.metaWords.size()>1)
         throw std::invalid_argument("Invalid GPU source-only packet");
     auto source=acquireOverlay(packet.overlayReference,device_);
     if(!source)return false;
@@ -252,7 +246,7 @@ void VulkanChunkStreamGpu::retireOwnedIdle() {
     for(const auto& [key,e]:owned_)planner_->retireForReplacement(key);
     owned_.clear();
     for(auto& frame:readbacks_)if(frame.snapshot && frame.snapshot->promotion){frame.snapshot.reset();frame.ready=false;}
-    ++lightFrameSerial_;lightFrameCmd_=VK_NULL_HANDLE;lightFrameSlot_=UINT32_MAX;
+    ++streamFrameSerial_;streamFrameCmd_=VK_NULL_HANDLE;streamFrameSlot_=UINT32_MAX;
 }
 void VulkanChunkStreamGpu::evict(ChunkKey key) {
     if (!planner_) throw std::logic_error("VulkanChunkStreamGpu not initialized");
@@ -293,7 +287,6 @@ void VulkanChunkStreamGpu::recordFirstAppearance(VkCommandBuffer cmd,uint32_t sl
     if(!resident || resident->generation!=generation)return;
     const float start=std::isfinite(sceneTime)?std::max(0.f,sceneTime):0.f;
     // Encode float seconds plus one. 0/1 remain legacy sentinels; opaque
-    // source.w still tests nonzero for the resident skylight slot API.
     const uint32_t encoded=std::bit_cast<uint32_t>(start+1.f);
     appearance_[slot]=encoded;
     vkCmdUpdateBuffer(cmd,opaqueSlots_.buffer(),
@@ -369,133 +362,9 @@ void VulkanChunkStreamGpu::tryShrinkChannels(uint32_t frameSlot,bool idle,bool q
         return;
     }
 }
-bool VulkanChunkStreamGpu::currentLightFrame(VkCommandBuffer cmd,uint32_t frameSlot,uint64_t serial) const noexcept {
-    return device_ && config_.indirectVoxelPages && cmd && cmd==lightFrameCmd_ &&
-        frameSlot==lightFrameSlot_ && serial==lightFrameSerial_;
-}
-bool VulkanChunkStreamGpu::uniformSkyOccluder(ChunkKey key,std::span<const uint32_t> skyBits) const {
-    if(!planner_ || !config_.indirectVoxelPages || skyBits.size()!=2048)return false;
-    const auto r=planner_->lookup(key);if(!r)return false;
-    const auto& page=pages_[0].at(r->slot);
-    if(!page.active || !page.uniform)return false;
-    const uint32_t a=page.value&65535u,b=page.value>>16u;
-    return !(skyBits[a/32u]&(1u<<(a%32u))) && !(skyBits[b/32u]&(1u<<(b%32u)));
-}
-bool VulkanChunkStreamGpu::skyOccluder(ChunkKey key,std::span<const uint32_t> skyBits) const {
-    if(!planner_ || !config_.indirectVoxelPages || skyBits.size()!=2048)return false;
-    const auto r=planner_->lookup(key);if(!r)return false;
-    const auto& page=pages_[0].at(r->slot);
-    if(!page.active)return false;
-    if(page.uniform)return uniformSkyOccluder(key,skyBits);
-    const auto& roof=skyRoofs_[r->slot];
-    if(!roof.count)return false;
-    for(uint8_t i=0;i<roof.count;++i){const auto id=roof.ids[i];
-        if(skyBits[id/32u]&(1u<<(id%32u)))return false;
-    }
-    return true;
-}
-std::optional<VulkanChunkStreamGpu::LightFrameSnapshot> VulkanChunkStreamGpu::lightFrameSnapshot(
-        VkCommandBuffer cmd,uint32_t frameSlot,std::span<const ChunkHandle> core,uint32_t maxJobs,
-        std::optional<int32_t> skyCeiling,bool coreOnly,bool partialHalo,std::span<const uint32_t> skyBits) const {
-    if((partialHalo && (coreOnly || core.size()!=1 || maxJobs<27)) ||
-       !currentLightFrame(cmd,frameSlot,lightFrameSerial_) || core.empty() || core.size()>maxJobs)
-        return std::nullopt;
-    const LightVerticalBounds bounds{worldLightBounds.low,skyCeiling.value_or(worldLightBounds.high)};
-    if(bounds.high>worldLightBounds.high || bounds.high<bounds.low)return std::nullopt;
-    LightFrameSnapshot result;
-    result.serial=lightFrameSerial_;
-    result.slots.resize(planner_->capacity());
-    result.core.reserve(core.size());
-    std::unordered_set<uint32_t> seenCore;
-    std::optional<int32_t> dimension;
-    std::vector<StreamResident> centers;
-    centers.reserve(core.size());
-    for(const auto& h:core){
-        auto r=planner_->slotInfo(h.slot);
-        if(!h || !r || r->generation!=h.generation || !seenCore.insert(h.slot).second ||
-           (dimension && *dimension!=r->key.dimension))return std::nullopt;
-        if(!bounds.contains(r->key.y))return std::nullopt;
-        dimension=r->key.dimension;
-        centers.push_back(*r);result.core.push_back(h.slot);
-    }
-    // Capture only the required halo, using current stable-slot/page ownership.
-    // Producer submit/evict only queues requests; record() is the sole committer.
-    result.selected=result.core;
-    uint32_t captured=0;
-    const auto capture=[&](ChunkKey k){
-        const auto r=planner_->lookup(k);
-        if(!r)return false;
-        auto& s=result.slots[r->slot];
-        if(s.source[3])return true;
-        if(++captured>maxJobs)return false;
-        if(!seenCore.contains(r->slot))result.selected.push_back(r->slot);
-        const auto& block=pages_[0].at(r->slot);
-        const auto& light=pages_[2].at(r->slot);
-        if(!block.active || !light.active)return false;
-        s.source={block.value,0,0,1};
-        s.origin={int32_t(int64_t(k.x)*32),int32_t(int64_t(k.y)*32),int32_t(int64_t(k.z)*32),
-            int32_t(kVoxelAddressFlag|(block.uniform?kVoxelUniformBlock:0u)|(light.uniform?kVoxelUniformLight:0u))};
-        s.neighborB[3]=int32_t(light.value);
-        for(int f=0;f<6;++f){
-            const auto key=neighborKey(k,f/2,(f&1)?1:-1);
-            const auto n=key?planner_->lookup(*key):std::nullopt;
-            const int32_t id=n?int32_t(n->slot):-1;
-            if(f<4)s.neighborA[f]=id;else s.neighborB[f-4]=id;
-        }
-        return true;
-    };
-    if(coreOnly){
-        for(const auto& c:centers)if(!capture(c.key))return std::nullopt;
-        return result;
-    }
-    for(const auto& c:centers)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
-        auto k=c.key;k.x+=x;k.y+=y;k.z+=z;
-        if(!bounds.contains(k.y))continue;
-        if(partialHalo && !planner_->lookup(k))continue;
-        if(!capture(k))return std::nullopt;
-    }
-    // Provisional sky: extend contiguous upper chains a layer at a time.
-    // Never jump a missing page or exceed the existing scratch budget.
-    // Certified opaque top planes terminate chains just as in exact sky.
-    // Partial results are render-only, even if some columns reach the ceiling.
-    if(partialHalo && skyCeiling){
-        const auto center=centers.front().key;
-        std::array<bool,9> open{};
-        for(int x=-1;x<=1;++x)for(int z=-1;z<=1;++z){
-            auto k=center;k.x+=x;k.z+=z;++k.y;
-            open[size_t((x+1)*3+z+1)]=k.y<=*skyCeiling && bool(planner_->lookup(k)) && !skyOccluder(k,skyBits);
-        }
-        for(int64_t y=int64_t(center.y)+2;y<=*skyCeiling && captured<maxJobs;++y){
-            bool any=false;
-            for(int x=-1;x<=1 && captured<maxJobs;++x)for(int z=-1;z<=1 && captured<maxJobs;++z){
-                auto& active=open[size_t((x+1)*3+z+1)];if(!active)continue;
-                auto k=center;k.x+=x;k.z+=z;k.y=int32_t(y);
-                if(!planner_->lookup(k)){active=false;continue;}
-                if(!capture(k))return std::nullopt;
-                if(skyOccluder(k,skyBits))active=false;
-                any=true;
-            }
-            if(!any)break;
-        }
-        return result;
-    }
-    // Only direct sky can originate more than one chunk above a core.
-    // A committed opaque top plane cuts off that column, but never skip any
-    // mandatory halo page. Unknown pages require the usual ceiling chain.
-    if(skyCeiling){
-        for(const auto& c:centers)for(int x=-1;x<=1;++x)for(int z=-1;z<=1;++z){
-            auto k=c.key;k.x+=x;k.z+=z;k.y=int32_t(std::min<int64_t>(int64_t(k.y)+1,*skyCeiling));
-            while(k.y<*skyCeiling && !skyOccluder(k,skyBits)){
-                ++k.y;
-                if(!capture(k))return std::nullopt;
-            }
-        }
-    }
-    return result;
-}
 bool VulkanChunkStreamGpu::recordResidentReadback(VkCommandBuffer cmd,uint32_t frameSlot,ChunkHandle handle){
-    if(!device_ || !cmd || cmd!=lightFrameCmd_ || frameSlot>=kFrameSlots ||
-       frameSlot!=lightFrameSlot_ || !handle)return false;
+    if(!device_ || !cmd || cmd!=streamFrameCmd_ || frameSlot>=kFrameSlots ||
+       frameSlot!=streamFrameSlot_ || !handle)return false;
     auto& frame=readbacks_[frameSlot];
     if(frame.snapshot)return false;
     const auto resident=planner_->slotInfo(handle.slot);
@@ -630,8 +499,8 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
     if (!device_ || !primary || frameSlot>=kFrameSlots)
         throw std::invalid_argument("VulkanChunkStreamGpu::record invalid frame");
     // Invalidate even on a no-op record or a reused command-buffer handle.
-    ++lightFrameSerial_;lightFrameCmd_=VK_NULL_HANDLE;lightFrameSlot_=UINT32_MAX;
-    const auto finish=[&]{lightFrameCmd_=primary;lightFrameSlot_=frameSlot;};
+    ++streamFrameSerial_;streamFrameCmd_=VK_NULL_HANDLE;streamFrameSlot_=UINT32_MAX;
+    const auto finish=[&]{streamFrameCmd_=primary;streamFrameSlot_=frameSlot;};
     // beginFrame has waited this slot's fence; all earlier queue work and the
     // previous migration using these source buffers have completed.
     for(auto& old:retiredVoxels_[frameSlot])old.destroy();
@@ -644,7 +513,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
     if(config_.indirectVoxelPages && config_.growVoxelArenas){
         admit=[&](uint32_t slot,const LiveChunkPacket& packet,bool uploadVoxels){
             if(!uploadVoxels)return true;
-            const std::array<bool,3> dense{packet.blockWords.size()!=1,packet.metaWords.size()!=1,packet.lightWords.size()!=1 || packet.gpuBlockLightOwned};
+            const std::array<bool,3> dense{packet.blockWords.size()!=1,packet.metaWords.size()!=1,packet.lightWords.size()!=1};
             auto next=planned;
             for(size_t k=0;k<3;++k){
                 const auto& old=pages_[k].at(slot);
@@ -687,7 +556,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
             else ++it;
         }
     }
-    batch.streamOwner=this;batch.streamRecordSerial=lightFrameSerial_;
+    batch.streamOwner=this;batch.streamRecordSerial=streamFrameSerial_;
     const bool quiescent=batch.uploads.empty() && planner_->pendingCount()==0;
     tryShrinkChannels(frameSlot,quiescent && batch.releases.empty(),quiescent,optionalBudget);
     const bool migrating=std::any_of(retiredVoxels_[frameSlot].begin(),retiredVoxels_[frameSlot].end(),
@@ -732,12 +601,12 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         }
     };
     auto channel=[&](uint32_t slot,size_t kind,VkDeviceSize bytes,
-                     const std::vector<uint32_t>& words,std::vector<VkBufferCopy>& copies,bool forceDense=false,
+                     const std::vector<uint32_t>& words,std::vector<VkBufferCopy>& copies,
                      const std::shared_ptr<OverlaySnapshot>& source={}){
         if(config_.indirectVoxelPages){
             auto& pool=pages_[kind];
             const auto old=pool.at(slot);
-            const auto next=pool.set(slot,words.size()==1 && !forceDense,words[0]);
+            const auto next=pool.set(slot,words.size()==1,words[0]);
             if(next.uniform){
                 exactDelta_.invalidate(slot,kind);
                 if(old.active && old.uniform && old.value==next.value)uploadStats_.reusedBytes+=bytes;
@@ -775,7 +644,6 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         opaqueFaces_[release.slot]={};miscFaces_[release.slot]={};appearance_[release.slot]=0;
         repeated_[release.slot]={};
         exactDelta_.invalidateSlot(release.slot);
-        skyRoofs_[release.slot]={};
         // Page ownership was already released by onRelease, before admission.
     }
     for (auto& upload:batch.uploads) {
@@ -783,19 +651,16 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
         if(upload.resetDraw){
             exactDelta_.invalidateSlot(slot);
             repeated_[slot]={};
-            skyRoofs_[slot]={};
             if(config_.indirectVoxelPages)for(auto& pool:pages_)pool.release(slot);
         }
         if(upload.uploadVoxels){
             dataSerials_[slot]=++nextDataSerial_;
             if(!upload.packet.lightOnly){
-                skyRoofs_[slot]={};
                 auto source=std::move(upload.packet.gpuSourceLease);
                 if(source){
                     // Strong queued lease guarantees immutable bytes through
                     // admission; transfer the lease to the current frame fence.
                     overlayLeases_[frameSlot].push_back(source);
-                    if(config_.indirectVoxelPages)skyRoofs_[slot]=upload.packet.blockWords.empty()?source->skyRoof:SkyRoofPalette::fromBlocks(upload.packet.blockWords);
                     for(size_t kind=0;kind<2;++kind){
                         exactDelta_.invalidate(slot,kind);
                         const auto& words=kind==0?upload.packet.blockWords:upload.packet.metaWords;
@@ -815,14 +680,11 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
                     source=acquireOverlay(upload.packet.overlayReference,device_);
                     if(source && (upload.packet.blockWords.size()!=1 || upload.packet.metaWords.size()!=1))
                         overlayLeases_[frameSlot].push_back(source);
-                    // Certify the actual source, not unused CPU fallback words.
-                    if(config_.indirectVoxelPages)
-                        skyRoofs_[slot]=source && upload.packet.blockWords.size()!=1?source->skyRoof:SkyRoofPalette::fromBlocks(upload.packet.blockWords);
-                    channel(slot,0,kBlockBytes,upload.packet.blockWords,regions.blocks,false,source);
-                    channel(slot,1,kMetaBytes,upload.packet.metaWords,regions.meta,false,source);
+                    channel(slot,0,kBlockBytes,upload.packet.blockWords,regions.blocks,source);
+                    channel(slot,1,kMetaBytes,upload.packet.metaWords,regions.meta,source);
                 }
             }
-            channel(slot,2,kLightBytes,upload.packet.lightWords,regions.light,upload.packet.gpuBlockLightOwned);
+            channel(slot,2,kLightBytes,upload.packet.lightWords,regions.light);
         }
         if(upload.resetDraw) {
             drawResets.push_back(slot);
@@ -957,7 +819,7 @@ StreamBatch VulkanChunkStreamGpu::record(VkCommandBuffer primary,uint32_t frameS
     finish();return batch;
 }
 void VulkanChunkStreamGpu::shutdown() noexcept {
-    ++lightFrameSerial_;lightFrameCmd_=VK_NULL_HANDLE;lightFrameSlot_=UINT32_MAX;
+    ++streamFrameSerial_;streamFrameCmd_=VK_NULL_HANDLE;streamFrameSlot_=UINT32_MAX;
     owned_.clear(); // shutdown requires detached producers and idle GPU
     planner_.reset();
     for(auto& frame:readbacks_){frame.snapshot.reset();frame.ready=false;frame.buffer.destroy();}
@@ -968,7 +830,7 @@ void VulkanChunkStreamGpu::shutdown() noexcept {
     liveSlots_.destroy();publishedDraws_.destroy();miscSlots_.destroy();
     opaqueSlots_.destroy();lightWords_.destroy();metaWords_.destroy();blockWords_.destroy();
     opaqueFaces_.clear();miscFaces_.clear();appearance_.clear();dirtyGeometry_.clear();stagingBytes_.clear();
-    repeated_.clear();exactDelta_.clear();skyRoofs_.clear();for(auto& pool:pages_)pool.reset(0,1);uploadStats_={};
+    repeated_.clear();exactDelta_.clear();for(auto& pool:pages_)pool.reset(0,1);uploadStats_={};
     liveSlotCount_=0;device_=VK_NULL_HANDLE;physical_=VK_NULL_HANDLE;
     maxPages_={};retryFrames_={};idleFrames_={};voxelEpoch_=growthCount_=shrinkCount_=admissionMisses_=0;
 }

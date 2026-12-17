@@ -9481,7 +9481,10 @@
       "name": "tension_thread",
       "type": "shapeless",
       "ingredients": [
-        "Woven Cord"
+        {
+          "item": "Woven Cord",
+          "count": 1
+        }
       ],
       "output": {
         "item": "Tension Thread",

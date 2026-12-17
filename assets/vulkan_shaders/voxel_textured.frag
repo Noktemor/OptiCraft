@@ -64,108 +64,75 @@ void lodSurface(out vec2 tile,out vec4 rect,out uint packedLight){
     }
     packedLight=lightAt(slot,q);
 }
-// Sample a real cell from the current light grid. Missing pages and opaque
-// cells are excluded from the corner average, not interpreted as black air.
-// Return state: 0=missing, 1=light-bearing, 2=opaque.
-uint sampleLight(uint slot,ivec3 p,out vec2 light){
-    light=vec2(0);
-    for(int axis=0;axis<3;++axis){
-        if(p[axis]>=0 && p[axis]<32)continue;
-        ChunkSlot c=slots[slot];
-        int side=axis*2+int(p[axis]>=32);
-        int base=side<4?c.xa[side]:c.zb[side-4];
-        if(base<0)return 0u;
-        slot=voxelNeighborSlot(c.origin.w,base);
-        if(slot>=uint(slots.length()))return 0u;
-        p[axis]=(p[axis]+32)%32;
-    }
-    uint i=voxelIndex(p);
-    ChunkSlot cell=slots[slot];
+// xy = light, z = sample weight, w = opaque. Missing cells contribute neither.
+vec4 lightTap(ChunkSlot cell,uint i){
     uint word=VOXEL_WORD(blocks,cell.source.x,i>>1u,cell.origin.w,VOXEL_UNIFORM_BLOCK);
     uint id=(word>>((i&1u)*16u))&65535u;
-    if((materials[id].flags&32u)!=0u)return 2u;
-    uint l=lightAt(slot,p);
-    light=vec2(float(l>>4u),float(l&15u))/15.0;
-    return 1u;
+    if((materials[id].flags&32u)!=0u)return vec4(0,0,0,1);
+    uint l=(VOXEL_WORD(lightWords,cell.zb.w,i>>2u,cell.origin.w,VOXEL_UNIFORM_LIGHT)>>((i&3u)*8u))&255u;
+    return vec4(float(l>>4u),float(l&15u),1,0);
 }
-// Four-cell bilinear far filter. Missing/opaque cells never supply light.
-void softFour(vec2 f,vec2 samples[4],uint states[4],vec2 fallback,out vec2 light,out float ao){
-    vec2 t=abs(f-0.5);
-    vec4 w=vec4((1.0-t.x)*(1.0-t.y),t.x*(1.0-t.y),(1.0-t.x)*t.y,t.x*t.y);
-    bool a=states[1]==2u,b=states[2]==2u,c=states[3]==2u;
-    vec2 sum=vec2(0);float total=0.0;
-    for(int k=0;k<4;++k){
-        if(states[k]!=1u || (k==3 && a && b))continue;
-        sum+=samples[k]*w[k];total+=w[k];
+vec4 lightTapAt(ChunkSlot c,ivec3 p){
+    uint slot=chunkSlot;
+    if(any(greaterThanEqual(uvec3(p),uvec3(32)))){
+        // Resolve crossed faces in XYZ order, including diagonal neighbours.
+        for(int axis=0;axis<3;++axis){
+            if(uint(p[axis])<32u)continue;
+            int side=axis*2+int(p[axis]>=32);
+            int base=side<4?c.xa[side]:c.zb[side-4];
+            if(base<0)return vec4(0);
+            slot=voxelNeighborSlot(c.origin.w,base);
+            if(slot>=uint(slots.length()))return vec4(0);
+            c=slots[slot];
+        }
+        p&=31;
     }
-    light=states[0]==1u && total>0.0?sum/total:fallback;
-    // A weighted visibility field stays continuous across voxel edges.
-    // Max(edge, corner) produced a different value on either side of a seam.
-    float coverage=dot(w,vec4(states[0]==2u?1.0:0.0,a?1.0:0.0,b?1.0:0.0,c?1.0:0.0));
-    ao=1.0-.70*coverage;
+    if(!voxelIndirect(c.origin.w))c.zb.w=int(slot*8192u);
+    return lightTap(c,voxelIndex(p));
+}
+vec3 cornerLight(vec4 center,vec4 a,vec4 b,vec4 diagonal,vec2 fallback){
+    bool blocked=a.w*b.w>0.0;
+    vec3 sum=center.xyz+a.xyz+b.xyz+(blocked?vec3(0):diagonal.xyz);
+    float coverage=blocked?3.0:a.w+b.w+diagonal.w;
+    return vec3(sum.z>0.0?sum.xy/sum.z:fallback,1.0-(.70/3.0)*coverage);
 }
 void smoothFaceLight(float range,inout vec2 light,out float ao){
     ivec3 n=ivec3(round(vNormal));
-    int axis=n.x!=0?0:(n.y!=0?1:2);
-    int u=(axis+1)%3,v=(axis+2)%3;
+    ivec3 u=abs(n.zxy),v=abs(n.yzx);
     ivec3 cell=clamp(ivec3(floor(localPosition-vec3(n)*.001)),ivec3(0),ivec3(31));
-    vec2 f=clamp(vec2(localPosition[u]-float(cell[u]),localPosition[v]-float(cell[v])),0.0,1.0);
-    ivec3 front=cell+n,du=ivec3(0),dv=ivec3(0);
-    du[u]=f.x<.5?-1:1;dv[v]=f.y<.5?-1:1;
-    vec2 four[4];uint fourStates[4];vec2 coarse;float coarseAO;
-    if(range>=32.0){
-        // If the entire four-sample stencil lies in a uniform, non-opaque page,
-        // all four lights are identical and no AO exists. Uniform storage already
-        // encodes the value in the slot: no block/light buffer reads required.
-        ivec3 lo=min(front,min(front+du,min(front+dv,front+du+dv)));
-        ivec3 hi=max(front,max(front+du,max(front+dv,front+du+dv)));
-        if(lo[u]>=0 && hi[u]<32 && lo[v]>=0 && hi[v]<32){
-            uint slot=chunkSlot;ChunkSlot page=slots[slot];
-            if(front[axis]<0 || front[axis]>=32){
-                int side=axis*2+int(front[axis]>=32);
-                int link=side<4?page.xa[side]:page.zb[side-4];
-                slot=link<0?uint(slots.length()):voxelNeighborSlot(page.origin.w,link);
-                if(slot<uint(slots.length()))page=slots[slot];
-            }
-            uint flags=uint(page.origin.w);
-            if(slot<uint(slots.length()) && (flags&(VOXEL_UNIFORM_BLOCK|VOXEL_UNIFORM_LIGHT))==(VOXEL_UNIFORM_BLOCK|VOXEL_UNIFORM_LIGHT)){
-                uint id=page.source.x&65535u;
-                if((materials[id].flags&32u)==0u){
-                    uint value=uint(page.zb.w)&255u;
-                    light=vec2(float(value>>4u),float(value&15u))/15.0;ao=1.0;return;
-                }
-            }
-        }
-        fourStates[0]=sampleLight(chunkSlot,front,four[0]);
-        fourStates[1]=sampleLight(chunkSlot,front+du,four[1]);
-        fourStates[2]=sampleLight(chunkSlot,front+dv,four[2]);
-        fourStates[3]=sampleLight(chunkSlot,front+du+dv,four[3]);
-        softFour(f,four,fourStates,light,coarse,coarseAO);
-        light=coarse;ao=mix(coarseAO,1.0,atmosphericDistance(range)*.20);return;
+    vec3 offset=localPosition-vec3(cell);
+    vec2 f=clamp(vec2(dot(offset,vec3(u)),dot(offset,vec3(v))),0.0,1.0);
+    ivec3 front=cell+n;
+    // Orient the first quadrant toward the closest corner, so the far
+    // filter and the transition reuse exactly the same four taps.
+    if(f.x<.5)u=-u;
+    if(f.y<.5)v=-v;
+    vec2 t=abs(f-.5);
+    ChunkSlot page=slots[chunkSlot];
+    vec4 c=lightTapAt(page,front);
+    vec4 a=lightTapAt(page,front+u);
+    vec4 b=lightTapAt(page,front+v);
+    vec4 d=lightTapAt(page,front+u+v);
+    vec2 fallback=light*15.0;
+    vec3 result=vec3(0);
+    if(range<32.0){
+        vec4 x=lightTapAt(page,front-u);
+        vec4 y=lightTapAt(page,front-v);
+        vec3 pp=cornerLight(c,a,b,d,fallback);
+        vec3 np=cornerLight(c,x,b,lightTapAt(page,front-u+v),fallback);
+        vec3 pn=cornerLight(c,a,y,lightTapAt(page,front+u-v),fallback);
+        vec3 nn=cornerLight(c,x,y,lightTapAt(page,front-u-v),fallback);
+        result=mix(mix(nn,pn,.5+t.x),mix(np,pp,.5+t.x),.5+t.y);
     }
-    vec2 samples[9];uint states[9];
-    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){
-        ivec3 q=front;q[u]+=x;q[v]+=y;int k=(y+1)*3+x+1;
-        states[k]=sampleLight(chunkSlot,q,samples[k]);
+    if(range>20.0){
+        vec4 weights=vec4(1.0-t.x,t.x,1.0-t.x,t.x)*vec4(1.0-t.y,1.0-t.y,t.y,t.y);
+        vec4 coarse=c*weights.x+a*weights.y+b*weights.z+d*weights.w;
+        if(a.w*b.w>0.0)coarse.xyz-=d.xyz*weights.w;
+        vec2 filtered=c.z>0.0?coarse.xy/coarse.z:fallback;
+        float visibility=1.0-.70*coarse.w*(1.0-atmosphericDistance(range)*.20);
+        result=mix(result,vec3(filtered,visibility),smoothstep(20.0,32.0,range));
     }
-    vec2 corners[4];float cornerAO[4];
-    for(int y=0;y<2;++y)for(int x=0;x<2;++x){
-        int a=4+(x==0?-1:1),b=4+(y==0?-3:3),c=a+b-4;
-        int indices[4]=int[4](4,a,b,c);vec2 sum=vec2(0);float count=0.0;
-        bool sa=states[a]==2u,sb=states[b]==2u,sc=states[c]==2u;
-        for(int j=0;j<4;++j){int k=indices[j];if(states[k]==1u && !(j==3 && sa && sb)){sum+=samples[k];count+=1.0;}}
-        int k=y*2+x;corners[k]=count>0.0?sum/count:light;
-        float level=sa&&sb?0.0:3.0-float(int(sa)+int(sb)+int(sc));
-        cornerAO[k]=mix(.30,1.0,level/3.0);
-    }
-    vec2 fine=mix(mix(corners[0],corners[1],f.x),mix(corners[2],corners[3],f.x),f.y);
-    float fineAO=mix(mix(cornerAO[0],cornerAO[1],f.x),mix(cornerAO[2],cornerAO[3],f.x),f.y);
-    if(range<=20.0){light=fine;ao=fineAO;return;}
-    int a=4+du[u],b=4+3*dv[v];int ids[4]=int[4](4,a,b,a+b-4);
-    for(int k=0;k<4;++k){four[k]=samples[ids[k]];fourStates[k]=states[ids[k]];}
-    softFour(f,four,fourStates,light,coarse,coarseAO);
-    float fade=smoothstep(20.0,32.0,range);
-    light=mix(fine,coarse,fade);ao=mix(fineAO,mix(coarseAO,1.0,atmosphericDistance(range)*.20),fade);
+    light=result.xy/15.0;ao=result.z;
 }
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
@@ -205,7 +172,8 @@ void main(){
     vec3 lighting=atmosphericLight(light.x,light.y,camera.eyeAmbient.w,vNormal,camera.fogEnd.yzw,atmosphericDistance(range));
     vec3 directLighting=scenePointLightingAtRange(worldPosition,vNormal,light.y,range2);
     vec3 held=dynamicLightAtRange(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight,range);
-    vec3 shade=max(min(lighting+.40*directLighting,vec3(1.55)),held)*ao;
+    vec3 shade=(max(min(lighting+.40*directLighting,vec3(1.55)),held)+
+                sceneSolarLighting(worldPosition,vNormal))*ao;
     float fogAmount=smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range);
     vec3 fogTint=atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,fogAmount);
     vec3 shaded=mix(texel.rgb*shade,fogTint,fogAmount);

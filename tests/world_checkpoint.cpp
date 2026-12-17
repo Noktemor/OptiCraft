@@ -78,6 +78,18 @@ int main(){
  check(tx.open(root)&&write_chunk(tx.working(),2),"mutate work after checkpoint");close(tx);check(recover(root,1),"checkpoint region remains immutable");
  check(tx.open(root)&&text(tx.working()/"new.txt","new"),"new file staged");fs::remove(tx.working()/"pets.txt");close(tx);
  check(tx.open(root)&&!fs::exists(tx.working()/"new.txt")&&read(tx.working()/"pets.txt")=="pet","recovery restores exact file set");close(tx);
+#if HAVE_TX
+ const auto rollback=base/"rollback";check(setup(rollback)&&tx.open(rollback),"in-session rollback fixture");
+ const auto original=tx.diagnostic_base();
+ check(original.has_value()&&write_state(tx.working(),2),"unpublished destination staged");
+ auto mismatch=*original;mismatch.tree^=1u;
+ check(!tx.restore_current(mismatch)&&matches(tx.working(),2),"wrong rollback digest leaves work and lock untouched");
+ Region_File::forget_under(tx.working());
+ check(tx.restore_current(*original)&&matches(tx.working(),1),"restore exact source in the same session");
+ {World_Checkpoint other;check(!other.open(rollback),"rollback retains the exclusive lock");}
+ check(matches(rollback/".world_tx"/"uncommitted",2),"partial work survives for manual recovery");
+ close(tx);
+#endif
  const auto bad=base/"bad";check(setup(bad)&&tx.open(bad),"failed publication fixture");check(write_state(tx.working(),2),"complete state before failed publication");
  std::error_code ec;fs::create_symlink(tx.working()/"inventory.txt",tx.working()/"unsupported",ec);
  if(!ec){check(!publish(tx),"unsupported file rejects publication");fs::remove(tx.working()/"unsupported",ec);}

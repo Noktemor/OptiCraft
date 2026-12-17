@@ -10,8 +10,7 @@
 #include <utility>
 
 namespace OptiCraft::Vulkan {
-// Owner thread; one instance per world/stream. After stream.record and BOTH
-// lighting schedulers' observe/publication, before the render pass. Only this
+// Called by the stream owner before the render pass. Only this
 // client may transition its active tokens or consume their readbacks. Submit
 // the frame normally; after an aborted frame use authorized idle teardown.
 // Caller retains the long-lived registry, removes only acknowledged releases,
@@ -81,24 +80,18 @@ public:
            std::max(dx,dz)>int64_t(w.cpu_radius)+1)return false;
         return Chunk_Stream_Window::wanted(w.render_radius,w.vertical_half,int(dx),int(dy),int(dz));
     }
-    // Strict default: both recordedCurrent gates must be true before capture.
-    // CPU reconstruction always rebuilds light, since GPU lighting may change
-    // while the asynchronous commit waits. allowCpuRelight skips those gates.
-    template<class BlockScheduler,class SkyScheduler>
+    // Promotion transfers material data. Light is initialized on CPU.
     Result pump(VkCommandBuffer cmd,uint32_t slot,const StreamBatch& batch,
                 const Gpu_World_Streaming::Window& window,int32_t dimension,
-                std::span<const ClaimedGpuChunk> candidates,const BlockScheduler& block,
-                const SkyScheduler& sky,bool admit=true,bool allowCpuRelight=false,
+                std::span<const ClaimedGpuChunk> candidates,bool admit=true,
                 const CertifiedCommit& certified={},const CertifiedCompletion& completion={}){
         Result out;
         if(slot>=attempts_.size() || !stream_.currentStreamFrame(cmd,slot,batch) ||
            batch.streamRecordSerial==lastSerial_)return out;
         lastSerial_=batch.streamRecordSerial;out.accepted=true;
-        const auto exact=[&](ChunkKey key){return block.recordedCurrent(stream_,batch,key) && sky.recordedCurrent(stream_,batch,key);};
         const auto ready=[&](const ClaimedGpuChunk& c){
             const auto key=c.owner().key;
-            return wanted(window,dimension,key) && claimedChunkCurrent(manager_,c) &&
-                (allowCpuRelight || exact(key));
+            return wanted(window,dimension,key) && claimedChunkCurrent(manager_,c);
         };
         for(size_t i=0;i<attempts_.size();++i){
             auto& a=attempts_[i];if(!a)continue;

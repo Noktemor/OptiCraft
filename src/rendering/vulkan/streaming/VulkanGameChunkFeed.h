@@ -39,10 +39,6 @@ struct LiveChunkPacket {
     // stream before submitting an immutable snapshot; no CPU block array.
     std::shared_ptr<OverlaySnapshot> gpuSourceLease;
     uint64_t lodRevision=0; // monotonic camera-driven topology revision
-    // Renderer-local block-light ownership; authoritative skylight is supplied.
-    // A policy transition has its own revision, separate from source/LOD.
-    bool gpuBlockLightOwned=false;
-    uint64_t lightOwnershipRevision=0;
     // LOD-only control packet: all three arrays empty, source identity unchanged.
     bool lodOnly=false;
     // Light-only update: existing block/meta revision, full or uniform light.
@@ -66,9 +62,6 @@ public:
     // actual camera. No GLM dependency in the GPU-world scheduling core.
     void setPriorityCenter(std::array<int32_t,3> chunk) noexcept { centerChunk_=chunk; }
     void setTrackedBudget(size_t count) noexcept { trackedBudget_=count; }
-    void setResidentLightPilot(bool enabled) noexcept {
-        if(residentLightPilot_!=enabled){residentLightPilot_=enabled;selectionEpoch_=UINT64_MAX;}
-    }
     void setMeshKinds(const std::array<uint8_t,65536>& kinds) { meshKinds_=kinds; hasKinds_=true; }
     void acceptFrame(const std::vector<Renderable_Chunk>& rendered, const Chunk_Manager& world,
                      int32_t dimension = 0, size_t maxPackets = 16);
@@ -83,7 +76,6 @@ public:
     bool active() const { return static_cast<bool>(upload_); }
     size_t trackedCount() const { return sent_.size(); }
     size_t selectedCount() const { return selectedKeys_.size(); }
-    bool lightPilotSelected() const noexcept {return lightCore_.has_value();}
     size_t remoteAirSkipped() const { return remoteAirSkipped_; }
 private:
     template<class World> void acceptImpl(const std::vector<Renderable_Chunk>* rendered,
@@ -95,17 +87,14 @@ private:
     };
     std::optional<Prepared_Eligibility_Key> preparedEligibility_;
     std::vector<ChunkKey> preparedCandidates_;
-    std::unordered_set<ChunkKey,ChunkKeyHash> preparedNonempty_;
     size_t preparedAirSkipped_=0;
     bool selectionPublished_=false;
-    struct LastVersion {uint64_t instance=0, blocks=0, mesh=0;uint32_t lod=0;bool opaque=false,geometryEligible=false;bool gpuLight=false;uint64_t lightOwnershipRevision=0;bool needsFull=false;uint64_t interactiveEpoch=0;};
+    struct LastVersion {uint64_t instance=0, blocks=0, mesh=0;uint32_t lod=0;bool opaque=false,geometryEligible=false;bool needsFull=false;uint64_t interactiveEpoch=0;};
     uint64_t nextLodRevision_=0;
     std::unordered_map<ChunkKey, LastVersion, ChunkKeyHash> sent_;
     size_t trackedBudget_=512,remoteAirSkipped_=0;
     std::array<uint8_t,65536> meshKinds_{};
     bool hasKinds_=false;
-    bool residentLightPilot_=false;
-    std::optional<ChunkKey> lightCore_;
     std::array<int32_t,3> centerChunk_{}, selectionCenter_{};
     std::vector<ChunkKey> selectedKeys_;
     uint64_t selectionEpoch_=UINT64_MAX;

@@ -72,10 +72,6 @@ public:
     std::optional<OwnershipToken> submitOwnedGpuSnapshot(LiveChunkPacket&& packet);
     std::optional<OwnershipToken> submitOwnedDiskSnapshot(LiveChunkPacket&& packet);
     std::optional<OwnershipState> ownershipState(OwnershipToken token) const;
-    // Committed uniform block page only; dense/unknown pages never certify occlusion.
-    bool uniformSkyOccluder(ChunkKey key,std::span<const uint32_t> skyBits) const;
-    // Also accepts a dense page with a certified opaque top plane.
-    bool skyOccluder(ChunkKey key,std::span<const uint32_t> skyBits) const;
     // Read-only scheduler query. Includes promoting/retiring owners.
     std::optional<OwnershipState> ownedStateAt(ChunkKey key) const;
     std::optional<PromotionToken> beginOwnedPromotion(OwnershipToken token,uint64_t cpuTicket);
@@ -97,11 +93,11 @@ public:
     StreamBatch record(VkCommandBuffer primary, uint32_t frameSlot, bool allowUploads=true, const DeviceMemoryUsage* optionalBudget=nullptr, uint32_t uploadLimit=UINT32_MAX, bool nearbyFirst=false);
     uint32_t uploadCapacity() const noexcept {return config_.uploadsPerFrame;}
     bool currentStreamBatch(const StreamBatch& batch) const noexcept {
-        return planner_ && lightFrameCmd_ && batch.streamOwner==this &&
-               batch.streamRecordSerial==lightFrameSerial_;
+        return planner_ && streamFrameCmd_ && batch.streamOwner==this &&
+               batch.streamRecordSerial==streamFrameSerial_;
     }
     bool currentStreamFrame(VkCommandBuffer cmd,uint32_t slot,const StreamBatch& batch) const noexcept {
-        return currentStreamBatch(batch) && cmd==lightFrameCmd_ && slot==lightFrameSlot_;
+        return currentStreamBatch(batch) && cmd==streamFrameCmd_ && slot==streamFrameSlot_;
     }
     // Owner thread, after record() and all lighting writes, before render pass.
     // One outstanding snapshot per frame slot. record() on the same slot
@@ -169,7 +165,6 @@ public:
     }
     const VulkanChunkStreamPlan& plan() const { return *planner_; }
 private:
-    friend class VulkanResidentLight;
     struct OwnedEntry {
         OwnershipToken token;
         uint64_t instance=0;
@@ -185,22 +180,9 @@ private:
     static uint64_t allocateOwnershipSerial() noexcept;
     bool matchesOwnedResident(const OwnedEntry& entry) const;
 
-    // Same-command snapshot: all source reads must be recorded after record()
-    // and before the next stream record. Subsequent same-queue transfers order
-    // against these reads; migrated buffers survive their migration fence.
-    struct LightFrameSnapshot {
-        uint64_t serial=0;
-        std::vector<GpuChunkSlot> slots;
-        std::vector<uint32_t> core,selected;
-    };
-    bool currentLightFrame(VkCommandBuffer cmd,uint32_t frameSlot,uint64_t serial) const noexcept;
-    std::optional<LightFrameSnapshot> lightFrameSnapshot(VkCommandBuffer cmd,uint32_t frameSlot,
-                    std::span<const ChunkHandle> core,uint32_t maxJobs,
-                    std::optional<int32_t> skyCeiling=std::nullopt,bool coreOnly=false,
-                    bool partialHalo=false,std::span<const uint32_t> skyBits={}) const;
-    VkCommandBuffer lightFrameCmd_=VK_NULL_HANDLE;
-    uint32_t lightFrameSlot_=UINT32_MAX;
-    uint64_t lightFrameSerial_=0;
+    VkCommandBuffer streamFrameCmd_=VK_NULL_HANDLE;
+    uint32_t streamFrameSlot_=UINT32_MAX;
+    uint64_t streamFrameSerial_=0;
     struct ReadbackFrame {
         VulkanDeviceBuffer buffer;
         std::optional<ResidentReadback> snapshot;
@@ -231,7 +213,6 @@ private:
     // Encoded once per draw residency, between mesh validation and draw publication.
     std::vector<uint32_t> appearance_;
     std::vector<std::array<RepeatedChannel,3>> repeated_;
-    std::vector<SkyRoofPalette> skyRoofs_;
     std::array<VoxelChannelPages,3> pages_;
     // Old buffers remain alive through the fence of the migration submission.
     std::array<std::array<VulkanDeviceBuffer,3>,kFrameSlots> retiredVoxels_;

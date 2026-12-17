@@ -1,6 +1,7 @@
 // Harness compiles the exact Chunk_Manager::relight_block_light_new_chunks body
 // from the selected source tree, with a minimal chunk/registry stand-in.
 #include <algorithm>
+#include <deque>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -17,8 +18,13 @@
 #include <utility>
 #include <vector>
 #include <cmath>
+#include "world/lighting/Light_Block_Wave.h"
 #if __has_include("world/chunks/Resumable_Light_BFS.h")
 #include "world/chunks/Resumable_Light_BFS.h"
+#if __has_include("world/lighting/Light_Row_Frontier.h")
+#include "world/lighting/Light_Row_Frontier.h"
+#define ROW_LIGHT 1
+#endif
 #define RESUMABLE_LIGHT 1
 #endif
 namespace glm {
@@ -33,6 +39,7 @@ struct ivec3 {
 struct Hash {size_t operator()(glm::ivec3 p)const noexcept {return (uint64_t(uint32_t(p.x))*0x9e3779b1u) ^ (uint64_t(uint32_t(p.y))*0xc2b2ae35u) ^ uint32_t(p.z);}};
 using Block_ID = uint8_t;
 static constexpr int N=32;
+namespace Config {constexpr int chunk_size=32,chunk_height=32;}
 static constexpr int dxyz[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
 static constexpr int k_dx6[6]={1,-1,0,0,0,0};
 static constexpr int k_dy6[6]={0,0,1,-1,0,0};
@@ -40,10 +47,18 @@ static constexpr int k_dz6[6]={0,0,0,0,1,-1};
 struct Chunk {
     std::array<uint8_t,N*N*N> blocks{},lights{};
     int dirtied=0;
+    bool worker_local_ready=false;
+    bool take_worker_local_light_ready(){return std::exchange(worker_local_ready,false);}
     static int index(int x,int y,int z){return (y*N+z)*N+x;}
     uint8_t get_block(int x,int y,int z)const {return blocks[index(x,y,z)];}
     uint8_t get_light(int x,int y,int z)const {return lights[index(x,y,z)];}
-    void set_light(int x,int y,int z,uint8_t v) {lights[index(x,y,z)]=v;}
+    void set_light(int x,int y,int z,uint8_t v) {lights[index(x,y,z)]=v;if(constant_hint!=v)constant_hint=-1;}
+    int constant_block_level()const {return constant_hint;}
+    int constant_hint=-1;
+    void read_light_row(int y,int z,Block_ID* ids,uint8_t* levels)const {
+        std::copy_n(blocks.data()+index(0,y,z),32,ids);
+        std::copy_n(lights.data()+index(0,y,z),32,levels);
+    }
     void mark_light_dirty(){++dirtied;}
     void compact_light() {}
 };
@@ -51,7 +66,7 @@ struct Block_Registry {
     static Block_Registry& get_instance(){static Block_Registry r;return r;}
     const uint8_t* light_emission_table()const{return emit.data();}
     const bool* sky_transparent_table()const{return transparent.data();}
-    Block_Registry(){emit[2]=15;transparent[0]=true;transparent[2]=false;}
+    Block_Registry(){emit[2]=15;emit[3]=9;transparent[0]=true;transparent[2]=false;}
     std::array<uint8_t,256> emit{};
     std::array<bool,256> transparent{};
 };
@@ -80,11 +95,17 @@ namespace Generation_Light_Propagation {
     }
 }
 struct Chunk_Manager {
+    void note_light_checkpoint(glm::ivec3) noexcept {}
     std::unordered_map<glm::ivec3,std::unique_ptr<Chunk>,Hash> m_chunks;
     std::unordered_map<glm::ivec3,std::vector<uint16_t>,Hash> m_light_sources;
-    std::vector<glm::ivec3> m_chunks_pending_block_light;
+    std::deque<glm::ivec3> m_chunks_pending_block_light;
+    struct {bool pending=false;bool empty()const{return !pending;}} m_local_block_light;
 #if RESUMABLE_LIGHT
+#if ROW_LIGHT
+    Light_Row_Frontier m_block_light_frontier;
+#else
     Resumable_Light_BFS m_block_light_frontier;
+#endif
     struct Block_Light_Seed_Progress {
         glm::ivec3 chunk{0};size_t source_cursor=0;unsigned face=0;size_t face_cursor=0;bool sources_done=false;
     };
@@ -150,6 +171,17 @@ void run_until_done(Chunk_Manager& w,size_t max_calls=10000){
     }
     check(false,"eventual completion within limit");
 }
+// Independent scalar multi-source reference, not the extracted arrival routine.
+void scalar_reference(Chunk_Manager& w){
+    Flat_Queue<Light_BFS_Node> q;
+    auto& reg=Block_Registry::get_instance();
+    for(auto& [p,c]:w.m_chunks){
+        c->lights.fill(0);
+        for(int i=0;i<32768;++i){const uint8_t l=reg.emit[c->blocks[i]];if(!l)continue;
+            auto v=light_source_local(uint16_t(i));c->lights[i]=l;q.push({{p.x,p.y,p.z,v.x,v.y,v.z,c.get()},l});}
+    }
+    run_block_light_bfs(w,q,[](auto){});
+}
 int main(){
     auto small=setup(false);run_until_done(small);
     check(small.get_chunk(0,0,0)->get_light(30,16,16)==15,"emitter obtains level 15");
@@ -197,7 +229,9 @@ int main(){
             c->blocks[index]=2;complex.m_light_sources[{cx,0,cz}].push_back(index);
         }
     }
+    auto complex_start=std::chrono::steady_clock::now();
     run_until_done(complex);
+    std::cout<<"BENCH complex_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-complex_start).count()<<'\n';
     uint64_t hash=1469598103934665603ull;
     size_t reached=0;
     for(int cx=-1;cx<=1;++cx)for(int cz=-1;cz<=1;++cz){
@@ -208,5 +242,72 @@ int main(){
     }
     std::cout<<"LIGHT_FIELD_HASH "<<hash<<" lit_voxels="<<reached<<'\n';
     check(reached>15000,"complex nine-chunk lighting converged");
+    // Re-run the exact production seam reconciliation with precomputed local
+    // fixed points and no per-emitter seed pass, including negative chunk keys.
+    Chunk_Manager cached;
+    const auto& reg=Block_Registry::get_instance();
+    for(int cx=-1;cx<=1;++cx)for(int cz=-1;cz<=1;++cz){
+        cached.load({cx,0,cz});auto* c=cached.get_chunk(cx,0,cz);c->blocks=complex.get_chunk(cx,0,cz)->blocks;
+        cached.m_light_sources[{cx,0,cz}]=complex.m_light_sources[{cx,0,cz}];
+        Light_Block_Wave wave(N,N,N);
+        for(size_t i=0;i<c->blocks.size();++i){const auto id=c->blocks[i];
+            if(reg.transparent[id])wave.transparent(i%N,i/(N*N),i/N%N);
+            if(reg.emit[id])wave.seed_index(i,reg.emit[id]);}
+        while(!wave.done())wave.advance(4096,c->lights.data());
+        c->worker_local_ready=true;
+    }
+    auto cached_start=std::chrono::steady_clock::now();
+    run_until_done(cached);
+    std::cout<<"BENCH cached_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-cached_start).count()<<'\n';
+    bool matches=true,consumed=true;
+    for(int cx=-1;cx<=1;++cx)for(int cz=-1;cz<=1;++cz){auto* c=cached.get_chunk(cx,0,cz);
+        matches&=c->lights==complex.get_chunk(cx,0,cz)->lights;consumed&=!c->worker_local_ready;}
+    check(matches,"prepared local fields plus production seam BFS match all nine legacy fields");
+    check(consumed,"one-shot preparation flags consumed");
+#if ROW_LIGHT
+    {
+        Light_Row_Frontier f;
+        const Light_Row_Frontier::Key low{-2,3,-4,1023,5},high{-2,3,-4,0,15};
+        f.push_row(low,1);f.push_row(high,0x80000003u);f.push_row(high,3);
+        check(f.pending_rows()==2,"adjacent duplicate row entries merged");
+        uint32_t seen=0;bool valid=true;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto visit=[&](const auto& k,uint32_t bits,auto&&){valid&=k==high;seen|=bits;};
+        check(f.drain(1,deadline,visit)==1&&seen==1,"strict one-lane budget and highest-level priority");
+        check(f.drain(2,deadline,visit)==2&&seen==0x80000003u&&valid,"split mask retains all lanes and signed chunk key");
+        check(f.drain(1,deadline,[&](const auto& k,uint32_t bits,auto&& enqueue){valid&=k==low&&bits==1;enqueue(high,4);})==1&&!f.empty(),"callback can enqueue higher-level row safely");
+        check(f.drain(1,deadline,[&](const auto& k,uint32_t bits,auto&&){valid&=k==high&&bits==4;})==1&&valid&&f.empty(),"all buckets finish after callback enqueue");
+        f.push_row(high,~0u);check(f.drain(32,std::chrono::steady_clock::now(),visit)==0,"expired deadline does no frontier work");f.clear();check(f.empty(),"world reset clears every row bucket");
+    }
+    {
+        auto w=setup(false);w.m_local_block_light.pending=true;w.relight_block_light_new_chunks();
+        check(w.get_chunk(0,0,0)->get_light(30,16,16)==0,"arrival waits for destructive local publication");
+        w.m_local_block_light.pending=false;run_until_done(w);
+        check(w.get_chunk(1,0,0)->get_light(0,16,16)==13,"arrival resumes after destructive publication");
+    }
+    {
+        Chunk_Manager w,reference;
+        const glm::ivec3 origin{-2,-1,-3};
+        for(int i=0;i<7;++i){glm::ivec3 p=origin;if(i){p.x+=dxyz[i-1][0];p.y+=dxyz[i-1][1];p.z+=dxyz[i-1][2];}w.load(p);reference.load(p);}
+        for(auto& [p,c]:w.m_chunks){
+            for(int y=0;y<32;++y)for(int z=0;z<32;++z)for(int x=0;x<32;++x){
+                const int i=Chunk::index(x,y,z);
+                if((x*7+y*11+z*17)%23==0)c->blocks[i]=1;
+                // Dense and sparse emitters on every face, two emission levels.
+                const bool face=x==0||x==31||y==0||y==31||z==0||z==31;
+                if(face&&((x+y+z)%11==0||(p==origin&&y==31&&z==16))){c->blocks[i]=uint8_t(2+(i%2));w.m_light_sources[p].push_back(uint16_t(i));}
+            }
+            reference.get_chunk(p.x,p.y,p.z)->blocks=c->blocks;
+        }
+        run_until_done(w);scalar_reference(reference);bool same=true;
+        for(auto& [p,c]:w.m_chunks)same&=c->lights==reference.get_chunk(p.x,p.y,p.z)->lights;
+        check(same,"all six faces, vertical neighbours and mixed emission match independent scalar oracle");
+    }
+    {
+        Chunk_Manager w;w.load({0,0,0});w.load({0,1,0});
+        w.get_chunk(0,0,0)->constant_hint=0;w.get_chunk(0,1,0)->constant_hint=0;
+        run_until_done(w);check(w.get_chunk(0,0,0)->dirtied==0&&w.get_chunk(0,1,0)->dirtied==0,"equal constant channels skip face with no dirty mesh");
+    }
+#endif
     std::cout<<"RESULT "<<ok<<"/"<<total<<'\n';return total==ok?0:1;
 }

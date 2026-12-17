@@ -73,7 +73,6 @@ VulkanMaterialWorldgen::~VulkanMaterialWorldgen(){
     auto d=runtime_.device();
     if(baseRecording_.valid())baseRecording_.wait();
     retireSubmission();
-    if(propagationPipeline_)vkDestroyPipeline(d,propagationPipeline_,nullptr);
     if(overlayPipeline_)vkDestroyPipeline(d,overlayPipeline_,nullptr);
     if(overlayPipelineLayout_)vkDestroyPipelineLayout(d,overlayPipelineLayout_,nullptr);
     if(overlayPool_)vkDestroyDescriptorPool(d,overlayPool_,nullptr);
@@ -310,7 +309,7 @@ VkResult VulkanMaterialWorldgen::pumpBaseSubmission(){
 }
 bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,const std::array<Gpu_Material_Column,1024>& columns,const std::vector<int>& ys,const Gpu_Base_Region& region,bool certify,const Gpu_Cave_Dispatch::Packet* cave,bool cpuPreparedRegion){
     if(runtime_.deviceLost()||disabled_||submitted_||villagePreviewSubmitted_||ys.empty()||ys.size()>9)return false;
-    overlayCount_=0; overlaySky_=false; overlaySeeds_=false; overlayPropagated_=false;
+    overlayCount_=0;
     const bool base = !region.data.empty();
     if(base && region.data.size()!=Gpu_Base_Region::words(ys.size()))return false;
     for(const auto& c:columns) if(bool(c.padding & Gpu_Base_Region::enabled)!=base)return false;
@@ -769,7 +768,6 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_village_overla
        villagePreviewOriginalTicket_ && villagePreviewSource_->ready &&
        villageCpuWorldEpoch_ && villagePreviewSource_->villageWorldEpoch==villageCpuWorldEpoch_ &&
        villagePreviewSource_->ticket==villagePreviewOriginalTicket_){
-        villagePreviewTarget_->skyRoof=villagePreviewSource_->skyRoof;
         villagePreviewTarget_->villageChunk=villagePreviewSource_->villageChunk;
         villagePreviewTarget_->villageWorldEpoch=villagePreviewSource_->villageWorldEpoch;
         villagePreviewTarget_->ticket=nextBaseTicket();
@@ -823,7 +821,6 @@ bool VulkanMaterialWorldgen::reserveOverlaySnapshot(bool required) {
         }
     } catch(const std::exception&) {return false;}
     entry->ready=false;
-    entry->skyRoof={};
     entry->villagePreviewOnly=false;
     entry->villageChunk={};entry->villageWorldEpoch=0;
     entry->ticket=nextBaseTicket();
@@ -851,7 +848,7 @@ void VulkanMaterialWorldgen::initialize_overlay() {
         Gpu_Overlay_Work::block_words*4, Gpu_Overlay_Work::meta_words*4,
         Generation_Overlay_Packet::group_count*sizeof(Generation_Overlay_Packet::Task),
         (Gpu_Overlay_Work::max_commands+Generation_Sky::seed_input_words)*4,
-        (SkyRoofPalette::resultOffset+SkyRoofPalette::resultWords)*4};
+        Generation_Overlay_Packet::group_count*sizeof(uint32_t)};
     const auto catalog=Gpu_Tree_Overlay::catalog_words();
     static_assert(VulkanRegionalWorldgen::villageWords==7652u); // shared overlay tail ABI
     const VkDeviceSize nativeVillageBytes=VulkanRegionalWorldgen::villageWords*4ull;
@@ -898,19 +895,10 @@ void VulkanMaterialWorldgen::initialize_overlay() {
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=overlayPipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
     auto result=vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,nullptr,&overlayPipeline_);vkDestroyShaderModule(d,module,nullptr);check(result,"overlay pipeline");
 }
-void VulkanMaterialWorldgen::initialize_propagation() {
-    auto d=runtime_.device();
-    std::filesystem::path path="assets/vulkan_shaders/worldgen_light_propagate.comp.spv";
-#ifdef OPTICRAFT_VULKAN_SHADER_DIR
-    if(!std::filesystem::exists(path))path=std::filesystem::path(OPTICRAFT_VULKAN_SHADER_DIR)/"worldgen_light_propagate.comp.spv";
-#endif
-    std::ifstream in(path,std::ios::binary|std::ios::ate);auto len=in.tellg();if(!in||len<=0||static_cast<size_t>(len)%4)throw std::runtime_error("overlay SPIR-V missing");
-    std::vector<uint32_t> spv(static_cast<size_t>(len)/4);in.seekg(0);if(!in.read(reinterpret_cast<char*>(spv.data()),static_cast<std::streamsize>(len)))throw std::runtime_error("overlay SPIR-V read failed");
-    VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=spv.size()*4;sm.pCode=spv.data();VkShaderModule module=VK_NULL_HANDLE;check(vkCreateShaderModule(d,&sm,nullptr,&module),"overlay shader");
-    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.layout=overlayPipelineLayout_;ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
-    auto result=vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,nullptr,&propagationPipeline_);vkDestroyShaderModule(d,module,nullptr);check(result,"overlay pipeline");
-}
 bool VulkanMaterialWorldgen::start_overlay(const Gpu_Overlay_Work& work) {
+    // CPU-column acceleration produces materials/metadata only. Light_System
+    // calculates the final light after CPU adoption; never compute it twice.
+    if (!work.sky_input.empty() || work.propagate || work.propagation_passes) return false;
     return start_overlay_impl(work,false);
 }
 bool VulkanMaterialWorldgen::start_overlay_snapshot(const Gpu_Overlay_Work& work) {
@@ -928,9 +916,7 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
        (!snapshotOnly && (work.packet.tasks.empty()||work.packet.commands.empty()))||
        work.packet.tasks.size()>Generation_Overlay_Packet::group_count||work.packet.commands.size()>Gpu_Overlay_Work::max_commands ||
        (!work.tree_selections.empty() && (!certified || !Gpu_Tree_Overlay::valid_selections(work.tree_selections,work.trees))) ||
-       !Generation_Sky::valid_input(work.sky_input.size()) ||
-       (work.propagate && (!Generation_Sky::has_seeds(work.sky_input.size()) ||
-                           work.propagation_passes==0 || work.propagation_passes>Generation_Light_Propagation::max_block_passes))) return false;
+       !work.sky_input.empty() || work.propagate || work.propagation_passes) return false;
     try {
         lastOverlayReference_={};
         pendingOverlaySnapshot_.reset();
@@ -952,7 +938,6 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
         treeReportCount_=0;
         const uint32_t selectionOffset=work.tree_selections.empty()?0u:uint32_t(Gpu_Tree_Overlay::range_offset+Gpu_Tree_Overlay::catalog_words().size());
         if(!work.tree_selections.empty())overlayBuffers_[3].write(selectionOffset*4ull,work.tree_selections.data(),work.tree_selections.size()*sizeof(Gpu_Tree_Overlay::Selection));
-        if(work.propagate && !propagationPipeline_)initialize_propagation();
         static const std::array<uint32_t,Gpu_Overlay_Work::meta_words> zero{};
         const bool reuse=certified || (!snapshotOnly && work.reuse.matches(baseTicket_,count_));
         if(!reuse)overlayBuffers_[0].write(0,work.base.data(),work.base.size()*4);
@@ -961,9 +946,6 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
             overlayBuffers_[2].write(0,work.packet.tasks.data(),work.packet.tasks.size()*sizeof(Generation_Overlay_Packet::Task));
             overlayBuffers_[3].write(0,work.packet.commands.data(),work.packet.commands.size()*4);
         }
-        const bool sky = !work.sky_input.empty();
-        const bool seeds = Generation_Sky::has_seeds(work.sky_input.size());
-        if(sky) overlayBuffers_[3].write(Gpu_Overlay_Work::max_commands*4,work.sky_input.data(),work.sky_input.size()*4);
         const bool nativeFlora=std::any_of(work.packet.commands.begin(),work.packet.commands.end(),Gpu_Native_Flora::marker);
         if(nativeFlora&&(!certified||!autonomousBase_||!regional_.ready()||!treeCatalogReady_))throw std::runtime_error("Native flora missing regional input");
         const uint32_t push[8]{static_cast<uint32_t>(work.packet.tasks.size()),0,0,nativeFloraOffset_,uint32_t(certified?certified->y*32:0),autonomousBase_?nativeVillageOffset_:0u,uint32_t(certified?certified->x*32:0),uint32_t(certified?certified->z*32:0)};
@@ -1030,50 +1012,7 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
             vkCmdPushConstants(cmd_,overlayPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),push);
             vkCmdDispatch(cmd_,(push[0]+63)/64,1,1);
         }
-        if(sky){
-            VkMemoryBarrier dependency{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            dependency.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-            dependency.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&dependency,0,nullptr,0,nullptr);
-            const uint32_t lightPush[3]{Generation_Sky::dispatch_mode,0,0};
-            vkCmdPushConstants(cmd_,overlayPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lightPush),lightPush);
-            vkCmdDispatch(cmd_,Generation_Sky::columns/64,1,1);
-            if(seeds){
-                vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&dependency,0,nullptr,0,nullptr);
-                const uint32_t seedPush[3]{Generation_Sky::seed_dispatch_mode,0,0};
-                vkCmdPushConstants(cmd_,overlayPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(seedPush),seedPush);
-                vkCmdDispatch(cmd_,Generation_Sky::seed_words/64,1,1);
-                if(work.propagate){
-                    using namespace Generation_Light_Propagation;
-                    constexpr uint32_t seedBase=Generation_Overlay_Packet::group_count+Generation_Sky::columns;
-                    constexpr uint32_t scratchA=seedBase+light_words, scratchB=scratchA+light_words;
-                    constexpr uint32_t transparencyBase=Gpu_Overlay_Work::max_commands+Generation_Sky::columns;
-                    vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,propagationPipeline_);
-                    for(unsigned pass=0;pass<work.propagation_passes;++pass){
-                        // Preserve original seeds for exact CPU validation. A and B never alias.
-                        Params params=block_iteration(0,transparencyBase,seedBase,scratchA,scratchB,pass,work.propagation_passes);
-                        const auto dispatch=work.light_bounds.dispatch(pass);
-                        params.tileOrigin=dispatch.origin;
-                        vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&dependency,0,nullptr,0,nullptr);
-                        vkCmdPushConstants(cmd_,overlayPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
-                        vkCmdDispatch(cmd_,dispatch.x,dispatch.y,dispatch.z);
-                    }
-                }
-            }
-        }
         VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        if(snapshotOnly){
-            // Include untouched Base and host-written words in the dependency.
-            barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT;
-            barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
-            vkCmdBindPipeline(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,overlayPipeline_);
-            vkCmdBindDescriptorSets(cmd_,VK_PIPELINE_BIND_POINT_COMPUTE,overlayPipelineLayout_,0,1,&overlaySet_,0,nullptr);
-            const uint32_t roofPush[3]{SkyRoofPalette::mode,0,0};
-            vkCmdPushConstants(cmd_,overlayPipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(roofPush),roofPush);
-            vkCmdDispatch(cmd_,1,1,1);
-        }
         recordOverlaySnapshot();
         // Untouched overlay words may have been written only by the transfer,
         // not by any overlay invocation. Make those visible to CPU readback too.
@@ -1090,7 +1029,7 @@ bool VulkanMaterialWorldgen::start_overlay_impl(const Gpu_Overlay_Work& work,boo
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.commandBufferCount=1;si.pCommandBuffers=&cmd_;
         started_=std::chrono::steady_clock::now();check(submitWork(runtime_.graphicsQueue(),si.commandBufferCount,si.pCommandBuffers),"overlay submit");
         if(!treeSelectionReported_ && !work.tree_selections.empty()){treeReportOffset_=selectionOffset;treeReportCount_=uint32_t(work.tree_selections.size());}
-        submitted_=true;snapshotOnly_=snapshotOnly;overlayCount_=push[0];overlaySky_=sky;overlaySeeds_=seeds;overlayPropagated_=work.propagate;return true;
+        submitted_=true;snapshotOnly_=snapshotOnly;overlayCount_=push[0];return true;
     }catch(const std::exception& e){LOG_WARN(std::string("Vulkan overlay CPU fallback: ")+e.what());overlayDisabled_=true;pendingOverlaySnapshot_.reset();return false;}
 }
 bool VulkanMaterialWorldgen::poll(std::vector<uint32_t>& output,double& ms){
@@ -1099,23 +1038,16 @@ bool VulkanMaterialWorldgen::poll(std::vector<uint32_t>& output,double& ms){
     try{
         if(overlayCount_){
             constexpr size_t B=Gpu_Overlay_Work::block_words,M=Gpu_Overlay_Work::meta_words;
-            const size_t lightWords=overlaySky_?Generation_Sky::columns+(overlaySeeds_?Generation_Sky::seed_words:0):0;
-            output.resize(B+M+overlayCount_+lightWords+(overlayPropagated_?Generation_Sky::seed_words:0));
+            output.resize(B+M+overlayCount_);
             overlayBuffers_[0].read(0,output.data(),B*4);
             overlayBuffers_[1].read(0,output.data()+B,M*4);
             overlayBuffers_[4].read(0,output.data()+B+M,overlayCount_*4);
-            if(lightWords) overlayBuffers_[4].read(Generation_Overlay_Packet::group_count*4,
-                output.data()+B+M+overlayCount_,lightWords*4);
-            if(overlayPropagated_) overlayBuffers_[4].read(
-                (Generation_Overlay_Packet::group_count+Generation_Sky::columns+2*Generation_Sky::seed_words)*4,
-                output.data()+B+M+overlayCount_+lightWords,Generation_Sky::seed_words*4);
             if(pendingOverlaySnapshot_){
-                pendingOverlaySnapshot_->skyRoof=SkyRoofPalette::fromBlocks(std::span<const uint32_t>(output.data(),B));
                 pendingOverlaySnapshot_->ready=true;
                 lastOverlayReference_={pendingOverlaySnapshot_,pendingOverlaySnapshot_->ticket};
                 pendingOverlaySnapshot_.reset();
             }
-            overlayCount_=0;overlaySky_=false;overlaySeeds_=false; overlayPropagated_=false;
+            overlayCount_=0;
         }else{output.resize(count_*(voxels/2));buffers_[6].read(0,output.data(),output.size()*sizeof(uint32_t));baseTicket_=baseMode_?nextBaseTicket():0;}
         ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started_).count();
         uint64_t ticks[2]{};if(timestamps_&&runtime_.observeResult(vkGetQueryPoolResults(runtime_.device(),timestamps_,0,2,sizeof(ticks),ticks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT))==VK_SUCCESS){uint64_t mask=timestampBits_==64?UINT64_MAX:((uint64_t(1)<<timestampBits_)-1);ms=double((ticks[1]-ticks[0])&mask)*timestampNs_/1e6;}
@@ -1140,7 +1072,7 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_overlay_snapsh
     if(status==VK_NOT_READY)return SnapshotPoll::Pending;
     if(status!=VK_SUCCESS){disabled_=true;return SnapshotPoll::Failed;}
     submitted_=false;snapshotOnly_=false;
-    overlayCount_=0;overlaySky_=false;overlaySeeds_=false;overlayPropagated_=false;
+    overlayCount_=0;
     if(!pendingOverlaySnapshot_)return SnapshotPoll::Failed;
     if(treeReportCount_){
         // First nonempty batch only, after fence. Diagnostics cannot change publication.
@@ -1152,11 +1084,6 @@ VulkanMaterialWorldgen::SnapshotPoll VulkanMaterialWorldgen::poll_overlay_snapsh
         }catch(const std::exception&){}
         treeSelectionReported_=true;treeReportCount_=0;
     }
-    try {
-        std::array<uint32_t,SkyRoofPalette::resultWords> roof{};
-        overlayBuffers_[4].read(SkyRoofPalette::resultOffset*4ull,roof.data(),sizeof(roof));
-        pendingOverlaySnapshot_->skyRoof=SkyRoofPalette::fromGpu(roof);
-    } catch(...) {pendingOverlaySnapshot_->skyRoof={};} // Optional certificate only.
     // Capture the exact completed overlay before any other dispatch can reuse
     // these host-visible buffers. Failure must not publish an unrecoverable source.
     if(recovery){

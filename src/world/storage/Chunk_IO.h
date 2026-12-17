@@ -15,6 +15,7 @@
 
 #include "world/chunks/Chunk.h"
 #include "world/storage/Region_File.h"
+#include "world/lighting/Light_Save_Certificate.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -52,10 +53,21 @@ public:
     bool enqueue_write(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
                        const Chunk_Block_Grid& blocks);
 
+    // Simulation path: the optional immutable light snapshot is already computed.
+    // A rejected certificate never prevents saving authored blocks.
+    bool enqueue_live_write(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
+        const Chunk_Block_Grid& blocks, Light_Save_Certificate::Snapshot_Ptr light);
+
+    // One optional checkpoint slot. It is not an authored pending write and
+    // never becomes a source of block data for readers.
+    bool enqueue_light_checkpoint(const std::shared_ptr<Region_File>& region,
+        Light_Save_Certificate::Snapshot_Ptr light, Light_Save_Certificate::Receipt_Ptr receipt={});
+
     // Необязательный кэш генератора. Во время checkpoint новые записи кэша
     // отклоняются, но публикация сгенерированного чанка продолжается.
     bool enqueue_procedural_write(const std::shared_ptr<Region_File>& region,
-                                  const Region_File::Key& key, const Chunk_Block_Grid& blocks);
+                                  const Region_File::Key& key, const Chunk_Block_Grid& blocks,
+                                  Initial_Sky_Cache::Snapshot initial_sky = {});
     class Procedural_Write_Pause {
         Chunk_IO& io_;
         explicit Procedural_Write_Pause(Chunk_IO& io) : io_(io) {
@@ -82,10 +94,37 @@ public:
     bool confirm_recovery_snapshot(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
     bool confirm_unsaved(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
 
+    // Owner revalidation after worker handoff. No disk lock, wait or IO.
+    bool try_light_optics(const std::shared_ptr<Region_File>& region,
+        std::span<const Block_Light_Dependency::Position> positions,
+        std::span<Resolved_Light_Proof::Digest> out);
+
+    // Worker-only conservative disk proof. No queue mutex is held while
+    // acquiring the region's disk lock. Reject pending writes in the halo,
+    // or any new admission during sampling. Owner still checks live edits.
+    bool capture_block_light_dependencies(const std::shared_ptr<Region_File>& region,
+        const Region_File::Key& center,Block_Light_Dependency::Stamp& out);
+
+    // Worker-only lookup of a durable final field. Reject any pending halo
+    // writes or concurrent queue admission; owner must still validate live edits.
+    // Worker only; durable sky proof, not permission to publish into live RAM.
+    Region_File::Resolved_Light_Result read_resolved_sky_light(
+        const std::shared_ptr<Region_File>& region,const Region_File::Key& center,
+        Resolved_Sky_Light_Cache::Levels& out,bool has_sky,
+        Resolved_Sky_Light_Cache::Stamp* proof=nullptr,bool build_on_miss=false,
+        const Region_File::Resolved_Light_Input* input=nullptr);
+    Region_File::Resolved_Light_Result read_resolved_block_light(
+        const std::shared_ptr<Region_File>& region,const Region_File::Key& center,
+        Resolved_Block_Light_Cache::Levels& out,
+        Resolved_Block_Light_Cache::Stamp* proof=nullptr,bool build_on_miss=false,
+        const Region_File::Resolved_Light_Input* input=nullptr);
+
     // Читает пачку. stages[i] — буфер с блоками чанка keys[i] (его потом надо release_stage)
     // или kNone при отсутствии/ошибке чтения; генерация только после confirm_unsaved.
     void read_batch(const std::shared_ptr<Region_File>& region,
-                    const std::vector<Region_File::Key>& keys, std::vector<uint32_t>& stages);
+                    const std::vector<Region_File::Key>& keys, std::vector<uint32_t>& stages,
+                    std::vector<Resolved_Block_Light_Cache::Snapshot>* resolved=nullptr,
+                    std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky=nullptr);
 
     // Ждёт текущую очередь и одну попытку повтора ошибок; false — есть несохранённые снимки.
     bool drain();
@@ -96,6 +135,10 @@ private:
         Region_File::Key key;
         uint32_t stage = kNone;
         bool procedural = false;
+        bool live_write = false;
+        Light_Save_Certificate::Snapshot_Ptr live_light;
+        Light_Save_Certificate::Encoded certified;
+        bool certification_done = false;
     };
 
     struct Pending_Key {
@@ -116,7 +159,9 @@ private:
     };
 
     bool enqueue_write_impl(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
-                            const Chunk_Block_Grid& blocks, bool procedural);
+                            const Chunk_Block_Grid& blocks, bool procedural,
+                            Initial_Sky_Cache::Snapshot initial_sky = {}, bool live_write=false,
+                            Light_Save_Certificate::Snapshot_Ptr live_light={});
     void writer_loop();
     static uint64_t pack(uint32_t tag, uint32_t index) {
         return (static_cast<uint64_t>(tag) << 32) | index;
@@ -134,6 +179,13 @@ private:
     std::condition_variable m_stage_available_cv;
     std::condition_variable m_queue_cv;
     std::condition_variable m_idle_cv;
+    struct Light_Checkpoint {
+        std::shared_ptr<Region_File> region;
+        Light_Save_Certificate::Snapshot_Ptr light;
+        Light_Save_Certificate::Receipt_Ptr receipt;
+    };
+    std::optional<Light_Checkpoint> m_light_checkpoint;
+    bool m_light_checkpoint_inflight=false;
     std::vector<Write_Item> m_queue;
     std::vector<Write_Item> m_writer_batch; // fixed-capacity scratch, allocated before thread launch
     std::vector<uint8_t> m_writer_saved;
@@ -141,6 +193,7 @@ private:
     std::vector<uint32_t> m_read_free; // dedicated read reserve, protected by m_stage_wait_mutex
     size_t m_procedural_pauses = 0; // protected by m_mutex
     bool m_retry_failed = false;
+    uint64_t m_write_admission_epoch = 0; // queue mutex, for two-phase disk proof
     struct Pending_Value {
         uint32_t stage;
         bool procedural;

@@ -1,4 +1,9 @@
 {
+  "block.sun_halo": "Halo of the Sun Princess",
+  "block.moon_mantle": "Moon Mantle",
+  "block.moon_amulet": "Amulet of the Moon Princess",
+  "panel.amulets": "Amulets",
+  "block.thorn_crown": "Thorn Crown",
   "block.tamped_path": "Tamped Path",
   "panel.assembler_toggle": "RMB: lock slot",
   "block.signal_chest": "Signal Chest",

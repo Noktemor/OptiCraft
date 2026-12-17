@@ -1,8 +1,9 @@
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse,zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive');a=p.parse_args();r=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (r/n).read_text()
-g=read('src/core/game/Game.cpp');h=read('src/core/game/Game.h');u=read('src/core/game/Game_Ui_Frame.h');q=read('src/input/Simulation_Ui_Action_Inbox.h')
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));h=read('src/core/game/Game.h');u=read('src/core/game/Game_Ui_Frame.h');q=read('src/input/Simulation_Ui_Action_Inbox.h')
 def section(start,end):return g[g.index(start):g.index(end,g.index(start)+1)]
 handle=section('bool Game::handle_anvil_name_input','void Game::close_container')
 front=handle.split('void Game::apply_anvil_text')[0]

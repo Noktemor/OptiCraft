@@ -71,7 +71,7 @@ inline int effective_max_durability(const Item_Stack& stack) {
 // Размер стака: инструменты и полное ведро не стакаются, пустое — до 16.
 inline constexpr auto k_life_charm_item=static_cast<Block_Types>(960);
 inline int max_stack_for(Block_Types type) {
-    if(type==k_life_charm_item||type==k_blank_survey_map||type==k_filled_survey_map)return 1;
+    if(type==Block_Types::Sun_Halo||type==Block_Types::Moon_Amulet||type==Block_Types::Moon_Mantle||type==Block_Types::Thorn_Crown||type==k_life_charm_item||type==k_blank_survey_map||type==k_filled_survey_map)return 1;
     if(type==Block_Types::Rift_Mist_Flask||(type>=Block_Types::Lingering_First&&type<=Block_Types::Lingering_Last))return 1;
     if(type==Block_Types::Iron_Bucket)return 16;
     if(type==Block_Types::Milk_Bucket||type==Block_Types::Water_Bucket||type==Block_Types::Lava_Bucket)return 1;
@@ -199,7 +199,18 @@ public:
         return true;
     }
     Item_Stack get_armor_slot(size_t index) const;
+    static constexpr size_t k_amulet_count = 2;
+    static constexpr bool is_amulet(Block_Types type) noexcept {
+        return type == Block_Types::Sun_Halo || type == Block_Types::Moon_Amulet;
+    }
+    Item_Stack get_amulet_slot(size_t index) const;
+    bool has_amulet(Block_Types type) const noexcept;
+    void click_amulet_slot(size_t index);
     bool equip_armor_from(Item_Stack& source);
+    bool equip_selected_headwear(Block_Types expected) {
+        auto& selected=m_hotbar[static_cast<std::size_t>(m_selected_index)];
+        return selected.type==expected&&get_block_props(expected).armor_slot==Armor_Slot::Head&&equip_armor_from(selected);
+    }
     void click_armor_slot(size_t index, bool right = false);
     // Очки защиты надетой брони (сумма по надетым деталям).
     int armor_points() const;
@@ -340,6 +351,7 @@ private:
     std::vector<Item_Stack> m_storage;  // k_storage_size
     Item_Stack m_craft_grid[k_craft_size];       // сетка крафта 2x2 в окне инвентаря
     Item_Stack m_offhand{};
+    std::array<Item_Stack, k_amulet_count> m_amulets{}; // Два отдельных слота, не часть нагрудника.
     std::array<Item_Stack, k_armor_count> m_armor{}; // надетая броня (Survival)
 
     // Блок, который должен показываться в слоте панели index для Creative

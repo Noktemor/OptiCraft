@@ -22,7 +22,9 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
+#include <span>
 #include <vector>
 #include "mobs/Mob_Model.h"
 #include "mobs/Mob_Hit_Zone.h"
@@ -31,6 +33,9 @@
 #include <functional>
 #include "rendering/Shader.h"
 
+enum class Boss_Motion_Profile { None, Knight, Moon, Sun };
+class Boss_Motion_State;
+namespace oa { struct Pose; }
 class Mob {
 public:
     // Render-thread scoped interception: all boss subparts and ordinary mobs
@@ -82,11 +87,18 @@ public:
     // Загружает (или берёт из общего кэша, если уже загружалась) модель
     // из .glb по пути. Возвращает false, если файл не найден/битый.
     bool load(const std::string& glb_path);
+    bool load(const std::string& glb_path, const std::string& scene_name);
     // Compatible, already loaded costumes keep the exact pose, equipment and frame identity.
     std::shared_ptr<Mob_Model> model_asset() const { return m_model; }
     void use_model_asset(const std::shared_ptr<Mob_Model>& skin) noexcept { if(skin)m_model=skin; }
     int bone_index(const char* name) const;
     void set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept;
+    void enable_boss_motion(Boss_Motion_Profile profile);
+    void disable_boss_motion() noexcept;
+    void set_knight_jump_pose(float compression, float tuck) noexcept;
+    std::array<glm::vec3, 2> knight_foot_probes(float width, bool walking = false) const;
+    void set_knight_stance(float delta_time, std::array<float, 2> ground, float width, bool active, bool airborne = false);
+    void advance_boss_stride(float delta_time, glm::vec3 displacement, std::array<float, 2> ground);
 
     // Двигает время текущего анимационного клипа. Ничего не делает, если
     // анимация не задана (play_animation ещё не вызывался) или модель без скелета.
@@ -100,6 +112,16 @@ public:
     // Temporarily hold an existing authored pose (e.g. knight's feint)
     // without changing the attack's hit windows or restarting its clip.
     void set_animation_speed(float value) { m_animation_speed = std::max(0.0f,value); }
+    float animation_time() const { return m_animation_time; }
+    void seek_animation(float time);
+    // Мировые трансформации нескольких суставов из одной оценки скелета.
+    bool sample_joint_transforms(std::span<const int> joints,float time,glm::vec3 visual_position,
+                                 float yaw_degrees,std::span<glm::mat4> world_frames,
+                                 std::optional<float> roll_degrees=std::nullopt) const;
+    // Читает точки из той же позы и того же масштаба, которые использует рендер.
+    bool sample_joint_points(int bone, float time, glm::vec3 visual_position, float yaw_degrees,
+                             std::span<const glm::vec3> local_points, std::span<glm::vec3> world_points,
+                             std::optional<float> roll_degrees = std::nullopt) const;
     const std::string& get_current_animation() const { return m_current_animation; }
     bool is_animation_finished() const;
     // Есть ли в загруженной модели клип с таким именем — проверять перед
@@ -118,6 +140,8 @@ public:
     // Крен вокруг локальной оси Z (падение на бок при смерти) вокруг точки на высоте
     // roll_pivot_y над ногами — чтобы упавший моб лежал на земле, а не проваливался в неё.
     void set_roll_degrees(float roll) { m_roll_degrees = roll; }
+    float roll_degrees() const { return m_roll_degrees; }
+    void set_pitch_degrees(float pitch) { m_pitch_degrees = pitch; }
     void set_roll_pivot_height(float pivot_y) { m_roll_pivot_y = pivot_y; }
     // Красная вспышка при уроне: 0 = обычный цвет, 1 = максимально красный.
     void set_hurt_flash(float amount) { m_hurt_flash = amount; }
@@ -186,19 +210,23 @@ private:
     std::string m_hidden_material_token;
     std::shared_ptr<Mob_Model> m_model;
     struct Pose_Offset { int bone=-1; glm::quat rotation{1.f,0.f,0.f,0.f}; };
-    std::array<Pose_Offset,4> m_pose_offsets{};
+    std::array<Pose_Offset,5> m_pose_offsets{};
     size_t m_pose_offset_count=0;
 
     glm::vec3 m_position{0.0f};
     float m_yaw_degrees = 0.0f;
     float m_scale = 1.0f;
     float m_roll_degrees = 0.0f;
+    float m_pitch_degrees = 0.0f;
     float m_roll_pivot_y = 0.3f;
     float m_hurt_flash = 0.0f;
     Movement_Mode m_movement_mode = Movement_Mode::Ground;
     glm::vec3 m_flight_velocity{0.0f};
     bool m_anthropomorphic = false;
     Mob_Equipment m_equipment;
+
+    std::shared_ptr<Boss_Motion_State> m_boss_motion;
+    void sample_boss_motion(const Animation_Clip& clip, float time, oa::Pose& pose) const;
 
     std::string m_current_animation;
     float m_animation_time = 0.0f;
@@ -212,6 +240,8 @@ private:
         OptiCraft::Vulkan::EntityAnimationSample* capture=nullptr) const;
     void compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices,
         OptiCraft::Vulkan::EntityAnimationSample* capture=nullptr) const;
+    glm::mat4 make_model_matrix(glm::vec3 position, float yaw_degrees,
+                                 std::optional<float> roll_degrees = std::nullopt) const;
     std::array<GL_Armor_Box,5> capture_armor() const;
 };
 

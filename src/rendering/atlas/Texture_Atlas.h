@@ -25,6 +25,7 @@
 class Texture_Atlas {
 private:
     Texture m_texture;
+    std::string m_texture_path;
     std::string m_name; // из поля "name" манифеста — как атлас зарегистрирован в Atlas_Registry
 
     struct Sprite_Rect {
@@ -52,6 +53,7 @@ public:
 
     bool is_loaded() const { return m_texture.is_loaded(); }
     const std::string& get_name() const { return m_name; }
+    bool upload_to_opengl();
     const Texture& get_texture() const { return m_texture; }
 };
 

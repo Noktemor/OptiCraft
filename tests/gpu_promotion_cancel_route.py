@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static integration contract; not a full C++/GPU integration build."""
 from pathlib import Path
 import argparse
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));root=p.parse_args().project
-h=(root/'src/world/chunks/Chunk_Manager.h').read_text();c=(root/'src/world/chunks/Chunk_Manager.cpp').read_text();g=(root/'src/core/game/Game.cpp').read_text();prom=(root/'src/rendering/vulkan/streaming/OwnedChunkPromotion.h').read_text();scheduler=(root/'src/rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h').read_text()
+h=(root/'src/world/chunks/Chunk_Manager.h').read_text();c=(root/'src/world/chunks/Chunk_Manager.cpp').read_text();g=read_game_sources(Path(__file__).resolve().parents[1]);prom=(root/'src/rendering/vulkan/streaming/OwnedChunkPromotion.h').read_text();scheduler=(root/'src/rendering/vulkan/streaming/OwnedChunkPromotionScheduler.h').read_text()
 g=g.replace('detachWorld(true);','detachWorld();')
 def body(s,k):
  i=s.find(k);return s[i:s.find('\n}',i)+2] if i>=0 else ''

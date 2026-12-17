@@ -10,11 +10,13 @@
 
 Как читать колонки:
     Все «_ms» — суммарное время зон, НАЧАВШИХСЯ в эту секунду.
-    Главный поток (кадры, логика, рендер) — его время не перекрывается, сумма обычно <= 1000 мс.
-    Колонки gen_* — рабочие потоки, там сумма по всем потокам, может быть больше 1000 мс.
+    Вложенные зоны включены в родительские; складывать колонки нельзя.
+    Логика мира может работать в simulation-потоке; фоновые потоки перекрываются,
+    поэтому суммарное время зоны по потокам может быть больше 1000 мс в секунду.
 Скрипт не зависит от сторонних пакетов Python.
 """
 import argparse
+import array
 import collections
 import csv
 import pathlib
@@ -34,7 +36,7 @@ MAIN_ZONES = {
     "player_pos_ms": "ChunkMgr::update_player_position",
     "enqueue_mesh_ms": "ChunkMgr::enqueue_mesh_rebuild",
     "collect_chunks_ms": "ChunkMgr::collect_finished_chunks",
-    "light_scan_ms": "apply: light/liquid scan of new chunk",
+    "light_scan_ms": "apply: liquid scan and light arrival",
     "sky_light_ms": "ChunkMgr::recompute_sky_lighting",
     "fluid_ms": "Fluid::update",
     "mobs_ms": "Mobs::update_frame",
@@ -44,8 +46,27 @@ MAIN_ZONES = {
     "enq_ring_ms": "enqueue: ring (AO edges+corners)",
     "enq_push_ms": "enqueue: push job + wake workers",
 }
+# World ownership can run on the simulation thread; do not filter these by Frame thread.
 WORKER_ZONES = {
     "gen_ms": "Gen::generate_prepared_chunk_impl",
+    "worker_mesh_ms": "ChunkWorker::build mesh",
+    "mesh_prepare_ms": "MeshWorker::prepare GPU input",
+    "queue_rebuild_ms": "Streaming::rebuild load queues",
+    "gpu_queue_rebuild_ms": "Streaming::rebuild GPU queue",
+    "chunk_changed_ms": "Streaming::player chunk changed",
+    "reprioritize_gen_ms": "ChunkMgr::reprioritize_pending_jobs",
+    "reprioritize_mesh_ms": "ChunkMgr::reprioritize_pending_meshes",
+    "reprioritize_done_ms": "ChunkMgr::reprioritize_completed_meshes",
+    "light_advance_ms": "LightSystem::advance",
+    "light_arrival_ms": "LightSystem::finish arrival",
+    "worker_light_ms": "LightWorker::initialize light",
+    "disk_light_ms": "LightWorker::restore disk light",
+    "initial_sky_ms": "ChunkWorker::initial skylight",
+    "local_light_solve_ms": "LightWorker::solve local block light",
+    "local_sky_ms": "ChunkMgr::local_sky_light",
+    "local_block_ms": "ChunkMgr::local_block_light",
+    "arrival_block_ms": "LightSystem::relight_block_light_new_chunks",
+    "sky_seams_ms": "LightSystem::sky seams",
 }
 COUNT_ZONES = {
     "chunks_applied": "apply: insert chunk into table",
@@ -115,52 +136,55 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = trace.stem
 
-    # Первый проход: определяем главный поток (тот, где идут зоны Frame).
+    # Stream into compact arrays: async frontend loops may produce millions of events.
+    # Buckets use the export's whole-second origin so no per-event buffer is needed.
     frame_threads = collections.Counter()
-    events_main_top = []   # (start, dur, name) верхнеуровневые зоны главного потока — для пиков
-    frames = []            # (start, dur)
+    frame_starts_by_thread = collections.defaultdict(lambda: array.array("q"))
+    frame_durations_by_thread = collections.defaultdict(lambda: array.array("q"))
+    top_events_by_thread = collections.defaultdict(list)
     per_sec = collections.defaultdict(lambda: collections.defaultdict(float))
     counts = collections.defaultdict(lambda: collections.defaultdict(int))
-    main_thread = None
+    zone_samples = collections.defaultdict(lambda: array.array("d"))
+    zone_threads = collections.defaultdict(set)
+    zone_columns = {zone: col for col, zone in {**MAIN_ZONES, **WORKER_ZONES}.items()}
+    zone_counts = {zone: col for col, zone in COUNT_ZONES.items()}
     first_ns = None
     last_ns = 0
-
-    all_names = set(MAIN_ZONES.values()) | set(WORKER_ZONES.values()) | set(COUNT_ZONES.values()) | {FRAME_ZONE}
-    # Два прохода не нужны: сначала узнаём главный поток по зоне Frame из потока-кандидата.
-    buffered = []
     for name, start, dur, thread in read_events(args.csvexport, trace):
+        ms = dur / 1e6
+        zone_samples[name].append(ms)
+        zone_threads[name].add(thread)
+        first_ns = start if first_ns is None else min(first_ns, start)
+        last_ns = max(last_ns, start + dur)
+        sec = start // 1_000_000_000
         if name == FRAME_ZONE:
             frame_threads[thread] += 1
-        if first_ns is None or start < first_ns:
-            first_ns = start
-        last_ns = max(last_ns, start + dur)
-        if name in all_names or name in TOP_LEVEL:
-            buffered.append((name, start, dur, thread))
+            frame_starts_by_thread[thread].append(start)
+            frame_durations_by_thread[thread].append(dur)
+        if name in TOP_LEVEL and ms >= 1.0:
+            top_events_by_thread[thread].append((start, dur, name))
+        col = zone_columns.get(name)
+        if col is not None:
+            per_sec[sec][col] += ms
+        col = zone_counts.get(name)
+        if col is not None:
+            counts[sec][col] += 1
     if not frame_threads:
         sys.exit("В записи нет зон Frame — нечего суммировать (игра запускалась с Tracy?)")
     main_thread = frame_threads.most_common(1)[0][0]
-    base = first_ns or 0
-
-    for name, start, dur, thread in buffered:
+    base = ((first_ns or 0) // 1_000_000_000) * 1_000_000_000
+    offset = base // 1_000_000_000
+    per_sec = {sec - offset: data for sec, data in per_sec.items()}
+    counts = {sec - offset: data for sec, data in counts.items()}
+    frame_starts = frame_starts_by_thread[main_thread]
+    frame_durations = frame_durations_by_thread[main_thread]
+    events_main_top = top_events_by_thread[main_thread]
+    for start, dur in zip(frame_starts, frame_durations):
         sec = (start - base) // 1_000_000_000
-        ms = dur / 1e6
-        if name == FRAME_ZONE and thread == main_thread:
-            frames.append((start, dur))
-            per_sec[sec]["frames"] += 1
-            per_sec[sec]["frame_sum_ms"] += ms
-            per_sec[sec]["frame_max_ms"] = max(per_sec[sec]["frame_max_ms"], ms)
-            continue
-        if thread == main_thread and name in TOP_LEVEL:
-            events_main_top.append((start, dur, name))
-        for col, zone in MAIN_ZONES.items():
-            if name == zone and thread == main_thread:
-                per_sec[sec][col] += ms
-        for col, zone in WORKER_ZONES.items():
-            if name == zone:
-                per_sec[sec][col] += ms
-        for col, zone in COUNT_ZONES.items():
-            if name == zone:
-                counts[sec][col] += 1
+        data = per_sec.setdefault(sec, collections.defaultdict(float))
+        data["frames"] += 1
+        data["frame_sum_ms"] += dur / 1e6
+        data["frame_max_ms"] = max(data["frame_max_ms"], dur / 1e6)
 
     n_sec = (last_ns - base) // 1_000_000_000 + 1
     cols = ["t_s", "frames", "frame_avg_ms", "frame_max_ms", "render_ms", "update_ms", "input_ms",
@@ -169,11 +193,13 @@ def main():
             "collect_chunks_ms", "light_scan_ms", "sky_light_ms", "fluid_ms", "mobs_ms",
             "chunks_applied", "gen_chunks", "gen_ms"]
 
+    cols += [col for col in WORKER_ZONES if col not in cols]
+
     # GPU-время из game.log: строку [GPUSTAT] относим к той секунде записи, где начался кадр с номером frame=.
     gpu_per_sec = collections.defaultdict(dict)
     gpu_lines = read_gpustat(args.gamelog)
-    if gpu_lines and frames:
-        frame_starts = sorted(start for start, _ in frames)
+    if gpu_lines and frame_starts:
+        frame_starts = sorted(frame_starts)
         for kv in gpu_lines:
             idx = min(int(kv["frame"]), len(frame_starts) - 1)
             sec = (frame_starts[idx] - base) // 1_000_000_000
@@ -200,7 +226,8 @@ def main():
             row[col] = round(d.get(col, 0), 1)
         row["chunks_applied"] = c.get("chunks_applied", 0)
         row["gen_chunks"] = c.get("gen_chunks", 0)
-        row["gen_ms"] = round(d.get("gen_ms", 0), 1)
+        for col in WORKER_ZONES:
+            row[col] = round(d.get(col, 0), 3)
         if gpu_per_sec:
             g = gpu_per_sec.get(s, {})
             for k in GPU_COLS:
@@ -214,18 +241,46 @@ def main():
         w.writerows(rows)
 
     # Сводка по всей сессии.
-    frame_ms = sorted(d / 1e6 for _, d in frames)
+    frame_ms = sorted(d / 1e6 for d in frame_durations)
     total_s = max(1e-9, (last_ns - base) / 1e9)
     lines = [f"# Сводка профиля: {stem}", "",
              f"- Длительность записи: {total_s:.1f} с",
-             f"- Кадров: {len(frame_ms)}, средний кадр: {sum(frame_ms)/max(1,len(frame_ms)):.1f} мс "
-             f"(≈{1000*len(frame_ms)/max(1e-9,sum(frame_ms)):.1f} FPS по времени кадров)",
-             f"- Медиана кадра: {frame_ms[len(frame_ms)//2]:.1f} мс, p95: {frame_ms[int(len(frame_ms)*0.95)]:.1f} мс, "
+             f"- Итераций Frame: {len(frame_ms)}, среднее время зоны: {sum(frame_ms)/max(1,len(frame_ms)):.3f} мс. "
+             "При асинхронном рендере это не число показанных кадров и не FPS.",
+             f"- Медиана зоны Frame: {frame_ms[len(frame_ms)//2]:.3f} мс, p95: {frame_ms[int(len(frame_ms)*0.95)]:.3f} мс, "
              f"максимум: {frame_ms[-1]:.1f} мс" if frame_ms else "- Кадров не найдено",
-             f"- Кадров длиннее {SPIKE_MS:.0f} мс: {sum(1 for x in frame_ms if x > SPIKE_MS)}", ""]
+             f"- Итераций Frame длиннее {SPIKE_MS:.0f} мс: {sum(1 for x in frame_ms if x > SPIKE_MS)}", ""]
+
+    # Inclusive timings: parents contain children and worker threads overlap.
+    stats = []
+    for name, samples in zone_samples.items():
+        samples = sorted(samples)
+        stats.append({"zone": name, "calls": len(samples), "total_ms": sum(samples),
+                      "avg_ms": sum(samples) / len(samples),
+                      "p50_ms": samples[len(samples)//2],
+                      "p95_ms": samples[min(len(samples)-1, int(len(samples)*0.95))],
+                      "max_ms": samples[-1], "threads": len(zone_threads[name])})
+    stats.sort(key=lambda r: -r["total_ms"])
+    stats_path = out_dir / f"{stem}_zones.csv"
+    with stats_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(stats[0]) if stats else ["zone"])
+        writer.writeheader()
+        writer.writerows(stats)
+    lines += ["## Очереди, меш и освещение", "",
+              "Inclusive wall time: вложенные зоны входят в родителей; потоки перекрываются. "
+              "Суммировать строки как доли кадра нельзя. CPU mesh — подготовка входа, GPU mesh измеряется отдельно.", "",
+              "| Зона | Вызовов | Всего, мс | Среднее, мс | p50, мс | p95, мс | Макс., мс | Потоков |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    selected = set(WORKER_ZONES.values()) | {MAIN_ZONES[k] for k in
+        ("player_pos_ms", "enqueue_mesh_ms", "sky_light_ms", "light_scan_ms")}
+    for r in stats:
+        if r["zone"] in selected:
+            lines.append(f"| {r['zone']} | {r['calls']} | {r['total_ms']:.3f} | {r['avg_ms']:.3f} | "
+                         f"{r['p50_ms']:.3f} | {r['p95_ms']:.3f} | {r['max_ms']:.3f} | {r['threads']} |")
+    lines += ["", f"Все зоны по суммарному времени: `{stats_path.name}`.", ""]
 
     # Пики: для каждого длинного кадра — какая верхнеуровневая часть заняла больше всего времени.
-    spikes = [(s, d) for s, d in frames if d / 1e6 > SPIKE_MS]
+    spikes = [(s, d) for s, d in zip(frame_starts_by_thread[main_thread], frame_durations) if d / 1e6 > SPIKE_MS]
     if spikes:
         top_parts = sorted(events_main_top)
         lines += ["## Пики кадров", "", "| t, с | кадр, мс | главная часть | её время, мс |",
@@ -242,7 +297,7 @@ def main():
         lines.append("")
 
     lines += ["## Посекундная таблица", "",
-              "Времена — суммарно по зонам, начавшимся в эту секунду. Колонки gen_* — рабочие потоки.", "",
+              "Времена — суммарно по зонам, начавшимся в эту секунду, по всем потокам. Вложенные зоны перекрываются.", "",
               "| " + " | ".join(cols) + " |", "|" + "---:|" * len(cols)]
     for r in rows:
         lines.append("| " + " | ".join(str(r[c]) for c in cols) + " |")

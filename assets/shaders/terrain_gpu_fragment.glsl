@@ -25,6 +25,7 @@ layout(std430, binding = 10) readonly buffer LightVolumes { uint volume_words[];
 uniform sampler2D textureAtlas;
 // Множитель дня/ночи (см. Day_Night_Cycle::get_ambient_intensity) — 1.0 днём, тусклее ночью.
 uniform float ambient;
+uniform vec4 solarLight; // xyz центра, w интенсивность
 // Максимальный уровень света от блока (Config::max_light_level), для нормализации BlockLight.
 uniform float maxLightLevel;
 uniform vec3 cameraPosition;
@@ -220,6 +221,13 @@ void main() {
     // Keep contact shadows readable through the lighting LOD transition.
     float ao_shade=mix(mix(.30,1.0,clamp(ao_level/3.0,0.0,1.0)),1.0,soft*.20);
     vec3 lighting=atmosphericLight(sky_light/15.0,block_light/max(maxLightLevel,1.0),ambient,WorldNormal,sunDirection,soft);
+    if (solarLight.w > 0.0) {
+        vec3 delta=solarLight.xyz-WorldPos;
+        float distanceToSun=length(delta);
+        float attenuation=max(0.0,1.0-distanceToSun/38.0);
+        float incidence=.58+.42*max(dot(WorldNormal,delta/max(distanceToSun,.001)),0.0);
+        lighting+=vec3(1.0,.85,.48)*(solarLight.w*attenuation*attenuation*incidence);
+    }
     vec3 lit_color=tex_color.rgb*lighting*ao_shade;
     float fog_amount=smoothstep(fogRange.x,fogRange.y,range);
     vec3 fog_tint=atmosphericFogColor(fogColor,WorldPos-cameraPosition,sunDirection,fog_amount);

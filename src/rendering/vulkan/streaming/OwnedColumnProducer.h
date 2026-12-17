@@ -13,8 +13,8 @@
 
 namespace OptiCraft::Vulkan {
 // Dedicated owner-thread backend, one generator lifetime. No new Base can be
-// submitted until all dependent Overlay fences have drained. Only provisional
-// GPU lighting mode: caller must run both light schedulers and gate promotion.
+// submitted until all dependent Overlay fences have drained.
+// Material work only. Light data belongs to the CPU chunk.
 // Poll at most once per budgeted step; caller retains published tokens and
 // drives the streamer to recycle snapshot leases. No automatic registration.
 class OwnedColumnProducer {
@@ -92,7 +92,7 @@ public:
             packet.metaWords.assign(words.metadata.begin(),words.metadata.end());
             if(std::all_of(packet.blockWords.begin(),packet.blockWords.end(),[&](auto v){return v==packet.blockWords.front();}))packet.blockWords.resize(1);
             if(std::all_of(packet.metaWords.begin(),packet.metaWords.end(),[&](auto v){return v==packet.metaWords.front();}))packet.metaWords.resize(1);
-            packet.lightWords={0xf0f0f0f0u};packet.gpuBlockLightOwned=true;packet.lightOwnershipRevision=1;
+            packet.lightWords={0xf0f0f0f0u};
             auto ticket=manager_.request_gpu_claim_publication(r.position,r.dimension,r.claim,r.generation);
             if(!ticket)return reject();
             restored_.emplace(Restored{r,std::move(ticket),std::move(packet)});
@@ -172,7 +172,6 @@ public:
                 // not appear pitch black while the asynchronous sky scheduler
                 // waits for missing vertical/side neighbours. Exact skylight
                 // replaces this byte grid; CPU/promoted lighting is unchanged.
-                // Keep block emission at zero until its independent GPU pass.
                 // Apply safe surface LOD to GPU-owned terrain beyond ten chunks:
                 // opaque faces can merge while the fragment shader resolves
                 // exact block IDs, metadata, atlas UVs and front-cell lighting.
@@ -183,7 +182,7 @@ public:
                 const int64_t dz=int64_t(req.position.z)-window.z;
                 const bool distant=(dx*dx+dy*dy+dz*dz)>=100;
                 packet.meshKinds=3u|(distant?kSurfaceLodFlag:0u);
-                packet.lightWords={0xf0f0f0f0u};packet.gpuBlockLightOwned=true;packet.lightOwnershipRevision=1;
+                packet.lightWords={0xf0f0f0f0u};
                 packet.overlayReference={snapshot,snapshot->ticket};
                 auto ticket=manager_.request_gpu_claim_publication(req.position,req.dimension,req.claim,req.generation);
                 if(!ticket){release(i);return Poll::Rejected;}

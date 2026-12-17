@@ -1,5 +1,6 @@
 // Compile the real recompute_sky_lighting body with compact mock world state.
 #include "utils/configs/Config_World.h"
+#include "world/lighting/Chunk_Light_Grid.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 #define OC_ZONE(...) ((void)0)
 #if __has_include("world/chunks/Sliced_Sky_Columns.h")
 #include "world/chunks/Sliced_Sky_Columns.h"
@@ -27,7 +29,7 @@ struct Block_Registry {
 };
 struct Chunk {
     std::array<uint8_t,32768> sky{};
-    int dirty=0;
+    int dirty=0;bool confirmed_sky=false;
     static int index(int x,int y,int z){return (y*32+z)*32+x;}
     uint8_t get_sky_light(int x,int y,int z)const{return sky[index(x,y,z)];}
     void set_sky_light(int x,int y,int z,uint8_t value){sky[index(x,y,z)]=value;}
@@ -43,18 +45,29 @@ struct Chunk {
         }
         return changed;
     }
+    bool replace_direct_sky(std::span<const int16_t> tops,int base,std::array<bool,6>& faces){
+        Chunk_Light_Grid grid;
+        std::vector<uint32_t> words(sky.size()/4);
+        for(size_t i=0;i<sky.size();++i)words[i/4]|=uint32_t(sky[i]<<4)<<(8*(i%4));
+        if(!grid.assign_resident_words(words))std::abort();
+        const bool changed=grid.replace_direct_sky(tops,base,faces);
+        grid.unpack(sky.data());for(auto& v:sky)v>>=4;
+        return changed;
+    }
     void compact_light(){};
     void mark_light_dirty(){++dirty;}
 };
 struct Generator {struct Dim{bool has_sky_light=true;}dim;const Dim& get_dimension() const {return dim;}};
 static uint64_t column_key(int cx,int cz){return (uint64_t(uint32_t(cx))<<32)|uint32_t(cz);}
 struct Chunk_Manager {
+    void note_light_checkpoint(glm::ivec3) noexcept {}
     std::unordered_map<glm::ivec3,std::unique_ptr<Chunk>,Chunk_Key_Hash> chunks;
-    struct Sunlight_Height_Column {std::array<int16_t,32*32> top{};};
+    struct Sunlight_Height_Column {std::array<int16_t,32*32> top{};bool top_valid=true;};
     std::unordered_map<uint64_t,Sunlight_Height_Column> m_sunlight_heightmap;
     Generator generator;Generator* m_world_generator=&generator;
     struct Sky_Invalidation_Stub {void residency_changed(std::initializer_list<int>) {}} m_local_sky_light;
     int height_refreshes=0;
+    bool keep_resolved_sky_for_direct_pass(Chunk& c){return c.confirmed_sky;}
     Chunk* get_chunk(int x,int y,int z){auto i=chunks.find({x,y,z});return i==chunks.end()?nullptr:i->second.get();}
     void refresh_sunlight_height_column(int cx,int cz){
         ++height_refreshes;
@@ -114,5 +127,16 @@ int main(){
     check(first_chunks<=2,"per-call direct skylight work bounded");
     check(steps>=12,"unfinished columns resume across frames");
     check(w.height_refreshes==1,"heightmap computed once per column");
+    auto* exact=w.get_chunk(3,1,-9);exact->sky.fill(13);exact->confirmed_sky=true;
+    const int dirty_before=exact->dirty;
+    w.recompute_sky_lighting({column_key(3,-9)},1,true);
+    check(exact->sky.front()==13&&exact->sky.back()==13&&exact->dirty==dirty_before,"confirmed indirect sky bypasses direct-only overwrite");
+    w.recompute_sky_lighting({column_key(3,-9)},1,true);
+    check(exact->sky.front()==13&&exact->dirty==dirty_before,"repeated confirmed pass leaves all light untouched");
+    check(w.height_refreshes==1,"two warm slices skip the full column reduction");
+    exact->confirmed_sky=false;
+    w.recompute_sky_lighting({column_key(3,-9)},1,true);
+    check(w.height_refreshes==2,"invalid slice refreshes the column once");
+    check(exact->sky.front()!=13&&!exact->confirmed_sky,"invalidated pass uses regular path");
     std::cout<<"RESULT "<<passed<<"/"<<total<<'\n';return passed==total?0:1;
 }

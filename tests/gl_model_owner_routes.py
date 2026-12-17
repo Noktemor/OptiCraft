@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 from pathlib import Path
 import sys
 r=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
 def read(p):return (r/'src'/p).read_text()
-m=read('mobs/Mob_Model.cpp'); h=read('mobs/Mob_Model.h'); t=read('rendering/atlas/Texture.cpp'); g=read('core/game/Game.cpp'); mob=read('mobs/Mob.cpp')
+m=read('mobs/Mob_Model.cpp'); h=read('mobs/Mob_Model.h'); t=read('rendering/atlas/Texture.cpp'); g=read_game_sources(Path(__file__).resolve().parents[1]); mob=read('mobs/Mob.cpp')
 load=m.split('bool Mob_Model::load_from_file',1)[1].split('void Mob_Model::upload_mesh',1)[0]
 shutdown=g.split('void Game::shutdown()',1)[1]
 checks={

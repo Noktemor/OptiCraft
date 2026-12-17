@@ -312,6 +312,26 @@ void Inventory::swap_offhand() {
     std::swap(m_offhand,m_hotbar.at(static_cast<size_t>(m_selected_index)));
 }
 
+Item_Stack Inventory::get_amulet_slot(size_t index) const {
+    return index < k_amulet_count ? m_amulets[index] : Item_Stack{};
+}
+
+bool Inventory::has_amulet(Block_Types type) const noexcept {
+    return std::any_of(m_amulets.begin(), m_amulets.end(), [type](const Item_Stack& amulet) {
+        return !amulet.is_empty() && amulet.type == type;
+    });
+}
+
+void Inventory::click_amulet_slot(size_t index) {
+    if (index >= k_amulet_count) return;
+    auto& equipped = m_amulets[index];
+    if (!m_carried.is_empty() && (!is_amulet(m_carried.type) || m_carried.count != 1)) return;
+    // Две разные награды могут работать одновременно, две копии одной не надеваются.
+    if (!m_carried.is_empty() && has_amulet(m_carried.type)) return;
+    std::swap(equipped, m_carried);
+    m_carried_infinite = false;
+}
+
 Item_Stack Inventory::get_armor_slot(size_t index) const {
     return index < k_armor_count ? m_armor[index] : Item_Stack{};
 }
@@ -745,6 +765,11 @@ std::string Inventory::serialize() const {
         write_extra('a',i,m_armor[i]);
     }
     // Сетка и реальные курсоры принадлежат игроку, а не графическому окну.
+    for (size_t i = 0; i < m_amulets.size(); ++i) {
+        if (m_amulets[i].is_empty()) continue;
+        out << "amulet " << i << ' ' << static_cast<int>(m_amulets[i].type) << '\n';
+        write_extra('m',i,m_amulets[i]);
+    }
     auto write_return = [&](size_t index, const Item_Stack& v) {
         if (v.is_empty()) return;
         out << "ui_return " << index << ' ' << static_cast<int>(v.type) << ' ' << v.count
@@ -765,6 +790,7 @@ std::string Inventory::serialize() const {
 
 void Inventory::deserialize(const std::string& text) {
     m_offhand={};
+    m_amulets={};
     std::istringstream in(text);
     std::string tag;
     while (in >> tag) {
@@ -829,6 +855,7 @@ void Inventory::deserialize(const std::string& text) {
                 if(group=='h'&&i<m_hotbar.size())dest=&m_hotbar[i];
                 if(group=='s'&&i<m_storage.size())dest=&m_storage[i];
                 if(group=='a'&&i<m_armor.size())dest=&m_armor[i];
+                if(group=='m'&&i<m_amulets.size())dest=&m_amulets[i];
                 if(dest&&!dest->is_empty()&&max_stack_for(dest->type)==1)dest->custom_name=sanitize_item_name(name);
             }
         } else if (tag == "ench") {
@@ -838,6 +865,7 @@ void Inventory::deserialize(const std::string& text) {
             if (group=='h' && i<m_hotbar.size()) dest=&m_hotbar[i];
             if (group=='s' && i<m_storage.size()) dest=&m_storage[i];
             if (group=='a' && i<m_armor.size()) dest=&m_armor[i];
+            if (group=='m' && i<m_amulets.size()) dest=&m_amulets[i];
             if (dest && !dest->is_empty()) {
                 dest->enchant_efficiency=std::clamp(e,0,5);dest->enchant_fortune=std::clamp(f,0,3);
                 dest->enchant_sharpness=std::clamp(sh,0,5);dest->enchant_protection=std::clamp(p,0,5);
@@ -851,6 +879,14 @@ void Inventory::deserialize(const std::string& text) {
             std::vector<Item_Stack>& list = tag == "h" ? m_hotbar : m_storage;
             if (i < list.size() && id > 0 && id < static_cast<int>(k_max_block_types) && count > 0) {
                 list[i] = Item_Stack{static_cast<Block_Types>(id), std::min(count, max_stack_for(static_cast<Block_Types>(id)))};
+            }
+        } else if (tag == "amulet") {
+            size_t index{};
+            int id{};
+            if (in >> index >> id && index < m_amulets.size() &&
+                id > 0 && id < static_cast<int>(k_max_block_types)) {
+                const auto type = static_cast<Block_Types>(id);
+                if (is_amulet(type) && !has_amulet(type)) m_amulets[index] = {type,1};
             }
         } else if (tag == "a") {
             size_t i = 0; int id = 0; in >> i >> id;

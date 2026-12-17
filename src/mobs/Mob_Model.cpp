@@ -211,6 +211,10 @@ Texture* Mob_Model::get_texture(const std::string& role) const {
 }
 
 bool Mob_Model::load_from_file(const std::string& path) {
+    return load_from_file(path, {});
+}
+
+bool Mob_Model::load_from_file(const std::string& path, const std::string& scene_name) {
     if (m_is_loaded) return false;
     cgltf_options options{};
     cgltf_data* data = nullptr;
@@ -232,12 +236,52 @@ bool Mob_Model::load_from_file(const std::string& path) {
         LOG_ERROR("Mob_Model: no meshes in " + path);
         return false;
     }
+    // Именованная сцена ограничивает меши одной фазой; для прежних моделей
+    // сохраняется загрузка всех мешей из файла.
+    std::vector<bool> selected_meshes(data->meshes_count, scene_name.empty());
+    const cgltf_skin* selected_skin = scene_name.empty() && data->skins_count > 0 ? &data->skins[0] : nullptr;
+    if (!scene_name.empty()) {
+        const cgltf_scene* scene = nullptr;
+        for (cgltf_size i = 0; i < data->scenes_count; ++i) {
+            const auto& candidate = data->scenes[i];
+            if (candidate.name && scene_name == candidate.name) {
+                scene = &candidate;
+                break;
+            }
+        }
+        if (!scene) {
+            LOG_ERROR("Mob_Model: scene " + scene_name + " not found in " + path);
+            return false;
+        }
+        std::vector<const cgltf_node*> pending;
+        for (cgltf_size i = 0; i < scene->nodes_count; ++i) pending.push_back(scene->nodes[i]);
+        std::vector<bool> visited(data->nodes_count);
+        bool saw_mesh = false;
+        while (!pending.empty()) {
+            const auto* node = pending.back();
+            pending.pop_back();
+            const auto id = static_cast<size_t>(node - data->nodes);
+            if (visited[id]) continue;
+            visited[id] = true;
+            if (node->mesh) {
+                if (saw_mesh && selected_skin != node->skin) {
+                    LOG_ERROR("Mob_Model: scene " + scene_name + " mixes incompatible skins in " + path);
+                    return false;
+                }
+                saw_mesh = true;
+                selected_skin = node->skin;
+                selected_meshes[static_cast<size_t>(node->mesh - data->meshes)] = true;
+            }
+            for (cgltf_size i = 0; i < node->children_count; ++i) pending.push_back(node->children[i]);
+        }
+    }
+
     // ---- Скелет ----
     // Индекс кости = индекс в skin.joints — это же соглашение, в котором
     // экспортированы JOINTS_0 у вершин, так что переиндексировать не нужно.
     std::unordered_map<const cgltf_node*, int> node_to_bone_index;
-    if (data->skins_count > 0) {
-        const cgltf_skin& skin = data->skins[0];
+    if (selected_skin) {
+        const cgltf_skin& skin = *selected_skin;
         m_bones.resize(skin.joints_count);
 
         for (cgltf_size i = 0; i < skin.joints_count; ++i) {
@@ -343,12 +387,13 @@ bool Mob_Model::load_from_file(const std::string& path) {
                 }
             }
         }
-    } else {
+    } else if (scene_name.empty()) {
         LOG_WARN("Mob_Model: " + path + " has no skin — model will be static (no animations).");
     }
 
-    // ---- Анимации ----
-    for (cgltf_size a = 0; a < data->animations_count; ++a) {
+    // Именованная статическая сцена не наследует клипы из других сцен.
+    const cgltf_size animation_count = scene_name.empty() || selected_skin ? data->animations_count : 0;
+    for (cgltf_size a = 0; a < animation_count; ++a) {
         const cgltf_animation& src_anim = data->animations[a];
         Animation_Clip clip;
         clip.name = src_anim.name ? src_anim.name : ("Animation_" + std::to_string(a));
@@ -421,8 +466,10 @@ bool Mob_Model::load_from_file(const std::string& path) {
     std::vector<uint32_t> indices;
     const cgltf_material* first_material = nullptr;
     m_primitive_ranges.clear();
+    std::vector<bool> used_materials(data->materials_count, scene_name.empty());
 
     for (cgltf_size mesh_i = 0; mesh_i < data->meshes_count; ++mesh_i) {
+        if (!selected_meshes[mesh_i]) continue;
         const cgltf_mesh& mesh = data->meshes[mesh_i];
         for (cgltf_size prim_i = 0; prim_i < mesh.primitives_count; ++prim_i) {
             const cgltf_primitive& primitive = mesh.primitives[prim_i];
@@ -499,6 +546,7 @@ bool Mob_Model::load_from_file(const std::string& path) {
             if (primitive.material) {
                 const size_t material_index = static_cast<size_t>(primitive.material - data->materials);
                 range.material_name = primitive.material->name ? primitive.material->name : "";
+                used_materials[material_index] = true;
                 range.texture_role = "material_" + std::to_string(material_index);
             }
             if (range.index_count) m_primitive_ranges.push_back(std::move(range));
@@ -521,6 +569,7 @@ bool Mob_Model::load_from_file(const std::string& path) {
     // The previous single-texture renderer painted both with the first material.
     const std::string base_dir = parent_directory(path);
     for (cgltf_size material_i = 0; material_i < data->materials_count; ++material_i) {
+        if (!used_materials[material_i]) continue;
         const cgltf_material& mat = data->materials[material_i];
         if (mat.has_pbr_metallic_roughness && mat.pbr_metallic_roughness.base_color_texture.texture) {
             if (auto tex = load_texture_from_gltf_image(mat.pbr_metallic_roughness.base_color_texture.texture, base_dir)) {
@@ -548,7 +597,7 @@ bool Mob_Model::load_from_file(const std::string& path) {
     }
 
     m_is_loaded = true;
-    LOG_INFO("Mob_Model loaded: " + path + " (" + std::to_string(vertices.size()) + " verts, " +
+    LOG_INFO("Mob_Model loaded: " + path + (scene_name.empty() ? "" : " #" + scene_name) + " (" + std::to_string(vertices.size()) + " verts, " +
              std::to_string(m_bones.size()) + " bones, " + std::to_string(m_animations.size()) + " animations)");
     return true;
 }

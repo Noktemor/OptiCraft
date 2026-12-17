@@ -38,6 +38,7 @@ def ordered(source, first, second):
 checks = {
  'public const read-only view': 'std::shared_ptr<const OptiCraft::Gpu_Claim_Read_View> gpu_claim_read_view()' in manager_h,
  'index lifetime stable in manager': 'std::make_shared<OptiCraft::Gpu_Claim_Read_View>()' in manager_h,
+ 'evicted roof invalidated before GPU authority grant': ordered(claim,'m_light_system.discard_evicted_roof(', 'm_gpu_claim_read_view->grant('),
  'owner grant after claim insertion': ordered(claim,'m_gpu_chunk_claims.emplace(', 'm_gpu_claim_read_view->grant(') and ordered(claim,'m_gpu_claim_read_view->grant(', 'return claim;'),
  'failed mirror grant rolls back': 'm_gpu_chunk_claims.erase(position);' in claim,
  'policy refusal revokes before erase': ordered(offer,'->revoke(', 'm_gpu_chunk_claims.erase(it);'),

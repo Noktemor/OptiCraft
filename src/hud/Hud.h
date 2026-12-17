@@ -2,6 +2,7 @@
 #define OPTICRAFT_HUD_H
 
 #include "hud/Crypt_Tracker.h"
+#include "rendering/Solar_Afterimage.h"
 #include "hud/Crypt_Menu.h"
 #include <optional>
 #include <glm/glm.hpp>
@@ -42,7 +43,7 @@ struct Hud_Debug_Stats {
     // Streaming implementation details are intentionally not shown as a
     // second kind of chunk in F3. Keep actionable queue and distance metrics.
     bool vulkan_gpu_world=false;
-    size_t gpu_mesh_pending=0,gpu_generation_pending=0;
+    size_t gpu_mesh_pending=0;
     int cpu_render_radius=0,visual_render_radius=0;
     float process_rss_mib = -1.0f; // Linux: process resident RAM, sampled once per second
     size_t chunks_rendered;
@@ -199,6 +200,7 @@ public:
     ~Hud();
 
     bool initialize();
+    bool initialize_opengl();
     using Ui_Vertex = OptiCraft::Vulkan::UiVertex;
     using Ui_Sink = std::function<void(std::span<const Ui_Vertex>, bool)>;
     void set_ui_sink(Ui_Sink sink) { m_ui_sink = std::move(sink); }
@@ -291,6 +293,7 @@ public:
     void set_vignette_strength(float strength) { m_vignette_strength = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength); }
     float get_vignette_strength() const { return m_vignette_strength; }
     void draw_underwater_overlay(int window_width, int window_height);
+    void draw_solar_afterimage(int w, int h, const Solar_Afterimage::Visual& effect);
     void draw_pumpkin_mask(int w,int h);
     void draw_debug_overlay(int window_width, int window_height, const Hud_Debug_Stats& stats);
     void draw_chat_overlay(int window_width, int window_height,

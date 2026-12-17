@@ -54,8 +54,6 @@ struct StreamResident {
     uint64_t meshVersion = 0;
     uint32_t meshKinds = 3;
     uint64_t lodRevision=0;
-    bool gpuBlockLightOwned=false;
-    uint64_t lightOwnershipRevision=0;
 };
 
 class VulkanChunkStreamPlan {

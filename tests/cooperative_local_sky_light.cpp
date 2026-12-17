@@ -11,7 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include "world/chunks/Cooperative_Local_Sky_Light.h"
+#include "world/lighting/Cooperative_Local_Sky_Light.h"
 #define OC_ZONE(...) ((void)0)
 namespace glm {
 struct ivec3 {int x=0,y=0,z=0;constexpr ivec3()=default;constexpr ivec3(int a,int b,int c):x(a),y(b),z(c){};bool operator==(const ivec3&) const=default;};

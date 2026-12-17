@@ -12,6 +12,7 @@
 #include "world/generation/Generation_Overlay.h"
 #include "rendering/atlas/Texture_Atlas.h"
 #include "utils/logging/Logger.h"
+#include "utils/profiling/Profiler.h"
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -150,6 +151,7 @@ void Chunk_Block_Grid::assign_flat(const Block_ID* flat) {
     m_counts.reserve(slots.size());
     m_words.reserve(word_count);
 
+    m_initial_sky_cache.reset();
     m_palette.resize(slots.size());
     m_counts.resize(slots.size());
     for (size_t i = 0; i < slots.size(); ++i) {
@@ -471,6 +473,7 @@ void Chunk::generate_blocks() {
 }
 
 void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precomputed) {
+    invalidate_optical_proof();
     if (!m_world_generator) return;
 
     if (already_known_air) {
@@ -555,6 +558,7 @@ void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precom
 
 // Called only for a private chunk after full GPU overlay parity verification.
 void Chunk::adopt_generation_overlay(const std::vector<uint32_t>& words, uint64_t edits) {
+    invalidate_optical_proof();
     static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> ids;
     for (size_t i=0;i<ids.size();++i) ids[i]=Block_ID(words[i/2] >> ((i&1u)*16u));
     m_blocks.assign_flat(ids.data());
@@ -1086,6 +1090,7 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
                                   const Chunk_Meta_Lookup& meta_lookup,
                                   bool only_positive_faces,
                                   int lod_stride) {
+    OC_ZONE("MeshWorker::prepare GPU input");
     Chunk_Meshes meshes;
     meshes.positive_faces_only = only_positive_faces;
     lod_stride = (lod_stride >= 4) ? 4 : (lod_stride >= 2 ? 2 : 1);
@@ -1580,6 +1585,10 @@ bool Chunk::set_block(int x, int y, int z, Block_Types type) {
     // Потенциально бросающие операции должны закончиться до изменения
     // счётчиков и высот. После записи блока карта уже не выделяет память.
     m_blocks.set(x, y, z, type);
+    if(was_opaque!=now_opaque||get_block_props(slot).light_emission!=get_block_props(type).light_emission){
+        m_worker_local_light_ready=false;
+        invalidate_optical_proof();
+    }
     const bool was_air = (slot == Block_Types::Air);
     const bool now_air = (type == Block_Types::Air);
     if (was_air && !now_air) ++m_layer_block_count[y];

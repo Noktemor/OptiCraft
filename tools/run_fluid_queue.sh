@@ -8,13 +8,13 @@ cat > "$tmp/glm/glm.hpp" <<'CPP'
 #pragma once
 namespace glm {
 struct ivec2 {int x{},y{};};
-struct ivec3 {int x{},y{},z{}; constexpr ivec3()=default;constexpr explicit ivec3(int a):x(a),y(a),z(a){} constexpr ivec3(int a,int b,int c):x(a),y(b),z(c){} constexpr bool operator==(const ivec3&)const=default;constexpr ivec3 operator+(ivec3 b)const{return {x+b.x,y+b.y,z+b.z};}};
+struct ivec3 {int x{},y{},z{}; constexpr ivec3()=default;constexpr explicit ivec3(int a):x(a),y(a),z(a){} constexpr ivec3(int a,int b,int c):x(a),y(b),z(c){} constexpr bool operator==(const ivec3&)const=default;constexpr ivec3 operator+(ivec3 b)const{return {x+b.x,y+b.y,z+b.z};}constexpr ivec3 operator-(ivec3 b)const{return {x-b.x,y-b.y,z-b.z};}};
 }
 CPP
 cat > "$tmp/world/blocks/Block_Types.h" <<'CPP'
 #pragma once
 #include <cstdint>
-enum class Block_Types:std::uint16_t {Air,Stone,Water,Lava};
+enum class Block_Types:std::uint16_t {Air,Stone,Water,Lava,Sponge,Wet_Sponge};
 enum class Block_State {Solid,Liquid};
 enum class Block_Mesh_Style {Cube,XStyle};
 namespace Block_Meta {constexpr unsigned fluid_falling_bit=8,fluid_level_mask=7;}
@@ -28,6 +28,7 @@ cat > "$tmp/world/chunks/Chunk_Manager.h" <<'CPP'
 #include <vector>
 #include <chrono>
 #include <thread>
+#include <utility>
 struct Chunk {
     struct Data {Block_Types type;uint8_t meta;};
     std::unordered_map<glm::ivec3,Data,Chunk_Key_Hash> cells;
@@ -36,10 +37,22 @@ struct Chunk {
 };
 class Chunk_Manager {
 public:
-    Chunk chunk; Fluid_Simulator* sim=nullptr; bool loaded=false; std::chrono::microseconds read_delay{0}; std::vector<glm::ivec3> reads;
+    Chunk chunk; Fluid_Simulator* sim=nullptr; bool loaded=false; bool reject_structure_writes=false; std::chrono::microseconds read_delay{0}; std::vector<glm::ivec3> reads;
     static int div(int x){return x/32-(x%32<0);}
     glm::ivec3 get_chunk_coords_for_world(int x,int y,int z){return {div(x),div(y),div(z)};}
     Chunk* get_chunk(int x,int y,int z){if(read_delay.count())std::this_thread::sleep_for(read_delay);reads.push_back({x,y,z});return loaded&&x==0&&y==0&&z==0?&chunk:nullptr;}
+    // Стенд моделирует атомарную запись: ставит все блоки до оповещения симуляции.
+    bool set_structure_blocks_world(const std::vector<std::pair<glm::ivec3,Block_Types>>& writes,
+                                    std::vector<glm::ivec3>& changed){
+        if(reject_structure_writes)return false;
+        changed.reserve(changed.size()+writes.size());
+        for(const auto& [position,type]:writes){
+            chunk.cells[position]={type,0};
+            changed.push_back(position);
+        }
+        if(sim)for(const auto& [position,type]:writes)sim->notify_changed(*this,position);
+        return true;
+    }
     void set_block_world(int x,int y,int z,Block_Types type,uint8_t meta=0){chunk.cells[{x,y,z}]={type,meta};if(sim)sim->notify_changed(*this,{x,y,z});}
 };
 CPP

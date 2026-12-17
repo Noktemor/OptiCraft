@@ -1,8 +1,9 @@
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse, zipfile
 p=argparse.ArgumentParser();p.add_argument('--archive',type=Path);a=p.parse_args();root=Path(__file__).resolve().parents[1];z=zipfile.ZipFile(a.archive) if a.archive else None
 read=lambda n:z.read('OptiCraft/'+n).decode() if z else (root/n).read_text()
-g=read('src/core/game/Game.cpp');h=read('src/core/game/Game.h')
+g=read_game_sources(Path(__file__).resolve().parents[1], locals().get('z'));h=read('src/core/game/Game.h')
 tick=g[g.index('m_tick.add("minimap"'):g.index('// Capture at the end of entity/minimap work')]
 render=g[g.index('void Game::render_gameplay('):g.index('bool Game::start_iso_capture(')]
 reset=lambda name,end:g[g.index('void Game::'+name):g.index(end,g.index('void Game::'+name))]

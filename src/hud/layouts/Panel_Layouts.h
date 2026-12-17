@@ -30,6 +30,8 @@ namespace Panel_Layouts {
         constexpr int k_inventory_craft_output = 200; // результат крафта 2x2
         constexpr int k_inventory_armor_base = 300;   // 300..303 — слоты брони (шлем, нагрудник, поножи, ботинки)
         constexpr int k_inventory_armor_count = 4;
+        constexpr int k_inventory_amulet_base = 305; // 305..306 — амулеты
+        constexpr int k_inventory_amulet_count = 2;
         constexpr int k_inventory_offhand = 304;
         constexpr int k_container_output = -2;        // результат верстака / выход печи в сессии
         constexpr int k_creative_palette_base = 400;  // 400..426 — палитра Creative (27 слотов текущей страницы)

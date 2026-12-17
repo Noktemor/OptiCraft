@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 source_root=$(cd "${1:-$root}" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-python3 - "$source_root/src/core/game/Game.cpp" "$tmp/captured_game_function.inc" <<'PY'
+python3 - "$source_root/src/core/game/Game_Frame.cpp" "$tmp/captured_game_function.inc" <<'PY'
 import sys
 from pathlib import Path
 s=Path(sys.argv[1]).read_text()

@@ -25,14 +25,12 @@ uint32_t channelWord(const std::vector<uint32_t>& words,size_t index) noexcept {
 // alone may differ. A delta is never a replacement for a voxel snapshot.
 bool sameLodSource(const LiveChunkPacket& a,const LiveChunkPacket& b) noexcept {
     return a.chunkInstance==b.chunkInstance && a.blocksVersion==b.blocksVersion &&
-        a.meshVersion==b.meshVersion && a.gpuBlockLightOwned==b.gpuBlockLightOwned &&
-        a.lightOwnershipRevision==b.lightOwnershipRevision &&
+        a.meshVersion==b.meshVersion &&
         (a.meshKinds&~kLodFlags)==(b.meshKinds&~kLodFlags);
 }
 bool sameLodSource(const LiveChunkPacket& a,const StreamResident& b) noexcept {
     return a.chunkInstance==b.instance && a.blocksVersion==b.blocksVersion &&
-        a.meshVersion==b.meshVersion && a.gpuBlockLightOwned==b.gpuBlockLightOwned &&
-        a.lightOwnershipRevision==b.lightOwnershipRevision &&
+        a.meshVersion==b.meshVersion &&
         (a.meshKinds&~kLodFlags)==(b.meshKinds&~kLodFlags);
 }
 // Light-only updates may change mesh/ownership/LOD revisions, but never
@@ -84,20 +82,14 @@ VulkanChunkStreamPlan::VulkanChunkStreamPlan(uint32_t maxResident, uint32_t maxQ
 
 bool VulkanChunkStreamPlan::newer(const LiveChunkPacket& a, const LiveChunkPacket& b) noexcept {
     if (a.chunkInstance != b.chunkInstance) return a.chunkInstance > b.chunkInstance;
-    if(a.lightOwnershipRevision<b.lightOwnershipRevision)return false;
     if (a.blocksVersion != b.blocksVersion) return a.blocksVersion > b.blocksVersion;
     if(a.meshVersion!=b.meshVersion)return a.meshVersion>b.meshVersion;
-    if(a.lightOwnershipRevision!=b.lightOwnershipRevision)return a.lightOwnershipRevision>b.lightOwnershipRevision;
-    if(a.gpuBlockLightOwned!=b.gpuBlockLightOwned)return false;
     return a.lodRevision>b.lodRevision;
 }
 bool VulkanChunkStreamPlan::newerThanResident(const LiveChunkPacket& a, const StreamResident& b) noexcept {
     if (a.chunkInstance != b.instance) return a.chunkInstance > b.instance;
-    if(a.lightOwnershipRevision<b.lightOwnershipRevision)return false;
     if (a.blocksVersion != b.blocksVersion) return a.blocksVersion > b.blocksVersion;
     if(a.meshVersion!=b.meshVersion)return a.meshVersion>b.meshVersion;
-    if(a.lightOwnershipRevision!=b.lightOwnershipRevision)return a.lightOwnershipRevision>b.lightOwnershipRevision;
-    if(a.gpuBlockLightOwned!=b.gpuBlockLightOwned)return false;
     return a.lodRevision>b.lodRevision;
 }
 void VulkanChunkStreamPlan::validate(const LiveChunkPacket& packet) {
@@ -170,8 +162,6 @@ void VulkanChunkStreamPlan::submit(std::vector<LiveChunkPacket>&& chunks) {
                 full.meshKinds=packet.meshKinds;
                 full.lodRevision=packet.lodRevision;
                 full.priority=packet.priority;
-                full.gpuBlockLightOwned=packet.gpuBlockLightOwned;
-                full.lightOwnershipRevision=packet.lightOwnershipRevision;
             }else found->second = std::move(packet);
         }
     }
@@ -315,7 +305,6 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
                 boundary[j]=(old&0xffffffu)|(light<<24);
                 if(boundary[j]!=old)sideMask|=1u<<face;
             }
-            const bool owned=previous.data.gpuBlockLightOwned || p.gpuBlockLightOwned;
             auto& target=slots_[slot];
             if(target.boundaryKnown){
                 if(std::all_of(boundary.begin()+1,boundary.end(),[&](uint32_t w){return w==boundary[0];})){
@@ -326,14 +315,12 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
             target.data.meshVersion=p.meshVersion;
             target.data.meshKinds=p.meshKinds;
             target.data.lodRevision=p.lodRevision;
-            target.data.gpuBlockLightOwned=p.gpuBlockLightOwned;
-            target.data.lightOwnershipRevision=p.lightOwnershipRevision;
-            dirty.insert(slot);affected(key,dirty,owned?63u:sideMask);
-            if(owned || !target.boundaryKnown)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+            dirty.insert(slot);affected(key,dirty,sideMask);
+            if(!target.boundaryKnown)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
                 const auto n=adjacent(key,{x,y,z});
                 if(n){auto found=locations_.find(*n);if(found!=locations_.end())dirty.insert(found->second);}
             }
-            if(candidate.interactive){interactiveDirty.insert(slot);affected(key,interactiveDirty,owned?63u:sideMask);}
+            if(candidate.interactive){interactiveDirty.insert(slot);affected(key,interactiveDirty,sideMask);}
             batch.uploads.push_back({slot,target.generation,false,false,std::move(pending->second),true});
             queued_.erase(pending);continue;
         }
@@ -342,8 +329,7 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
         const bool newInstance=promotion || !previous.active || previous.data.instance!=pending->second.chunkInstance;
         const bool sourceOnly=bool(pending->second.gpuSourceLease);
         const bool versionUpload=sourceOnly || newInstance || previous.data.blocksVersion!=pending->second.blocksVersion ||
-            previous.data.meshVersion!=pending->second.meshVersion ||
-            previous.data.gpuBlockLightOwned!=pending->second.gpuBlockLightOwned;
+            previous.data.meshVersion!=pending->second.meshVersion;
         // Reject known dense uploads before scanning their six voxel borders.
         if(versionUpload && admit && !admit(slot,pending->second,true))continue;
         std::array<uint32_t,6*32*32> boundary;
@@ -367,12 +353,6 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
                 if(!equal)sideMask|=1u<<face;
             }
         }
-        // A GPU publication may have changed light on any face since the CPU
-        // boundary snapshot. Never use that snapshot to suppress invalidation
-        // on a voxel upload involving GPU ownership (including handback).
-        const bool ownedUpload=(versionUpload || sideMask!=0u) &&
-           (previous.data.gpuBlockLightOwned || pending->second.gpuBlockLightOwned);
-        if(ownedUpload)sideMask=63u;
         const bool uploadVoxels=versionUpload || sideMask!=0u;
         if(!versionUpload && uploadVoxels && admit && !admit(slot,pending->second,true))continue;
         if(newResident){
@@ -391,18 +371,17 @@ StreamBatch VulkanChunkStreamPlan::take(uint32_t maxUploads,const Admission& adm
         else target.boundary=std::make_unique<std::array<uint32_t,6*32*32>>(boundary);
         target.active=true;
         target.data={key,slot,target.generation,pending->second.chunkInstance,
-                     pending->second.blocksVersion,pending->second.meshVersion,pending->second.meshKinds,pending->second.lodRevision,pending->second.gpuBlockLightOwned,pending->second.lightOwnershipRevision};
+                     pending->second.blocksVersion,pending->second.meshVersion,pending->second.meshKinds,pending->second.lodRevision};
         locations_[key]=slot;
         dirty.insert(slot);
         affected(key,dirty,sideMask);
-        // GPU-owned light may also have been consumed by diagonal geometry.
-        if(ownedUpload || unknownBoundary)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+        if(unknownBoundary)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
             const auto n=adjacent(key,{x,y,z});
             if(n){auto found=locations_.find(*n);if(found!=locations_.end())dirty.insert(found->second);}
         }
         if(candidate.interactive){
             interactiveDirty.insert(slot);affected(key,interactiveDirty,sideMask);
-            if(ownedUpload || unknownBoundary)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
+            if(unknownBoundary)for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z){
                 const auto n=adjacent(key,{x,y,z});
                 if(n){auto found=locations_.find(*n);if(found!=locations_.end())interactiveDirty.insert(found->second);}
             }

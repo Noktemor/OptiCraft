@@ -1,4 +1,6 @@
+#include "OptiCraft_Version.h"
 #include "hud/Hud.h"
+#include "hud/Hud_Ui_Clip.h"
 #include "hud/Item_Use_Pose.h"
 #include "utils/logging/Logger.h"
 #include "utils/text/Utf8.h"
@@ -67,16 +69,6 @@ Hud::~Hud() {
 }
 
 bool Hud::initialize() {
-    m_line_shader = new Shader("assets/shaders/line_vertex.glsl", "assets/shaders/line_fragment.glsl");
-    m_vignette_shader = new Shader("assets/shaders/vignette_vertex.glsl", "assets/shaders/vignette_fragment.glsl");
-    m_ui_shader = new Shader("assets/shaders/ui_vertex.glsl", "assets/shaders/ui_fragment.glsl");
-
-    if (m_line_shader->get_id() == 0 || m_vignette_shader->get_id() == 0 ||
-        m_ui_shader->get_id() == 0) {
-        LOG_ERROR("Failed to initialize HUD shaders");
-        return false;
-    }
-
     m_ui_atlas = Atlas_Registry::get_instance().get_atlas("ui_main");
     if (!m_ui_atlas) {
         LOG_ERROR("Hud: atlas \"ui_main\" is missing (assets/atlases/ui_main.atlas.json)");
@@ -97,6 +89,21 @@ bool Hud::initialize() {
     for (char32_t cp = 0x410; cp <= 0x44F; ++cp) load_glyph(cp);
     load_glyph(0x401);
     load_glyph(0x451);
+
+    m_batch.reserve(4096);
+    return true;
+}
+
+bool Hud::initialize_opengl() {
+    m_line_shader = new Shader("assets/shaders/line_vertex.glsl", "assets/shaders/line_fragment.glsl");
+    m_vignette_shader = new Shader("assets/shaders/vignette_vertex.glsl", "assets/shaders/vignette_fragment.glsl");
+    m_ui_shader = new Shader("assets/shaders/ui_vertex.glsl", "assets/shaders/ui_fragment.glsl");
+
+    if (m_line_shader->get_id() == 0 || m_vignette_shader->get_id() == 0 ||
+        m_ui_shader->get_id() == 0) {
+        LOG_ERROR("Failed to initialize HUD shaders");
+        return false;
+    }
 
     glGenVertexArrays(1, &m_highlight_vao);
     glGenBuffers(1, &m_highlight_vbo);
@@ -134,7 +141,6 @@ bool Hud::initialize() {
     glEnableVertexAttribArray(2);
     glBindVertexArray(0);
 
-    m_batch.reserve(4096);
     return true;
 }
 
@@ -204,8 +210,10 @@ const Hud::Sprite& Hud::sprite(const std::string& name) {
     return m_sprites.emplace(name, s).first->second;
 }
 
-void Hud::quad(float x, float y, float w, float h, const glm::vec4& uv, const glm::vec4& color) {
+void Hud::quad(float x, float y, float w, float h, const glm::vec4& source_uv, const glm::vec4& color) {
     if (w <= 0.0f || h <= 0.0f) return;
+    glm::vec4 uv=source_uv;
+    if (const auto* clip=Hud_Ui_Clip::active; clip && !Hud_Ui_Clip::intersect(*clip,x,y,w,h,uv)) return;
     const float iw = 2.0f / static_cast<float>(m_window_width);
     const float ih = 2.0f / static_cast<float>(m_window_height);
     const float l = x * iw - 1.0f;
@@ -697,10 +705,10 @@ void Hud::draw_boss_bar(int window_width, int window_height, const std::string& 
 void Hud::draw_effect_status(int w,int h,std::span<const Effect_Slot> effects){
     if(effects.empty())return;
     begin_ui(w,h);const float s=float(get_gui_scale(w,h));
-    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f}};
+    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f},{.85f,.25f,.22f}};
     float y=58.f*s;for(const auto& effect:effects){
         const int sec=int(std::ceil(effect.remaining));
-        const auto label=std::string(effect_name(effect.effect))+" "+std::to_string(effect.amplifier+1)+"  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60);
+        const auto label=std::string(effect_name(effect.effect))+" "+std::to_string(effect.amplifier+1)+(effect.remaining<0.f?"":("  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60)));
         const float width=get_text_width(label,s)+16*s,x=4*s;
         draw_rect(x,y,width,13*s,glm::vec4(.03f,.04f,.05f,.72f));
         draw_rect(x+2*s,y+3*s,7*s,7*s,glm::vec4(colors[static_cast<unsigned>(effect.effect)],1));
@@ -962,6 +970,45 @@ void Hud::draw_pumpkin_mask(int w,int h){
     end_ui();
 }
 
+void Hud::draw_solar_afterimage(int w, int h, const Solar_Afterimage::Visual& effect) {
+    if (w <= 0 || h <= 0 || (effect.strength <= 0.f && effect.flash <= 0.f)) return;
+    begin_ui(w, h);
+    // Brief washed-out vision, followed by a violet blind spot and a cyan/gold halo.
+    // Vertex gradients use the same UI batch on OpenGL and Vulkan.
+    const float strength = std::clamp(effect.strength, 0.f, 1.f);
+    draw_rect(0, 0, float(w), float(h), glm::vec4(1.f, .96f, .84f, .16f * strength));
+    const auto uv = sprite("white").uv;
+    const float u = (uv.x + uv.z) * .5f, v = (uv.y + uv.w) * .5f;
+    const float radius = effect.radius * float(h);
+    constexpr float rings[] = {0.f, .48f, .82f, 1.15f, 1.8f};
+    const glm::vec4 colors[] = {{.18f,.04f,.32f,.73f*strength},
+                               {.34f,.10f,.52f,.60f*strength},
+                               {.10f,.75f,.68f,.32f*strength},
+                               {1.f,.68f,.22f,.19f*strength},
+                               {1.f,.76f,.40f,0.f}};
+    const auto vertex = [&](float r, float angle, const glm::vec4& color) {
+        const float x = effect.center.x * float(w) + std::cos(angle) * radius * r;
+        const float y = effect.center.y * float(h) + std::sin(angle) * radius * r;
+        return Ui_Vertex{2.f*x/float(w)-1.f, 1.f-2.f*y/float(h), u, v,
+                         color.r, color.g, color.b, color.a};
+    };
+    constexpr int segments = 64;
+    for (int ring = 0; ring < 4; ++ring) {
+        for (int i = 0; i < segments; ++i) {
+            const float a = float(i) * 6.2831853f / float(segments);
+            const float b = float(i+1) * 6.2831853f / float(segments);
+            const auto inner_a = vertex(rings[ring], a, colors[ring]);
+            const auto inner_b = vertex(rings[ring], b, colors[ring]);
+            const auto outer_a = vertex(rings[ring+1], a, colors[ring+1]);
+            const auto outer_b = vertex(rings[ring+1], b, colors[ring+1]);
+            m_batch.insert(m_batch.end(), {inner_a, outer_a, outer_b, inner_a, outer_b, inner_b});
+        }
+    }
+    // Last, above all HUD elements: the hold interval is exactly opaque white.
+    draw_rect(0, 0, float(w), float(h), glm::vec4(1.f, 1.f, 1.f, effect.flash));
+    end_ui();
+}
+
 void Hud::draw_underwater_overlay(int window_width, int window_height) {
     if (window_width <= 0 || window_height <= 0) return;
     begin_ui(window_width, window_height);
@@ -1039,7 +1086,7 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
 
     char buffer[128];
     std::vector<std::string> lines;
-    lines.emplace_back("OptiCraft 0.14.0");
+    lines.emplace_back("OptiCraft " OPTICRAFT_VERSION_TEXT);
     std::snprintf(buffer, sizeof(buffer), stats.vulkan_gpu_world?"%.0f fps, %.2f ms/present":"%.0f fps, %.2f ms", stats.fps, stats.frame_time_ms);
     lines.emplace_back(buffer);
     std::snprintf(buffer, sizeof(buffer), "Seed: %u  Gen: %s", stats.seed, stats.generation_folder.c_str());
@@ -1048,8 +1095,8 @@ void Hud::draw_debug_overlay(int window_width, int window_height, const Hud_Debu
     // visible as pixels after the hardware depth test. Both values can differ greatly
     // when the player looks at a nearby solid wall.
     if(stats.vulkan_gpu_world){
-        std::snprintf(buffer,sizeof(buffer),"Chunks loaded: %zu | GPU generation pending: %zu | mesh pending: %zu",
-                      stats.chunks_loaded,stats.gpu_generation_pending,stats.gpu_mesh_pending);
+        std::snprintf(buffer,sizeof(buffer),"Chunks loaded: %zu | mesh pending: %zu",
+                      stats.chunks_loaded,stats.gpu_mesh_pending);
         lines.emplace_back(buffer);
         std::snprintf(buffer,sizeof(buffer),"Render distance: %d | CPU interaction radius: %d (automatic)",
                       stats.visual_render_radius,stats.cpu_render_radius);

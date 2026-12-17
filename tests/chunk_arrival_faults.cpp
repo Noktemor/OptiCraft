@@ -1,7 +1,7 @@
 #include "world/blocks/Resident_Tick_Index.h"
 #include "world/logic/Hopper_Schedule.h"
-#include "world/chunks/Cooperative_Local_Block_Light.h"
-#include "world/chunks/Cooperative_Local_Sky_Light.h"
+#include "world/lighting/Cooperative_Local_Block_Light.h"
+#include "world/lighting/Cooperative_Local_Sky_Light.h"
 #if __has_include("world/chunks/Chunk_Arrival_Journal.h")
 #include "world/chunks/Chunk_Arrival_Journal.h"
 #define JOURNAL 1

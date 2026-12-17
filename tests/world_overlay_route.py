@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Source contract: the only world queries for these overlays occur in tick publication.
 This is NOT a full CMake compile or graphics API integration test."""
 from pathlib import Path
 import sys
 root=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
-game=(root/'src/core/game/Game.cpp').read_text()
+game=read_game_sources(root)
 entity=(root/'src/core/game/Game_Entity_Frame_Exchange.h').read_text()
 post=game[game.index('m_tick.add("entity_frame_publish"'):game.index('m_tick.add("audio", Phase::Post')]
+if 'void Game::publish_entity_frame()' in game:
+    assert 'publish_entity_frame();' in post
+    post=game.split('void Game::publish_entity_frame() {',1)[1].split('\n}\n',1)[0]
 render=game[game.index('void Game::render_gameplay('):game.index('bool Game::',game.index('void Game::render_gameplay('))] if 'bool Game::' in game[game.index('void Game::render_gameplay('):] else game[game.index('void Game::render_gameplay('):]
 overlay_render=render[render.index('m_dropped_items_mesh.clear();'):render.index('Effect_Particles effect_particles(',render.index('m_dropped_items_mesh.clear();'))]
 water_render=render[render.index('// Подводный фильтр'):render.index('m_hud_ptr->draw_vignette',render.index('// Подводный фильтр'))]

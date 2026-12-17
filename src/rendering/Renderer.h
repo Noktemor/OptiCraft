@@ -615,7 +615,8 @@ public:
                        glm::vec3 camera_position = glm::vec3(0.0f),
                        glm::vec3 fog_color = glm::vec3(0.55f, 0.75f, 0.95f),
                        glm::vec3 sun_direction = glm::vec3(0.35f, 0.85f, 0.25f),
-                       bool enable_fog = true);
+                       bool enable_fog = true,
+                       glm::vec4 solar_light = glm::vec4(0.f));
 
     // Рисует солнце и луну как billboard-диски в небе (процедурный шейдер, без текстуры —
     // см. assets/shaders/sky_object_*.glsl). Вызывать ДО render_chunks — рисуется без записи
@@ -651,6 +652,7 @@ public:
     // свой вьюпорт, своя глубина. end_sub_viewport возвращает полный кадр.
     void begin_sub_viewport(int x, int y_top, int width, int height, int window_height);
     void end_sub_viewport(int window_width, int window_height);
+    void set_texture_atlas(const Texture_Atlas& atlas) noexcept { m_blocks_atlas_ptr = &atlas; }
     const Texture_Atlas& get_texture_atlas() const { return *m_blocks_atlas_ptr; }
     size_t get_last_rendered_chunk_count() const { return m_last_rendered_chunk_count; }
     size_t get_last_rendered_triangle_count() const { return m_last_rendered_triangle_count; }

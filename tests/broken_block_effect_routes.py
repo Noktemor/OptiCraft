@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Actual Game handler and Copper Logic support predicates on a resident model world."""
 import argparse, subprocess, tempfile
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--glm-include',default='/usr/include');p.add_argument('--sanitize',action='store_true');p.add_argument('--baseline-game');a=p.parse_args();r=Path(__file__).resolve().parents[1]
-game=Path(a.baseline_game).read_text() if a.baseline_game else (r/'src/core/game/Game.cpp').read_text(); logic=(r/'src/world/logic/Logic_Manager.cpp').read_text()
+game=Path(a.baseline_game).read_text() if a.baseline_game else read_game_sources(Path(__file__).resolve().parents[1]); logic=(r/'src/world/logic/Logic_Manager.cpp').read_text()
 handler=game[game.index('bool Game::handle_broken_block('):game.index('// Инструмент с "impulse_speed"')]
 classify=logic[logic.index('bool Logic_Manager::is_wire('):logic.index('// --- Установка ',logic.index('bool Logic_Manager::is_wire('))]
 support=logic[logic.index('bool Logic_Manager::has_support_for('):logic.index('std::vector<glm::ivec3> Logic_Manager::nodes_without_support(')]

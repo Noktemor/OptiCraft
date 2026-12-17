@@ -1,9 +1,6 @@
 #pragma once
-#include <string_view>
 namespace OptiCraft::Vulkan {
-// Automatic admission by default; explicit opt-out also honors master switch.
-constexpr bool ownedWorldRequested(const char* owned,const char* master) noexcept {
-    const auto disabled=[](const char* s){return s && (std::string_view(s)=="0" || std::string_view(s)=="off");};
-    return !disabled(owned) && !disabled(master);
-}
+// The old independent world producer is no longer a gameplay mode.
+// Kept for policy/regression tests and callers of the retired flag.
+constexpr bool ownedWorldRequested(const char*,const char*) noexcept { return false; }
 }

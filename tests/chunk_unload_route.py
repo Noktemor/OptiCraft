@@ -11,11 +11,14 @@ def order(s,*keys):
   if i<0:return False
  return True
 u=body(c,'void Chunk_Manager::unload_chunk(');g=body(c,'bool Chunk_Manager::enqueue_generation_column(');l=body(c,'bool Chunk_Manager::enqueue_chunk_column_load(');w=body(io,'bool Chunk_IO::enqueue_write_impl(');scan=body(c,'void Chunk_Manager::unload_distant(')
+light=(root/'src/world/lighting/Light_System.cpp').read_text()
 checks={
+ 'lighting invalidation in preparation':'queue_sunlight_rebuild(cx, cz)' in body(light,'void Light_System::prepare_unload('),
+ 'source removal in commit':'m_light_sources.erase' in body(light,'void Light_System::commit_unload('),
  'snapshot acceptance before mutation':order(u,'save_chunk_to_disk','set_hopper_chunk_active','m_chunks.erase'),
  'notification preallocation before commit':order(u,'m_unloaded_since_last_query.reserve','m_chunks.erase','m_unloaded_since_last_query.push_back'),
- 'sunlight work before commit':order(u,'queue_sunlight_rebuild','m_chunks.erase'),
- 'epoch immediately after erase':order(u,'m_chunks.erase','++m_chunk_set_epoch','m_light_sources.erase'),
+ 'sunlight work before commit':order(u,'m_light_system.prepare_unload','m_chunks.erase'),
+ 'epoch immediately after erase':order(u,'m_chunks.erase','++m_chunk_set_epoch','m_light_system.commit_unload'),
  'failed preparation retains chunk':order(u,'catch (const std::bad_alloc&)','m_unload_backlog = true','return;','m_chunks.erase'),
  'hopper pause transaction':'Hopper_Unload::apply' in c,
  'disk marker rolls back on failure':order(l,'m_requested_chunks.insert(cx,cy,cz)','m_pending_disk_reads.push_back','catch (...)','m_requested_chunks.erase(cx,cy,cz)'),

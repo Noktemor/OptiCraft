@@ -308,6 +308,10 @@ enum class Block_Types : Block_ID {
     Sponge = 932, Wet_Sponge = 933,
     Rift_Mist_Flask = 984,
     Lingering_First = 985, Lingering_Last = 1014,
+    Thorn_Crown = 1015,
+    Sun_Halo = 1016,
+    Moon_Mantle = 1017,
+    Moon_Amulet = 1018,
 
     Count = 257 // старый размер именованной части enum, НЕ предел реестра
 };

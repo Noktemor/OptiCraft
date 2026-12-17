@@ -1,3 +1,4 @@
+#include "entities/player/Thorn_Crown.h"
 #include "mobs/Bird_Perch.h"
 #include "entities/player/Milk_Use.h"
 #include "mobs/Portal_Transfer.h"
@@ -300,6 +301,7 @@ void Mobs_Update::clear() {
     m_sleeping_wild.clear();m_wild_restore_grace=0;
     m_aquatic.clear(); m_ridden_slime=nullptr; m_target_aquatic=nullptr; m_aquatic_spawn_ticks=0; m_aquatic_kind_cursor=0; m_aquatic_school=0; m_pet_tick=0; m_pet_catch_cursor=0; m_fauna_positions.clear();m_fauna_bins.clear();
     m_navigation.clear();
+    m_solar_blast_proposer=nullptr;
     m_bosses.clear();
     m_knights.clear();
     m_target_boss = nullptr;
@@ -357,8 +359,50 @@ std::vector<std::unique_ptr<Passive_Animal>>& Mobs_Update::passive_list(Passive_
 
 // --- Тики ------------------------------------------------------------------------------------
 
+void Mobs_Update::set_celestial_reward(Boss& boss,bool player_credit,bool award_xp) {
+    const bool sun=boss.kind()==Boss_Kind::Sun_Princess;
+    const bool moon=boss.kind()==Boss_Kind::Moon_Princess;
+    if (!sun&&!moon) {
+        if (player_credit) m_celestial_progress.note_player_win(false,false);
+        return;
+    }
+    if (boss.pending_reward()) return;
+    static thread_local std::mt19937 reward_rng{std::random_device{}()};
+    const auto roll=[](int lo,int hi){return std::uniform_int_distribution<int>(lo,hi)(reward_rng);};
+    Boss::Reward_Plan plan;
+    if (sun) {
+        plan.items[plan.count++]={Celestial_Progress::halo,1};
+    } else {
+        const bool both=boss.moon_prior_sun().value_or(m_celestial_progress.sun_defeated);
+        const bool amulet=both||roll(1,100)<=5+2*int(m_celestial_progress.other_wins);
+        if (both||!amulet||roll(1,2)==1) plan.items[plan.count++]={Celestial_Progress::mantle,1};
+        if (amulet) plan.items[plan.count++]={Celestial_Progress::amulet,1};
+    }
+    if (award_xp) plan.xp=roll(30,50);
+    boss.pending_reward()=std::move(plan);
+    if (player_credit) m_celestial_progress.note_player_win(sun,moon);
+    else if (sun) m_celestial_progress.sun_defeated=true;
+}
+
+void Mobs_Update::publish_celestial_rewards(Dropped_Item_Manager& drops) {
+    for (auto& boss:m_bosses) {
+        auto& plan=boss->pending_reward();
+        if (!plan||!boss->death_loot_ready()) continue;
+        std::function<void()> publish;
+        if (!drops.prepare_mob_rewards(boss->get_position(),{plan->items.data(),plan->count},plan->xp,publish))
+            continue; // До следующего тика или снимка план остаётся у босса.
+        publish();
+        plan.reset();
+    }
+}
+void Mobs_Update::confirm_solar_blast() noexcept {
+    if (m_solar_blast_proposer) m_solar_blast_proposer->confirm_solar_blast();
+    m_solar_blast_proposer=nullptr;
+}
+
 Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chunk_Manager& chunks, Dropped_Item_Manager& drops) {
     Mob_Result result;
+    m_solar_blast_proposer=nullptr;
     m_spawn_radius = std::clamp(player.spawn_radius,1.f,96.f); // local wild simulation, independent of visual distance
     m_difficulty = player.difficulty;
     m_night = player.night;
@@ -407,11 +451,15 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
         knight_view.velocity = player.velocity;
         knight_view.forward = player.forward;
         knight_view.eye_height = player.eye_height;
+        knight_view.body_height = player.body_height;
         knight_view.alive = player.alive;
         knight_view.visibility_factor = player.visibility_factor;
+        knight_view.armor=player.armor;
         for (auto& knight : m_knights) {
             const auto prev=knight->get_state();const auto oldPhase=knight->get_phase();
-            const auto r=knight->update(dt, knight_view, chunks, &m_navigation);result.add_player_hit(r.player_damage);
+            const auto r=knight->update(dt,knight_view,chunks,&m_navigation);
+            result.add_player_hit(Celestial_Progress::incoming_damage(r.player_damage,player.horizontal_speed,
+                Config::player_move_speed*Config::player_sprint_speed_multiplier),r.contact_source);
             if(knight->get_state()!=prev){auto state=knight->get_state();if(state==Knight_State::Windup)result.sound(Audio::Sound::Metal,knight->get_position(),.95f,3);
                 else if(state==Knight_State::Attacking||state==Knight_State::Jumping)result.sound(Audio::Sound::Throw,knight->get_position(),.95f,3);
                 else if(state==Knight_State::Recovery&&prev==Knight_State::Jumping)result.sound(Audio::Sound::Boom,knight->get_position(),.85f,3);}
@@ -434,14 +482,43 @@ Mob_Result Mobs_Update::update_tick(float dt, const Mob_Player_View& player, Chu
         boss_view.position = player.position;
         boss_view.forward = player.forward;
         boss_view.alive = player.alive;
+        boss_view.body_height = player.body_height;
         boss_view.visibility_factor = player.visibility_factor;
+        boss_view.armor=player.armor;
+        boss_view.eye_height=player.eye_height;
+        boss_view.night=player.night;
+        boss_view.wears_moon_amulet=player.wears_moon_amulet;
+        boss_view.prior_sun_defeated=m_celestial_progress.sun_defeated;
         for (auto& boss : m_bosses) {
-            const auto r=boss->update(dt, boss_view, &chunks, &m_navigation);result.add_player_hit(r.player_damage);
+            if (boss->is_dying() && boss->kind()==Boss_Kind::Moon_Princess &&
+                !boss->death_loot_ready()) {
+                // После загрузки чанки приходят асинхронно. Незагруженную
+                // землю нельзя считать пустотой и пролетать сквозь неё.
+                const glm::ivec3 cell=glm::floor(boss->get_position());
+                const int bottom=std::max(Config::world_min_y,cell.y-3);
+                if (cell.y>=Config::world_min_y && cell.y<=Config::world_max_y &&
+                    (!Environment_Damage::resident_block(chunks,cell.x,cell.y,cell.z) ||
+                     !Environment_Damage::resident_block(chunks,cell.x,bottom,cell.z))) continue;
+            }
+            const auto r=boss->update(dt,boss_view,&chunks,&m_navigation);
+            result.add_player_hit(Celestial_Progress::incoming_damage(r.player_damage,player.horizontal_speed,
+                Config::player_move_speed*Config::player_sprint_speed_multiplier),r.contact_source);
+            if (r.sun_fire_impact&&result.sun_fire_count<result.sun_fire_impacts.size())
+                result.sun_fire_impacts[result.sun_fire_count++]=*r.sun_fire_impact;
+            if (const auto& blast=r.solar_death_blast) {
+                const auto& center=blast->center;
+                if (Environment_Damage::resident_block(chunks,center.x,center.y,center.z)) {
+                    result.solar_death_blast=blast;
+                    m_solar_blast_proposer=boss.get();
+                    boss_view.allow_solar_blast=false;
+                }
+            }
             if(r.player_damage>0)result.sound(Audio::Sound::Boom,boss->get_position(),.85f,3);
         }
+        publish_celestial_rewards(drops);
         m_bosses.erase(std::remove_if(m_bosses.begin(), m_bosses.end(),
                        [this](const std::unique_ptr<Boss>& boss) {
-                           if (!boss->is_removable()) return false;
+                           if (!boss->is_removable()||boss->pending_reward()) return false;
                            if (m_target_boss == boss.get()) {
                                m_target_boss = nullptr;
                                if (m_target_kind == Target_Kind::Boss) m_target_kind = Target_Kind::None;
@@ -1116,6 +1193,18 @@ std::vector<std::string> Mobs_Update::debug_target_lines() const {
                             + "%  Evidence: " + format_float("%.1f", m_target_knight->get_pattern_evidence()));
             lines.push_back(std::string("Next move (forecast): ")+knight_attack_name(m_target_knight->planned_followup())+
                             "  Combat observations: "+std::to_string(m_target_knight->tactical_observations()));
+            if (m_target_knight->last_completed_attack()!=Knight_Attack::None)
+                lines.push_back(std::string("Last contact: ")+knight_attack_name(m_target_knight->last_completed_attack())+
+                                (m_target_knight->last_attack_connected()?" — hit":" — miss"));
+            if (const auto& equipment=m_target_knight->visible_armor();equipment) {
+                std::string seen="Seen armor: ";
+                for (std::size_t i=0;i<equipment->size();++i) {
+                    if (i) seen+=" / ";
+                    const auto item=(*equipment)[i];
+                    seen+=item==Block_Types::Air?"-":get_block_props(item).name;
+                }
+                lines.push_back(std::move(seen));
+            }
             if (m_target_knight->is_dying()) lines.emplace_back("Dying");
             break;
         }
@@ -1123,6 +1212,15 @@ std::vector<std::string> Mobs_Update::debug_target_lines() const {
             if (!m_target_boss) break;
             lines.push_back(std::string("Target: ") + boss_stats(m_target_boss->kind()).label);
             lines.push_back("HP: " + format_float("%.1f", m_target_boss->get_health()) + " / " + format_float("%.1f", boss_stats(m_target_boss->kind()).max_health));
+            if (const auto& equipment=m_target_boss->visible_armor();equipment) {
+                std::string seen="Seen armor: ";
+                for (std::size_t i=0;i<equipment->size();++i) {
+                    if (i) seen+=" / ";
+                    const auto item=(*equipment)[i];
+                    seen+=item==Block_Types::Air?"-":get_block_props(item).name;
+                }
+                lines.push_back(std::move(seen));
+            }
             if (m_target_boss->is_dying()) lines.emplace_back("Dying");
             break;
         }
@@ -1531,6 +1629,7 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
         damage *= 1.0f + over_walk * Config::melee_speed_bonus_per_speed * speed_scale;
         // Creative mode stays instant-kill; only survival damage is regional.
         if(input.projectile_damage>0.f)damage=input.projectile_damage;
+        else if (survival) damage+=input.player.melee_strength;
         damage *= mob_hit_zone_damage_multiplier(m_target_hit_zone);
 
         static std::mt19937 s_drop_rng(std::random_device{}());
@@ -1649,15 +1748,25 @@ Mob_Result Mobs_Update::interact(const Mob_Interact_Input& input, Dropped_Item_M
             // В креативе босс умирает от одного удара: иначе его нельзя проверить без выживания.
             const float d = (survival||input.projectile_damage>0.f) ? damage : boss_stats(m_target_boss->kind()).max_health * 100.0f;
             hit = true;
-            strike([&](Death_Admission gate){return m_target_boss->take_damage(d, input.player.position, m_target_boss_part,gate);},
-                [](auto roll,auto&,int& xp){xp=roll(30,50);});
+            const auto kind=m_target_boss->kind();
+            if (kind==Boss_Kind::Sun_Princess||kind==Boss_Kind::Moon_Princess) {
+                if (m_target_boss->take_damage(d,input.player.position,m_target_boss_part))
+                    set_celestial_reward(*m_target_boss,input.projectile_damage<=0.f||survival,survival);
+            } else if (strike([&](Death_Admission gate){
+                return m_target_boss->take_damage(d,input.player.position,m_target_boss_part,gate);
+            },[](auto roll,auto&,int& xp){xp=roll(30,50);}))
+                m_celestial_progress.note_player_win(false,false);
         } else if (m_target_knight) {
             health_before = m_target_knight->get_health();
             attacked_position = m_target_knight->get_position();
             const float d = (survival||input.projectile_damage>0.f) ? damage : Knight_Ai::MAX_HEALTH * 100.0f;
             hit = true;
-            strike([&](Death_Admission gate){return m_target_knight->take_damage(d, input.player.position,gate);},
-                [](auto roll,auto&,int& xp){xp=roll(30,50);});
+            const bool defeated=strike([&](Death_Admission gate){return m_target_knight->take_damage(d,input.player.position,gate);},
+                [survival](auto roll,auto& loot,int& xp){
+                    loot.emplace_back(Thorn_Crown::item,1);
+                    if (survival) xp=roll(30,50);
+                },true);
+            if (defeated) m_celestial_progress.note_player_win(false,false);
             if(hit&&!m_target_knight->is_dying())try {m_target_knight->observe_player_hit(input.player.position);}catch(const std::bad_alloc&){}
         }
         if (hit) {
@@ -1784,16 +1893,24 @@ bool Mobs_Update::summon_boss(Boss_Kind kind, const glm::vec3& around, Chunk_Man
     return true;
 }
 
-int Mobs_Update::kill_all() {
+namespace {
+bool damage_knight_with_crown(Knight_Ai&,float,glm::vec3,Dropped_Item_Manager&);
+}
+
+int Mobs_Update::kill_all(Dropped_Item_Manager* drops) {
     int killed = static_cast<int>(std::min<size_t>(m_sleeping_wild.count(),1000000000));
     m_sleeping_wild.clear();m_wild_restore_grace=0;
     for(auto& a:m_aquatic) if(a->kill()) ++killed;
     m_aquatic_spawn_ticks=500;
     for (auto& boss : m_bosses) {
-        if (boss->kill()) ++killed;
+        if (boss->kill()) {
+            set_celestial_reward(*boss,false,false);
+            ++killed;
+        }
     }
     for (auto& knight : m_knights) {
-        if (knight->kill()) ++killed;
+        if (drops?damage_knight_with_crown(*knight,1e6f,knight->get_position(),*drops):knight->kill())
+            ++killed;
     }
     for (auto& pig : m_pigs) {
         if (pig->kill()) ++killed;
@@ -2439,6 +2556,20 @@ void Mobs_Update::render(const Shader& shader, const glm::mat4& view, const glm:
     }
 }
 
+namespace {
+// Без транзакции награды летальный экологический урон не завершает бой.
+bool damage_knight_with_crown(Knight_Ai& knight,float damage,glm::vec3 attacker,Dropped_Item_Manager& drops) {
+    std::function<void()> publish;
+    const auto loot=std::array{Item_Stack{Thorn_Crown::item,1}};
+    auto prepare=[&] {return drops.prepare_mob_rewards(knight.get_position(),loot,0,publish);};
+    try {
+        const bool killed=knight.take_damage(damage,attacker,Death_Admission::from(prepare));
+        if (killed&&publish) publish();
+        return killed;
+    } catch (const std::bad_alloc&) {return false;}
+}
+}
+
 void Mobs_Update::damage_environment(const glm::vec3& center,const Chunk_Manager& chunks,Dropped_Item_Manager& drops){
     auto nearby=[&](glm::vec3 p){auto d=p-center;return glm::dot(d,d)<=144.f*144.f;};
     auto ground=[&](auto& list,auto size){for(auto& m:list){if(m->is_dying()||!nearby(m->get_position()))continue;const auto [radius,height]=size(*m);const auto n=Environment_Damage::contact_body(chunks,m->get_position(),radius,height,m->effects());if(n)m->take_drowning_damage(float(n));}};
@@ -2453,8 +2584,34 @@ void Mobs_Update::damage_environment(const glm::vec3& center,const Chunk_Manager
         if(n)with_hostile_armor(*m,drops,[&](Death_Admission admission){return m->take_drowning_damage(float(n),admission);});
     }
     for(auto& a:m_aquatic){if(a->is_dying()||!nearby(a->position))continue;const auto& st=Aquatic::get(a->kind);const float scale=a->pet.baby?.6f:1.f;const auto n=Environment_Damage::contact_body(chunks,a->position,st.radius*scale,st.height*scale,a->effects());if(n)a->health=std::max(0.f,a->health-n*a->effects().damage_factor());}
-    auto boss=[&](auto& list){for(auto& m:list){if(m->is_dying()||!nearby(m->get_position()))continue;glm::vec3 lo,hi;m->compute_hitbox(lo,hi);const auto n=Environment_Damage::contact_box(chunks,lo,hi,m->effects());if(n)m->take_damage(float(n),m->get_position());}};
+    auto boss=[&](auto& list){
+        for (auto& m:list) {
+            if (m->is_dying()||!nearby(m->get_position())) continue;
+            glm::vec3 lo,hi;
+            m->compute_hitbox(lo,hi);
+            const int n=Environment_Damage::contact_box(chunks,lo,hi,m->effects());
+            if (!n) continue;
+            if constexpr(std::is_same_v<std::remove_cvref_t<decltype(*m)>,Knight_Ai>)
+                damage_knight_with_crown(*m,float(n),m->get_position(),drops);
+            else if (m->take_damage(float(n),m->get_position())) set_celestial_reward(*m,false,false);
+        }
+    };
     boss(m_knights);boss(m_bosses);
+}
+
+std::optional<Celestial_Death::Solar_Light> Mobs_Update::nearest_solar_death_light(glm::vec3 eye) const {
+    std::optional<Celestial_Death::Solar_Light> selected;
+    float best = 0.f;
+    for (const auto& boss : m_bosses) {
+        const auto light = boss->solar_death_light();
+        if (!light) continue;
+        const auto delta = light->center - eye;
+        const float distance_squared = glm::dot(delta, delta);
+        if (distance_squared > 54.f * 54.f) continue;
+        const float score = light->intensity / (1.f + .015f * distance_squared);
+        if (score > best) { best = score; selected = light; }
+    }
+    return selected;
 }
 
 void Mobs_Update::damage_in_radius(const glm::vec3& center,float radius,float damage,Dropped_Item_Manager& drops,bool fire) {
@@ -2468,7 +2625,11 @@ void Mobs_Update::damage_in_radius(const glm::vec3& center,float radius,float da
         const float amount=damage*(1.f-d/radius);
         if constexpr(std::is_same_v<std::remove_cvref_t<decltype(*mob)>,Hostile_Mob>)
             with_hostile_armor(*mob,drops,[&](Death_Admission admission){return mob->take_damage(amount,center,admission);});
-        else mob->take_damage(amount,center);
+        else if constexpr(std::is_same_v<std::remove_cvref_t<decltype(*mob)>,Knight_Ai>)
+            damage_knight_with_crown(*mob,amount,center,drops);
+        else if constexpr(std::is_same_v<std::remove_cvref_t<decltype(*mob)>,Boss>) {
+            if (mob->take_damage(amount,center)) set_celestial_reward(*mob,false,false);
+        } else mob->take_damage(amount,center);
         if (mob->get_health() < before) {
             someone_hit = true;
             someone_killed |= mob->is_dying();
@@ -2578,10 +2739,10 @@ std::vector<Mobs_Update::Boss_Bar_Info> Mobs_Update::boss_bars(const glm::vec3& 
         bar.max_health = boss->get_max_health();
         bar.distance_squared = d2;
         if (boss->kind() == Boss_Kind::Moon_Princess && boss->active_parts() > 0)
-            bar.state = "Shields: " + std::to_string(boss->active_parts()) + "/4";
+            bar.state = "Shields: " + std::to_string(boss->active_parts()) + "/" + std::to_string(boss->max_active_parts());
         if (boss->kind() == Boss_Kind::Sun_Princess) {
-            bar.state = boss->second_phase() ? "Phase II" :
-                        "Hands: " + std::to_string(boss->active_parts()) + "/4";
+            bar.state = boss->sun_night()?"Night flare":boss->sun_relic_enrage()?"Phase II | Enraged":boss->second_phase()?"Phase II":
+                        "Hands: " + std::to_string(boss->active_parts()) + "/" + std::to_string(boss->max_active_parts());
             if (boss->sun_technique() != Boss_Choreography::Sun_Move::Idle)
                 bar.state += " | " + std::string(boss->sun_technique_name());
         }
@@ -3092,37 +3253,71 @@ void Mobs_Update::install_prepared_pets(Prepared_Pets&& prepared) noexcept {
 
 void Mobs_Update::save_bosses(std::ostream& out) const {
     out<<Boss_State_Save::magic<<'\n';
-    for(const auto& boss:m_bosses)if(!boss->is_dying()){
-        auto state=boss->persistent_state();if(Boss_State_Save::valid(state))Boss_State_Save::write(out,state);
+    for (const auto& boss:m_bosses) {
+        const auto state=boss->persistent_state();
+        // Обычные поверженные боссы без отложенного финала уже отдали лут.
+        if (boss->is_dying()&&!state.death) continue;
+        if (!Boss_State_Save::valid(state)) {
+            out.setstate(std::ios::failbit);
+            return;
+        }
+        Boss_State_Save::write(out,state);
     }
-    for(const auto& knight:m_knights)if(!knight->is_dying()){
-        auto state=knight->persistent_state();if(Boss_State_Save::valid(state))Boss_State_Save::write(out,state);
+    for (const auto& knight:m_knights) if (!knight->is_dying()) {
+        const auto state=knight->persistent_state();
+        if (!Boss_State_Save::valid(state)) {
+            out.setstate(std::ios::failbit);
+            return;
+        }
+        Boss_State_Save::write(out,state);
     }
 }
 
-void Mobs_Update::load_bosses(std::istream& in) {
-    std::string header;
-    if(!std::getline(in,header)||header!=Boss_State_Save::magic)return;
-    std::string line;
-    while(std::getline(in,line)){
-        // Битая запись не прерывает загрузку других боссов.
-        if(line.size()>12288||line.size()<4)continue;
-        std::istringstream row(line);
-        if(line[0]=='B'){
-            Boss_State_Save::Boss_Record record;
-            if(!Boss_State_Save::read(row,record))continue;
-            auto kind=static_cast<Boss_Kind>(record.kind);
-            auto boss=std::make_unique<Boss>(kind,record.name,record.position);
-            if(!boss->load_model()||!boss->restore_state(record))continue;
-            m_bosses.push_back(std::move(boss));
-        }else if(line[0]=='K'){
-            Boss_State_Save::Knight_Record record;
-            if(!Boss_State_Save::read(row,record))continue;
-            auto knight=std::make_unique<Knight_Ai>(record.name,record.position);
-            if(!knight->load_model()||!knight->restore_state(record))continue;
-            m_knights.push_back(std::move(knight));
+bool Mobs_Update::prepare_bosses(std::istream* input,Prepared_Bosses& result) noexcept {
+    try {
+        Prepared_Bosses staged;
+        if (input) {
+            std::string header;
+            if (!std::getline(*input,header) ||
+                (header!=Boss_State_Save::magic && header!=Boss_State_Save::legacy_magic)) return false;
+            const bool legacy=header==Boss_State_Save::legacy_magic;
+            std::string line;
+            while (std::getline(*input,line)) {
+                const bool ok=[&] {
+                    if (line.size()>12288 || line.size()<4) return false;
+                    std::istringstream row(line);
+                    if (line[0]=='B') {
+                        Boss_State_Save::Boss_Record record;
+                        if (!Boss_State_Save::read(row,record) || (legacy&&record.death)) return false;
+                        auto boss=std::make_unique<Boss>(static_cast<Boss_Kind>(record.kind),record.name,record.position);
+                        if (!boss->load_model()||!boss->restore_state(record)) return false;
+                        staged.bosses.push_back(std::move(boss));
+                    } else if (line[0]=='K') {
+                        Boss_State_Save::Knight_Record record;
+                        if (!Boss_State_Save::read(row,record)) return false;
+                        auto knight=std::make_unique<Knight_Ai>(record.name,record.position);
+                        if (!knight->load_model()||!knight->restore_state(record)) return false;
+                        staged.knights.push_back(std::move(knight));
+                    } else return false;
+                    return true;
+                }();
+                // Запись нового формата может владеть единственной копией
+                // награды. Не загружаем половину списка и не теряем её.
+                if (!ok && !legacy) return false;
+            }
+            if (input->bad()||!input->eof()) return false;
         }
-    }
+        result=std::move(staged);
+        return true;
+    } catch (...) { return false; }
+}
+
+void Mobs_Update::install_prepared_bosses(Prepared_Bosses&& prepared) noexcept {
+    m_target_boss=nullptr;
+    m_target_knight=nullptr;
+    m_solar_blast_proposer=nullptr;
+    m_bosses.swap(prepared.bosses);
+    m_knights.swap(prepared.knights);
 }
 
 void Mobs_Update::save_wild(std::ostream& out)const{

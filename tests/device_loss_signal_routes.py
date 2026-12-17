@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static contracts for the new shared loss signal, usable against older archives."""
 import argparse, zipfile
 from pathlib import Path
@@ -7,7 +8,7 @@ root=Path(__file__).resolve().parents[1]
 archive=zipfile.ZipFile(a.archive) if a.archive else None
 def read(p):
  return archive.read('OptiCraft/'+p).decode() if archive else (root/p).read_text()
-f=read('src/rendering/vulkan/core/VulkanFrameRuntime.cpp');w=read('src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp');g=read('src/core/game/Game.cpp');h=read('src/rendering/vulkan/core/VulkanDeviceLost.h')
+f=read('src/rendering/vulkan/core/VulkanFrameRuntime.cpp');w=read('src/rendering/vulkan/worldgen/VulkanMaterialWorldgen.cpp');g=read_game_sources(Path(__file__).resolve().parents[1], archive);h=read('src/rendering/vulkan/core/VulkanDeviceLost.h')
 def ordered(s,*keys):
  i=-1
  for k in keys:
@@ -32,7 +33,7 @@ checks={
      ordered(g,'graphics_idle=submission_worker->tryFinish();','catch(const std::exception& error)','recover_vulkan_render(error);') and
      ordered(g,'submission_worker->submit(','mirror->pumpWorldgen();','worldgenRuntime().requireDeviceAvailable();') and
      ordered(g,'auto recover_vulkan_render','switch_to_opengl();','submission_worker.reset();')),
- 'recovery wall time not charged to simulation':ordered(g,'switch_to_opengl();','m_last_frame_time=glfwGetTime();','m_application_ptr->render();'),
+ 'recovery wall time not charged to simulation':ordered(g,'switch_to_opengl();',('m_frame_clock.rebase(glfwGetTime());' if 'm_frame_clock.rebase(glfwGetTime());' in g else 'm_last_frame_time=glfwGetTime();'),'m_application_ptr->render();'),
 }
 for k,v in checks.items():print(('PASS ' if v else 'FAIL ')+k)
 print(f'RESULT {sum(checks.values())}/{len(checks)}');raise SystemExit(not all(checks.values()))

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 from pathlib import Path
 import argparse
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));root=p.parse_args().project
 read=lambda n:(root/n).read_text()
-h=read('src/world/chunks/Chunk_Manager.h');c=read('src/world/chunks/Chunk_Manager.cpp');g=read('src/core/game/Game.cpp');s=read('src/rendering/vulkan/streaming/OwnedChunkPersistence.h')
+h=read('src/world/chunks/Chunk_Manager.h');c=read('src/world/chunks/Chunk_Manager.cpp');g=read_game_sources(Path(__file__).resolve().parents[1]);s=read('src/rendering/vulkan/streaming/OwnedChunkPersistence.h')
 g=g.replace('detachWorld(true);','detachWorld();')
 def body(t,k):
  i=t.find(k);return t[i:t.find('\n}',i)+2] if i>=0 else ''

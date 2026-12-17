@@ -1,4 +1,5 @@
 #include "hud/Hud.h"
+#include "hud/Hud_Ui_Clip.h"
 #include "utils/text/Localization.h"
 #include <glad/gl.h>
 #include <algorithm>
@@ -239,39 +240,44 @@ void Hud::draw_menu_screen(int window_width, int window_height, const Hud_Screen
         draw_rect(list.x - 2.0f * s, list.y - 2.0f * s, list.w + 4.0f * s, list.h + 4.0f * s, glm::vec4(0, 0, 0, 0.5f));
 
         flush_ui();
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(static_cast<GLint>(list.x), static_cast<GLint>(H - (list.y + list.h)),
-                  static_cast<GLsizei>(list.w), static_cast<GLsizei>(list.h));
-
-        if (worlds->empty()) {
-            draw_text_centered(tr("worlds.empty"), list.x + list.w * 0.5f, list.y + list.h * 0.5f - 4.0f * s,
-                               s, glm::vec4(0.7f, 0.72f, 0.76f, 1.0f));
+        if (!m_ui_sink) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(static_cast<GLint>(list.x), static_cast<GLint>(H - (list.y + list.h)),
+                      static_cast<GLsizei>(list.w), static_cast<GLsizei>(list.h));
         }
-        for (size_t i = 0; i < worlds->size(); ++i) {
-            const float ry = list.y + static_cast<float>(i) * row_h - scroll_px;
-            if (ry + row_h < list.y || ry > list.y + list.h) continue;
-            const Hud_World_Entry& e = (*worlds)[i];
-            const bool selected = static_cast<int>(i) == selected_world;
-            draw_nine_slice(selected ? "row_sel" : "row", list.x + s, ry + s, list.w - 2.0f * s - 6.0f * s, row_h - 2.0f * s, 2.0f, s);
-            draw_sprite("world_icon", list.x + 3.0f * s, ry + 2.0f * s, 32.0f * s, 32.0f * s);
-            draw_text(e.name, list.x + 39.0f * s, ry + 4.0f * s, s);
-            draw_text(e.detail, list.x + 39.0f * s, ry + 15.0f * s, s, glm::vec4(0.6f, 0.62f, 0.66f, 1.0f));
-            draw_text(e.detail2, list.x + 39.0f * s, ry + 25.0f * s, s, glm::vec4(0.6f, 0.62f, 0.66f, 1.0f));
-        }
+        {
+            const Hud_Ui_Clip::Rect bounds{list.x,list.y,list.w,list.h};
+            const Hud_Ui_Clip::Scope clip(m_ui_sink ? &bounds : nullptr);
+            if (worlds->empty()) {
+                draw_text_centered(tr("worlds.empty"), list.x + list.w * 0.5f, list.y + list.h * 0.5f - 4.0f * s,
+                                   s, glm::vec4(0.7f, 0.72f, 0.76f, 1.0f));
+            }
+            for (size_t i = 0; i < worlds->size(); ++i) {
+                const float ry = list.y + static_cast<float>(i) * row_h - scroll_px;
+                if (ry + row_h < list.y || ry > list.y + list.h) continue;
+                const Hud_World_Entry& e = (*worlds)[i];
+                const bool selected = static_cast<int>(i) == selected_world;
+                draw_nine_slice(selected ? "row_sel" : "row", list.x + s, ry + s, list.w - 2.0f * s - 6.0f * s, row_h - 2.0f * s, 2.0f, s);
+                draw_sprite("world_icon", list.x + 3.0f * s, ry + 2.0f * s, 32.0f * s, 32.0f * s);
+                draw_text(e.name, list.x + 39.0f * s, ry + 4.0f * s, s);
+                draw_text(e.detail, list.x + 39.0f * s, ry + 15.0f * s, s, glm::vec4(0.6f, 0.62f, 0.66f, 1.0f));
+                draw_text(e.detail2, list.x + 39.0f * s, ry + 25.0f * s, s, glm::vec4(0.6f, 0.62f, 0.66f, 1.0f));
+            }
 
-        // Полоса прокрутки.
-        const float max_scroll = get_world_list_max_scroll(window_width, window_height, screen, worlds->size());
-        if (max_scroll > 0.0f) {
-            const float track_x = list.x + list.w - 6.0f * s;
-            const float content = static_cast<float>(worlds->size()) * row_h;
-            const float knob_h = std::max(16.0f * s, list.h * list.h / content);
-            const float knob_y = list.y + (list.h - knob_h) * (scroll_px / max_scroll);
-            draw_sprite("scroll_track", track_x, list.y, 6.0f * s, list.h);
-            draw_sprite("scroll_knob", track_x, knob_y, 6.0f * s, knob_h);
-        }
+            // Полоса прокрутки.
+            const float max_scroll = get_world_list_max_scroll(window_width, window_height, screen, worlds->size());
+            if (max_scroll > 0.0f) {
+                const float track_x = list.x + list.w - 6.0f * s;
+                const float content = static_cast<float>(worlds->size()) * row_h;
+                const float knob_h = std::max(16.0f * s, list.h * list.h / content);
+                const float knob_y = list.y + (list.h - knob_h) * (scroll_px / max_scroll);
+                draw_sprite("scroll_track", track_x, list.y, 6.0f * s, list.h);
+                draw_sprite("scroll_knob", track_x, knob_y, 6.0f * s, knob_h);
+            }
 
+        }
         flush_ui();
-        glDisable(GL_SCISSOR_TEST);
+        if (!m_ui_sink) glDisable(GL_SCISSOR_TEST);
 
         // Тёмные края списка поверх прокрутки.
         draw_gradient(0, list.y - 6.0f * s, W, 6.0f * s, glm::vec4(0, 0, 0, 0.0f), glm::vec4(0, 0, 0, 0.35f));

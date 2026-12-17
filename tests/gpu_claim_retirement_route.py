@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Static integration contracts, not a full game build."""
 from pathlib import Path
 import argparse
 p=argparse.ArgumentParser();p.add_argument('--project',type=Path,default=Path('.'));r=p.parse_args().project
-h=(r/'src/world/chunks/Chunk_Manager.h').read_text();c=(r/'src/world/chunks/Chunk_Manager.cpp').read_text();game=(r/'src/core/game/Game.cpp').read_text();prom=(r/'src/rendering/vulkan/streaming/OwnedChunkPromotion.h').read_text();runtime=(r/'src/rendering/vulkan/streaming/OwnedWorldRuntime.h').read_text();view=(r/'src/world/chunks/Gpu_Claim_Read_View.h').read_text()
+h=(r/'src/world/chunks/Chunk_Manager.h').read_text();c=(r/'src/world/chunks/Chunk_Manager.cpp').read_text();game=read_game_sources(Path(__file__).resolve().parents[1]);prom=(r/'src/rendering/vulkan/streaming/OwnedChunkPromotion.h').read_text();runtime=(r/'src/rendering/vulkan/streaming/OwnedWorldRuntime.h').read_text();view=(r/'src/world/chunks/Gpu_Claim_Read_View.h').read_text()
 game=game.replace('detachWorld(true);','detachWorld();')
 def body(s,key):
  i=s.find(key);return s[i:s.find('\n}',i)+2] if i>=0 else ''

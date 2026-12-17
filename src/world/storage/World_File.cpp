@@ -169,6 +169,7 @@ bool World_File::load(World_Settings& settings) const {
     settings.enchant_seed=read_uint32_field(contents,"enchant_seed").value_or(0x5A19F37Bu);
     settings.player_absorption=read_uint32_field(contents,"player_absorption").value_or(0);
     settings.player_effects=read_string_field(contents,"player_effects").value_or("");
+    settings.celestial_progress=read_uint32_field(contents,"celestial_progress").value_or(0);
     if (const auto dt = read_float_field(contents, "day_time")) settings.day_time = *dt;
     if (const auto dc = read_float_field(contents, "day_count")) settings.day_count = static_cast<int>(*dc);
 
@@ -197,6 +198,7 @@ bool World_File::save(const World_Settings& settings) const {
         file << "  \"enchant_seed\": " << settings.enchant_seed << ",\n";
         file << "  \"player_absorption\": " << settings.player_absorption << ",\n";
         file << "  \"player_effects\": \"" << escape_json(settings.player_effects) << "\",\n";
+        file << "  \"celestial_progress\": " << settings.celestial_progress << ",\n";
         file << "  \"day_time\": " << settings.day_time << ",\n"
              << "  \"day_count\": " << settings.day_count << "\n"
              << "}\n";
@@ -342,4 +344,11 @@ bool World_File::checkpoint(const std::function<bool()>& copy) const {
     // Keep the pair stable and freeze the actual region streams during the copy.
     std::unique_lock migration_lock(legacy_migration_gate);
     return Region_File::checkpoint_under(m_path.parent_path(), copy);
+}
+
+bool World_File::capture_checkpoint(const std::function<bool(Checkpoint_Region_Sources)>& capture) const {
+    // Тот же барьер, что при явном сохранении: старый файл чанка не может
+    // исчезнуть между захватом снимка региона и копированием остальных файлов.
+    std::unique_lock migration_lock(legacy_migration_gate);
+    return Region_File::capture_checkpoint_under(m_path.parent_path(), capture);
 }

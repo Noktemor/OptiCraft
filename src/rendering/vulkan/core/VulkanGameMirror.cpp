@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <filesystem>
 #include <cstdlib>
+#include <iostream>
 #include <algorithm>
 #include <string_view>
 #include "utils/configs/Config_Render.h"
@@ -16,8 +17,16 @@ void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& regis
     try {
         auto gpu = VulkanFrameRuntime::GpuPreference::Auto;
         if (const char* choice=std::getenv("OPTICRAFT_VULKAN_GPU")) {
-            if (std::string_view(choice)=="integrated") gpu=VulkanFrameRuntime::GpuPreference::Integrated;
-            else if (std::string_view(choice)=="discrete") gpu=VulkanFrameRuntime::GpuPreference::Discrete;
+            std::string_view value(choice);
+            constexpr std::string_view whitespace=" \t\r\n\f\v";
+            const auto first=value.find_first_not_of(whitespace);
+            if (first!=std::string_view::npos) {
+                value=value.substr(first,value.find_last_not_of(whitespace)-first+1);
+                if (value=="integrated") gpu=VulkanFrameRuntime::GpuPreference::Integrated;
+                else if (value=="discrete") gpu=VulkanFrameRuntime::GpuPreference::Discrete;
+                else if (value!="auto")
+                    std::cerr<<"[Vulkan] Unknown OPTICRAFT_VULKAN_GPU '"<<value<<"', using auto\n";
+            }
         }
         const char* validation=std::getenv("OPTICRAFT_VULKAN_VALIDATION");
         runtime_.initialize(window_,gpu,validation && std::string_view(validation)=="1",Config::vsync_enabled);

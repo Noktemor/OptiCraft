@@ -44,7 +44,7 @@ struct EntityJointSample {
 };
 struct EntityAnimationSample {
     std::array<float,3> position{};
-    float yaw=0.f,roll=0.f,pivot=0.f,scale=1.f;
+    float yaw=0.f,roll=0.f,pivot=0.f,scale=1.f,pitch=0.f;
     std::shared_ptr<const EntityRig> rig;
     std::vector<EntityJointSample> joints;
 };

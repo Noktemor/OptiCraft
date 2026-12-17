@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Source wiring assertions; NOT a replacement for running the full game."""
 import pathlib
 import re
@@ -6,7 +7,7 @@ import sys
 
 root = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1]
 app = (root / 'src/core/app/Application.cpp').read_text()
-game = (root / 'src/core/game/Game.cpp').read_text()
+game = read_game_sources(root)
 header = (root / 'src/core/game/Game.h').read_text()
 checks = {
     'game exposes a dedicated GUI dispatcher': 'void process_ui_actions(int width,int height);' in header,

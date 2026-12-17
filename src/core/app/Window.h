@@ -14,6 +14,7 @@ class Window {
 private:
     GLFWwindow* m_window_ptr;
     GLFWwindow* m_gl_window = nullptr;
+    bool m_gl_ready=false;
     GLFWwindow* m_vk_window = nullptr;
     int m_cursor_mode = GLFW_CURSOR_NORMAL;
     bool m_viewport_pending = false;
@@ -58,6 +59,8 @@ public:
     Window& operator=(const Window&) = delete;
 
     bool initialize(bool try_vulkan = false);
+    bool initialize_opengl();
+    bool has_opengl() const noexcept { return m_gl_ready; }
     GLFWwindow* vulkan_candidate() const noexcept { return m_vk_window; }
     bool is_vulkan() const noexcept { return m_vk_window && m_window_ptr == m_vk_window; }
     void select_vulkan(bool enabled);

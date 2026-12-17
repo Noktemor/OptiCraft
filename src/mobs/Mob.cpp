@@ -1,4 +1,5 @@
 #include "mobs/Mob.h"
+#include "mobs/Boss_Motion.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "utils/logging/Logger.h"
 #include <glm/gtc/matrix_transform.hpp>
@@ -150,20 +151,25 @@ std::unordered_map<std::string, std::shared_ptr<Mob_Model>>& model_cache() {
 } // namespace
 
 bool Mob::load(const std::string& glb_path) {
+    return load(glb_path, {});
+}
+
+bool Mob::load(const std::string& glb_path, const std::string& scene_name) {
     // Общий кэш моделей по пути к файлу: у 50 зомби на карте — одна Mob_Model
     // и одни GPU-буферы на всех, у каждого Mob своё только состояние анимации.
     auto& cache = model_cache();
 
-    if (const auto it = cache.find(glb_path); it != cache.end()) {
+    const auto key = scene_name.empty() ? glb_path : glb_path + '\0' + scene_name;
+    if (const auto it = cache.find(key); it != cache.end()) {
         m_model = it->second;
         return m_model->is_loaded();
     }
 
     auto model = Mob_Model::create();
-    if (!model->load_from_file(glb_path)) {
+    if (!model->load_from_file(glb_path, scene_name)) {
         return false;
     }
-    cache[glb_path] = model;
+    cache[key] = model;
     m_model = model;
     return true;
 }
@@ -189,6 +195,175 @@ void Mob::clear_model_cache() {
     model_cache().clear();
 }
 
+class Boss_Motion_State {
+public:
+    explicit Boss_Motion_State(Boss_Motion_Profile value) : profile(value) {}
+    Boss_Motion_Profile profile;
+    oa::Pose outgoing;
+    float fade = 0.f;
+    float jump_compression = 0.f;
+    float jump_tuck = 0.f;
+    float stride_cycle = 0.f;
+    float stride_speed = 0.f;
+    float stride_direction = 1.f;
+    float stride_lateral = 0.f;
+    std::array<float, 2> ground{};
+    std::array<float, 2> target_ground{};
+    std::array<float, 2> candidate_ground{};
+    std::array<float, 2> candidate_time{};
+    std::array<float, 2> stance_ground{};
+    float stance_width = 1.f;
+    float stance_weight = 0.f;
+    float terrain_air_weight = 0.f;
+};
+
+Boss_Motion_Rig& Mob_Model::boss_motion_rig() const {
+    // Модель и кэш ключей готовятся владельцем симуляции; наружу выходят
+    // только неизменяемые матрицы/снимки позы, а не этот объект.
+    if (!m_boss_motion_rig) m_boss_motion_rig = std::make_shared<Boss_Motion_Rig>(*this);
+    return *m_boss_motion_rig;
+}
+
+void Mob::enable_boss_motion(Boss_Motion_Profile profile) {
+    if (profile == Boss_Motion_Profile::None) disable_boss_motion();
+    else m_boss_motion = std::make_shared<Boss_Motion_State>(profile);
+}
+
+void Mob::disable_boss_motion() noexcept {
+    m_boss_motion.reset();
+}
+
+void Mob::set_knight_jump_pose(float compression, float tuck) noexcept {
+    if (!m_boss_motion || m_boss_motion->profile != Boss_Motion_Profile::Knight) return;
+    m_boss_motion->jump_compression = compression;
+    m_boss_motion->jump_tuck = tuck;
+}
+
+std::array<glm::vec3, 2> Mob::knight_foot_probes(float width, bool walking) const {
+    if (!m_model || !m_boss_motion || m_boss_motion->profile != Boss_Motion_Profile::Knight) return {};
+    auto result = m_model->boss_motion_rig().knight_foot_probes(m_scale, width);
+    const auto& motion = *m_boss_motion;
+    if (walking && motion.stride_speed > .35f && m_scale > .01f) {
+        const float stride = std::clamp(.61f * std::max(1.3f, m_scale * 1.12f) / m_scale, .32f, .82f) * m_scale;
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const float phase = std::fmod(motion.stride_cycle + .5f * static_cast<float>(i), 1.f);
+            const float along = phase < .61f ? .5f - phase / .61f
+                : -.5f + oa::smoothstep01((phase - .61f) / .39f);
+            result[i].x += along * stride * motion.stride_lateral;
+            result[i].z += along * stride * motion.stride_direction;
+        }
+    }
+    return result;
+}
+
+void Mob::set_knight_stance(float delta_time, std::array<float, 2> ground, float width, bool active, bool airborne) {
+    if (!m_boss_motion || m_boss_motion->profile != Boss_Motion_Profile::Knight) return;
+    auto& motion = *m_boss_motion;
+    const float gain = 1.f - std::exp(-22.f * std::max(0.f, delta_time));
+    const float weight = active ? 1.f : 0.f;
+    motion.stance_weight = std::lerp(motion.stance_weight, weight, gain);
+    motion.terrain_air_weight = std::lerp(motion.terrain_air_weight, airborne ? 1.f : 0.f, gain);
+    motion.stance_width = std::lerp(motion.stance_width, width, gain);
+    for (std::size_t i = 0; i < ground.size(); ++i)
+        motion.stance_ground[i] = std::lerp(motion.stance_ground[i], ground[i], gain);
+}
+
+void Mob::advance_boss_stride(float delta_time, glm::vec3 displacement, std::array<float, 2> ground) {
+    if (!m_boss_motion || m_current_animation != "Walk" || !(delta_time > 0.f)) return;
+    auto& motion = *m_boss_motion;
+    const float root_rise = std::isfinite(displacement.y) ? std::clamp(displacement.y, -1.f, 1.f) : 0.f;
+    displacement.y = 0.f;
+    const float distance = glm::length(displacement);
+    if (!std::isfinite(distance)) return;
+    const float yaw = glm::radians(m_yaw_degrees);
+    const float gain = 1.f - std::exp(-15.f * delta_time);
+    if (distance > .0001f) {
+        const float forward = glm::dot(displacement, glm::vec3(std::sin(yaw), 0.f, std::cos(yaw))) / distance;
+        const float side = glm::dot(displacement, glm::vec3(std::cos(yaw), 0.f, -std::sin(yaw))) / distance;
+        motion.stride_direction = std::lerp(motion.stride_direction, forward, gain);
+        motion.stride_lateral = std::lerp(motion.stride_lateral, side, gain);
+    }
+    motion.stride_speed = std::lerp(motion.stride_speed, distance / delta_time, gain);
+    motion.stride_cycle = std::fmod(motion.stride_cycle + distance / std::max(1.3f, m_scale * 1.12f), 1.f);
+    // Коллизионная высота меняется сразу при проходе уступа, но
+    // запомненная опора ног хранится в мировом пространстве.
+    const float support_gain = root_rise > .55f ? gain * .48f : gain;
+    for (std::size_t leg = 0; leg < ground.size(); ++leg) {
+        // Пересчёт относительной высоты не сдвигает уже подтверждённую
+        // опору в мире. Пока щуп мигает у ребра, кандидат не заменяет её.
+        float& target = motion.target_ground[leg];
+        float& candidate = motion.candidate_ground[leg];
+        float& age = motion.candidate_time[leg];
+        const float previous = motion.ground[leg] - root_rise;
+        target -= root_rise;
+        candidate -= root_rise;
+        if (std::isfinite(ground[leg]) && std::abs(ground[leg] - target) > .055f) {
+            if (std::abs(ground[leg] - candidate) > .075f) {
+                candidate = ground[leg];
+                age = 0.f;
+            }
+            age += delta_time;
+            const float phase = std::fmod(motion.stride_cycle + .5f * static_cast<float>(leg), 1.f);
+            const float delay = phase < .61f ? .115f : .075f;
+            if (age >= delay) {
+                target = candidate;
+                age = 0.f;
+            }
+        } else age = 0.f;
+
+        const float goal = std::clamp(target, -1.12f, .22f);
+        const float change = std::clamp((goal - previous) * support_gain, -3.8f * delta_time, 3.8f * delta_time);
+        motion.ground[leg] = previous + change;
+    }
+}
+
+void Mob::sample_boss_motion(const Animation_Clip& clip, float time, oa::Pose& pose) const {
+    const auto& motion = *m_boss_motion;
+    auto& rig = m_model->boss_motion_rig();
+    const bool walking = motion.profile == Boss_Motion_Profile::Knight && clip.name == "Walk";
+    // Верх рыцаря следует за шагами по пройденной дистанции, а не
+    // размахивает руками на постоянной скорости перед стеной.
+    const auto* idle = motion.profile == Boss_Motion_Profile::Knight
+        ? m_model->find_animation("Idle") : nullptr;
+    const bool jumping = idle && clip.name == "Jump";
+    rig.sample(jumping ? *idle : clip, jumping ? 0.f : walking ? motion.stride_cycle * clip.duration : time, pose);
+    if (walking) rig.animate_stride(pose, motion.stride_cycle, motion.stride_speed,
+        motion.stride_direction, motion.stride_lateral, m_scale, motion.ground);
+    else if (jumping) rig.animate_knight_jump(pose, motion.jump_compression, motion.jump_tuck);
+    else if (motion.profile == Boss_Motion_Profile::Knight) {
+        rig.animate_knight_windup(pose, clip.name, time);
+        if (idle) rig.guard_knight_free_arm(pose, *idle, clip.name);
+    }
+    else
+        rig.animate_flight(pose, motion.profile, clip.name, time, clip.duration);
+    if (motion.fade > 0.f && time < motion.fade && motion.outgoing.local.size() == pose.local.size()) {
+        const float weight = oa::smoothstep01(time / motion.fade);
+        for (std::size_t i = 0; i < pose.local.size(); ++i) {
+            // Масштаб, например переключатель глаз Луны, не смешиваем:
+            // два состояния лица не должны показываться одновременно.
+            const auto scale = pose.local[i].s;
+            pose.local[i] = oa::blend(motion.outgoing.local[i], pose.local[i], weight);
+            pose.local[i].s = scale;
+        }
+    }
+    if (idle && (clip.name == "Idle" || walking)) {
+        // Между нулевой скоростью и шагом не щёлкаем между двумя позами:
+        // вес стойки падает плавно. В падении убираем опору и сгибаем ноги.
+        const float rest = walking ? 1.f - oa::smoothstep01(motion.stride_speed / 1.15f) : 1.f;
+        const float air = motion.terrain_air_weight;
+        rig.animate_knight_stance(pose, *idle, motion.stance_ground, motion.stance_width, m_scale,
+            m_model->has_bounds() ? m_model->get_bounds_min().y : std::numeric_limits<float>::quiet_NaN(),
+            motion.stance_weight * rest * (1.f - air));
+        if (air > .001f) {
+            thread_local oa::Pose airborne;
+            rig.sample(*idle, 0.f, airborne);
+            rig.animate_knight_jump(airborne, .08f, .54f);
+            for (std::size_t i = 0; i < pose.local.size(); ++i)
+                pose.local[i] = oa::blend(pose.local[i], airborne.local[i], air);
+        }
+    }
+}
+
 void Mob::play_animation(const std::string& name, bool loop) {
     if (m_current_animation == name) return; // уже играет — не сбрасываем время
 
@@ -197,6 +372,25 @@ void Mob::play_animation(const std::string& name, bool loop) {
         return;
     }
 
+    if (m_boss_motion) {
+        auto& motion = *m_boss_motion;
+        if (const auto* previous = m_model->find_animation(m_current_animation)) {
+            oa::Pose outgoing;
+            sample_boss_motion(*previous, m_animation_time, outgoing);
+            motion.outgoing = std::move(outgoing);
+            // К моменту активного окна удара входящий клип имеет полный вес.
+            motion.fade = (name == "Idle" || name == "Walk" || name.ends_with("_Idle") ||
+                           name == "Moon_Swoop") ? .17f : .065f;
+        }
+        if (name == "Walk") {
+            motion.stride_speed = 0.f;
+            // Новый цикл начинает с уже принятой стойки, а не с высоты
+            // ступени, оставшейся от давней попытки перемещения.
+            motion.ground = motion.stance_ground;
+            motion.target_ground = motion.candidate_ground = motion.ground;
+            motion.candidate_time = {};
+        }
+    }
     m_current_animation = name;
     m_animation_time = 0.0f;
     m_loop = loop;
@@ -208,6 +402,61 @@ bool Mob::is_animation_finished() const {
     return clip && m_animation_time >= clip->duration;
 }
 
+glm::mat4 Mob::make_model_matrix(glm::vec3 position, float yaw_degrees,
+                                  std::optional<float> roll_degrees) const {
+    glm::mat4 model_matrix(1.0f);
+    model_matrix = glm::translate(model_matrix, position);
+    model_matrix = glm::rotate(model_matrix, glm::radians(yaw_degrees), glm::vec3(0.0f, 1.0f, 0.0f));
+    const float roll=roll_degrees.value_or(m_roll_degrees);
+    if (roll != 0.0f || m_pitch_degrees != 0.f) {
+        model_matrix = glm::translate(model_matrix, glm::vec3(0.0f, m_roll_pivot_y, 0.0f));
+        model_matrix = glm::rotate(model_matrix, glm::radians(roll), glm::vec3(0.0f, 0.0f, 1.0f));
+        if (m_pitch_degrees != 0.f)
+            model_matrix = glm::rotate(model_matrix, glm::radians(m_pitch_degrees), glm::vec3(1.f, 0.f, 0.f));
+        model_matrix = glm::translate(model_matrix, glm::vec3(0.0f, -m_roll_pivot_y, 0.0f));
+    }
+    model_matrix = glm::scale(model_matrix, glm::vec3(m_scale));
+    return model_matrix;
+}
+
+void Mob::seek_animation(float time) {
+    if (!m_model || !std::isfinite(time)) return;
+    if (const auto* clip = m_model->find_animation(m_current_animation))
+        m_animation_time = std::clamp(time, 0.0f, clip->duration);
+}
+
+bool Mob::sample_joint_transforms(std::span<const int> joints,float time,glm::vec3 visual_position,
+                                  float yaw_degrees,std::span<glm::mat4> world_frames,
+                                  std::optional<float> roll_degrees) const {
+    if (!m_model || joints.empty() || joints.size()!=world_frames.size()) return false;
+    const auto& bones=m_model->get_bones();
+    for (int joint:joints)
+        if (joint<0 || static_cast<std::size_t>(joint)>=bones.size()) return false;
+    const auto* clip=m_model->find_animation(m_current_animation);
+    if (!clip) return false;
+    thread_local std::vector<glm::mat4> skin;
+    compute_bone_matrices(skin,clip,std::clamp(time,0.f,clip->duration));
+    const auto model=make_model_matrix(visual_position,yaw_degrees,roll_degrees);
+    for (std::size_t i=0;i<joints.size();++i) {
+        const auto joint=joints[i];
+        // Убираем inverse bind, чтобы вернуть трансформацию самого сустава.
+        world_frames[i]=model*skin[joint]*glm::inverse(bones[joint].inverse_bind_matrix);
+    }
+    return true;
+}
+
+bool Mob::sample_joint_points(int bone,float time,glm::vec3 visual_position,float yaw_degrees,
+                              std::span<const glm::vec3> local_points,std::span<glm::vec3> world_points,
+                              std::optional<float> roll_degrees) const {
+    glm::mat4 joint;
+    if (local_points.size()!=world_points.size() ||
+        !sample_joint_transforms(std::span{&bone,1},time,visual_position,yaw_degrees,
+                                 std::span{&joint,1},roll_degrees)) return false;
+    for (std::size_t i=0;i<local_points.size();++i)
+        world_points[i]=glm::vec3(joint*glm::vec4(local_points[i],1.f));
+    return true;
+}
+
 void Mob::update(float delta_time) {
     if (!m_model || m_current_animation.empty()) return;
 
@@ -215,6 +464,8 @@ void Mob::update(float delta_time) {
     if (!clip || clip->duration <= 0.0f) return;
 
     m_animation_time += delta_time * m_animation_speed;
+    if (m_boss_motion && m_animation_time >= m_boss_motion->fade)
+        m_boss_motion->outgoing.local.clear();
     if (m_animation_time > clip->duration) {
         m_animation_time = m_loop ? std::fmod(m_animation_time, clip->duration) : clip->duration;
     }
@@ -252,11 +503,15 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
     thread_local std::vector<glm::mat4> global_matrices;
     global_matrices.assign(bones.size(), glm::mat4(1.0f));
 
+    thread_local oa::Pose boss_pose;
+    const bool use_boss_motion = m_boss_motion && clip && clip->name == m_current_animation;
+    if (use_boss_motion) sample_boss_motion(*clip, time, boss_pose);
+
     // Канал клипа на кость за один проход по каналам (берётся ПЕРВЫЙ найденный, как и раньше):
     // вместо поиска по всем каналам для каждой кости — O(кости × каналы) -> O(каналы).
     thread_local std::vector<const Bone_Animation_Channel*> channel_of_bone;
-    channel_of_bone.assign(bones.size(), nullptr);
-    if (clip) {
+    if (!use_boss_motion) channel_of_bone.assign(bones.size(), nullptr);
+    if (clip && !use_boss_motion) {
         for (const Bone_Animation_Channel& channel : clip->channels) {
             if (channel.bone_index < 0 || static_cast<size_t>(channel.bone_index) >= bones.size()) continue;
             if (!channel_of_bone[channel.bone_index]) channel_of_bone[channel.bone_index] = &channel;
@@ -282,7 +537,12 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
         glm::quat rotation = bone.bind_rotation;
         glm::vec3 scale = bone.bind_scale;
 
-        if (const Bone_Animation_Channel* channel_ptr = channel_of_bone[bone_index]) {
+        if (use_boss_motion) {
+            const auto& local = boss_pose.local[bone_index];
+            translation = {local.t.x, local.t.y, local.t.z};
+            rotation = glm::quat{local.r.w, local.r.x, local.r.y, local.r.z};
+            scale = {local.s.x, local.s.y, local.s.z};
+        } else if (const Bone_Animation_Channel* channel_ptr = channel_of_bone[bone_index]) {
             const Bone_Animation_Channel& channel = *channel_ptr;
             if (!channel.translation_keys.empty()) translation = sample_vec3(channel.translation_keys, time, translation);
             if (!channel.rotation_keys.empty()) rotation = sample_quat(channel.rotation_keys, time, rotation);
@@ -335,7 +595,7 @@ void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& p
             animation=std::make_shared<OptiCraft::Vulkan::EntityAnimationSample>();
             animation->position={m_position.x,m_position.y,m_position.z};
             animation->yaw=m_yaw_degrees;animation->roll=m_roll_degrees;
-            animation->pivot=m_roll_pivot_y;animation->scale=m_scale;
+            animation->pivot=m_roll_pivot_y;animation->scale=m_scale;animation->pitch=m_pitch_degrees;
             if (!m_model->get_bones().empty()) {
                 animation->rig=m_model->visual_rig();
                 animation->joints.resize(m_model->get_bones().size());
@@ -347,15 +607,7 @@ void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& p
     const bool has_skin = !skin_matrices.empty();
     if (!has_skin) skin_matrices.assign(1, glm::mat4(1.0f)); // шейдер всё равно ждёт непустой массив
 
-    glm::mat4 model_matrix(1.0f);
-    model_matrix = glm::translate(model_matrix, m_position);
-    model_matrix = glm::rotate(model_matrix, glm::radians(m_yaw_degrees), glm::vec3(0.0f, 1.0f, 0.0f));
-    if (m_roll_degrees != 0.0f) {
-        model_matrix = glm::translate(model_matrix, glm::vec3(0.0f, m_roll_pivot_y, 0.0f));
-        model_matrix = glm::rotate(model_matrix, glm::radians(m_roll_degrees), glm::vec3(0.0f, 0.0f, 1.0f));
-        model_matrix = glm::translate(model_matrix, glm::vec3(0.0f, -m_roll_pivot_y, 0.0f));
-    }
-    model_matrix = glm::scale(model_matrix, glm::vec3(m_scale));
+    const glm::mat4 model_matrix = make_model_matrix(m_position, m_yaw_degrees);
 
     if(entitySink){
         OptiCraft::Vulkan::EntityDraw draw;
@@ -402,16 +654,18 @@ bool valid_quat(const glm::quat& q) {
 }
 bool sample_root(const EntityAnimationSample& a,const EntityAnimationSample& b,float t,glm::mat4& result) {
     if (!finite3(a.position)||!finite3(b.position)) return false;
-    for(float f:{a.yaw,a.roll,a.pivot,a.scale,b.yaw,b.roll,b.pivot,b.scale})
+    for(float f:{a.yaw,a.roll,a.pivot,a.scale,a.pitch,b.yaw,b.roll,b.pivot,b.scale,b.pitch})
         if(!std::isfinite(f)) return false;
     const float yaw=shortest_angle(a.yaw,b.yaw,t),roll=shortest_angle(a.roll,b.roll,t);
-    if(!std::isfinite(yaw)||!std::isfinite(roll)) return false;
+    const float pitch=shortest_angle(a.pitch,b.pitch,t);
+    if(!std::isfinite(yaw)||!std::isfinite(roll)||!std::isfinite(pitch)) return false;
     const float pivot=glm::mix(a.pivot,b.pivot,t);
     result=glm::translate(glm::mat4(1.f),glm::mix(vec3_of(a.position),vec3_of(b.position),t));
     result=glm::rotate(result,glm::radians(yaw),glm::vec3(0,1,0));
-    if(roll!=0.f) {
+    if(roll!=0.f||pitch!=0.f) {
         result=glm::translate(result,glm::vec3(0,pivot,0));
         result=glm::rotate(result,glm::radians(roll),glm::vec3(0,0,1));
+        if (pitch != 0.f) result=glm::rotate(result,glm::radians(pitch),glm::vec3(1,0,0));
         result=glm::translate(result,glm::vec3(0,-pivot,0));
     }
     result=glm::scale(result,glm::vec3(glm::mix(a.scale,b.scale,t)));
@@ -610,15 +864,7 @@ Mob_Hit_Result Mob::raycast_body_part(const glm::vec3& origin, const glm::vec3& 
         const float reach_radius = max_distance + model_radius;
         if (glm::dot(separation, separation) > reach_radius * reach_radius) return best;
     }
-    glm::mat4 model(1.0f);
-    model = glm::translate(model, m_position);
-    model = glm::rotate(model, glm::radians(m_yaw_degrees), glm::vec3(0.0f, 1.0f, 0.0f));
-    if (m_roll_degrees != 0.0f) {
-        model = glm::translate(model, glm::vec3(0.0f, m_roll_pivot_y, 0.0f));
-        model = glm::rotate(model, glm::radians(m_roll_degrees), glm::vec3(0.0f, 0.0f, 1.0f));
-        model = glm::translate(model, glm::vec3(0.0f, -m_roll_pivot_y, 0.0f));
-    }
-    model = glm::scale(model, glm::vec3(m_scale));
+    const glm::mat4 model = make_model_matrix(m_position, m_yaw_degrees);
     constexpr float margin = 0.10f;
     const auto evaluate = [&](const glm::vec3& low, const glm::vec3& high,
                               const glm::mat4& transform, Mob_Hit_Zone zone) {

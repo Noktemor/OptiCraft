@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+from game_source_files import read_game_sources
 """Source route assertions: structural checks, not a replacement for a GPU build."""
 from pathlib import Path
 import re
 root=Path(__file__).resolve().parents[1]
-game=(root/'src/core/game/Game.cpp').read_text()
+game=read_game_sources(Path(__file__).resolve().parents[1])
 h=(root/'src/core/game/Game.h').read_text()
 mirror=(root/'src/rendering/vulkan/core/VulkanGameMirror.cpp').read_text()
 feed=(root/'src/rendering/vulkan/streaming/VulkanFeedLifecycleInbox.h').read_text()
@@ -32,10 +33,10 @@ checks={
  'all three unload publishers include captured generation': game.count('}, m_vulkan_feed_source_generation);')==3,
  'GPU callback completion is barrier before new generation': 'drainResetMutex_' in feed and 'std::lock_guard drainLock(drainResetMutex_)' in feed and 'std::lock_guard drainLock(inbox.drainResetMutex_)' in feed,
  'lifecycle handoff pumps only the window': 'm_vulkan_lifecycle_worker->execute(' in handoff and 'm_window_ptr->poll_events();' in handoff and all(x not in handoff for x in ('m_application_ptr','save_world','process_dimension_transition','m_chunk_manager_ptr')),
- 'driver lane retained through fallback and normal shutdown': run.index('switch_to_opengl();')<run.index('submission_worker.reset();') and 'shutdown(); // GPU lifecycle' in run and run.rindex('submission_worker.reset();')>run.index('shutdown(); // GPU lifecycle'),
+ 'driver lane retained through fallback and normal shutdown': run.index('switch_to_opengl()')<run.index('submission_worker.reset();') and 'shutdown(); // GPU lifecycle' in run and run.rindex('submission_worker.reset();')>run.index('shutdown(); // GPU lifecycle'),
   'busy event pump cannot touch mirror or live chunks': 'm_window_ptr->poll_events();' in poll and 'm_vulkan_game_mirror' not in poll and 'm_chunk_manager_ptr' not in poll and 'm_application_ptr->render()' not in poll and 'm_application_ptr->update(' not in poll,
  'busy route captures real frontend input only for running simulation': 'm_simulation_worker.state()==Simulation_Worker::State::Running' in poll and 'm_input_ptr->update();' in poll and 'm_application_ptr->service_playing_while_presenting(dt);' in poll,
- 'busy route gates focus, overlays and world transition': all(x in poll for x in ('m_window_ptr->is_focused()','can_service_playing_while_presenting()','!m_dimension_transition.pending()','m_window_ptr->should_close()')) and all(x in playing for x in ('!panels.inventory','!panels.container','!panels.minimap','if (presenting) { m_close_pending=true;')),
+ 'busy route gates focus, overlays and world transition': all(x in poll for x in ('m_window_ptr->is_focused()','can_service_playing_while_presenting()','!m_world_session.transition().pending()','m_window_ptr->should_close()')) and all(x in playing for x in ('!panels.inventory','!panels.container','!panels.minimap','if (presenting) { m_close_pending=true;')),
  'old-generation events explicitly rejected': 'if (sourceGeneration != generation_) return false;' in feed,
 }
 for name,good in checks.items(): print(('PASS ' if good else 'FAIL ')+name)

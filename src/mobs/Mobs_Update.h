@@ -1,3 +1,4 @@
+#include "mobs/Celestial_Progress.h"
 //
 // Created by noktemor on 14.10.2026.
 //
@@ -34,6 +35,7 @@
 #define OPTICRAFT_MOBS_UPDATE_H
 
 
+#include "mobs/Player_Armor_View.h"
 #include "world/logic/Piston_Entities.h"
 #include "hud/Minimap.h"
 #include "utils/configs/Config_Player.h"
@@ -81,6 +83,9 @@ struct Mob_Player_View {
     bool overworld = true;
     bool survival = false;
     int iron_armor_pieces = 0;
+    Player_Armor_View armor{};
+    float melee_strength=0.f;
+    bool wears_moon_amulet=false;
     float body_height = 1.8f;
     bool night = false;         // ночь: пауки нападают на игрока только ночью
     float sky_brightness = 1.0f; // 0..1: яркость неба по времени суток (под открытым небом свет = 15 * это)
@@ -107,6 +112,9 @@ struct Mob_Result {
     bool damage_held_tool = false;     // уменьшить прочность инструмента в руке на 1 (только Survival)
     float exhaustion = 0.0f;           // добавить истощение игроку (удар)
     std::optional<glm::ivec3> hostile_explosion;
+    std::array<glm::vec3,8> sun_fire_impacts{};
+    unsigned sun_fire_count=0;
+    std::optional<Celestial_Death::Solar_Blast> solar_death_blast;
     struct Potion_Throw {glm::vec3 origin,velocity;Block_Types type=Block_Types::Potion_Slowness;};
     std::vector<Potion_Throw> witch_throws;
     std::vector<int> jellyfish_hits; // environmental sting; intentionally bypasses standard armor reduction
@@ -139,9 +147,15 @@ struct Mob_Interact_Input {
 
 class Mobs_Update {
 public:
+    Celestial_Progress::Progress& celestial_progress() {return m_celestial_progress;}
+    const Celestial_Progress::Progress& celestial_progress() const {return m_celestial_progress;}
+
+    void confirm_solar_blast() noexcept;
+
     // --- Жизненный цикл ---------------------------------------------------------------------
     void clear();        // смена мира или телепорт: убрать всех мобов и состояние езды
     // Взрыв: всем мобам в радиусе — урон, уменьшающийся к краю радиуса.
+    std::optional<Celestial_Death::Solar_Light> nearest_solar_death_light(glm::vec3 eye) const;
     void damage_in_radius(const glm::vec3& center, float radius, float damage,Dropped_Item_Manager& drops,bool fire=false);
     void stage_piston_entities(Piston_Entities::Transaction& tx,
         std::optional<Piston_Entities::Box> rider,
@@ -206,7 +220,12 @@ public:
     bool prepare_pets(std::istream* input,Prepared_Pets& result) noexcept;
     void install_prepared_pets(Prepared_Pets&& prepared) noexcept;
     void save_bosses(std::ostream&) const;
-    void load_bosses(std::istream&);
+    struct Prepared_Bosses {
+        std::vector<std::unique_ptr<Boss>> bosses;
+        std::vector<std::unique_ptr<Knight_Ai>> knights;
+    };
+    static bool prepare_bosses(std::istream* input,Prepared_Bosses& result) noexcept;
+    void install_prepared_bosses(Prepared_Bosses&& prepared) noexcept;
     void save_wild(std::ostream&) const;
     void load_wild(std::istream& in){m_sleeping_wild.load(in,Wild_Mob_Save::valid_equipment);m_wild_restore_grace=20;}
     // place_beside=true — поставить игрока рядом с лошадью (обычная высадка); false — оставить
@@ -226,7 +245,7 @@ public:
     std::optional<Mob_Name_Tag::Label> target_name_label() const;
 
     // --- Команды ----------------------------------------------------------------------------
-    int kill_all();                                              // /killall
+    int kill_all(Dropped_Item_Manager* drops=nullptr);                                              // /killall
     int summon_aquatic(Aquatic::Kind kind, int count, const glm::vec3& around, Chunk_Manager& chunks);
     int summon_pigs(int count, const glm::vec3& around);         // /summon pig
     int summon_cows(int count, const glm::vec3& around);         // /summon cow
@@ -302,6 +321,8 @@ private:
 
     Wild_Mob_Save::Store m_sleeping_wild;
     unsigned m_wild_restore_grace=0;
+    Celestial_Progress::Progress m_celestial_progress;
+    void set_celestial_reward(Boss& boss,bool player_credit,bool award_xp);
     void wake_wild(const Mob_Player_View&, Chunk_Manager&);
     Mob_Nav::System m_navigation; // worker joined in destructor; cleared on dimension switch
     std::vector<std::unique_ptr<Aquatic::Creature>> m_aquatic;
@@ -326,6 +347,9 @@ private:
     std::vector<std::unique_ptr<Hostile_Mob>> m_hostiles;
     std::vector<std::unique_ptr<Boss>> m_bosses; // старые тестовые боссы
     std::vector<std::unique_ptr<Knight_Ai>> m_knights;
+    // Не уходит из владельца мобов, живёт только до применения результата тика.
+    Boss* m_solar_blast_proposer=nullptr;
+    void publish_celestial_rewards(Dropped_Item_Manager& drops);
     bool m_hostiles_enabled = false;
     // Scratch storage; never accessed by workers while being resized.
     Mob_Spatial_Bins m_witness_bins, m_horse_bins, m_herd_bins, m_hostile_bins;

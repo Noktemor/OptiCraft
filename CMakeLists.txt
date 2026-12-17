@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
-project(OptiCraft VERSION 0.14.0)
+# VERSION — единый источник имени выпуска в сборке, HUD и Vulkan.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" OPTICRAFT_RELEASE LIMIT_COUNT 1)
+project(OptiCraft VERSION "${OPTICRAFT_RELEASE}")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OptiCraft_Version.h.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/generated/OptiCraft_Version.h" @ONLY)
+set_property(SOURCE src/hud/Hud.cpp src/rendering/vulkan/core/VulkanFrameRuntime.cpp
+             APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 option(OPTICRAFT_WORLDGEN_PARITY_AUDIT "Compare every GPU-generated chunk with CPU and count mismatches" OFF)
 # Release never contains the CPU oracle, even if a stale cache enables the option.
@@ -46,12 +53,37 @@ set(SOURCES
         # core
         ${SRC_DIR}/core/app/Application.cpp
         ${SRC_DIR}/core/game/Game.cpp
+        ${SRC_DIR}/core/game/Game_Input.cpp
+        ${SRC_DIR}/core/game/Game_Settings.cpp
+        ${SRC_DIR}/core/game/Game_World.cpp
+        ${SRC_DIR}/core/game/Game_Panels.cpp
+        ${SRC_DIR}/core/game/Game_Ticks.cpp
+        ${SRC_DIR}/core/game/Game_Frame.cpp
+        ${SRC_DIR}/rendering/vulkan/streaming/Vulkan_Chunk_Capture.cpp
+        ${SRC_DIR}/world/storage/World_Autosave.cpp
+        ${SRC_DIR}/world/blocks/World_Container_Binding.cpp
+        ${SRC_DIR}/rendering/vulkan/core/Vulkan_Frame_Telemetry.cpp
+        ${SRC_DIR}/entities/player/Player_Actions.cpp
+        ${SRC_DIR}/core/game/Game_Player.cpp
+        ${SRC_DIR}/core/game/Game_Render.cpp
+        ${SRC_DIR}/core/game/Game_Expeditions.cpp
+        ${SRC_DIR}/core/game/Game_Commands.cpp
+        ${SRC_DIR}/world/portals/Portal_Transit.cpp
+        ${SRC_DIR}/core/game/Game_Dimensions.cpp
+        ${SRC_DIR}/core/game/Game_Chat.cpp
+        ${SRC_DIR}/core/game/Game_Options.cpp
+        ${SRC_DIR}/core/game/World_Ambience.cpp
+        ${SRC_DIR}/core/game/World_Catalog.cpp
+        ${SRC_DIR}/core/game/World_Session.cpp
+        ${SRC_DIR}/core/game/Hud_Item_Slot.cpp
         ${SRC_DIR}/audio/WorldAudio.cpp
         ${SRC_DIR}/core/game/Day_Night_Cycle.cpp
         ${SRC_DIR}/core/game/Weather_Cycle.cpp
         ${SRC_DIR}/core/game/Tick.cpp
         ${SRC_DIR}/mobs/Boss.cpp
+        ${SRC_DIR}/mobs/Boss_Wave_Effect.cpp
         ${SRC_DIR}/mobs/Knight_Ai.cpp
+        ${SRC_DIR}/mobs/Knight_Death_Sequence.cpp
         ${SRC_DIR}/mobs/Mobs_Update.cpp
         ${SRC_DIR}/mobs/navigation/Navigation_System.cpp
 
@@ -100,6 +132,7 @@ set(SOURCES
         ${SRC_DIR}/world/blocks/Block_Interaction.cpp
         ${SRC_DIR}/world/chunks/Chunk.cpp
         ${SRC_DIR}/world/chunks/Chunk_Manager.cpp
+        ${SRC_DIR}/world/lighting/Light_System.cpp
         ${SRC_DIR}/world/generation/Generation_Type.cpp
         ${SRC_DIR}/world/generation/Structures.cpp
         ${SRC_DIR}/world/generation/Tree_Generator.cpp
@@ -179,6 +212,10 @@ add_executable(${PROJECT_NAME}
         ${PLATFORM_SOURCES}
         ${THIRD_PARTY_SOURCES}
 )
+
+# Общий расчёт траекторий из OptiAnim. Рендер и симуляция остаются независимыми.
+add_subdirectory(external/optianim)
+target_link_libraries(${PROJECT_NAME} PRIVATE OptiAnim::OptiAnim)
 
 # Добавляем заголовочные файлы (чтобы они отображались в IDE)
 target_sources(${PROJECT_NAME} PRIVATE
@@ -408,7 +445,6 @@ if(OPTICRAFT_VULKAN)
                 ${SRC_DIR}/rendering/vulkan/rendering/VulkanVoxelPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/visibility/VulkanGpuCuller.cpp
                 ${SRC_DIR}/rendering/vulkan/meshing/VulkanGpuMesher.cpp
-                ${SRC_DIR}/rendering/vulkan/lighting/VulkanResidentLight.cpp
                 ${SRC_DIR}/rendering/vulkan/meshing/VulkanChunkMeshing.cpp
                 ${SRC_DIR}/rendering/vulkan/rendering/VulkanOpaqueMaterialPipeline.cpp
                 ${SRC_DIR}/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp
@@ -452,7 +488,7 @@ if(OPTICRAFT_VULKAN)
             set(OC_VK_SPVS)
             foreach(shader
                     worldgen_dimension.comp
-                    worldgen_village_cells.comp worldgen_village_probe_plan.comp worldgen_village_probe_resolve.comp worldgen_village_layout_atlas.comp worldgen_village_compose_local.comp worldgen_decor_trees.comp worldgen_decor_glowwood.comp worldgen_decor_scene.comp worldgen_decor_columns.comp worldgen_decor_rivers.comp worldgen_decor_cave_stamps.comp worldgen_decor_cave_prepare.comp worldgen_decor_cave_carve.comp worldgen_decor_cave_resolve.comp worldgen_ocean_columns.comp worldgen_flora_columns.comp worldgen_sky_columns.comp worldgen_sky_decor.comp worldgen_sky_apply.comp worldgen_river_smooth_fp32.comp worldgen_cave_prepare.comp worldgen_cave_carve_generated.comp worldgen_region_height.comp worldgen_river_graph.comp worldgen_cave_stamps.comp worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_village_layout.comp worldgen_village_sites.comp worldgen_village_compact.comp worldgen_village_tile_pack.comp worldgen_village_sites_sample.comp worldgen_village_layout_sample.comp worldgen_village_result_count.comp worldgen_village_result_offsets.comp worldgen_village_result_emit.comp worldgen_village_overlay_filter.comp worldgen_village_overlay_tile_bins.comp worldgen_village_overlay_apply.comp worldgen_village_snapshot_compare.comp worldgen_village_snapshot_audit.comp worldgen_overlay.comp worldgen_light_propagate.comp worldgen_light_resident.comp voxel_misc_count.comp voxel_misc_emit.comp
+                    worldgen_village_cells.comp worldgen_village_probe_plan.comp worldgen_village_probe_resolve.comp worldgen_village_layout_atlas.comp worldgen_village_compose_local.comp worldgen_decor_trees.comp worldgen_decor_glowwood.comp worldgen_decor_scene.comp worldgen_decor_columns.comp worldgen_decor_rivers.comp worldgen_decor_cave_stamps.comp worldgen_decor_cave_prepare.comp worldgen_decor_cave_carve.comp worldgen_decor_cave_resolve.comp worldgen_ocean_columns.comp worldgen_flora_columns.comp worldgen_sky_columns.comp worldgen_sky_decor.comp worldgen_sky_apply.comp worldgen_river_smooth_fp32.comp worldgen_cave_prepare.comp worldgen_cave_carve_generated.comp worldgen_region_height.comp worldgen_river_graph.comp worldgen_cave_stamps.comp worldgen_climate.comp worldgen_terrain.comp worldgen_layers.comp worldgen_layer_merge.comp worldgen_cave_carve.comp worldgen_cave_resolve.comp worldgen_cave_pack.comp worldgen_cave_batch_carve.comp worldgen_cave_batch_resolve.comp worldgen_cave_batch_pack.comp worldgen_river_height.comp worldgen_river_smooth.comp worldgen_river_resolve.comp worldgen_river_profile.comp worldgen_river_pack.comp worldgen_river_compact_resolve.comp worldgen_river_compact_profile.comp worldgen_river_column_resolve.comp worldgen_river_column_merge.comp worldgen_material_input.comp worldgen_cave_batch_column_pack.comp worldgen_cave_column_merge.comp worldgen_material.comp worldgen_template_overlay.comp worldgen_tree_select.comp worldgen_tree_compact.comp worldgen_village_layout.comp worldgen_village_sites.comp worldgen_village_compact.comp worldgen_village_tile_pack.comp worldgen_village_sites_sample.comp worldgen_village_layout_sample.comp worldgen_village_result_count.comp worldgen_village_result_offsets.comp worldgen_village_result_emit.comp worldgen_village_overlay_filter.comp worldgen_village_overlay_tile_bins.comp worldgen_village_overlay_apply.comp worldgen_village_snapshot_compare.comp worldgen_village_snapshot_audit.comp worldgen_overlay.comp voxel_misc_count.comp voxel_misc_emit.comp
                     voxel_misc.vert voxel_misc.frag
                     voxel_textured.vert voxel_textured.frag
                     minimap_surface.comp voxel_count.comp voxel_emit.comp voxel_finalize.comp
@@ -540,6 +576,31 @@ function(opticraft_enable_test_assertions target)
     endif()
 endfunction()
 if(BUILD_TESTING)
+    add_executable(opticraft_local_block_light_cache_test tests/local_block_light_cache.cpp)
+    target_include_directories(opticraft_local_block_light_cache_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_local_block_light_cache_test)
+    add_test(NAME local_block_light_cache COMMAND opticraft_local_block_light_cache_test)
+    add_executable(opticraft_light_dod_test tests/light_dod.cpp)
+    target_include_directories(opticraft_light_dod_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_light_dod_test)
+    if(OPTICRAFT_NATIVE_ARCH AND NOT MSVC)
+        target_compile_options(opticraft_light_dod_test PRIVATE -march=native)
+    endif()
+    add_test(NAME light_dod COMMAND opticraft_light_dod_test)
+    add_executable(opticraft_light_sky_masks_payload_test tests/light_sky_masks_payload.cpp)
+    target_include_directories(opticraft_light_sky_masks_payload_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_light_sky_masks_payload_test)
+    if(OPTICRAFT_NATIVE_ARCH AND NOT MSVC)
+        target_compile_options(opticraft_light_sky_masks_payload_test PRIVATE -march=native)
+    endif()
+    add_test(NAME light_sky_masks_payload COMMAND opticraft_light_sky_masks_payload_test)
+    add_executable(opticraft_light_height_reduction_test tests/light_height_reduction.cpp)
+    target_include_directories(opticraft_light_height_reduction_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_light_height_reduction_test)
+    if(OPTICRAFT_NATIVE_ARCH AND NOT MSVC)
+        target_compile_options(opticraft_light_height_reduction_test PRIVATE -march=native)
+    endif()
+    add_test(NAME light_height_reduction COMMAND opticraft_light_height_reduction_test)
     add_executable(opticraft_expedition_journal_test tests/expedition_journal.cpp)
     target_include_directories(opticraft_expedition_journal_test PRIVATE src)
     opticraft_enable_test_assertions(opticraft_expedition_journal_test)
@@ -562,6 +623,22 @@ if(BUILD_TESTING)
     opticraft_enable_test_assertions(opticraft_tamped_path_test)
     add_test(NAME tamped_path COMMAND opticraft_tamped_path_test)
 
+    if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(opticraft_knight_axe_contact_test tests/knight_axe_contact.cpp
+            src/mobs/Mob.cpp src/mobs/Mob_Model.cpp src/rendering/atlas/Texture.cpp
+            src/utils/logging/Logger.cpp external/glad/src/gl.c)
+        target_include_directories(opticraft_knight_axe_contact_test PRIVATE
+            src external/glad/include external/cgltf external/stb external/opensimplex)
+        target_compile_options(opticraft_knight_axe_contact_test PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(opticraft_knight_axe_contact_test PRIVATE -Wl,--gc-sections)
+        target_link_libraries(opticraft_knight_axe_contact_test PRIVATE OptiAnim::OptiAnim ${CMAKE_DL_LIBS})
+        opticraft_enable_test_assertions(opticraft_knight_axe_contact_test)
+        add_test(NAME knight_axe_contact COMMAND opticraft_knight_axe_contact_test ${CMAKE_CURRENT_SOURCE_DIR}/assets/mobs/knight.glb)
+        add_test(NAME moon_blade_contact COMMAND opticraft_knight_axe_contact_test moon ${CMAKE_CURRENT_SOURCE_DIR}/assets/mobs/moon_princess.glb)
+        add_test(NAME sun_hand_contact COMMAND opticraft_knight_axe_contact_test sun ${CMAKE_CURRENT_SOURCE_DIR}/assets/mobs/sun_princess.glb)
+        add_test(NAME sun_body_contact COMMAND opticraft_knight_axe_contact_test sun_body ${CMAKE_CURRENT_SOURCE_DIR}/assets/mobs/sun_princess.glb)
+        add_test(NAME boss_ground_wave COMMAND opticraft_knight_axe_contact_test wave ${CMAKE_CURRENT_SOURCE_DIR}/assets/mobs/boss_ground_wave.glb)
+    endif()
     add_executable(opticraft_knight_visual_fit_test tests/knight_visual_fit.cpp)
     target_include_directories(opticraft_knight_visual_fit_test PRIVATE src)
     opticraft_enable_test_assertions(opticraft_knight_visual_fit_test)
@@ -617,6 +694,10 @@ if(BUILD_TESTING)
     target_include_directories(opticraft_survey_map_test PRIVATE src)
     opticraft_enable_test_assertions(opticraft_survey_map_test)
     add_test(NAME survey_map COMMAND opticraft_survey_map_test)
+    add_executable(opticraft_pressure_contact_sampler_test tests/pressure_contact_sampler.cpp)
+    target_include_directories(opticraft_pressure_contact_sampler_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_pressure_contact_sampler_test)
+    add_test(NAME pressure_contact_sampler COMMAND opticraft_pressure_contact_sampler_test)
     add_test(NAME compiled_assets COMMAND ${CMAKE_COMMAND}
         -DASSET_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/assets
         -DCHECK_ROOT=${CMAKE_CURRENT_BINARY_DIR}/asset_check
@@ -822,4 +903,36 @@ if(BUILD_TESTING)
     target_include_directories(opticraft_expedition_beacon_test PRIVATE src)
     opticraft_enable_test_assertions(opticraft_expedition_beacon_test)
     add_test(NAME expedition_beacon COMMAND opticraft_expedition_beacon_test)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_celestial_death_test tests/celestial_death.cpp)
+    target_include_directories(opticraft_celestial_death_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_celestial_death_test)
+    add_test(NAME celestial_death COMMAND opticraft_celestial_death_test)
+    add_executable(opticraft_solar_afterimage_test tests/solar_afterimage.cpp)
+    target_include_directories(opticraft_solar_afterimage_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_solar_afterimage_test)
+    add_test(NAME solar_afterimage COMMAND opticraft_solar_afterimage_test)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_game_chat_test tests/game_chat.cpp src/core/game/Game_Chat.cpp)
+    target_include_directories(opticraft_game_chat_test PRIVATE src external/glad/include)
+    opticraft_enable_test_assertions(opticraft_game_chat_test)
+    add_test(NAME game_chat COMMAND opticraft_game_chat_test)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_game_owner_clocks_test tests/game_owner_clocks.cpp)
+    target_include_directories(opticraft_game_owner_clocks_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_game_owner_clocks_test)
+    add_test(NAME game_owner_clocks COMMAND opticraft_game_owner_clocks_test)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(opticraft_portal_transit_test tests/portal_transit.cpp src/world/portals/Portal_Transit.cpp)
+    target_include_directories(opticraft_portal_transit_test PRIVATE src)
+    opticraft_enable_test_assertions(opticraft_portal_transit_test)
+    add_test(NAME portal_transit COMMAND opticraft_portal_transit_test)
 endif()

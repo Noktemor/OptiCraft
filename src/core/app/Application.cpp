@@ -910,12 +910,21 @@ void Application::initialize() {
 
     // Отладочный хук для автотестов: OPTICRAFT_AUTOSTART=survival|creative сразу создаёт мир
     // "AutoTest" (seed 123) и входит в игру, минуя меню.
-    if (const char* autostart = std::getenv("OPTICRAFT_AUTOSTART")) {
+    // Стенд перезапуска открывает существующую тестовую сессию, не
+    // создавая новый мир. Принимаем только имя папки, не путь.
+    if (const char* existing = std::getenv("OPTICRAFT_TEST_OPEN_WORLD")) {
+        const std::string name(existing);
+        if (!name.empty() && name != "." && name != ".." &&
+            name.find_first_of("/\\") == std::string::npos && m_game.load_world(name))
+            request_replace_all(Game_State_Id::Loading);
+    } else if (const char* autostart = std::getenv("OPTICRAFT_AUTOSTART")) {
         std::string error;
         const bool survival = std::string(autostart) == "survival";
         const char* seed=std::getenv("OPTICRAFT_TEST_SEED");
+        // Отдельный плоский мир ускоряет проверку графических путей на стенде.
+        const char* test_dimension=std::getenv("OPTICRAFT_TEST_DIMENSION");
         if (m_game.create_world("AutoTest", seed?seed:"123", survival ? Game_Mode::Survival : Game_Mode::Creative,
-                                "Classic", "overworld", "Plains", error)) {
+                                "Classic", test_dimension?test_dimension:"overworld", "Plains", error)) {
             request_replace_all(Game_State_Id::Loading);
         }
     }

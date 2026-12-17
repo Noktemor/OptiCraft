@@ -2,10 +2,16 @@
 #include "core/game/Tick.h"
 #include "utils/configs/Config_World.h"
 #include "mobs/Knight_Ai.h"
+#include "mobs/Knight_Axe_Contact.h"
+#include "mobs/Knight_Charge_Contact.h"
+#include "utils/configs/Config_Player.h"
+#include "entities/effects/Environment_Damage.h"
+
 #include "mobs/Mob_Voxel_Vision.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/constants.hpp>
@@ -19,6 +25,7 @@ namespace {
 constexpr float kPi = glm::pi<float>();
 constexpr float kTwoPi = glm::two_pi<float>();
 constexpr float kHurtSeconds = 0.42f;
+constexpr float k_jump_prepare_seconds = .25f;
 constexpr float kDegToRad = kPi / 180.0f;
 
 // Приводит угол к диапазону [-PI, PI], чтобы разворот всегда шёл по кратчайшей дуге.
@@ -63,17 +70,31 @@ struct Attack_Properties {
 // Таблица характеристик атаки: дальность, урон, подготовка, активная фаза, восстановление и перезарядка.
 Attack_Properties attack_properties(Knight_Attack attack) {
     switch (attack) {
-        case Knight_Attack::Swipe:        return {5.6f, 19.0f, 0.62f, 0.32f, 0.72f, 1.35f};
-        case Knight_Attack::Double_Swipe: return {5.8f, 14.0f, 0.75f, 0.76f, 0.82f, 2.7f};
+        case Knight_Attack::Swipe:        return {2.62f, 19.0f, 0.62f, 0.32f, 0.72f, 1.35f};
+        case Knight_Attack::Double_Swipe: return {3.0f, 14.0f, 0.75f, 0.76f, 0.82f, 2.7f};
         case Knight_Attack::Ground_Slam:  return {8.5f, 29.0f, 1.05f, 0.35f, 1.10f, 4.4f};
         case Knight_Attack::Charge:       return {19.0f, 28.0f, 0.72f, 0.95f, 1.05f, 4.8f};
         case Knight_Attack::Leap_Strike:  return {23.0f, 34.0f, 0.92f, 1.1f, 1.12f, 5.4f};
         case Knight_Attack::Shockwave:    return {16.0f, 32.0f, 1.22f, 0.36f, 1.25f, 6.0f};
-        case Knight_Attack::Spin_Attack:  return {8.0f, 13.0f, 0.82f, 1.10f, 0.95f, 4.2f};
-        case Knight_Attack::Rage_Strike:  return {10.5f, 43.0f, 1.10f, 0.40f, 1.35f, 6.8f};
+        case Knight_Attack::Spin_Attack:  return {3.05f, 13.0f, 0.82f, 1.10f, 0.95f, 4.2f};
+        case Knight_Attack::Rage_Strike:  return {3.65f, 43.0f, 1.10f, 0.40f, 1.35f, 6.8f};
         default:                          return {0, 0, 0, 0, 0, 0};
     }
 }
+
+const Knight_Axe_Contact::Profile* axe_profile(Knight_Attack attack) {
+    using namespace Knight_Axe_Contact;
+    switch (attack) {
+        case Knight_Attack::Swipe: return &swipe;
+        case Knight_Attack::Double_Swipe: return &double_swipe;
+        case Knight_Attack::Spin_Attack: return &spin;
+        case Knight_Attack::Rage_Strike: return &rage;
+        default: return nullptr; // Волна, приземление и таран пока используют прежние правила.
+    }
+}
+
+oa::Vec3 anim_vector(glm::vec3 v) { return {v.x, v.y, v.z}; }
+glm::vec3 game_vector(oa::Vec3 v) { return {v.x, v.y, v.z}; }
 
 // Связывает логический тип удара с именем анимации внутри knight.glb.
 const char* attack_animation(Knight_Attack attack) {
@@ -81,8 +102,8 @@ const char* attack_animation(Knight_Attack attack) {
         case Knight_Attack::Swipe: return "Attack_Slash";
         case Knight_Attack::Double_Swipe: return "Attack_Double";
         case Knight_Attack::Ground_Slam:
-        case Knight_Attack::Shockwave:
-        case Knight_Attack::Rage_Strike: return "Attack_Slam";
+        case Knight_Attack::Shockwave: return "Attack_Slam";
+        case Knight_Attack::Rage_Strike: return "Attack_Rage";
         case Knight_Attack::Charge: return "Charge";
         case Knight_Attack::Leap_Strike: return "Jump";
         case Knight_Attack::Spin_Attack: return "Spin";
@@ -97,7 +118,7 @@ bool Knight_Ai::Arena::contains(const glm::vec3& p, float margin) const {
     const float rz = std::max(1.0f, half_z - margin);
     const float dx = std::abs(p.x - center.x);
     const float dz = std::abs(p.z - center.z);
-    if (dx > rx || dz > rz || p.y < floor_y - 0.01f || p.y > floor_y + ARENA_HEIGHT - BODY_HEIGHT)
+    if (dx > rx || dz > rz || p.y > floor_y + ARENA_HEIGHT - BODY_HEIGHT)
         return false;
 
     const float cut = std::min(corner_cut, std::min(rx, rz) * 0.45f);
@@ -109,14 +130,14 @@ bool Knight_Ai::Arena::contains(const glm::vec3& p, float margin) const {
     return true;
 }
 
-// Возвращает ближайшую допустимую точку арены: ограничивает стены, потолок, пол и диагональные углы.
+// Возвращает ближайшую допустимую точку арены: ограничивает стены, потолок и диагональные углы. Земля определяется блоками.
 glm::vec3 Knight_Ai::Arena::clamp(const glm::vec3& input, float margin) const {
     glm::vec3 p = input;
     const float rx = std::max(1.0f, half_x - margin);
     const float rz = std::max(1.0f, half_z - margin);
     p.x = glm::clamp(p.x, center.x - rx, center.x + rx);
     p.z = glm::clamp(p.z, center.z - rz, center.z + rz);
-    p.y = glm::clamp(p.y, floor_y, floor_y + ARENA_HEIGHT - BODY_HEIGHT);
+    p.y = std::min(p.y, floor_y + ARENA_HEIGHT - BODY_HEIGHT);
 
     const float cut = std::min(corner_cut, std::min(rx, rz) * 0.45f);
     const float dx = std::abs(p.x - center.x);
@@ -156,25 +177,38 @@ void Knight_Ai::face_towards(const glm::vec3& target) {
 // Загружает обязательную модель, проверяет скелет и все клипы, без которых поведение босса неполноценно.
 bool Knight_Ai::load_model() {
     m_model.set_anthropomorphic(true);
-    static constexpr const char* paths[] = {
-        MODEL_PATH, "assets/mobs/knight_cracked.glb", "assets/mobs/knight_fur.glb"
-    };
+    static constexpr const char* scenes[] = {"Armor", "Cracked", "Fur"};
     static constexpr const char* required_animations[] = {
         "Idle", "Walk", "Attack_Slash", "Attack_Double", "Attack_Slam",
-        "Jump", "Charge", "Spin", "Hit", "Death"
+        "Jump", "Charge", "Spin", "Attack_Rage", "Hit", "Death_Kneel"
     };
     static constexpr const char* cloth[] = {
         "Cloth_Cape_Upper", "Cloth_Cape_Middle", "Cloth_Cape_Hem", "Cloth_Scarf"
     };
     for(size_t phase=0;phase<m_phase_models.size();++phase){
-        const char* path=paths[phase];
-        if(!m_model.load(path) || !m_model.has_skeleton()){
+        const std::string path = std::string(MODEL_PATH) + "#" + scenes[phase];
+        if(!m_model.load(MODEL_PATH, scenes[phase]) || !m_model.has_skeleton()){
             LOG_ERROR(std::string("Knight_Ai: required skinned phase model failed: ") + path);
             return false;
         }
         for(const char* clip:required_animations)if(!m_model.has_animation(clip)){
             LOG_ERROR(std::string("Knight_Ai: missing animation '") + clip + "' in " + path);
             return false;
+        }
+        const int axe = m_model.bone_index("Prop_Axe");
+        if (axe < 0 || (phase && axe != m_axe_joint)) {
+            LOG_ERROR("Knight_Ai: missing or incompatible axe joint in " + path);
+            return false;
+        }
+        m_axe_joint = axe;
+        constexpr std::array gaze_names{"Neck","Head"};
+        for (std::size_t i=0;i<m_gaze_joints.size();++i) {
+            const int joint=m_model.bone_index(gaze_names[i]);
+            if (joint<0 || (phase && joint!=m_gaze_joints[i])) {
+                LOG_ERROR("Knight_Ai: missing or incompatible gaze joints in " + path);
+                return false;
+            }
+            m_gaze_joints[i]=joint;
         }
         for(size_t i=0;i<m_cloth_joints.size();++i){
             const int joint=m_model.bone_index(cloth[i]);
@@ -198,9 +232,10 @@ bool Knight_Ai::load_model() {
                  std::to_string(fit->scale)+")");
     }
     select_phase_model();
+    m_model.enable_boss_motion(Boss_Motion_Profile::Knight);
     m_model.set_yaw_degrees(glm::degrees(m_yaw));
     set_animation("Idle", true);
-    return true;
+    return m_ground_wave.load(false)&&m_death_sequence.load(m_model);
 }
 
 size_t Knight_Ai::phase_model_index() const noexcept {
@@ -237,11 +272,44 @@ void Knight_Ai::step_cloth(float dt,float speed) {
     m_model.set_pose_offset(3,m_cloth_joints[3],scarf);
 }
 
+void Knight_Ai::reset_gaze() {
+    m_gaze_angles={};
+    m_gaze_hold=0.f;
+    m_gaze_weight=0.f;
+    m_model.set_pose_offset(gaze_slot,m_gaze_joints[0],glm::quat(1,0,0,0));
+}
+
+void Knight_Ai::update_gaze(float dt,const Knight_Player_View& player,const Chunk_Manager& chunks) {
+    if (m_gaze_joints[0]<0 || m_gaze_joints[1]<0) return;
+    const bool visible=can_see_player(player,chunks);
+    if (visible) {
+        m_gaze_target=player.position+glm::vec3(0,player.eye_height,0);
+        m_gaze_hold=.22f;
+    } else m_gaze_hold=std::max(0.f,m_gaze_hold-dt);
+    const bool tracking=player.alive&&m_gaze_hold>0.f;
+    m_gaze_weight=std::lerp(m_gaze_weight,tracking?1.f:0.f,1.f-std::exp(-dt*(tracking?16.f:8.f)));
+
+    // Выборка базовой позы не включает поправку прошлого тика, поэтому
+    // не возникает накопительного поворота. Изменение идёт только в шею.
+    m_model.set_pose_offset(gaze_slot,m_gaze_joints[0],glm::quat(1,0,0,0));
+    if (m_gaze_weight<.001f) {m_gaze_angles={};return;}
+    std::array<glm::mat4,2> frames;
+    if (!m_model.sample_joint_transforms(m_gaze_joints,m_model.animation_time(),
+                    m_model.get_position(),m_model.get_yaw_degrees(),frames)) return;
+    const glm::vec3 head_center=glm::vec3(frames[1][3]);
+    const auto desired=tracking?Knight_Gaze::toward(m_gaze_target-head_center,m_yaw):Knight_Gaze::Angles{};
+    m_gaze_angles=Knight_Gaze::approach(m_gaze_angles,desired,dt,tracking);
+    const auto direction=Knight_Gaze::direction(m_gaze_angles,m_yaw);
+    m_model.set_pose_offset(gaze_slot,m_gaze_joints[0],
+        Knight_Gaze::neck_offset(frames[0],frames[1],direction,m_gaze_weight));
+}
+
 // Проверяет физическую видимость игрока: луч от корпуса рыцаря к глазам игрока блокируют только непрозрачные блоки.
-bool Knight_Ai::has_line_of_sight(const Knight_Player_View& player, const Chunk_Manager& chunks) const {
+bool Knight_Ai::has_line_of_sight_at(const Knight_Player_View& player,const Chunk_Manager& chunks,
+                                       glm::vec3 observer) const {
     if (!player.alive) return false;
 
-    const glm::vec3 from = m_position + glm::vec3(0.0f, BODY_HEIGHT * 0.72f, 0.0f);
+    const glm::vec3 from = observer + glm::vec3(0.0f, BODY_HEIGHT * 0.72f, 0.0f);
     const glm::vec3 to = player.position + glm::vec3(0.0f, player.eye_height * 0.82f, 0.0f);
     // Query only crossed voxels; no procedural generation for unowned sections.
     glm::ivec3 section{0}; const Chunk* resident=nullptr; bool initialized=false;
@@ -255,31 +323,37 @@ bool Knight_Ai::has_line_of_sight(const Knight_Player_View& player, const Chunk_
 }
 
 // Полное условие захвата цели: игрок жив, в дальности, виден через блоки и находится в угле обзора текущей фазы.
-bool Knight_Ai::can_see_player(const Knight_Player_View& player, const Chunk_Manager& chunks) const {
-    if (!player.alive) return false;
-    const float distance = glm::distance(m_position + glm::vec3(0, 1.5f, 0), player.position);
-    const float range = Effect_Perception::range(m_phase == 1 ? 48.f : (m_phase == 2 ? 56.f : 64.f),player.visibility_factor);
-    if (distance > range || !has_line_of_sight(player, chunks)) return false;
+bool Knight_Ai::can_see_player_at(const Knight_Player_View& player,const Chunk_Manager& chunks,
+                                  glm::vec3 observer,float yaw) const {
+    if (!player.alive || !facing_player_at(player.position,observer,yaw)) return false;
+    const float distance=glm::distance(observer+glm::vec3(0,1.5f,0),player.position);
+    const float range=Effect_Perception::range(m_phase==1?48.f:(m_phase==2?56.f:64.f),player.visibility_factor);
+    return distance<=range && has_line_of_sight_at(player,chunks,observer);
+}
 
-    glm::vec3 direction = player.position - m_position;
-    direction.y = 0.0f;
-    if (glm::dot(direction, direction) < 0.0001f) return true;
-    direction = glm::normalize(direction);
-    const float half_fov = (m_phase == 1 ? 75.0f : (m_phase == 2 ? 87.0f : 100.0f)) * kDegToRad;
-    const float dot = glm::clamp(glm::dot(forward_from_yaw(m_yaw), direction), -1.0f, 1.0f);
-    return std::acos(dot) <= half_fov;
+bool Knight_Ai::can_see_player(const Knight_Player_View& player,const Chunk_Manager& chunks) const {
+    return can_see_player_at(player,chunks,m_position,m_yaw);
 }
 
 // Проверяет, помещается ли весь объём тела рыцаря в точке, не пересекая твёрдые блоки.
-bool Knight_Ai::can_occupy(const glm::vec3& feet, const Chunk_Manager& chunks) const {
-    const glm::vec3 lo(feet.x - BODY_HALF_X, feet.y + 0.05f, feet.z - BODY_HALF_Z);
-    const glm::vec3 hi(feet.x + BODY_HALF_X, feet.y + BODY_HEIGHT - 0.05f, feet.z + BODY_HALF_Z);
+bool Knight_Ai::can_occupy(const glm::vec3& feet,const Chunk_Manager& chunks,bool require_resident) const {
+    const glm::vec3 lo(feet.x - BODY_HALF_X + .002f, feet.y + 0.05f, feet.z - BODY_HALF_Z + .002f);
+    const glm::vec3 hi(feet.x + BODY_HALF_X - .002f, feet.y + BODY_HEIGHT - 0.05f, feet.z + BODY_HALF_Z - .002f);
     const int min_x = static_cast<int>(std::floor(lo.x));
     const int max_x = static_cast<int>(std::floor(hi.x));
     const int min_y = static_cast<int>(std::floor(lo.y));
     const int max_y = static_cast<int>(std::floor(hi.y));
     const int min_z = static_cast<int>(std::floor(lo.z));
     const int max_z = static_cast<int>(std::floor(hi.z));
+    if (require_resident) {
+        // При таране отсутствующий чанк не считается пустым пространством.
+        const auto first=chunks.get_chunk_coords_for_world(min_x,min_y,min_z);
+        const auto last=chunks.get_chunk_coords_for_world(max_x,max_y,max_z);
+        for (int x=first.x;x<=last.x;++x)
+            for (int y=first.y;y<=last.y;++y)
+                for (int z=first.z;z<=last.z;++z)
+                    if (!chunks.is_chunk_loaded(x,y,z)) return false;
+    }
     for (int x = min_x; x <= max_x; ++x)
         for (int y = min_y; y <= max_y; ++y)
             for (int z = min_z; z <= max_z; ++z)
@@ -287,18 +361,185 @@ bool Knight_Ai::can_occupy(const glm::vec3& feet, const Chunk_Manager& chunks) c
     return true;
 }
 
-// Проверяет опору под четырьмя углами ног; также считает пол арены гарантированной опорой.
+// Ищем верхнюю грань под всем пятном коллизии, в том числе под серединой
+// ног и у переднего края. Опора и столкновения используют один габарит.
+std::optional<float> Knight_Ai::terrain_support(const glm::vec3& feet, float low, float high,
+                                                const Chunk_Manager& chunks) const {
+    constexpr float epsilon = .002f;
+    const int x0 = static_cast<int>(std::floor(feet.x - BODY_HALF_X + epsilon));
+    const int x1 = static_cast<int>(std::floor(feet.x + BODY_HALF_X - epsilon));
+    const int z0 = static_cast<int>(std::floor(feet.z - BODY_HALF_Z + epsilon));
+    const int z1 = static_cast<int>(std::floor(feet.z + BODY_HALF_Z - epsilon));
+    const int y0 = static_cast<int>(std::ceil(low - epsilon)) - 1;
+    const int y1 = static_cast<int>(std::floor(high + epsilon)) - 1;
+    for (int y = y1; y >= y0; --y)
+        for (int x = x0; x <= x1; ++x)
+            for (int z = z0; z <= z1; ++z)
+                if (solid_block(chunks, x, y, z)) return static_cast<float>(y + 1);
+    return std::nullopt;
+}
+
 bool Knight_Ai::has_ground_below(const glm::vec3& feet, const Chunk_Manager& chunks) const {
-    const float y = feet.y - 0.12f;
-    const float x_offset = BODY_HALF_X * 0.72f;
-    const float z_offset = BODY_HALF_Z * 0.72f;
-    const int samples[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
-    for (const auto& sample : samples) {
-        const int x = static_cast<int>(std::floor(feet.x + sample[0] * x_offset));
-        const int z = static_cast<int>(std::floor(feet.z + sample[1] * z_offset));
-        if (solid_block(chunks, x, static_cast<int>(std::floor(y)), z)) return true;
+    return terrain_support(feet, feet.y - .002f, feet.y, chunks).has_value();
+}
+
+void Knight_Ai::integrate_vertical(float dt, const Chunk_Manager& chunks) {
+    m_velocity.y = std::max(-40.f, m_velocity.y - GRAVITY * dt);
+    const auto next = m_arena.clamp(m_position + glm::vec3(0.f, m_velocity.y * dt, 0.f), 1.5f);
+    m_grounded = false;
+    if (m_velocity.y <= 0.f) {
+        // Проверяем весь пройденный по вертикали отрезок. Даже быстрое падение
+        // останавливается точно на верхней грани первого твёрдого блока.
+        if (const auto floor = terrain_support(m_position, next.y, m_position.y, chunks)) {
+            m_position.y = *floor;
+            m_velocity.y = 0.f;
+            m_grounded = true;
+            return;
+        }
+        m_position.y = next.y;
+        return;
     }
-    return feet.y <= m_arena.floor_y + 0.02f;
+
+    // Снизу Земля проверена отдельным проходом, сверху дробим подъём так,
+    // чтобы корпус не проскочил через низкий потолок при сильном прыжке.
+    const float from = m_position.y;
+    const int slices = std::max(1, static_cast<int>(std::ceil((next.y - from) / .24f)));
+    for (int i = 1; i <= slices; ++i) {
+        auto pose = m_position;
+        pose.y = std::lerp(from, next.y, static_cast<float>(i) / static_cast<float>(slices));
+        if (!can_occupy(pose, chunks)) {
+            m_velocity.y = 0.f;
+            return;
+        }
+        m_position.y = pose.y;
+    }
+    if (next.y < from + .001f) m_velocity.y = 0.f;
+}
+
+// Коллизия корпуса не даёт пройти сквозь край, но сама по себе не ставит
+// ступни на землю. Ищем две поверхности внутри ботинок, а не под AABB.
+void Knight_Ai::update_foot_support(float dt, glm::vec3 previous_position, const Chunk_Manager& chunks) {
+    const auto& clip = m_model.get_current_animation();
+    const bool walking = clip == "Walk";
+    if (!m_grounded || (clip != "Idle" && !walking)) {
+        m_model.set_knight_stance(dt, {}, 1.f, false, !m_grounded);
+        m_walk_stall = 0.f;
+        return;
+    }
+    const glm::vec3 right(std::cos(m_yaw), 0.f, -std::sin(m_yaw));
+    const glm::vec3 forward = forward_from_yaw(m_yaw);
+    using Foot_Support = std::array<std::optional<float>, 2>;
+    constexpr float narrow = .52f;
+    const float travel = horizontal_distance(previous_position, m_position);
+    const auto wide_probes = m_model.knight_foot_probes(1.f, walking && travel >= .03f);
+    const auto narrow_probes = m_model.knight_foot_probes(narrow);
+    // При поиске стойки соседние щупы попадают в одни и те же столбцы.
+    // Запоминаем их на один тик; правки блоков видны уже на следующем.
+    constexpr int cache_side = 9;
+    std::array<std::optional<float>, cache_side * cache_side> floor_cache{};
+    std::array<bool, cache_side * cache_side> known{};
+    const int left = static_cast<int>(std::floor(m_position.x)) - cache_side / 2;
+    const int back = static_cast<int>(std::floor(m_position.z)) - cache_side / 2;
+    const auto read_floor = [&](glm::vec3 point) -> std::optional<float> {
+        const int x = static_cast<int>(std::floor(point.x)) - left;
+        const int z = static_cast<int>(std::floor(point.z)) - back;
+        if (x < 0 || z < 0 || x >= cache_side || z >= cache_side)
+            return Boss_Wave_Effect::ground_under(chunks, point, 1.30f);
+        const auto index = static_cast<std::size_t>(z * cache_side + x);
+        if (!known[index]) {
+            floor_cache[index] = Boss_Wave_Effect::ground_under(chunks, point, 1.30f);
+            known[index] = true;
+        }
+        return floor_cache[index];
+    };
+    const auto support_at = [&](const glm::vec3& root, const auto& probes) {
+        Foot_Support result{};
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const auto center = root + right * probes[i].x + forward * probes[i].z + glm::vec3(0.f, .20f, 0.f);
+            const std::array points{center, center + right * .13f, center - right * .13f,
+                                    center + forward * .14f, center - forward * .14f};
+            std::array<std::optional<float>, 5> heights{};
+            for (std::size_t k = 0; k < points.size(); ++k)
+                heights[k] = read_floor(points[k]);
+            for (const auto surface : heights) {
+                if (!surface) continue;
+                // Касание одного угла подошвы не считается устойчивой опорой.
+                const auto count = std::count(heights.begin(), heights.end(), surface);
+                if (count >= 3) { result[i] = *surface; break; }
+            }
+        }
+        return result;
+    };
+    const auto stable = [&](const Foot_Support& support, float y) {
+        return support[0] && support[1] && std::max(*support[0], *support[1]) >= y - .07f;
+    };
+    float width = 1.f;
+    auto support = support_at(m_position, wide_probes);
+    // Когда есть цель ходьбы, щупы могут менять позу ног, но не
+    // направление корпуса. Возврат с края нужен только в настоящей стойке.
+    const bool resting = m_state == Knight_State::Dormant || m_state == Knight_State::Recovery;
+    m_walk_stall = travel < .03f && m_step_remaining <= .001f
+        ? std::min(.4f, m_walk_stall + dt) : 0.f;
+    const bool stalled_beyond_edge = m_walk_stall >= .32f && m_step_approach_time <= 0.f &&
+        !support[0] && !support[1];
+    if (((!walking && resting) || stalled_beyond_edge) && !stable(support, m_position.y) && travel < .03f) {
+        auto narrow_support = support_at(m_position, narrow_probes);
+        if (stable(narrow_support, m_position.y)) {
+            width = narrow;
+            support = narrow_support;
+        } else {
+            // Стоять на выступе только боком коллизионного корпуса нельзя:
+            // подтягиваем центр к ближайшей доступной устойчивой стойке.
+            // Пробуем короткие переносы, не перенося тело сквозь препятствия.
+            const std::array axes{right, -right, forward, -forward,
+                (right + forward) * .707107f, (right - forward) * .707107f,
+                (-right + forward) * .707107f, (-right - forward) * .707107f};
+            std::optional<glm::vec3> safe;
+            for (float radius = .24f; radius <= 2.17f && !safe; radius += .24f) {
+                for (const auto& axis : axes) {
+                    const auto candidate = m_arena.clamp(m_position + axis * radius, BODY_HALF_X + .1f);
+                    if (!has_ground_below(candidate, chunks)) continue;
+                    const auto candidate_support = support_at(candidate, wide_probes);
+                    if (!stable(candidate_support, candidate.y) &&
+                        !stable(support_at(candidate, narrow_probes), candidate.y)) continue;
+                    if (can_occupy(candidate, chunks)) { safe = candidate; break; }
+                }
+            }
+            if (safe) {
+                const float length = horizontal_distance(*safe, m_position);
+                if (length > .001f) {
+                    const auto corrected = glm::mix(m_position, *safe, std::min(1.f, dt * 3.2f / length));
+                    if (has_ground_below(corrected, chunks) && can_occupy(corrected, chunks))
+                        m_position = corrected;
+                    support = support_at(m_position, wide_probes);
+                    if (!stable(support, m_position.y)) {
+                        narrow_support = support_at(m_position, narrow_probes);
+                        if (stable(narrow_support, m_position.y)) {
+                            width = narrow;
+                            support = narrow_support;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::array<float, 2> height{};
+    bool needs_pose = width < .99f;
+    for (std::size_t i = 0; i < height.size(); ++i) {
+        // При отсутствии опоры носок поднят, а не выдан за стоящую ногу.
+        height[i] = support[i] ? *support[i] - m_position.y : .15f;
+        needs_pose |= !support[i] || std::abs(height[i]) > .055f;
+    }
+    m_model.set_knight_stance(dt, height, width, needs_pose);
+    m_model.set_yaw_degrees(glm::degrees(m_yaw));
+    if (walking) {
+        // Пустой щуп при переносе не означает ступень на +0,15 блока:
+        // походка удерживает последнюю подтверждённую высоту.
+        for (std::size_t i=0; i<height.size(); ++i)
+            if (!support[i]) height[i] = std::numeric_limits<float>::quiet_NaN();
+        m_model.advance_boss_stride(dt, m_position - previous_position, height);
+    }
 }
 
 // Сбрасывает только текущую незавершённую попытку распознавания манёвра, не стирая долговременную память.
@@ -584,19 +825,17 @@ void Knight_Ai::rotate_towards(const glm::vec3& target, float dt, float multipli
 }
 
 // Проверяет, попадает ли игрок в передний сектор рыцаря без повторного трассирования блоков.
-bool Knight_Ai::facing_player(const Knight_Player_View& player) const {
-    glm::vec3 d = player.position - m_position;
+bool Knight_Ai::facing_player_at(glm::vec3 target,glm::vec3 observer,float yaw) const {
+    glm::vec3 d=target-observer;
     d.y = 0.0f;
-    if (glm::dot(d, d) < 0.0001f) return true;
+    if (d.x==0.f && d.z==0.f) return true;
     d = glm::normalize(d);
     const float half_fov = (m_phase == 1 ? 75.0f : (m_phase == 2 ? 87.0f : 100.0f)) * kDegToRad;
-    return glm::dot(forward_from_yaw(m_yaw), d) >= std::cos(half_fov);
+    return glm::dot(forward_from_yaw(yaw),d)>=std::cos(half_fov);
 }
 
-// Повторно подтверждает видимость прямо в момент нанесения урона, не позволяя бить через стену или спину.
-bool Knight_Ai::can_see_at_impact(const Knight_Player_View& player, const Chunk_Manager& chunks) const {
-    // Атака не наносит урон без прямой видимости и нахождения игрока в секторе обзора.
-    return can_see_player(player, chunks);
+bool Knight_Ai::facing_player(const Knight_Player_View& player) const {
+    return facing_player_at(player.position,m_position,m_yaw);
 }
 
 // Безопасно переключает клип модели; при повторном запуске одноразовой атаки сбрасывает её через Idle.
@@ -655,7 +894,7 @@ Knight_Attack Knight_Ai::choose_attack(const Knight_Player_View& player) {
         const auto info=attack_properties(attack);
         const int phase=i<=3?1:i<=5?2:3;
         const bool wide=i==3 || i==6 || i==7;
-        const float damage=info.damage*(i==2?2.f:i==7?3.f:1.f);
+        const float damage=info.damage*(attack==Knight_Attack::Double_Swipe?2.f:1.f);
         const float cooldown=info.cooldown*(m_phase==1?1.f:m_phase==2?.82f:.68f);
         moves[i]={info.range,damage,info.windup,info.windup+info.active+std::max(info.recovery,cooldown),i==4?6.16f:i==5?12.f:0.f,phase,wide};
         bias[i]=m_tactics.preference(i);
@@ -675,11 +914,14 @@ Knight_Attack Knight_Ai::choose_attack(const Knight_Player_View& player) {
 void Knight_Ai::start_attack(Knight_Attack attack, const Knight_Player_View& player) {
     if (attack == Knight_Attack::None) return;
     const Attack_Properties info = attack_properties(attack);
+    m_step_remaining = 0.f;
+    m_step_approach_time = 0.f;
     m_current_attack = attack;
     m_attack_aim = predict_player(player, info.windup);
     m_state = Knight_State::Windup;
     m_state_timer = info.windup;
     m_hit_primary = m_hit_secondary = m_hit_tertiary = false;
+    m_axe_hit_windows = 0;
     m_attack_connected = false;
     m_tactics.begin_windup();
     ++m_attack_sequence;
@@ -692,45 +934,115 @@ void Knight_Ai::start_attack(Knight_Attack attack, const Knight_Player_View& pla
     set_animation(attack_animation(attack), false);
 }
 
+// Заканчиваем уже начатый подъём прежде, чем навигатор или щупы
+// смогут предложить другой фланг. Проверка блоков остаётся на каждом тике.
+bool Knight_Ai::continue_terrain_step(float dt, const Chunk_Manager& chunks) {
+    if (m_step_remaining <= .001f || !m_grounded) {
+        m_step_remaining = 0.f;
+        return false;
+    }
+    const auto next = m_arena.clamp(m_position + m_step_direction *
+        std::min(m_step_remaining, m_step_speed * dt), 1.5f);
+    const float distance = horizontal_distance(next, m_position);
+    if (distance <= .001f || !can_occupy(next, chunks) || !has_ground_below(next, chunks)) {
+        m_step_remaining = 0.f;
+        return false;
+    }
+    rotate_towards(m_position + m_step_direction, dt, .20f);
+    m_position = next;
+    m_step_remaining -= distance;
+    // Когда над верхом блока уже центр стойки, можно менять маршрут.
+    const auto center = m_position + glm::vec3(0.f, .11f, 0.f);
+    if (Boss_Wave_Effect::ground_under(chunks, center, .18f))
+        m_step_remaining = 0.f;
+    return true;
+}
+
 // Делает один шаг к цели с проверкой коллизий, попыткой перешагнуть уступ и локальным обходом препятствия.
 void Knight_Ai::move_towards(const glm::vec3& target, float speed, float dt, const Chunk_Manager& chunks) {
+    if (continue_terrain_step(dt, chunks)) return;
     glm::vec3 delta = target - m_position;
     delta.y = 0.0f;
     const float distance = glm::length(delta);
     if (distance < 0.12f) return;
     glm::vec3 direction = delta / distance;
-    if (m_navigation_system) {
-        // Knight has a wide body. The navigation AABB conservatively uses its
-        // widest axis; special leaps/charge attacks keep their original combat physics.
-        const auto steering = m_navigation_agent.steer(*m_navigation_system,chunks,dt,m_position,target,
-                                                        BODY_HALF_X*2.0f,BODY_HEIGHT,Mob_Nav::Travel::Ground,0);
-        if (glm::length(steering.direction)<0.01f) return;
-        direction = steering.direction;
+    const auto ledge_at = [&](glm::vec3 candidate) -> std::optional<float> {
+        if (!m_grounded) return std::nullopt;
+        const auto ledge = terrain_support(candidate, m_position.y + .06f, m_position.y + 1.f, chunks);
+        if (!ledge) return std::nullopt;
+        auto lifted = m_position;
+        lifted.y = candidate.y = *ledge;
+        if (!can_occupy(lifted, chunks) || !can_occupy(candidate, chunks)) return std::nullopt;
+        return ledge;
+    };
+    const auto upcoming_step = [&](const glm::vec3& heading) {
+        // Прежде чем широкая навигационная форма начнёт обходить один блок,
+        // проверяем ближайшие несколько положений реальным объёмом Рыцаря.
+        if (!m_grounded || m_ledge_return_guard > 0.f) return false;
+        const float reach = std::min(distance, std::clamp(speed * .27f, 1.24f, 1.82f));
+        constexpr int probes = 4;
+        for (int i = 1; i <= probes; ++i) {
+            const auto sample = m_arena.clamp(m_position + heading *
+                (reach * float(i) / float(probes)), 1.5f);
+            // На ровной земле проверяем только слой ступени, не
+            // пересканируем семь блоков высоты корпуса на каждом щупе.
+            if (terrain_support(sample, m_position.y + .06f, m_position.y + 1.f, chunks))
+                return ledge_at(sample).has_value();
+            if (!has_ground_below(sample, chunks)) return false;
+        }
+        return false;
+    };
+    if (m_step_approach_time > 0.f &&
+        glm::dot(direction, m_step_approach_direction) > .15f &&
+        upcoming_step(m_step_approach_direction)) {
+        direction = m_step_approach_direction;
+    } else if (upcoming_step(direction)) {
+        m_step_approach_direction = direction;
+        m_step_approach_time = .34f;
+    } else {
+        m_step_approach_time = 0.f;
+        if (m_navigation_system) {
+            const auto steering = m_navigation_agent.steer(*m_navigation_system, chunks, dt,
+                m_position, target, BODY_HALF_X * 2.f, BODY_HEIGHT, Mob_Nav::Travel::Ground, 0);
+            if (glm::length(steering.direction) >= .01f) direction = steering.direction;
+        }
     }
-    rotate_towards(m_position+direction,dt);
+    const auto try_step_up = [&](glm::vec3 candidate) {
+        const auto ledge = ledge_at(candidate);
+        if (!ledge) return false;
+        auto approach = candidate - m_position;
+        approach.y = 0.f;
+        const float length = glm::length(approach);
+        if (length < .001f) return false;
+        approach /= length;
+        if (m_ledge_return_guard > 0.f && glm::dot(approach, m_ledge_departure) < .30f &&
+            std::abs(*ledge - m_ledge_departure_y) < .09f) return false;
+        candidate.y = *ledge;
+        m_position = candidate;
+        m_velocity.y = 0.f;
+        m_step_approach_time = 0.f;
+        m_step_direction = approach;
+        m_step_speed = std::clamp(speed, 3.0f, 8.0f);
+        m_step_remaining = std::abs(approach.x) * BODY_HALF_X +
+                          std::abs(approach.z) * BODY_HALF_Z + .12f;
+        return true;
+    };
+    // Направление шага уже выбрано: доворачиваем корпус спокойно,
+    // без боевой скорости поворота у самой ступени.
+    rotate_towards(m_position + direction, dt, m_step_approach_time > 0.f ? .20f : 1.f);
 
     glm::vec3 step = direction * (speed * dt);
     if (distance < glm::length(step)) step = direction * distance;
     glm::vec3 candidate = m_arena.clamp(m_position + step, 1.5f);
     if (can_occupy(candidate, chunks)) {
         m_position = candidate;
-        m_grounded = has_ground_below(m_position, chunks);
-        if (!m_grounded) m_velocity.y = 0.0f;
+        m_grounded = m_velocity.y == 0.f && has_ground_below(m_position, chunks);
         return;
     }
 
-    // Рыцарь способен перешагивать блоки и невысокие уступы, не застревая
-    // на каждом перепаде рельефа.
-    for (float rise = 0.5f; rise <= 1.5f; rise += 0.5f) {
-        glm::vec3 stepped = candidate;
-        stepped.y = m_position.y + rise;
-        if (can_occupy(stepped, chunks) && has_ground_below(stepped, chunks)) {
-            m_position = stepped;
-            m_grounded = true;
-            m_velocity.y = 0.0f;
-            return;
-        }
-    }
+    // Шаг, подсказанный маршрутом, также требует места над старой
+    // позицией и над уступом: под низкий потолок не проталкиваемся.
+    if (try_step_up(candidate)) return;
 
     // Простое локальное обходное движение: пробуем оба фланга, выбираем свободный.
     const glm::vec3 left(-direction.z, 0.0f, direction.x);
@@ -749,8 +1061,7 @@ void Knight_Ai::move_towards(const glm::vec3& target, float speed, float dt, con
         } else {
             m_position = left_ok ? candidates[0] : candidates[1];
         }
-        m_grounded = has_ground_below(m_position, chunks);
-        if (!m_grounded) m_velocity.y = 0.0f;
+        m_grounded = m_velocity.y == 0.f && has_ground_below(m_position, chunks);
     }
 }
 
@@ -763,48 +1074,72 @@ void Knight_Ai::begin_jump(const glm::vec3& target, int phase, bool attack_landi
     if (distance < 1.5f) return;
     const glm::vec3 direction = delta / distance;
     const float speed = (phase == 1 ? 26.0f : (phase == 2 ? 31.0f : 36.0f)) * m_effects.speed_factor();
-    m_velocity.x = direction.x * std::min(speed, distance * 0.95f);
-    m_velocity.z = direction.z * std::min(speed, distance * 0.95f);
-    m_velocity.y = (phase == 1 ? 18.0f : (phase == 2 ? 21.0f : 24.0f)) * m_effects.jump_factor();
-    m_grounded = false;
+    const float launch_y=(phase==1?18.f:(phase==2?21.f:24.f))*m_effects.jump_factor();
+    float travel_speed=distance*.95f;
+    if (attack_landing) {
+        // Боевой прыжок целится чуть перед противником. Иначе при большей
+        // высоте третьей фазы Рыцарь перелетал стоящую цель, теряя её из виду.
+        const float flight_time=std::max(.05f,2.f*launch_y/GRAVITY);
+        travel_speed=std::max(.15f,distance-2.3f)/flight_time;
+    }
+    travel_speed=std::min(speed,travel_speed);
+    m_jump_launch_velocity = {direction.x * travel_speed, launch_y, direction.z * travel_speed};
+    m_jump_aim = target;
+    m_jump_prepare = k_jump_prepare_seconds;
+    m_jump_age = 0.f;
+    m_velocity = glm::vec3(0.f);
     m_pending_leap_impact = attack_landing;
     m_state = Knight_State::Jumping;
     m_state_timer = 0.0f;
-    m_jump_cooldown = phase == 1 ? 2.0f : (phase == 2 ? 1.45f : 1.0f);
+    m_model.set_knight_jump_pose(0.f, 0.f);
     set_animation("Jump", false);
 }
 
 // Симулирует прыжок по осям, обрабатывает столкновения и при боевом прыжке проверяет урон при приземлении.
-void Knight_Ai::update_jump(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks, Knight_Tick_Result& result) {
-    m_velocity.y -= GRAVITY * dt;
+void Knight_Ai::update_jump(float dt,const Chunk_Manager& chunks) {
+    if (m_jump_prepare > 0.f && !m_grounded) {
+        // Опора исчезла во время приседа: толкаться в воздухе нельзя.
+        m_jump_prepare = 0.f;
+        m_pending_leap_impact = false;
+        m_state = Knight_State::Recovery;
+        m_state_timer = .30f;
+        set_animation("Idle", true);
+        return;
+    }
+    if (m_jump_prepare > 0.f) {
+        // До толчка обе стопы на опоре: корпус доворачивается к направлению
+        // прыжка, но физическая позиция не двигается вместе с приседом.
+        const glm::vec3 delta = m_jump_aim - m_position;
+        const float heading = std::atan2(delta.x, delta.z);
+        // Завершаем разворот за тик до толчка даже при большом угле,
+        // чтобы на первом воздушном кадре не было рывка вбок.
+        const float turn = std::clamp(dt / std::max(.001f, m_jump_prepare - .05f), 0.f, 1.f);
+        m_yaw = wrap_angle(m_yaw + angle_delta(m_yaw, heading) * turn);
+        m_jump_prepare = std::max(0.f, m_jump_prepare - dt);
+        if (m_jump_prepare > .0001f) {
+            const float u = 1.f - m_jump_prepare / k_jump_prepare_seconds;
+            m_model.set_knight_jump_pose(std::min(u * 1.35f, 1.f), 0.f);
+            return;
+        }
+        m_jump_prepare = 0.f;
+        face_towards(m_position + glm::vec3(m_jump_launch_velocity.x, 0.f, m_jump_launch_velocity.z));
+        m_velocity = m_jump_launch_velocity;
+        m_grounded = false;
+    }
+    m_jump_age += dt;
+    // Быстрый разгиб после толчка, потом небольшой подгиб ног в полёте.
+    const float extension = 1.f - std::clamp(m_jump_age / .13f, 0.f, 1.f);
+    const float tuck = std::clamp(m_jump_age / .24f, 0.f, 1.f);
+    m_model.set_knight_jump_pose(.86f * extension * extension, tuck);
     glm::vec3 next = m_arena.clamp(m_position + glm::vec3(m_velocity.x * dt, 0.0f, m_velocity.z * dt), 1.5f);
     if (can_occupy(next, chunks)) m_position.x = next.x, m_position.z = next.z;
     else m_velocity.x *= -0.18f, m_velocity.z *= -0.18f;
 
-    const float next_y = m_position.y + m_velocity.y * dt;
-    glm::vec3 vertical = m_position;
-    vertical.y = next_y;
-    vertical = m_arena.clamp(vertical, 1.5f);
-    if (can_occupy(vertical, chunks)) {
-        m_position.y = vertical.y;
-    } else if (m_velocity.y < 0.0f) {
-        m_grounded = true;
-        m_position.y = std::max(m_arena.floor_y, m_position.y);
-        m_velocity.y = 0.0f;
-    } else {
-        m_velocity.y = 0.0f;
-    }
-
-    if (m_grounded || m_position.y <= m_arena.floor_y + 0.02f || (m_velocity.y <= 0.0f && has_ground_below(m_position, chunks))) {
-        m_grounded = true;
-        m_position.y = std::max(m_position.y, m_arena.floor_y);
+    integrate_vertical(dt, chunks);
+    if (m_grounded) {
         m_velocity = glm::vec3(0.0f);
         if (m_pending_leap_impact) {
-            if (result.player_damage == 0 && can_see_at_impact(player, chunks) && horizontal_distance(m_position, player.position) <= 8.0f && std::abs(player.position.y-m_position.y)<=5.f) {
-                result.player_damage += 34;
-                m_attack_connected = true;
-                m_dealt += 34.f;
-            }
+            launch_ground_wave(chunks,Knight_Attack::Leap_Strike);
             m_pending_leap_impact = false;
             m_state = Knight_State::Recovery;
             m_state_timer = attack_properties(Knight_Attack::Leap_Strike).recovery;
@@ -817,26 +1152,16 @@ void Knight_Ai::update_jump(float dt, const Knight_Player_View& player, const Ch
     }
 }
 
-// Единая проверка попадания: видимость, дальность, высота и угол удара; при успехе добавляет урон в результат тика.
-void Knight_Ai::apply_attack_hit(const Knight_Player_View& player, const Chunk_Manager& chunks,
-                                 float range, float damage, float arc_degrees, Knight_Tick_Result& result) {
-    if (result.player_damage > 0 || !can_see_at_impact(player, chunks)) return;
-    const float distance = horizontal_distance(m_position, player.position);
-    if (distance > range) return;
-    const float vertical_limit = arc_degrees >= 359.0f ? 5.0f : 3.8f;
-    if (std::abs(player.position.y - m_position.y) > vertical_limit) return;
-    if (arc_degrees < 359.0f) {
-        glm::vec3 direction = player.position - m_position;
-        direction.y = 0.0f;
-        if (glm::dot(direction, direction) > 0.0001f) {
-            direction = glm::normalize(direction);
-            const float dot = glm::clamp(glm::dot(forward_from_yaw(m_yaw), direction), -1.0f, 1.0f);
-            if (std::acos(dot) > arc_degrees * 0.5f * kDegToRad) return;
-        }
-    }
-    result.player_damage += static_cast<int>(std::round(damage));
-    m_attack_connected = true;
-    m_dealt += static_cast<float>(result.player_damage);
+// Общая для топота, волны и приземления привязка к реальному полу.
+void Knight_Ai::launch_ground_wave(const Chunk_Manager& chunks,Knight_Attack attack) {
+    const auto floor=Boss_Wave_Effect::ground_under(chunks,m_position+glm::vec3(0,.26f,0),.68f);
+    if (!floor) return;
+    const auto properties=attack_properties(attack);
+    const glm::vec3 origin{m_position.x,*floor+.04f,m_position.z};
+    const bool far=attack==Knight_Attack::Shockwave;
+    const float range=attack==Knight_Attack::Leap_Strike?8.f:properties.range;
+    m_ground_wave.start(origin,range,far?22.f:17.f,far?36u:24u,m_yaw,
+                        static_cast<int>(std::lround(properties.damage)));
 }
 
 // Фаза предупреждения перед атакой: рыцарь доворачивается к прогнозируемой позиции и отменяет удар, если потерял цель.
@@ -886,6 +1211,12 @@ void Knight_Ai::update_windup(float dt, const Knight_Player_View& player, const 
     }
     m_state = Knight_State::Attacking;
     m_state_timer = 0.0f;
+    if (m_current_attack==Knight_Attack::Charge) {
+        // С этой точки таран следует показанному направлению, даже если
+        // игрок ушёл в сторону или спрятался за стену уже после замаха.
+        face_towards(m_attack_aim);
+        m_charge_direction=forward_from_yaw(m_yaw);
+    }
     if (m_current_attack == Knight_Attack::Leap_Strike) {
         begin_jump(predict_player(player, 0.45f), m_phase, true);
         if(m_state!=Knight_State::Jumping) {m_state=Knight_State::Recovery;m_state_timer=info.recovery;m_attack_cooldown=Tick::cooldown_ticks(info.cooldown); }
@@ -898,78 +1229,33 @@ void Knight_Ai::update_attack(float dt, const Knight_Player_View& player, const 
     m_state_timer += dt;
     const float t = m_state_timer;
 
-    // Если игрок скрылся из поля зрения, атака прекращается: урон сквозь стены невозможен.
-    if (!can_see_at_impact(player, chunks)) {
-        m_state = Knight_State::Recovery;
-        m_state_timer = 0.35f;
-        m_attack_cooldown=std::max(m_attack_cooldown,Tick::cooldown_ticks(.6f));
-        return;
+    // Клип и движение продолжаются без цели. Урон разрешается только при
+    // физическом контакте и подтверждённой видимости в этот момент.
+    const auto* profile = axe_profile(m_current_attack);
+    if (profile && player.alive) {
+        m_axe_sample_until = std::lerp(profile->windows[0].begin, profile->windows[profile->count-1].end,
+                                       std::clamp(t / info.active, 0.f, 1.f));
     }
 
     switch (m_current_attack) {
         case Knight_Attack::Swipe:
-            if (!m_hit_primary && t >= 0.18f) {
-                apply_attack_hit(player, chunks, 5.6f, 19.0f, 112.0f, result);
-                m_hit_primary = true;
-            }
-            break;
         case Knight_Attack::Double_Swipe:
-            if (!m_hit_primary && t >= 0.20f) {
-                apply_attack_hit(player, chunks, 5.8f, 14.0f, 120.0f, result);
-                m_hit_primary = true;
-            }
-            if (!m_hit_secondary && t >= 0.53f) {
-                apply_attack_hit(player, chunks, 5.8f, 14.0f, 120.0f, result);
-                m_hit_secondary = true;
-            }
-            break;
+        case Knight_Attack::Spin_Attack:
+        case Knight_Attack::Rage_Strike:
+            break; // Контакт проверяется после обновления мировой позы.
         case Knight_Attack::Ground_Slam:
             if (!m_hit_primary && t >= 0.24f) {
-                apply_attack_hit(player, chunks, 8.5f, 29.0f, 360.0f, result);
+                launch_ground_wave(chunks,m_current_attack);
                 m_hit_primary = true;
             }
             break;
-        case Knight_Attack::Charge: {
-            glm::vec3 direction = predict_player(player, 0.15f) - m_position;
-            direction.y = 0.0f;
-            if (glm::dot(direction, direction) > 0.001f) {
-                direction = glm::normalize(direction);
-                const glm::vec3 next = m_arena.clamp(m_position + direction * (22.0f * dt), 1.5f);
-                if (can_occupy(next, chunks)) {
-                    m_position = next;
-                    m_grounded = has_ground_below(m_position, chunks);
-                    if (!m_grounded) m_velocity.y = 0.0f;
-                }
-            }
-            if (!m_hit_primary && t >= 0.28f) {
-                apply_attack_hit(player, chunks, 4.2f, 28.0f, 85.0f, result);
-                m_hit_primary = true;
-            }
+        case Knight_Attack::Charge:
+            update_charge(dt,player,chunks,result);
+            if (m_state==Knight_State::Recovery) return;
             break;
-        }
         case Knight_Attack::Shockwave:
             if (!m_hit_primary && t >= 0.20f) {
-                apply_attack_hit(player, chunks, 16.0f, 32.0f, 360.0f, result);
-                m_hit_primary = true;
-            }
-            break;
-        case Knight_Attack::Spin_Attack:
-            if (!m_hit_primary && t >= 0.18f) {
-                apply_attack_hit(player, chunks, 8.0f, 13.0f, 360.0f, result);
-                m_hit_primary = true;
-            }
-            if (!m_hit_secondary && t >= 0.52f) {
-                apply_attack_hit(player, chunks, 8.0f, 13.0f, 360.0f, result);
-                m_hit_secondary = true;
-            }
-            if (!m_hit_tertiary && t >= 0.86f) {
-                apply_attack_hit(player, chunks, 8.0f, 13.0f, 360.0f, result);
-                m_hit_tertiary = true;
-            }
-            break;
-        case Knight_Attack::Rage_Strike:
-            if (!m_hit_primary && t >= 0.26f) {
-                apply_attack_hit(player, chunks, 10.5f, 43.0f, 100.0f, result);
+                launch_ground_wave(chunks,m_current_attack);
                 m_hit_primary = true;
             }
             break;
@@ -985,6 +1271,179 @@ void Knight_Ai::update_attack(float dt, const Knight_Player_View& player, const 
         m_state = Knight_State::Recovery;
         m_state_timer = info.recovery;
         m_attack_cooldown = std::max(1u, Tick::cooldown_ticks(info.cooldown * (m_phase == 1 ? 1.0f : (m_phase == 2 ? 0.82f : 0.68f))));
+    }
+}
+
+void Knight_Ai::update_charge(float dt, const Knight_Player_View& player,
+                              const Chunk_Manager& chunks, Knight_Tick_Result& result) {
+    constexpr float speed=22.f;
+    const auto end_charge=[&] {
+        const auto info=attack_properties(Knight_Attack::Charge);
+        m_state=Knight_State::Recovery;
+        m_state_timer=info.recovery;
+        m_attack_cooldown=std::max(1u,Tick::cooldown_ticks(info.cooldown));
+        m_grounded=has_ground_below(m_position,chunks);
+    };
+    // Дробим путь, чтобы не перескочить блок. Если стена внутри
+    // подшага, проверяем контакт с игроком только на свободном отрезке.
+    const int steps=std::clamp(static_cast<int>(std::ceil(speed*dt/.25f)),1,6);
+    const float step_time=dt/static_cast<float>(steps);
+    const float half=Config::player_width*.5f;
+    const glm::vec3 previous_feet=m_previous_target_valid && glm::distance(m_previous_target_feet,player.position)<1.5f
+        ? m_previous_target_feet : player.position;
+    for (int step=0;step<steps;++step) {
+        const glm::vec3 intended=m_position+m_charge_direction*(speed*step_time);
+        const glm::vec3 next=m_arena.clamp(intended,1.5f);
+        const bool blocked=!can_occupy(next,chunks,true);
+        const bool boundary=glm::distance(intended,next)>.001f;
+        float fraction=1.f;
+        if (blocked || boundary) {
+            // Бинарный поиск по отрезку даёт последнюю точку перед стеной
+            // с точностью до нескольких тысячных блока.
+            float low=0.f,high=1.f;
+            for (int refine=0;refine<6;++refine) {
+                const float mid=(low+high)*.5f;
+                const auto probe=glm::mix(m_position,intended,mid);
+                if (m_arena.contains(probe,1.5f)&&can_occupy(probe,chunks,true)) low=mid;
+                else high=mid;
+            }
+            fraction=low;
+        }
+        const auto reachable=glm::mix(m_position,intended,fraction);
+        const float travel_time=step_time*fraction;
+        if (player.alive && travel_time>0.f) {
+            const glm::vec3 feet=glm::mix(previous_feet,player.position,float(step)/float(steps));
+            const glm::vec3 target_step=(player.position-previous_feet)*(fraction/float(steps));
+            const oa::Translating_Box target{anim_vector(feet+glm::vec3(-half,0,-half)),
+                anim_vector(feet+glm::vec3(half,player.body_height,half)),anim_vector(target_step)};
+            const auto hit=Knight_Charge_Contact::sweep(anim_vector(m_position),anim_vector(reachable),travel_time,
+                {-BODY_HALF_X,.05f,-BODY_HALF_Z},{BODY_HALF_X,BODY_HEIGHT-.05f,BODY_HALF_Z},target);
+            if (!m_hit_primary && hit.status==oa::Sweep_Status::Hit) {
+                const float at=std::clamp(static_cast<float>(hit.update_time)/travel_time,0.f,1.f);
+                const glm::vec3 contact_position=glm::mix(m_position,reachable,at);
+                Knight_Player_View target_at_contact=player;
+                target_at_contact.position=feet+target_step*at;
+                if (can_see_player_at(target_at_contact,chunks,contact_position,m_yaw)) {
+                    m_position=glm::mix(m_position,reachable,std::max(0.f,at-.002f));
+                    m_hit_primary=true;
+                    m_attack_connected=true;
+                    result.player_damage=static_cast<int>(std::lround(attack_properties(Knight_Attack::Charge).damage));
+                    result.contact_source=m_position;
+                    m_dealt+=static_cast<float>(result.player_damage);
+                    end_charge();
+                    return;
+                }
+            }
+        }
+        m_position=reachable;
+        if (blocked || boundary) {
+            end_charge();
+            return;
+        }
+    }
+    m_grounded=has_ground_below(m_position,chunks);
+}
+
+void Knight_Ai::resolve_axe_swing(float dt,float clip_begin,glm::vec3 old_position,
+                                  const glm::vec3& previous_visual_position, float previous_yaw,
+                                  const Knight_Player_View& player, const Chunk_Manager& chunks,
+                                  Knight_Tick_Result& result) {
+    using namespace Knight_Axe_Contact;
+    const auto* profile = axe_profile(m_current_attack);
+    if (!profile || !player.alive || m_model.get_current_animation() != attack_animation(m_current_attack) ||
+        !(m_axe_sample_until > clip_begin) ||
+        m_axe_hit_windows == (1u << profile->count)-1u) return;
+    // Дальний игрок заведомо вне траектории текущей модели: не считаем FK.
+    if (glm::distance(player.position, m_position) > 11.f) return;
+
+    constexpr std::size_t grip = blade.size();
+    std::array<glm::vec3, blade.size()+1> local{}, world{};
+    for (std::size_t i=0; i<blade.size(); ++i) local[i]=game_vector(blade[i].local);
+    local[grip]={0.f,0.f,0.f};
+    Blade_Paths paths{};
+    std::array<glm::vec3, sample_count> grip_path{};
+    for (std::size_t i=0; i<sample_count; ++i) {
+        const float alpha=float(i)/float(sample_count-1);
+        const float time=std::lerp(clip_begin,m_axe_sample_until,alpha);
+        const glm::vec3 pos=glm::mix(previous_visual_position,m_model.get_position(),alpha);
+        const float yaw=previous_yaw+angle_delta(previous_yaw,m_yaw)*alpha;
+        if (!m_model.sample_joint_points(m_axe_joint,time,pos,glm::degrees(yaw),local,world)) return;
+        for (std::size_t j=0; j<blade.size(); ++j)
+            paths[j][i]={i+1==sample_count?dt:dt*alpha,anim_vector(world[j])};
+        grip_path[i]=world[grip];
+    }
+
+    // Не соединяем два положения игрока после телепорта: это создало бы ложный след.
+    const glm::vec3 feet=m_previous_target_valid && glm::distance(m_previous_target_feet,player.position)<1.5f
+        ? m_previous_target_feet : player.position;
+    const float half=Config::player_width*.5f;
+    const oa::Translating_Box target{anim_vector(feet+glm::vec3(-half,0.f,-half)),
+        anim_vector(feet+glm::vec3(half,player.body_height,half)),anim_vector(player.position-feet)};
+    auto clear_voxels=[&](glm::vec3 start, glm::vec3 end) {
+        if (glm::any(glm::isnan(start)) || glm::any(glm::isnan(end)) ||
+            glm::any(glm::isinf(start)) || glm::any(glm::isinf(end))) return false;
+        const auto blocked=[&](int x,int y,int z) {
+            const auto block=Environment_Damage::resident_block(chunks,x,y,z);
+            return !block || get_block_props(*block).is_solid;
+        };
+        const glm::ivec3 end_cell=glm::ivec3(glm::floor(end));
+        return !blocked(end_cell.x,end_cell.y,end_cell.z) &&
+            Mob_Vision::clear({start.x,start.y,start.z},{end.x,end.y,end.z},blocked);
+    };
+    double first_contact_time=dt+1.0;
+    std::optional<glm::vec3> contact_source;
+    const unsigned contact=hits(*profile,clip_begin,m_axe_sample_until,dt,paths,m_model.get_scale(),target,
+        m_axe_hit_windows,[&](const oa::Sweep_Contact& hit){
+            const float fraction=std::clamp(static_cast<float>(hit.update_time)/dt,0.f,1.f);
+            Knight_Player_View target_at_contact=player;
+            target_at_contact.position=glm::mix(feet,player.position,fraction);
+            const auto observer=glm::mix(old_position,m_position,fraction);
+            const float yaw=previous_yaw+angle_delta(previous_yaw,m_yaw)*fraction;
+            if (!can_see_player_at(target_at_contact,chunks,observer,yaw)) return false;
+            const float index=fraction*float(sample_count-1);
+            const auto segment=std::min(static_cast<std::size_t>(index),sample_count-2);
+            const glm::vec3 handle=glm::mix(grip_path[segment],grip_path[segment+1],index-float(segment));
+            // Полоса между рукоятью и точкой контакта не может проходить сквозь стену.
+            // Дополнительно проверяем сторону игрока, чтобы не принять касание за стеной.
+            const glm::vec3 point=game_vector(hit.point);
+            const glm::vec3 body=glm::mix(feet,player.position,fraction)+glm::vec3(0,player.body_height*.5f,0);
+            if (!clear_voxels(handle,point) || !clear_voxels(point,body)) return false;
+            if (hit.update_time < first_contact_time) {
+                first_contact_time=hit.update_time;
+                contact_source=handle;
+            }
+            return true;
+        });
+    if (!contact) return;
+    m_axe_hit_windows |= contact;
+    const int damage=static_cast<int>(std::lround(attack_properties(m_current_attack).damage));
+    // Контакт (включая блокирование щитом) и потеря HP — разные события.
+    // Сюда попадает именно контакт: броню и защиту обрабатывает код игрока.
+    result.player_damage=std::max(result.player_damage,damage);
+    result.contact_source=contact_source;
+    m_attack_connected=true;
+    m_dealt+=static_cast<float>(damage);
+}
+
+void Knight_Ai::resolve_ground_wave(float dt,glm::vec3 old_position,float previous_yaw,
+                                    const Knight_Player_View& player,const Chunk_Manager& chunks,
+                                    Knight_Tick_Result& result) {
+    if (!m_ground_wave.active()) return;
+    const auto target_from=m_previous_target_valid?m_previous_target_feet:player.position;
+    if (const int damage=m_ground_wave.update(dt,&chunks,target_from,player.position,player.body_height,
+            player.alive,[&](float fraction,glm::vec3 target_feet) {
+                // Волна видна вокруг, но вне обзора Рыцаря не наносит урон
+                // и не расходует единственное касание этого фронта.
+                Knight_Player_View target_at_contact=player;
+                target_at_contact.position=target_feet;
+                const auto observer=glm::mix(old_position,m_position,fraction);
+                const float yaw=previous_yaw+angle_delta(previous_yaw,m_yaw)*fraction;
+                return can_see_player_at(target_at_contact,chunks,observer,yaw);
+            });damage>0) {
+        m_attack_connected=true;
+        m_dealt+=static_cast<float>(damage);
+        result.player_damage=damage;
+        result.contact_source=m_ground_wave.origin();
     }
 }
 
@@ -1037,18 +1496,13 @@ void Knight_Ai::update_movement(float dt, const Knight_Player_View& player, cons
         }
     }
 
-    const float jump_distance = m_learned_pattern == Knight_Player_Pattern::Kiting
-        ? (m_phase == 1 ? 10.5f : 9.0f)
-        : (m_phase == 1 ? 16.0f : 12.0f);
-    if (m_grounded && m_jump_cooldown <= 0.0f && distance > jump_distance) {
-        begin_jump(target, m_phase, false);
-        return;
-    }
+    const float target_rise = player.position.y - m_position.y;
+    const bool approach_step = (target_rise > .55f && target_rise <= 1.08f) || m_step_approach_time > 0.f;
 
     // If the player is too close for a readable sword swing, create space
     // instead of repeatedly attempting impossible hits. move_towards uses
     // occupancy + A* / local sidestep and never pushes through walls.
-    if (distance < 2.65f && m_grounded) {
+    if (distance < 2.15f && m_grounded && !approach_step) {
         glm::vec3 away = m_position - player.position;
         away.y = 0.0f;
         const float len = glm::length(away);
@@ -1060,13 +1514,13 @@ void Knight_Ai::update_movement(float dt, const Knight_Player_View& player, cons
     }
     // The projected second move informs spacing during cooldown. Replan before
     // committing to it; never execute a queued attack after target movement.
-    float desired_range=m_phase==1?5.f:6.3f;
+    float desired_range=2.50f;
     if(m_attack_cooldown>0 && m_planned_followup!=Knight_Attack::None) {
         const auto move=attack_properties(m_planned_followup);
         if(m_planned_followup!=Knight_Attack::Charge && m_planned_followup!=Knight_Attack::Leap_Strike)
-            desired_range=std::clamp(move.range*.72f,3.4f,8.f);
+            desired_range=std::clamp(move.range*.84f,2.40f,8.f);
     }
-    if (distance > desired_range) {
+    if (distance > desired_range || (approach_step && distance > .12f)) {
         move_towards(target, speed, dt, chunks);
         if (m_grounded && horizontal_distance(m_position, target) > 1.0f) set_animation("Walk", true);
     } else {
@@ -1079,8 +1533,10 @@ void Knight_Ai::update_movement(float dt, const Knight_Player_View& player, cons
 void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chunk_Manager& chunks, Knight_Tick_Result& result) {
     const float distance = glm::distance(m_position + glm::vec3(0, 1.5f, 0), player.position);
     const float detect_range = Effect_Perception::range(m_phase == 1 ? 48.f : (m_phase == 2 ? 56.f : 64.f),player.visibility_factor);
-    const bool in_awareness = player.alive && distance <= detect_range && has_line_of_sight(player, chunks);
+    const bool in_awareness = player.alive && distance <= detect_range && has_line_of_sight_at(player,chunks,m_position);
     const bool visible = in_awareness && facing_player(player);
+    if (visible) m_visible_armor=player.armor;
+    else m_visible_armor.reset();
 
     if (visible) {
         m_has_target = true;
@@ -1118,6 +1574,13 @@ void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chun
     if (!in_awareness) { observed.alive=false; observed.velocity=glm::vec3(0.f); reset_pattern_candidate(); }
     update_learning(observed, dt);
 
+    if (m_state == Knight_State::Chase || m_state == Knight_State::Returning) {
+        if (continue_terrain_step(dt, chunks)) {
+            set_animation("Walk", true);
+            return;
+        }
+    } else if (m_state != Knight_State::Dormant) m_step_remaining = 0.f;
+
     if (!m_has_target && m_state != Knight_State::Returning && m_state != Knight_State::Jumping && m_state != Knight_State::Recovery && m_state != Knight_State::Windup && m_state != Knight_State::Attacking) {
         m_state = Knight_State::Dormant;
         set_animation("Idle", true);
@@ -1151,9 +1614,12 @@ void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chun
                 }
                 break;
             }
-            // Decide before a generic pursuit jump: otherwise long-range moves
-            // would be shadowed by unconditional movement.
-            if (m_grounded && m_attack_cooldown==0 && horizontal_distance(m_position,player.position)>=2.65f && facing_player(player)) {
+            // Небольшой перепад вблизи сначала проходим пешком.
+            // Прыжок остаётся боевым приёмом, а не способом начать погоню.
+            const float rise = player.position.y - m_position.y;
+            const float horizontal = horizontal_distance(m_position, player.position);
+            const bool near_step = m_step_approach_time > 0.f || (rise > .55f && rise <= 1.08f && horizontal < 5.f);
+            if (!near_step && m_grounded && m_attack_cooldown==0 && horizontal>=2.15f && facing_player(player)) {
                 const Knight_Attack attack=choose_attack(player);
                 if(attack!=Knight_Attack::None) {start_attack(attack,player);break;}
             }
@@ -1167,7 +1633,7 @@ void Knight_Ai::update_ai(float dt, const Knight_Player_View& player, const Chun
             update_attack(dt, player, chunks, result);
             break;
         case Knight_State::Jumping:
-            update_jump(dt, player, chunks, result);
+            update_jump(dt,chunks);
             break;
         case Knight_State::Recovery:
             update_recovery(dt, player, chunks);
@@ -1202,7 +1668,6 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
     if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     if (m_attack_cooldown > 0) --m_attack_cooldown;
     m_tactics.decay(dt);
-    m_jump_cooldown = std::max(0.0f, m_jump_cooldown - dt);
     m_model_decay_timer += dt;
     if (m_model_decay_timer >= 1.f) {
         m_planner.decay(std::exp(-.69314718f*m_model_decay_timer/90.f));
@@ -1212,36 +1677,60 @@ Knight_Tick_Result Knight_Ai::update(float dt, const Knight_Player_View& player,
     m_model.set_hurt_flash(m_hurt_timer / kHurtSeconds);
 
     if (m_dying) {
-        m_death_timer += dt;
-        step_cloth(dt,0.f);
-        m_model.update(dt);
+        m_death_sequence.advance(dt,m_model,chunks,m_position,
+                                 m_phase_visual_fit[phase_model_index()].origin_y,m_phase);
         return result;
     }
 
     const glm::vec3 old_position=m_position;
+    const bool had_support = m_grounded;
+    m_ledge_return_guard = std::max(0.f, m_ledge_return_guard - dt);
+    m_step_approach_time = std::max(0.f, m_step_approach_time - dt);
     update_phase();
+    const glm::vec3 previous_visual_position=m_model.get_position();
+    const float previous_yaw=m_yaw;
+    const float clip_begin=m_model.animation_time();
+    m_axe_sample_until=-1.f;
+    // Блок мог исчезнуть, пока босс стоял, замахивался или восстанавливался.
+    if (m_grounded && !has_ground_below(m_position, chunks)) m_grounded = false;
     update_ai(dt, player, chunks, result);
 
-    // Гравитация только при движении/прыжке. Если босс сошёл с уступа, он падает,
-    // но никогда не пересекает физический пол арены.
+    // В прыжке вертикаль уже посчитана. Во всех остальных состояниях
+    // отсутствие опоры ведёт к падению, даже если XZ не меняется.
     if (m_state != Knight_State::Jumping && !m_grounded) {
-        m_velocity.y -= GRAVITY * dt;
-        glm::vec3 next = m_position;
-        next.y += m_velocity.y * dt;
-        next = m_arena.clamp(next, BODY_HALF_X+.1f);
-        if (can_occupy(next, chunks)) m_position.y = next.y;
-        else if (m_velocity.y < 0.0f) m_grounded = true, m_velocity.y = 0.0f;
+        auto departure = m_position - old_position;
+        departure.y = 0.f;
+        const float distance = glm::length(departure);
+        if (had_support && distance > .035f) {
+            // На грани спуска не вскакиваем обратно из-за одного
+            // противоположного вектора от маршрута на соседнем тике.
+            m_ledge_departure = departure / distance;
+            m_ledge_departure_y = old_position.y;
+            m_ledge_return_guard = .43f;
+        }
+        integrate_vertical(dt, chunks);
     }
-    if (!m_grounded && has_ground_below(m_position, chunks) && m_velocity.y <= 0.0f) {
-        m_grounded = true;
-        m_velocity.y = 0.0f;
-    }
-    if (m_grounded) m_position.y = std::max(m_position.y, m_arena.floor_y);
     m_position = m_arena.clamp(m_position, BODY_HALF_X+.1f);
+    update_foot_support(dt, old_position, chunks);
     sync_visual_position();
     m_model.set_yaw_degrees(glm::degrees(m_yaw));
     step_cloth(dt,horizontal_distance(old_position,m_position)/std::max(dt,.001f));
-    m_model.update(dt);
+    if (m_axe_sample_until >= 0.f) {
+        // Обе системы используют одно время клипа. Проверяем последний кусок и
+        // в кадре перехода к Recovery; в самом Recovery удара больше нет.
+        resolve_axe_swing(dt,clip_begin,old_position,previous_visual_position,previous_yaw,player,chunks,result);
+        m_model.seek_animation(m_axe_sample_until);
+    } else if (const auto* profile=axe_profile(m_current_attack);
+               profile && (m_state==Knight_State::Windup || m_state==Knight_State::Attacking) &&
+               m_model.get_current_animation()==attack_animation(m_current_attack)) {
+        const float windup=attack_properties(m_current_attack).windup;
+        const float fraction=m_state==Knight_State::Attacking?1.f:std::clamp(1.f-m_state_timer/windup,0.f,1.f);
+        m_model.seek_animation(profile->windows[0].begin*fraction);
+    } else m_model.update(dt);
+    update_gaze(dt,player,chunks);
+    resolve_ground_wave(dt,old_position,previous_yaw,player,chunks,result);
+    m_previous_target_feet=player.position;
+    m_previous_target_valid=player.alive;
     return result;
 }
 
@@ -1256,6 +1745,7 @@ bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position, De
         return kill();
     }
     m_health = next_health;
+    m_ground_wave.cancel();
     m_hurt_timer = kHurtSeconds;
     if (!m_has_target) {
         m_has_target = true;
@@ -1283,11 +1773,17 @@ bool Knight_Ai::take_damage(float amount, const glm::vec3& attacker_position, De
 bool Knight_Ai::kill() {
     if (m_dying) return false;
     m_dying = true;
+    m_model.disable_boss_motion();
     m_health = 0.0f;
-    m_death_timer = 0.0f;
+    m_death_sequence.start(m_velocity.y);
     m_state = Knight_State::Dead;
+    m_visible_armor.reset();
+    reset_gaze();
+    m_ground_wave.cancel();
     m_model.set_animation_speed(1.0f);
-    try { set_animation("Death", false); } catch (...) { /* death is already committed */ }
+    for (std::size_t i=0;i<m_cloth_joints.size();++i)
+        m_model.set_pose_offset(i,m_cloth_joints[i],glm::quat(1,0,0,0));
+    try { set_animation("Death_Kneel",false); } catch (...) { /* смерть уже зафиксирована */ }
     return true;
 }
 
@@ -1299,7 +1795,9 @@ void Knight_Ai::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const {
 
 // Передаёт отрисовку текущей позы модели в общий Mob renderer.
 void Knight_Ai::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient) const {
-    m_model.render(shader, view, projection, ambient);
+    if (!m_dying || m_death_sequence.body_visible()) m_model.render(shader,view,projection,ambient);
+    if (m_dying) m_death_sequence.render(shader,view,projection,ambient);
+    else m_ground_wave.render(shader,view,projection);
 }
 
 Boss_State_Save::Knight_Record Knight_Ai::persistent_state() const {
@@ -1307,7 +1805,7 @@ Boss_State_Save::Knight_Record Knight_Ai::persistent_state() const {
     r.name=m_name;r.position=m_position;r.health=m_health;r.yaw=m_yaw;
     r.phase=m_phase;r.state=static_cast<int>(m_state);
     r.attack=static_cast<int>(m_current_attack);r.state_timer=m_state_timer;
-    r.attack_cooldown=m_attack_cooldown;r.jump_cooldown=m_jump_cooldown;
+    r.attack_cooldown=m_attack_cooldown;r.jump_cooldown=0.f; // Старое поле формата сохранений.
     r.pattern=static_cast<int>(m_learned_pattern);r.confidence=m_learning_confidence;
     r.feint=m_feint_remaining;r.followup=static_cast<int>(m_planned_followup);
     r.evidence=m_pattern_evidence;r.effects=m_effects.serialize();return r;
@@ -1320,11 +1818,26 @@ bool Knight_Ai::restore_state(const Boss_State_Save::Knight_Record& r) {
     m_state=static_cast<Knight_State>(r.state);
     m_current_attack=static_cast<Knight_Attack>(r.attack);
     m_state_timer=r.state_timer;m_attack_cooldown=r.attack_cooldown;
-    m_jump_cooldown=r.jump_cooldown;m_learned_pattern=static_cast<Knight_Player_Pattern>(r.pattern);
+    m_learned_pattern=static_cast<Knight_Player_Pattern>(r.pattern);
     m_learning_confidence=r.confidence;m_pattern_evidence=r.evidence;
     m_feint_remaining=r.feint;m_planned_followup=static_cast<Knight_Attack>(r.followup);
+    m_ground_wave.cancel();
+    reset_gaze();
     // Запросы пути и мгновенные хитбоксы не сериализуются: начинают с безопасного состояния.
     m_navigation_agent.reset();m_has_target=false;m_hit_primary=m_hit_secondary=m_hit_tertiary=false;
+    m_previous_target_valid=false;
+    m_axe_hit_windows=0;
+    const bool ground_attack=m_current_attack==Knight_Attack::Ground_Slam ||
+        m_current_attack==Knight_Attack::Shockwave || m_current_attack==Knight_Attack::Leap_Strike;
+    if (m_state == Knight_State::Jumping ||
+        ((axe_profile(m_current_attack) || m_current_attack==Knight_Attack::Charge || ground_attack) &&
+         (m_state==Knight_State::Windup || m_state==Knight_State::Attacking))) {
+        // Сохранение не содержит траектории контакта. Не запускаем повторно
+        // взмах или ударную волну, которая могла уже задеть игрока.
+        m_current_attack=Knight_Attack::None;
+        m_state=Knight_State::Recovery;
+        m_state_timer=.30f;
+    }
     if(!r.effects.empty()&&!m_effects.deserialize(r.effects))return false;
     return true;
 }
