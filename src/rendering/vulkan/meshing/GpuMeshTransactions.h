@@ -49,12 +49,31 @@ public:
                         uint32_t maxBatch = 8, uint32_t workBudget = 0, uint32_t batchCount = 1);
     GpuMeshTransactions(const GpuMeshTransactions&) = delete;
     GpuMeshTransactions& operator=(const GpuMeshTransactions&) = delete;
+    bool currentPublished(uint32_t slot,uint32_t generation)const noexcept{
+        if(slot>=slots_.size())return false;
+        const auto& s=slots_[slot];
+        return s.active&&s.generation==generation&&s.revision&&s.publishedRevision==s.revision;
+    }
+    bool hasPublishedDraw(uint32_t slot,uint32_t generation)const noexcept{
+        if(slot>=slots_.size())return false;
+        const auto& s=slots_[slot];
+        return s.active&&s.generation==generation&&s.publishedRevision!=0&&(bool(s.opaque)||bool(s.misc));
+    }
+    [[nodiscard]] uint64_t publicationCount() const noexcept {return stats_.published;}
     void selectBatch(uint32_t index);
     bool isCurrent(const Entry& entry) const { return current(entry); }
+    // For visual-only drawing in the submission that produced the fast slab.
+    // No previous publication (including an obsolete revision) may overlap.
+    bool canPreviewFirst(const Entry& entry)const noexcept{
+        if(entry.slot>=slots_.size())return false;
+        const auto& s=slots_[entry.slot];
+        return s.active&&s.generation==entry.generation&&s.revision==entry.revision&&
+               s.publishedRevision==0&&!s.opaque&&!s.misc;
+    }
     void dirty(uint32_t slot, uint32_t generation, uint32_t workCost = 8, bool interactive = false);
     void clearEmpty(uint32_t slot, uint32_t generation);
     void evict(uint32_t slot, uint32_t generation);
-    [[nodiscard]] bool startCount();
+    [[nodiscard]] bool startCount(uint32_t budget=0,bool permitOversize=true);
     bool hasReadyInteractive() const noexcept;
     bool batchInteractive(uint32_t index) const noexcept;
     [[nodiscard]] Phase phase() const noexcept { return batch().phase; }
@@ -82,6 +101,13 @@ public:
     void cancelInFlight();
     [[nodiscard]] uint32_t maxBatch() const noexcept { return maxBatch_; }
     void setWorkBudget(uint32_t budget) noexcept { workBudget_=budget?budget:1u; }
+    // Visible recovery can prefer a first publication over an ordinary
+    // rebuild. Interactive edits and mandatory fairness remain ahead.
+    void setPreferFirstAppearance(bool enabled)noexcept{
+        preferFirstAppearance_=enabled;if(!enabled)firstReorders_=0;
+    }
+
+    uint32_t workBudget()const noexcept{return workBudget_;}
     bool hasPending() const noexcept {return pendingCount_!=0;}
     size_t pendingCount() const noexcept;
     size_t inFlightCount() const noexcept {
@@ -130,6 +156,9 @@ private:
     // physically removes the request, so stale entries cannot accumulate.
     std::list<uint32_t> idlePending_, pending_, interactivePending_;
     size_t pendingCount_=0;
+    bool preferFirstAppearance_=false;
+    unsigned firstReorders_=0;
+
     struct Batch { std::vector<Entry> jobs; Phase phase=Phase::Idle; BufferRange fastSlab{}, fastMiscSlab{}; uint32_t fastCapacity=0, fastMiscCapacity=0; };
     std::vector<Batch> batches_;
     uint32_t selectedBatch_=0;

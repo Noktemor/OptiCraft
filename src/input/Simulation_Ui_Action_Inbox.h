@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <vector>
 #include <string>
@@ -25,8 +26,10 @@ public:
         Inventory_Page,
         Container_Click,
         Anvil_Begin, Anvil_Character, Anvil_Backspace, Anvil_Commit, Anvil_Cancel,
-        Inventory_Open, Inventory_Close, Container_Close, Minimap_Panel, Expedition_Open, Expedition_Action, Recipe_Character, Recipe_Backspace,
-        Sign_Character, Sign_Backspace, Sign_Up, Sign_Down, Sign_Save, Sign_Cancel
+        Inventory_Open, Inventory_Close, Container_Close, Minimap_Panel, Expedition_Open, Workbench_Recipes_Open, Expedition_Action, Recipe_Character, Recipe_Backspace,
+        Sign_Character, Sign_Backspace, Sign_Up, Sign_Down, Sign_Save, Sign_Cancel,
+        Book_Character, Book_Paste, Book_Backspace, Book_Prev, Book_Next, Book_Up, Book_Down,
+        Book_Enter, Book_Save, Book_Sign, Book_Escape
     };
     struct Action {
         Kind kind = Kind::Inventory_Click;
@@ -40,7 +43,7 @@ public:
         bool left_held = false;
         std::uint64_t generation = 0;
         // Снимок отображённого предложения зачарования, без владения игровыми объектами.
-        std::uint32_t enchant_seed = 0;
+        std::uint32_t enchant_seed = 0, enchant_shelf_mask = 0;
         int enchant_index = -1;
         int enchant_tier = 0;
         int enchant_kind = 0;
@@ -49,8 +52,9 @@ public:
         int enchant_xp_cost = 0;
         int enchant_lapis_cost = 0;
         bool enchant_available = false;
-        std::uint64_t anvil_display_token = 0;
+        std::uint64_t anvil_display_token = 0, survey_enlarge_token = 0;
         char32_t codepoint = 0;
+        std::shared_ptr<const std::string> book_text;
         Minimap_Panel_Input minimap;
         Crypt_Menu::Action expedition=Crypt_Menu::Action::None;
         std::uint64_t expedition_revision=0;

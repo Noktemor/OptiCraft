@@ -22,7 +22,7 @@
 #include "world/blocks/Block_Types.h"
 
 #include <cstdint>
-#include "utils/concurrency/Indexed_Deadline_Queue.h"
+#include "world/fluids/Section_Fluid_Queue.h"
 #include <glm/glm.hpp>
 
 class Chunk_Manager;
@@ -36,14 +36,24 @@ public:
 
     // Продвинуть симуляцию на delta_time секунд (звать каждый кадр из главного потока).
     void update(Chunk_Manager& chunks, float delta_time);
+    void schedule_frost(glm::ivec3 position,int delay_ticks);
 
     void clear();
+    // A removed section is no longer simulated; arrival reconstructs its
+    // flowing/waterlogged/sponge/frost ticks from the saved blocks.
+    void retire_section(int x,int y,int z)noexcept{
+        m_queue.retire_section({x,y,z});m_frost_queue.retire_section({x,y,z});
+    }
+    size_t queue_bytes()const noexcept{return m_queue.payload_bytes()+m_frost_queue.payload_bytes();}
+    size_t queue_sections()const noexcept{return m_queue.section_count()+m_frost_queue.section_count();}
+    size_t frost_pending()const noexcept{return m_frost_queue.size();}
     size_t pending_count() const { return m_queue.size(); }
     uint64_t current_tick() const { return m_tick; }
     size_t queued_storage_count() const { return m_queue.size(); }
 
 private:
-    Indexed_Deadline_Queue<glm::ivec3, Chunk_Key_Hash> m_queue;
+    Section_Fluid_Queue m_queue;
+    Section_Fluid_Queue m_frost_queue;
     uint64_t m_tick = 0;
     uint64_t m_sequence = 0;
     float m_accumulator = 0.0f;

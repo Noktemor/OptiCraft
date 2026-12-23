@@ -54,6 +54,7 @@ struct Knight_Record {
     unsigned attack_cooldown=0;
     std::array<float,8> evidence{};
     std::string effects;
+    bool sealed_challenge=false;
 };
 inline bool sane_position(glm::vec3 p) {
     return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&
@@ -85,7 +86,7 @@ inline bool valid_death(unsigned kind,const Death_Record& d) {
     return true;
 }
 inline bool valid(const Boss_Record& r) {
-    if(r.kind>4||r.kind==2||r.name.empty()||r.name.size()>180||r.effects.size()>4096||
+    if(r.kind>5||r.kind==2||r.name.empty()||r.name.size()>180||r.effects.size()>4096||
         !sane_position(r.position)||!sane_position(r.focus)||!std::isfinite(r.health)||(r.death?r.health!=0.f:r.health<=0.f)||r.health>20000||
         r.phase<0||r.phase>8||r.active_hand<-1||r.active_hand>3||r.sun_move>9||r.sun_previous>9||
         r.phase_ticks>10000000||r.attack_ticks>10000000||r.sun_ticks>10000000||r.sun_sequence>100000000||
@@ -174,7 +175,10 @@ inline void write(std::ostream& out,const Knight_Record& r) {
        <<' '<<r.phase<<' '<<r.state<<' '<<r.attack<<' '<<r.state_timer<<' '<<r.attack_cooldown
        <<' '<<r.jump_cooldown<<' '<<r.pattern<<' '<<r.confidence<<' '<<r.feint<<' '<<r.followup;
     for(float e:r.evidence)out<<' '<<e;
-    out<<' '<<std::quoted(r.effects)<<'\n';
+    out<<' '<<std::quoted(r.effects);
+    // Ordinary and pre-137 Knights retain their original byte encoding.
+    if(r.sealed_challenge)out<<" S";
+    out<<'\n';
 }
 inline bool read(std::istream& in,Knight_Record& dest) {
     Knight_Record r;char tag=0;
@@ -183,7 +187,17 @@ inline bool read(std::istream& in,Knight_Record& dest) {
          >>r.confidence>>r.feint>>r.followup)||tag!='K')return false;
     for(auto& e:r.evidence)if(!(in>>e))return false;
     if(!(in>>std::quoted(r.effects)))return false;
-    in>>std::ws;if(!in.eof()||!valid(r))return false;
+    const auto separator=in.peek();
+    if(separator!=std::char_traits<char>::eof()&&separator!=' '&&separator!='\t'&&separator!='\r'&&separator!='\n')
+        return false;
+    in>>std::ws;
+    if(!in.eof()){
+        char origin=0;
+        if(!(in>>origin)||origin!='S')return false;
+        r.sealed_challenge=true;
+        in>>std::ws;
+    }
+    if(in.bad()||!in.eof()||!valid(r))return false;
     dest=std::move(r);return true;
 }
 }

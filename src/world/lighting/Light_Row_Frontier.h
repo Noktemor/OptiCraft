@@ -1,4 +1,5 @@
 #pragma once
+#include "world/lighting/Light_Local_Readiness.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -68,6 +69,15 @@ public:
         nonempty_|=1u<<k.level;
     }
     bool empty()const noexcept{return nonempty_==0;}
+    template<class Predicate>Light_Local_Readiness::State readiness(size_t& budget,Predicate&& pred)const noexcept{
+        using namespace Light_Local_Readiness;
+        for(const auto& b:buckets_)for(size_t i=b.head;i<b.entries.size();++i){
+            if(!budget)return State::Unknown;
+            --budget;if(pred(b.entries[i].key))return State::Pending;
+        }
+        return State::Ready;
+    }
+
     size_t pending_rows()const noexcept{size_t n=0;for(const auto& b:buckets_)n+=b.entries.size()-b.head;return n;}
     void clear(){for(auto& b:buckets_){b.entries.clear();b.head=0;}nonempty_=0;}
     // Budget in source lanes, not rows. Split the final row to respect even a

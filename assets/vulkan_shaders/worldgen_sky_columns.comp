@@ -57,7 +57,11 @@ float sampleField(int field,float x,float z) {
 float expNegative(float x) {
     // exp(-x), x>=0. Reduce by 128 and square seven times.
     precise float r=-x/128.0f, term=1.0f, sum=1.0f;
-    for(int i=1;i<=16;++i) { term*=r/float(i);sum+=term; }
+    // On the terrain argument x<18, term 6 and later are less than
+    // half an FP32 ULP of the running sum (>0.85); they cannot change it.
+    // Keep the original recurrence for callers outside the proved interval.
+    int terms=(x>=0.0f && x<=18.0f)?5:16;
+    for(int i=1;i<=terms;++i) { term*=r/float(i);sum+=term; }
     for(int i=0;i<7;++i) sum*=sum;
     return sum;
 }
@@ -66,7 +70,11 @@ float normalized(float x) {{precise float result=clamp01(x*0.5f+0.5f);return res
 float spread(float x) {
     precise float t=(normalized(x)-0.5f)/(0.14f*1.41421356237f);
     precise float term=t,sum=t;
-    for(int i=1;i<=48;++i) {term*=(-t*t)/float(i);sum+=term/float(2*i+1);}
+    // normalized is in [0,1], |t|<=2.526. At i=28 the absolute
+    // addend is <2.0e-9*|t| and all following addends shrink.
+    // The rounded sum after step 27 has |sum|>0.13*|t| (t!=0),
+    // so every remaining addend is below half an FP32 ULP. Same bits.
+    for(int i=1;i<=27;++i) {term*=(-t*t)/float(i);sum+=term/float(2*i+1);}
     {precise float result=clamp01(0.5f*(1.0f+1.1283791670955125739f*sum));return result;}
 }
 float smoothCurve(float a,float b,float x) {

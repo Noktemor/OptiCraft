@@ -1,7 +1,10 @@
 #pragma once
+#include "world/lighting/Arrival_Source_Masks.h"
 #include "world/chunks/Chunk.h"
 #include "world/chunks/Resident_Sky_Edit_Queue.h"
 #include "world/lighting/Light_Row_Frontier.h"
+#include "world/lighting/Light_Work_State.h"
+#include "world/lighting/Light_Local_Readiness.h"
 #include "world/lighting/Light_Save_Certificate.h"
 #include "world/lighting/Light_Roof_History.h"
 #include "world/lighting/Cooperative_Local_Block_Light.h"
@@ -45,6 +48,7 @@ class Light_System {
         uint8_t required;
         Light_Save_Certificate::Receipt_Ptr receipt;
         uint8_t attempts=0;
+        uint64_t instance=0,blocks=0,dirty=0;
     };
     std::optional<Checkpoint_In_Flight> m_light_checkpoint_inflight;
     std::list<Checkpoint_Request> m_light_checkpoint_queue;
@@ -94,6 +98,12 @@ class Light_System {
     std::optional<Block_Light_Seed_Progress> m_block_light_seed_progress;
     std::unordered_map<glm::ivec3, uint8_t, Chunk_Key_Hash> m_fluid_light_regions;
     std::deque<glm::ivec3> m_fluid_light_queue;
+    uint16_t m_trace_wave_mask=0;
+    bool m_trace_dormant=false;
+    uint64_t m_trace_wave_sequence=0;
+    Checkpoint_Clock::time_point m_trace_wave_start{};
+    void trace_work_state()noexcept;
+    Light_Local_Readiness::Pair checkpoint_readiness(glm::ivec3)const noexcept;
 public:
     explicit Light_System(Chunk_Manager& manager) : owner(manager) {}
     void clear();
@@ -108,10 +118,27 @@ public:
     void arrival_invalidate(glm::ivec3 position,bool sky);
     void arrival_column(glm::ivec3 position);
     void arrival_sources(glm::ivec3 position,const Chunk_Block_Grid& blocks,
-                         std::span<const Block_ID> unpacked={});
+                         std::span<const Block_ID> unpacked={},const Arrival_Source_Masks::Prepared* prepared=nullptr);
     void block_changed(glm::ivec3 pos,Block_Types old_type,Block_Types type,bool fluid);
     void drain_fluid_edits();
     size_t source_chunk_count() const noexcept {return m_light_sources.size();}
+    Light_Work_State work_state()const noexcept{
+        Light_Work_State s;
+        s.set(Light_Work_State::SkyColumns,!m_columns_pending_sky_recompute.empty());
+        s.set(Light_Work_State::SkySlice,m_sky_column_slices.active());
+        s.set(Light_Work_State::SkySeams,!m_pending_sky_seams.empty());
+        s.set(Light_Work_State::SkyEdits,!m_pending_sky_edits.active_empty());
+        s.set(Light_Work_State::SkyDormant,m_pending_sky_edits.has_dormant());
+        s.set(Light_Work_State::SkyLocal,!m_local_sky_light.empty());
+        s.set(Light_Work_State::BlockArrival,!m_chunks_pending_block_light.empty());
+        s.set(Light_Work_State::BlockSeed,m_block_light_seed_progress.has_value());
+        s.set(Light_Work_State::BlockFrontier,!m_block_light_frontier.empty());
+        s.set(Light_Work_State::BlockLocal,!m_local_block_light.empty());
+        s.set(Light_Work_State::FluidRegions,!m_fluid_light_regions.empty());
+        s.set(Light_Work_State::FluidQueue,!m_fluid_light_queue.empty());
+        return s;
+    }
+    bool stable_for_cold_compaction()const noexcept{return work_state().stable();}
     size_t pending_sky_columns() const noexcept {return m_columns_pending_sky_recompute.size();}
     bool has_pending_sky_column(uint64_t key) const {return m_columns_pending_sky_recompute.contains(key);}
     bool advance_capture(size_t columns);

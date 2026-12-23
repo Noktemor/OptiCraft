@@ -6,6 +6,7 @@
 #define OPTICRAFT_CHUNK_H
 
 #include "world/chunks/Chunk_Height_Map.h"
+#include "world/chunks/Orgasm_Resident_Memory.h"
 #include "world/lighting/Chunk_Light_Grid.h"
 #include "world/lighting/Initial_Sky_Cache.h"
 #include "world/lighting/Resolved_Light_Proof.h"
@@ -404,6 +405,13 @@ public:
     // Строит палитру за один проход — намного быстрее, чем voxel_count вызовов set().
     void assign_flat(const Block_ID* flat);
     void unpack(Block_ID* out) const;
+    // Direct projection of palette indices to a caller-supplied byte table.
+    // Does not expose internal encoded words or change any grid state.
+    bool unpack_palette_bytes(std::span<const uint8_t> map,std::span<uint8_t> out) const noexcept;
+    // Top-down scan of packed palette words; one bit per still-unresolved
+    // column. Map bit 1 identifies sky-opaque IDs.
+    bool project_opaque_tops(std::span<const uint8_t> map,std::span<int8_t> tops,
+        const std::array<uint16_t,Config::chunk_height>& counts)const noexcept;
     // Плоская копия метаданных (voxel_count байт): все 0, кроме записей в m_meta.
     // Мешинг на GPU берёт весь чанк за одно memcpy вместо распаковки карты.
     void unpack_meta(uint8_t* out) const;
@@ -490,6 +498,18 @@ public:
                m_counts.size() * sizeof(uint16_t) +
                m_meta.size() * sizeof(uint32_t);
     }
+    size_t owned_capacity_bytes() const noexcept {
+        return m_palette.capacity()*sizeof(Block_ID)+m_counts.capacity()*sizeof(uint16_t)+
+            m_words.capacity()*sizeof(uint64_t)+m_meta.capacity()*sizeof(uint32_t);
+    }
+    Chunk_Residency::SharedHeap shared_word_capacity()const noexcept{
+        return {m_shared_words.get(),m_shared_words?sizeof(*m_shared_words)+m_shared_words->capacity()*sizeof(uint64_t):0,
+            Chunk_Residency::HeapKind::Blocks};
+    }
+    Chunk_Residency::SharedHeap initial_sky_capacity()const noexcept{
+        return {m_initial_sky_cache.get(),m_initial_sky_cache?sizeof(*m_initial_sky_cache)+m_initial_sky_cache->capacity():0,
+            Chunk_Residency::HeapKind::Proof};
+    }
     // Optional diagnostic: consumers can count shared payload only once.
     const std::vector<uint64_t>* shared_word_payload() const noexcept {return m_shared_words.get();}
     constexpr size_t size_bytes() const { return voxel_count * sizeof(Block_ID); }  // размер распакованного вида
@@ -572,6 +592,8 @@ private:
 
     Chunk_Block_Grid m_blocks;
     Chunk_Light_Grid m_block_light; // packed: low nibble block light, high nibble sky light
+    // One-shot trace metadata, never a light validity certificate.
+    uint8_t m_disk_trace_channels=0;
     bool m_worker_local_light_ready=false; // one-shot arrival proof
     std::optional<Resolved_Light_Proof::Digest> m_optical_digest;
     std::unique_ptr<Resolved_Light_Proof::Candidate> m_resolved_light_candidate;
@@ -616,6 +638,7 @@ private:
     // Chunk_Manager использует флаг, чтобы сохранять изменённые чанки и не писать нетронутые.
     bool m_is_modified = false; // authored world data, not disposable GPU-generated terrain
     bool m_work_snapshot_needed = false; // dirtiness relative to the durable working tree
+    uint64_t m_work_snapshot_epoch = 0; // advances even on metadata/direct authored edits
     // Changes even for fully occluded replacements that skip geometry rebuild.
     uint64_t m_blocks_version = 1;
     OptiCraft::Vulkan::OverlayReference m_overlay_reference;
@@ -639,7 +662,8 @@ public:
     // Завершает пакетную генерацию: размещает декорации, уплотняет палитру и обновляет metadata.
     // already_known_air=true разрешён только после точной для генератора проверки chunk_is_definitely_air.
     void finish_generation(bool already_known_air = false,
-                           bool layer_metadata_precomputed = false);
+                           bool layer_metadata_precomputed = false,
+                           const std::array<uint32_t,32>* dry_cave_columns=nullptr);
     void adopt_generation_overlay(const std::vector<uint32_t>& words, uint64_t edits);
     // Construct a fresh, unpublished CPU object. No generation/decorations are replayed.
     // Caller must own the world transition, check the snapshot's freshness, and
@@ -654,6 +678,7 @@ public:
     }
     void recalculate_metadata();
     void recalculate_column_heightmap();
+    Chunk_Residency::ResidentMemory resident_memory()const noexcept;
     size_t heightmap_heap_bytes() const noexcept { return m_column_top_opaque.heap_bytes(); }
     int get_column_top_opaque(int x, int z) const {
         if (x < 0 || x >= Config::chunk_size || z < 0 || z >= Config::chunk_size) return -1;
@@ -703,6 +728,10 @@ public:
     const auto& optical_digest() const noexcept {return m_optical_digest;}
     void set_resolved_light_candidate(std::unique_ptr<Resolved_Light_Proof::Candidate> value) noexcept {m_resolved_light_candidate=std::move(value);}
     auto take_resolved_light_candidate() noexcept {return std::move(m_resolved_light_candidate);}
+    void trace_disk_channels(bool block,bool sky) noexcept {
+        m_disk_trace_channels=4u|unsigned(block)|(unsigned(sky)<<1);
+    }
+    uint8_t take_disk_trace_channels() noexcept {return std::exchange(m_disk_trace_channels,0);}
     bool has_resolved_light_candidate() const noexcept {return bool(m_resolved_light_candidate);}
     bool has_resolved_sky_candidate() const noexcept {return bool(m_resolved_sky_candidate);}
     void set_worker_roofs(std::shared_ptr<const Light_Saved_Roofs> value) noexcept {m_worker_roofs=std::move(value);}
@@ -769,6 +798,7 @@ public:
     void invalidate_worker_local_light() noexcept {m_worker_local_light_ready=false;}
     void set_worker_light_cache(Initial_Sky_Cache::Snapshot cache) noexcept {m_blocks.set_initial_sky_cache(std::move(cache));}
     void compact_light() { m_block_light.compact(); }
+    size_t compact_cold_light(){return m_block_light.compact_cold();}
     const Chunk_Light_Grid& get_light_grid() const { return m_block_light; }
     Initial_Sky_Cache::Snapshot take_initial_sky_cache() noexcept {return m_blocks.take_initial_sky_cache();}
     bool restore_initial_sky_cache(std::span<const uint8_t> bytes,const Initial_Sky_Cache::Context& context,
@@ -801,11 +831,12 @@ public:
     static uint64_t allocate_geometry_version();
     bool is_modified() const { return m_is_modified; }
     // Вызывать для изменений, выполненных пакетно или в обход Chunk::set_block/set_meta.
-    void mark_modified() { m_is_modified = true; m_work_snapshot_needed = true; }
+    void mark_modified() { m_is_modified = true; m_work_snapshot_needed = true; ++m_work_snapshot_epoch; }
     // Сбрасывает признак пользовательской правки при создании или загрузке исходного состояния.
     void clear_modified() { m_is_modified = false; m_work_snapshot_needed = false; }
     bool needs_work_snapshot() const noexcept { return m_work_snapshot_needed; }
-    // Only after successful writer drain and region flush with the world parked.
+    uint64_t work_snapshot_epoch() const noexcept { return m_work_snapshot_epoch; }
+    // Only after a successful parked barrier or a matching durable writer receipt.
     void confirm_work_snapshot() noexcept { m_work_snapshot_needed = false; }
     // Геометрия изменилась. light_reason = true — полная пересборка вызвана светом (блочный свет запечён
     // в квады либо откат): геометрию блоков это не меняет, но флаг грязности поднимаем, чтобы задача прошла.

@@ -1,5 +1,6 @@
 #pragma once
 #include "world/blocks/Block_Types.h"
+#include <algorithm>
 #include <array>
 #include <optional>
 
@@ -7,6 +8,11 @@ namespace Gourd_Rules {
 using B=Block_Types;
 constexpr float fruit_wait_seconds=35.f;
 constexpr float retry_seconds=4.f;
+template<class Roll> int melon_slices(Roll&& roll,int fortune){
+    const int n=roll(3,7);
+    fortune=std::clamp(fortune,0,3);
+    return fortune?std::min(9,n+roll(0,fortune)):n;
+}
 
 constexpr bool fruit_soil(B soil) noexcept {
     return soil==B::Dirt||soil==B::Grass||soil==B::Farmland||

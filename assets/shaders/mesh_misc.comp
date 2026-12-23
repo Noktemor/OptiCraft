@@ -15,6 +15,7 @@
 //   y: индекс UV-прямоугольника (15 бит)
 //   shaped: z = x0 | y0<<7 | z0<<14 | x1<<21, w = y1 | z1<<7 — бокс в 1/64 клетки (грань берётся из него)
 //   liquid: z = h0 | h1<<16, w = h2 | h3<<16 — высота угла c = fu + 2*fv, 16 бит (0..65535 = 0..1 клетки)
+//            x: bit 26 means lower side vertices use the cell below as their origin (spill edge).
 //            y: бит 15 — это лава (вода = 0), индекс UV занимает 0..14;
 //               (длина - 1) << 16 — верх воды дальних LOD-чанков сливается
 //            в полосу клеток по X (все четыре угла на одной высоте, один свет); у остальных граней 0
@@ -126,17 +127,19 @@ uint stairs_effective_meta(uint hb, ivec3 cell, uint meta) {
     const uint right = (facing + 1u) & 3u;
     const uint front_id = block_at(hb, cell.x + forward.x, cell.y, cell.z + forward.z);
     const uint back_id = block_at(hb, cell.x - forward.x, cell.y, cell.z - forward.z);
-    const bool front_stairs = ((block_flags[front_id] >> FLAG_SHAPE_SHIFT) & 7u) == 2u;
-    const bool back_stairs = ((block_flags[back_id] >> FLAG_SHAPE_SHIFT) & 7u) == 2u;
+    const uint front_meta = meta_at(hb, cell.x + forward.x, cell.y, cell.z + forward.z);
+    const uint back_meta = meta_at(hb, cell.x - forward.x, cell.y, cell.z - forward.z);
+    const bool front_stairs = ((block_flags[front_id] >> FLAG_SHAPE_SHIFT) & 63u) == 2u && ((front_meta ^ meta)&32u)==0u;
+    const bool back_stairs = ((block_flags[back_id] >> FLAG_SHAPE_SHIFT) & 63u) == 2u && ((back_meta ^ meta)&32u)==0u;
     uint corner = 0u;
     uint side = 0u;
     if (front_stairs) {
-        const uint nf = meta_at(hb, cell.x + forward.x, cell.y, cell.z + forward.z) & 3u;
+        const uint nf = front_meta & 3u;
         if (nf == left) { corner = 1u; side = 0u; }
         else if (nf == right) { corner = 1u; side = 1u; }
     }
     if (corner == 0u && back_stairs) {
-        const uint nb = meta_at(hb, cell.x - forward.x, cell.y, cell.z - forward.z) & 3u;
+        const uint nb = back_meta & 3u;
         if (nb == left) { corner = 2u; side = 0u; }
         else if (nb == right) { corner = 2u; side = 1u; }
     }
@@ -202,24 +205,107 @@ void flush_top_run(uint handle, uint sec, int y, int z) {
     g_run_len = 0;
 }
 
-// Высота поверхности жидкости в клетке — liquid_height в старом Chunk.cpp: если над клеткой та же
-// жидкость, она полная; иначе уровень amount/9 из метаданных (0 = источник, бит 3 = падающая вода).
-float liquid_height(uint hb, int x, int y, int z, uint id) {
-    const bool x_in = x >= 0 && x < 32;
-    const bool z_in = z >= 0 && z < 32;
-    // Над клеткой на самом краю чанка (три оси за границей) соседей мы не знаем.
-    const bool can_look_up = (y + 1 < 32) || (y + 1 == 32 && x_in && z_in);
-    if (can_look_up && block_at(hb, x, y + 1, z) == id) return 1.0;
-    const uint meta = meta_at(hb, x, y, z);
-    // A source/falling column occupies the full cell. The previous 8/9 cap exposed
-    // a narrow strip of terrain (and a gap under neighboring water faces) at shorelines.
-    if ((meta & 8u) != 0u || (meta & 7u) == 0u) return 1.0;
-    const int level = int(meta & 7u);
-    return float(8 - level) / 9.0;
+// The free waterline sits 1/8 of a block below its bank. Joined
+// vertical samples are still pinned to the integer Y plane below.
+const int WATER_FREE_Y64=56;
+float liquid_height_meta(uint id,uint meta) {
+    if ((meta & 8u) != 0u || (meta & 7u) == 0u)
+        return id==7u ? float(WATER_FREE_Y64)/64.0 : 1.0;
+    return float(8u - (meta & 7u)) / 9.0;
 }
 
 uint height16(float h) {
     return uint(clamp(h, 0.0, 1.0) * 65535.0 + 0.5);
+}
+
+const uint LIQUID_SPILL_BIT = 1u << 26u;
+const uint LIQUID_FALL_BIT = 1u << 27u; // visual tag, never part of a corner height
+
+// Fixed clipped water quads in the regular transparent liquid stream.
+const uint WATERLOG_BOX_BIT=1u<<21u;
+// Mirrors Waterlogged::medium; the sprite keeps its own ID in the flora pass.
+uint medium_id(uint id){return id>=182u && id<=188u ? 7u : id;}
+bool logged_shape(uint shape,uint meta){
+    return (meta&128u)!=0u&&(shape==1u||shape==2u||shape==6u||shape==7u||shape==12u);
+}
+bool logged_at(uint hb,ivec3 p,uint id){
+    const uint shape=(block_flags[id]>>FLAG_SHAPE_SHIFT)&63u;
+    return (shape==1u||shape==2u||shape==6u||shape==7u||shape==12u)&&
+        (meta_at(hb,p.x,p.y,p.z)&128u)!=0u;
+}
+bool water_at(uint hb,ivec3 p){
+    const uint id=block_at(hb,p.x,p.y,p.z);
+    return medium_id(id)==7u||logged_at(hb,p,id);
+}
+// Each physical corner is reconstructed identically by the adjacent cells.
+// Four samples fit inside the one-voxel halo, including at chunk corners.
+uint liquid_corner(uint hb, int x, int y, int z, uint id) {
+    float sum = 0.0;
+    int count = 0;
+    for (int ox = -1; ox <= 0; ++ox) {
+        for (int oz = -1; oz <= 0; ++oz) {
+            ivec3 p = ivec3(x + ox, y, z + oz);
+            const uint aid = block_at(hb, p.x, p.y, p.z);
+            if (medium_id(aid) == id) {
+                // No average at a vertical join: the upper voxel touches this
+                // corner at y+1, so lowering it would punch a hole in the shaft.
+                const ivec3 above=p+ivec3(0,1,0);
+                if (id==7u ? water_at(hb,above) : medium_id(block_at(hb,above.x,above.y,above.z))==id)
+                    return 65535u;
+                sum += liquid_height_meta(id,meta_at(hb, p.x, p.y, p.z));
+            } else if (id == 7u && logged_at(hb, p, aid)) {
+                // Slim shapes and lower slabs/stairs share the waterline.
+                // Top-half slabs/stairs hold their water below the solid cap.
+                const uint shape=(block_flags[aid]>>FLAG_SHAPE_SHIFT)&63u;
+                if((shape==1u||shape==2u)&&(meta_at(hb,p.x,p.y,p.z)&32u)!=0u)continue;
+                if(water_at(hb,p+ivec3(0,1,0)))return 65535u;
+                sum += float(WATER_FREE_Y64)/64.0;
+            } else continue;
+            ++count;
+        }
+    }
+    return count > 0 ? height16(sum / float(count)) : 0u;
+}
+
+bool water_part(ivec3 v,uvec2 range){
+    for(uint i=0u;i<range.x;++i){
+        const uvec2 box=shape_boxes[range.y+i];
+        const ivec3 lo=ivec3(box.x&127u,(box.x>>7u)&127u,(box.x>>14u)&127u);
+        const ivec3 hi=ivec3((box.x>>21u)&127u,box.y&127u,(box.y>>7u)&127u);
+        if(all(greaterThanEqual(v,lo))&&all(lessThan(v,hi)))return false;
+    }
+    return true;
+}
+void emit_logged_water(uint hb,uint handle,uint sec,ivec3 p,uint shape,uint meta,uvec2 boxes){
+    const bool upper=(meta&32u)!=0u;
+    const bool cut=shape==1u||shape==2u;
+    const int count=cut?4:1;
+    const int waterline=water_at(hb,p+ivec3(0,1,0))?64:WATER_FREE_Y64;
+    for(int i=0;i<count;++i){
+        const ivec3 lo=cut?ivec3((i&1)*32,upper?0:32,(i>>1)*32):ivec3(0);
+        ivec3 hi=cut?lo+ivec3(32):ivec3(64);
+        const ivec3 pivot=(lo+hi)/2;
+        if(cut&&!water_part(pivot,boxes))continue;
+        const bool at_top=hi.y==64;
+        if(at_top)hi.y=waterline;
+        const uint a=uint(lo.x|(lo.y<<7)|(lo.z<<14)|(hi.x<<21));
+        const uint b=uint(hi.y|(hi.z<<7));
+        for(int f=0;f<6;++f){
+            const int axis=f>>1;
+            const bool pos=(f&1)==0;
+            const int border=pos?hi[axis]:lo[axis];
+            // Internal quarter-plane is either another wet quarter or solid stair.
+            if(border!=0&&border!=64&&!(axis==1&&pos&&at_top))continue;
+            ivec3 n=p;n[axis]+=pos?1:-1;
+            const uint id=block_at(hb,n.x,n.y,n.z);
+            if(medium_id(id)==7u||((block_flags[id]&FLAG_TRANSPARENT)==0u)||logged_at(hb,n,id))continue;
+            const uint rect=rect_lut[(7u*6u+uint(f))*256u]&0x7FFFu;
+            uvec4 rec=make_rec(p.x,p.y,p.z,uint(f),light_at(hb,n.x,n.y,n.z),rect,a,b);
+            // make_rec masks ordinary rect fields; the box type is a stream tag.
+            rec.y|=WATERLOG_BOX_BIT;
+            emit(handle,KIND_LIQUID,sec,rec);
+        }
+    }
 }
 
 void main() {
@@ -255,7 +341,7 @@ void main() {
 #endif
 
     for (int x = first_x; x < last_x; ++x) {
-        const uint id = read_channel(hb, 0u, uint((y * 32 + z) * 32 + x));
+        uint id = read_channel(hb, 0u, uint((y * 32 + z) * 32 + x));
         const uint fl = block_flags[id];
         if ((fl & (FLAG_FLORA | FLAG_LIQUID | FLAG_SHAPED)) == 0u) continue;
         const ivec3 cell = ivec3(x, y, z);
@@ -266,7 +352,7 @@ void main() {
 #elif OPTICRAFT_MISC_STAGE == 2
         if ((fl & FLAG_SHAPED) != 0u || (fl & FLAG_FLORA) == 0u) continue;
 #elif OPTICRAFT_MISC_STAGE == 3
-        if ((fl & (FLAG_SHAPED | FLAG_FLORA)) != 0u) continue;
+        if ((fl & (FLAG_SHAPED | FLAG_FLORA)) != 0u && medium_id(id)==id) continue;
 #endif
         // Порядок как у CPU: сначала форма, затем флора, затем жидкость.
 #if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 1
@@ -328,17 +414,19 @@ void main() {
                         const ivec3 low=n-ivec3(0,1,0);
                         const uint hi=block_at(hb,high.x,high.y,high.z);
                         const uint lo=block_at(hb,low.x,low.y,low.z);
-                        const uint af=block_flags[block_at(hb,cell.x,cell.y+1,cell.z)];
-                        const uint bf=block_flags[block_at(hb,cell.x,cell.y-1,cell.z)];
+                        const uint above=block_at(hb,cell.x,cell.y+1,cell.z);
+                        const uint af=block_flags[above];
+                        const uint below=block_at(hb,cell.x,cell.y-1,cell.z);
+                        const uint bf=block_flags[below];
                         // Подъём: полный блок сбоку и свободная верхняя грань нижнего провода.
                         up=((block_flags[hi]>>FLAG_SHAPE_SHIFT)&63u)==5u &&
                             (meta_at(hb,high.x,high.y,high.z)&7u)==0u &&
-                            (nf&FLAG_SHAPE_CULLS)!=0u && ns==0u &&
-                            !((af&FLAG_SHAPE_CULLS)!=0u && ((af>>FLAG_SHAPE_SHIFT)&63u)==0u);
+                            (((nf&FLAG_SHAPE_CULLS)!=0u || nid==42u) || nid==260u || (nid>=784u && nid<=799u)) && ns==0u &&
+                            !(((af&FLAG_SHAPE_CULLS)!=0u || above==42u) && ((af>>FLAG_SHAPE_SHIFT)&63u)==0u);
                         down=((block_flags[lo]>>FLAG_SHAPE_SHIFT)&63u)==5u &&
                             (meta_at(hb,low.x,low.y,low.z)&7u)==0u &&
-                            (bf&FLAG_SHAPE_CULLS)!=0u && ((bf>>FLAG_SHAPE_SHIFT)&63u)==0u &&
-                            !((nf&FLAG_SHAPE_CULLS)!=0u && ns==0u);
+                            (((bf&FLAG_SHAPE_CULLS)!=0u || below==42u) || below==260u || (below>=784u && below<=799u)) && ((bf>>FLAG_SHAPE_SHIFT)&63u)==0u &&
+                            !(((nf&FLAG_SHAPE_CULLS)!=0u || nid==42u) && ns==0u);
                     }
                     const bool diode=nid==163u||nid==164u||nid==680u;
                     bool component=ns==4u || ns==11u || (nid>=157u&&nid<=162u) || diode ||
@@ -346,7 +434,7 @@ void main() {
                     if(mount==0u){
                         if(diode)component=all(equal(step,floor_dirs[nm&3u]))||all(equal(step,-floor_dirs[nm&3u]));
                         else if(nid==511u)component=nm<4u&&dir==nm;
-                        else if(nid==683u)component=true;
+                        else if(nid==1281u||nid==427u||nid==683u||nid==927u||nid==973u||(nid>=978u&&nid<=980u)||nid==983u)component=true;
                     }
                     if(direct||up||down||component)arms|=1u<<dir;
                     if(up)rising|=1u<<dir;
@@ -383,7 +471,8 @@ void main() {
                 const uint rect=rect_lut[(liquid*6u+2u)*256u]&0x7FFFu;
                 emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,2u,light_at(hb,x,y+1,z),rect,lo,hi));
             }
-            const uvec2 index = shape_index[shape * 256u + meta];
+            const uvec2 index = shape_index[shape * 256u + (logged_shape(shape,raw_meta)?(meta&127u):meta)];
+            if(logged_shape(shape,raw_meta))emit_logged_water(hb,handle,sec,cell,shape,raw_meta,index);
             for (uint b = 0u; b < index.x; ++b) {
                 uvec2 box = shape_boxes[index.y + b];
                 const int lo[3] = int[3](int(box.x & 127u), int((box.x >> 7u) & 127u), int((box.x >> 14u) & 127u));
@@ -450,12 +539,13 @@ void main() {
 #endif
 #if OPTICRAFT_MISC_STAGE == 0 || OPTICRAFT_MISC_STAGE == 2
         if ((fl & FLAG_FLORA) != 0u) {
-            if (skip_flora) continue;
+            if (!skip_flora) {
             const uint rect = rect_lut[(id * 6u + 2u) * 256u] & 0x7FFFu;   // uv_top
             const uint light = light_at(hb, x, y, z);
             emit(handle, KIND_FLORA, sec, make_rec(x, y, z, 6u, light, rect, 0u, 0u));
             emit(handle, KIND_FLORA, sec, make_rec(x, y, z, 7u, light, rect, 0u, 0u));
-            continue;
+            }
+            if(medium_id(id)==id)continue;
         }
 
 #endif
@@ -464,6 +554,7 @@ void main() {
         // Сначала только видимость граней (шесть чтений соседей): клетка внутри толщи воды не даёт ни одной
         // грани, и считать для неё высоты углов (до 16 чтений блоков плюс метаданные) незачем. Раньше высоты
         // считались до проверки граней, и объём глубокого океана стоил мешеру столько же, сколько его поверхность.
+        id=medium_id(id);
         uint visible = 0u;
         for (int f = 0; f < 6; ++f) {                               // +X, -X, +Y, -Y, +Z, -Z
             const bool pos = (f & 1) == 0;
@@ -472,36 +563,22 @@ void main() {
             n[f >> 1] += pos ? 1 : -1;
             const uint nid = block_at(hb, n.x, n.y, n.z);
             // Та же жидкость рядом: поверхности клеток совпадают по общим углам, стенок не нужно.
-            if (nid == id) continue;
+            if (medium_id(nid) == id || (id==7u&&logged_at(hb,n,nid))) continue;
             // Грань видна, только если с той стороны воздух или прозрачный не жидкий блок.
             if ((block_flags[nid] & FLAG_LIQUID_STATE) != 0u || (block_flags[nid] & FLAG_TRANSPARENT) == 0u) continue;
             visible |= 1u << uint(f);
         }
         if (visible == 0u) continue;
+        const bool falling_water=id==7u && (meta_at(hb,x,y,z)&8u)!=0u;
 
-        // Высоты поверхности в четырёх углах клетки: среднее по тем из четырёх клеток вокруг угла,
-        // где та же жидкость (liquid_corner в старом Chunk.cpp). hc[cx][cz], cx/cz — смещение угла.
-        float hc[2][2];
-        for (int cx = 0; cx < 2; ++cx) {
-            for (int cz = 0; cz < 2; ++cz) {
-                float sum = 0.0;
-                int count = 0;
-                for (int ox = -1; ox <= 0; ++ox) {
-                    for (int oz = -1; oz <= 0; ++oz) {
-                        const int ax = x + cx + ox;
-                        const int az = z + cz + oz;
-                        if (block_at(hb, ax, y, az) != id) continue;
-                        sum += liquid_height(hb, ax, y, az, id);
-                        ++count;
-                    }
-                }
-                hc[cx][cz] = count > 0 ? sum / float(count) : 0.0;
-            }
-        }
-        const uint h00 = height16(hc[0][0]);
-        const uint h10 = height16(hc[1][0]);
-        const uint h01 = height16(hc[0][1]);
-        const uint h11 = height16(hc[1][1]);
+        uint hc[2][2];
+        for (int cx = 0; cx < 2; ++cx)
+            for (int cz = 0; cz < 2; ++cz)
+                hc[cx][cz] = liquid_corner(hb, x + cx, y, z + cz, id);
+        const uint h00 = hc[0][0];
+        const uint h10 = hc[1][0];
+        const uint h01 = hc[0][1];
+        const uint h11 = hc[1][1];
 
         for (int f = 0; f < 6; ++f) {                               // +X, -X, +Y, -Y, +Z, -Z
             if ((visible & (1u << uint(f))) == 0u) continue;
@@ -539,7 +616,22 @@ void main() {
             } else if (f == 5) {                                    // -Z
                 c2 = h00; c3 = h10;
             }                                                       // f == 3 (дно) — плоское, нули
-            emit(handle, KIND_LIQUID, sec, make_rec(x, y, z, uint(f), light, rect, c0 | (c1 << 16u), c2 | (c3 << 16u)));
+            uint spill = 0u;
+            // If a side faces air over the same liquid one level down,
+            // land its lower edge on that surface, not on the block grid.
+            if (f != 2 && f != 3 && block_at(hb, n.x, n.y, n.z) == 0u &&
+                medium_id(block_at(hb, n.x, n.y - 1, n.z)) == id) {
+                int ex = x + int(f == 0);
+                int ez = z + int(f == 4);
+                c0 = liquid_corner(hb, ex, y - 1, ez, id);
+                c1 = liquid_corner(hb, ex + int(f >= 4), y - 1, ez + int(f < 2), id);
+                if (c0 < 65535u || c1 < 65535u) spill = LIQUID_SPILL_BIT;
+                else { c0 = 0u; c1 = 0u; }
+            }
+            uvec4 rec = make_rec(x, y, z, uint(f), light, rect, c0 | (c1 << 16u), c2 | (c3 << 16u));
+            rec.x |= spill;
+            if(falling_water && (f<2 || f>3))rec.x|=LIQUID_FALL_BIT;
+            emit(handle, KIND_LIQUID, sec, rec);
         }
 #endif
     }

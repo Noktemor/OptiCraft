@@ -1,6 +1,7 @@
 #pragma once
 #include "entities/effects/Status_Effects.h"
 #include "physics/Liquid_Physics.h"
+#include "world/fluids/Waterlogged.h"
 #include <glm/glm.hpp>
 #include <algorithm>
 #include <cmath>
@@ -34,9 +35,11 @@ template<class Read> int contact_box(glm::vec3 lo,glm::vec3 hi,bool immune,Read&
 inline glm::vec3 body_min(glm::vec3 feet,float radius){return feet-glm::vec3(radius,0,radius);}
 inline glm::vec3 body_max(glm::vec3 feet,float radius,float height){return feet+glm::vec3(radius,height,radius);}
 std::optional<Block_Types> resident_block(const Chunk_Manager&,int,int,int);
+// Shared real waterline (incl. waterlogged shapes) and roof/biome-aware rain.
+bool doused(Chunk_Manager&,glm::vec3 feet,float height,bool rainy);
 inline float drowning(Liquid_Physics::Breath& breath,float dt,std::optional<Block_Types> head,const Status_Effects& effects){
     if(!head||dt<=0.f)return 0.f;
-    const bool wet=*head==Block_Types::Water&&!effects.has(Status_Effect::Water_Breathing);
+    const bool wet=Waterlogged::medium(*head)==Block_Types::Water&&!effects.has(Status_Effect::Water_Breathing);
     return float(breath.tick(dt,wet,Config::breath_max_seconds))*Config::drown_damage*effects.damage_factor();
 }
 inline float drowning(const Chunk_Manager& chunks,Liquid_Physics::Breath& breath,glm::vec3 feet,float height,float dt,const Status_Effects& effects){

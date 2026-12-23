@@ -1,3 +1,5 @@
+namespace Lingering_Potion { struct Cloud; }
+#include "entities/effects/Ember_Arrow.h"
 #include "mobs/Celestial_Progress.h"
 //
 // Created by noktemor on 14.10.2026.
@@ -36,6 +38,9 @@
 
 
 #include "mobs/Player_Armor_View.h"
+#include "mobs/Marsh_Hut_Save.h"
+#include "mobs/Village_Watch_Save.h"
+#include <filesystem>
 #include "world/logic/Piston_Entities.h"
 #include "hud/Minimap.h"
 #include "utils/configs/Config_Player.h"
@@ -51,6 +56,7 @@
 #include "entities/animals/Pig.h"
 #include "entities/animals/Passive_Animal.h"
 #include "entities/animals/Horse.h"
+#include "entities/animals/Pack_Caravan.h"
 #include "entities/hostile/Hostile_Mob.h"
 #include <optional>
 #include "mobs/Boss.h"
@@ -59,6 +65,8 @@
 #include "mobs/Mob_Effect_Source.h"
 #include "mobs/Aquatic_Mob.h"
 #include "mobs/Wild_Mob_Save.h"
+#include "mobs/Cold_Family.h"
+#include "mobs/Storm_Raid_State.h"
 #include "mobs/Pet_Save.h"
 #include "mobs/Horse_Save.h"
 #include <random>
@@ -69,9 +77,12 @@
 #include "world/blocks/Block_Types.h"
 
 class Chunk_Manager;
+class Village_System;
 class Shader;
 
 // Что мобам нужно знать об игроке. Сам Player сюда не передаётся, чтобы мобы не зависели от него.
+namespace Horse_Barding_Visual { struct Pose; }
+
 struct Mob_Player_View {
     glm::vec3 position{0.0f};   // ноги
     float eye_height = 1.62f;
@@ -82,17 +93,24 @@ struct Mob_Player_View {
     glm::vec3 velocity{0.0f}; // нужна для предсказания направления движения игрока
     bool overworld = true;
     bool survival = false;
+    bool can_mount_pig = true;
+    bool pig_guidance = false;
+    bool caravan_guide = false;
+    int caravan_limit = Pack_Caravan::default_limit;
     int iron_armor_pieces = 0;
     Player_Armor_View armor{};
     float melee_strength=0.f;
     bool wears_moon_amulet=false;
     float body_height = 1.8f;
+    int day_count=0;
     bool night = false;         // ночь: пауки нападают на игрока только ночью
     float sky_brightness = 1.0f; // 0..1: яркость неба по времени суток (под открытым небом свет = 15 * это)
     int night_light_floor = 0;   // ночной минимум света (8 при полной луне), см. Day_Night_Cycle
     float spawn_radius = 50.0f;
     int difficulty = 1;
     float horizontal_speed = 0.0f; // блоков/с: от скорости зависит урон удара по мобу
+    bool reef_pressure_active=false;
+    float reef_pressure_remaining=0.f;
 };
 
 // Проверка, свободно ли место для игрока (стоит ли там блок). Даётся Game'ом.
@@ -100,6 +118,9 @@ using Mob_Blocked_Fn = std::function<bool(const glm::vec3&)>;
 
 // Результат, который Game должен применить к игроку и инвентарю после вызова мобов.
 // Все поля по умолчанию «ничего не делать».
+enum class Melee_Affliction : uint8_t { None, Dune_Hunger, Mine_Poison };
+
+enum class Village_Watch_Cue { None, Alarm, Clear };
 struct Mob_Result {
     struct Cue {Audio::Sound sound=Audio::Sound::Hit;glm::vec3 position{};float gain=1.f;unsigned priority=2;};
     std::array<Cue,12> audio{};unsigned audio_count=0;
@@ -109,20 +130,35 @@ struct Mob_Result {
     bool set_riding = false;           // выставить флаг «сидит верхом» у Player
     bool riding = false;
     bool cancel_block_actions = false; // прервать добычу/установку блока (как при посадке и кормлении)
+    std::shared_ptr<Block_Entity> pack_cargo; // approved interaction with a live pack mount
     bool damage_held_tool = false;     // уменьшить прочность инструмента в руке на 1 (только Survival)
+    bool caravan_broken=false;
+    bool cold_family_warning=false;
+    Village_Watch_Cue village_watch_cue=Village_Watch_Cue::None;
+    unsigned swept_hostiles = 0;       // secondary HP-changing hits; not extra swings
     float exhaustion = 0.0f;           // добавить истощение игроку (удар)
     std::optional<glm::ivec3> hostile_explosion;
     std::array<glm::vec3,8> sun_fire_impacts{};
     unsigned sun_fire_count=0;
     std::optional<Celestial_Death::Solar_Blast> solar_death_blast;
-    struct Potion_Throw {glm::vec3 origin,velocity;Block_Types type=Block_Types::Potion_Slowness;};
+    struct Potion_Throw {
+        glm::vec3 origin,velocity;
+        Block_Types type=Block_Types::Potion_Slowness;
+        Rime_Archer::Arrow_Mark arrow_mark=Rime_Archer::Arrow_Mark::None;
+    };
     std::vector<Potion_Throw> witch_throws;
     std::vector<int> jellyfish_hits; // environmental sting; intentionally bypasses standard armor reduction
     int player_damage = 0;             // compatibility total
-    struct Player_Hit {int damage;std::optional<glm::vec3> source;};
+    struct Player_Hit {
+        int damage;std::optional<glm::vec3> source;
+        Melee_Affliction affliction=Melee_Affliction::None;
+        std::uint64_t body_contact=0;
+    };
     std::vector<Player_Hit> player_hits;
-    void add_player_hit(int damage,std::optional<glm::vec3> source={}) {
-        if(damage>0){player_damage+=damage;player_hits.push_back({damage,source});}
+    std::optional<glm::vec3> reef_pressure;
+    void add_player_hit(int damage,std::optional<glm::vec3> source={},Melee_Affliction affliction=Melee_Affliction::None,
+                        std::uint64_t body_contact=0) {
+        if(damage>0){player_damage+=damage;player_hits.push_back({damage,source,affliction,body_contact});}
     }
 };
 
@@ -135,7 +171,13 @@ struct Mob_Interact_Input {
     bool right_click = false;
     float projectile_damage=0.f;
     std::optional<Potion_Info> projectile_effect;
+    Ember_Arrow::Ignition projectile_ignition;
+    bool projectile_beacon_mark=false;
+    Ember_Arrow::Ignition melee_ignition; // credited selected-sword action only, no world/block fire
+    bool uncredited_projectile=false;
+    const Chunk_Manager* world=nullptr;
     bool left_click = false;
+    bool sword_sweep_ready = false; // player physics sampled after the ordinary cooldown gate
     bool survival = false;
     Block_Types held_block = Block_Types::Air;
     Item_Stack held_stack;
@@ -160,7 +202,11 @@ public:
     void stage_piston_entities(Piston_Entities::Transaction& tx,
         std::optional<Piston_Entities::Box> rider,
         const std::function<void(Piston_Entities::Push)>& move_rider);
-    void damage_environment(const glm::vec3& center, const Chunk_Manager& chunks,Dropped_Item_Manager& drops);
+    void damage_environment(const glm::vec3& center,Chunk_Manager& chunks,Dropped_Item_Manager& drops,bool rainy=false);
+    unsigned startle_at_thunder(glm::vec3 center,Chunk_Manager& chunks);
+    void open_storm_raid(bool enabled,uint32_t seed,Storm_Raid_State::State state) noexcept;
+    Storm_Raid_State::State storm_raid_state() const noexcept {return m_storm_state;}
+    void offer_storm_raid(glm::ivec3 site,uint64_t strike,const Mob_Player_View&,Chunk_Manager&);
     bool equip_hostile_armor_in_cell(glm::ivec3 p,Item_Stack& source);
     void visit_pressure_bodies(const std::function<void(glm::vec3,float)>& visit) const;
     void shutdown();     // выход из игры: clear() + сброс кэша моделей (порядок важен, см. выше)
@@ -168,6 +214,16 @@ public:
 
     // Выключение спавна врагов также убирает уже существующих.
     void set_hostiles_enabled(bool enabled);
+    void open_web_riders(bool enabled,uint32_t seed,int last_day) noexcept {
+        m_web_riders=enabled;m_web_seed=seed;m_web_last_day=last_day;m_web_retry=0;
+        if(!enabled)m_sleeping_wild.clear_compounds(Wild_Mob_Save::Compound_Family::Web);
+    }
+    int web_rider_last_day() const noexcept {return m_web_last_day;}
+    void open_bird_raids(bool enabled,uint32_t seed,int last_day) noexcept {
+        m_bird_raids=enabled;m_bird_seed=seed;m_bird_last_day=last_day;m_bird_retry=0;
+        if(!enabled)m_sleeping_wild.clear_compounds(Wild_Mob_Save::Compound_Family::Bird);
+    }
+    int bird_raid_last_day() const noexcept {return m_bird_last_day;}
 
     // Какой биом в точке мира (Game отдаёт World_Generator). Нужен правилам спавна по биомам:
     // см. natural_spawn_allowed() в Mobs_Update.cpp. Без него правила не действуют.
@@ -183,7 +239,9 @@ public:
     // Лошади, посадка/высадка и синхронизация позиции всадника. Вызывается из Game::update_gameplay
     // до камеры, чтобы картинка не отставала от седла.
     Mob_Result update_frame(float dt, const Mob_Player_View& player, const Mob_Blocked_Fn& blocked,
-                            Chunk_Manager& chunks);
+                            Chunk_Manager& chunks,Dropped_Item_Manager* drops=nullptr);
+    std::shared_ptr<Block_Entity> ridden_pack_cargo()const;
+    bool pack_cargo_reachable(const std::shared_ptr<Block_Entity>& cargo,glm::vec3 player,const Chunk_Manager& chunks)const;
     void set_ride_input(const Horse_Ride_Input& input) {
         const bool jump = m_ride_input.jump || input.jump;
         const bool toggle = m_ride_input.sprint_toggle || input.sprint_toggle;
@@ -192,7 +250,10 @@ public:
     void clear_ride_input() { m_ride_input = {}; }
     void advance_attack_cooldown(float) { if (m_attack_cooldown > 0) --m_attack_cooldown; }
     void request_dismount() { m_dismount_requested = true; }
-    bool is_riding() const { return m_ridden_horse != nullptr || m_ridden_slime != nullptr; }
+    bool is_riding() const { return m_ridden_horse != nullptr || m_ridden_slime != nullptr || m_ridden_pig != nullptr; }
+    bool riding_pig() const noexcept { return m_ridden_pig != nullptr; }
+    enum class Pig_Boost_Start { Refused, Busy, Need_Carrot, Accepted };
+    Pig_Boost_Start try_pig_boost(const Mob_Player_View&,const Chunk_Manager&,Inventory&);
     bool riding_slime() const {return m_ridden_slime!=nullptr;}
     std::shared_ptr<Block_Entity> ridden_cargo() const {return m_ridden_slime&&!m_ridden_slime->is_dying()?m_ridden_slime->cargo:nullptr;}
     void save_carriers(std::ostream&) const;
@@ -226,22 +287,38 @@ public:
     };
     static bool prepare_bosses(std::istream* input,Prepared_Bosses& result) noexcept;
     void install_prepared_bosses(Prepared_Bosses&& prepared) noexcept;
+    Cold_Family::Population& cold_families() noexcept {return m_cold_families;}
+    void open_village_watch(bool enabled,const std::filesystem::path& path);
+    bool village_watch_tick_needed(int day,bool night) const noexcept {
+        return m_village_watch_ready&&(m_village_watch.left||(night&&day>m_village_watch.day&&day>=2&&day%3==2));
+    }
+    Mob_Result update_village_watch(const Mob_Player_View&,const Village_System&,Chunk_Manager&);
+    bool village_watch_needs_snapshot() const noexcept {return m_village_watch_ready&&m_village_watch.day>=2;}
+    void save_village_watch(std::ostream&) const;
+    void open_marsh_huts(bool enabled,const std::filesystem::path& path);
+    bool marsh_huts_need_snapshot() const noexcept {return m_marsh_huts_ready&&!m_marsh_huts.empty();}
+    void save_marsh_huts(std::ostream&) const;
     void save_wild(std::ostream&) const;
     void load_wild(std::istream& in){m_sleeping_wild.load(in,Wild_Mob_Save::valid_equipment);m_wild_restore_grace=20;}
     // place_beside=true — поставить игрока рядом с лошадью (обычная высадка); false — оставить
     // на месте (игрока уже переместили, например, телепорт или респавн).
-    Mob_Result dismount(bool place_beside, const Mob_Player_View& player, const Mob_Blocked_Fn& blocked);
+    Mob_Result dismount(bool place_beside, const Mob_Player_View& player, const Mob_Blocked_Fn& blocked,
+                        const Chunk_Manager* chunks=nullptr);
 
     // --- Взаимодействие игрока (по кадрам) ---------------------------------------------------
     // Ищет ближайшую цель на луче взгляда. Возвращает расстояние до неё или -1. Цель запоминается
     // для interact().
     float aim(const glm::vec3& eye, const glm::vec3& look_dir,float reach=Config::player_attack_reach);
     Mob_Result interact(const Mob_Interact_Input& input, Dropped_Item_Manager& drops);
+    struct Retaliation {float before=0.f,after=0.f;bool killed=false;};
+    std::optional<Retaliation> retaliate_body_melee(std::uint64_t contact,int damage,glm::vec3 player,
+                                                    Dropped_Item_Manager& drops);
     enum class Shear_Result { No_Target,Retry,Applied };
     Shear_Result shear_at_dispenser(glm::ivec3 cell,Item_Stack& tool,Dropped_Item_Manager& drops);
     bool has_held_leads()const;
     bool use_lead_post(glm::ivec3 cell);
     void append_leads(glm::vec3 player,glm::vec3 look,Chunk_Manager& chunks,std::vector<Animal_Lead::Visual>& out)const;
+    void append_horse_barding(glm::vec3 player,const Chunk_Manager& chunks,std::vector<Horse_Barding_Visual::Pose>& out)const;
     std::optional<Mob_Name_Tag::Label> target_name_label() const;
 
     // --- Команды ----------------------------------------------------------------------------
@@ -259,8 +336,14 @@ public:
     // Spawn eggs are inventory-only items, not world blocks.
     static bool is_spawn_egg(Block_Types type);
     bool spawn_from_egg(Block_Types type, const glm::vec3& feet, Chunk_Manager& chunks);      // /summon spider
+    // Called only after an infested block break has committed. True means the
+    // event is consumed; false is transient and did not create any mob.
+    bool release_stone_borer(glm::ivec3 origin,Chunk_Manager& chunks);
     bool hatch_chicks(const glm::vec3& feet,unsigned count);
     bool summon_boss(Boss_Kind kind, const glm::vec3& around, Chunk_Manager& chunks); // /boss
+    Rift_Watch::Admission begin_rift_watch(glm::vec3 player,glm::ivec3 ground,Chunk_Manager&) noexcept;
+    bool take_rift_watch_victory() noexcept {const bool v=m_rift_watch_victory;m_rift_watch_victory=false;return v;}
+    // Seal-only admission. Existing command/egg behavior is intentionally separate.
     struct Boss_Bar_Info {
         std::string name, state;
         float health = 0.0f, max_health = 1.0f;
@@ -273,10 +356,14 @@ public:
     // Брошенный зельем шарик разбился в center: эффект получают все живые мобы в радиусе.
     // Возвращает число мобов, которые получили эффект.
     void visit_cloud_targets(const std::function<void(glm::vec3,float,Status_Effects&)>& visit);
-    int splash_potion(const glm::vec3& center, float radius, const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible={});
+    int apply_instant_cloud(Lingering_Potion::Cloud& cloud,
+        const std::function<bool(glm::vec3,glm::vec3)>& visible,Dropped_Item_Manager* drops);
+    int splash_potion(const glm::vec3& center,float radius,const Potion_Info& potion,
+        const std::function<bool(glm::vec3,glm::vec3)>& visible={},Dropped_Item_Manager* drops=nullptr,int contact_damage=0);
     // Есть ли живой моб, чьё тело (центр на высоте пояса) ближе radius к point.
     // Village golems inspect and attack existing hostile mobs without owning them.
     std::vector<glm::vec3> hostile_positions() const;
+    unsigned zombies_contact_villagers(Village_System& villages,const Chunk_Manager& chunks,glm::vec3 near_player);
     void ambient_sound(Audio::WorldAudio& audio,glm::vec3 eye,unsigned selector) const;
     void minimap_positions(std::vector<Minimap::Marker>& out) const;
     float trace_guardian_shot(glm::vec3 origin,glm::vec3 direction,float reach,float damage=0.f,Dropped_Item_Manager* drops=nullptr) const;
@@ -302,7 +389,7 @@ private:
     float m_spawn_radius = 50.0f;
     int m_difficulty = 1;
     bool m_night = false;
-    enum class Target_Kind { None, Pig, Passive, Horse, Hostile, Boss, Knight, Aquatic };
+    enum class Target_Kind { None, Pig, Passive, Horse, Hostile, Boss, Knight, Aquatic, ColdFamily };
 
     void spawn_missing_pigs(const glm::vec3& player_position, Chunk_Manager& chunks);
     void spawn_missing_passive(Passive_Kind kind, const glm::vec3& player_position, Chunk_Manager& chunks);
@@ -311,19 +398,36 @@ private:
     void spawn_missing_horses(const glm::vec3& player_position, Chunk_Manager& chunks);
     void spawn_missing_hostiles(Hostile_Kind kind, const glm::vec3& player_position, Chunk_Manager& chunks,
                                 float sky_brightness, int night_light_floor);
+    void update_marsh_hut(const Mob_Player_View&,Chunk_Manager&);
+    bool sleep_marsh_resident(const Hostile_Mob&) noexcept;
+    void spawn_mine_spinner(const Mob_Player_View& player,Chunk_Manager& chunks,Mob_Result& result);
     void update_hostiles(float dt, const Mob_Player_View& player, Chunk_Manager& chunks, Dropped_Item_Manager& drops,Mob_Result& result);
+    void note_hostile_death(const Hostile_Mob& target) noexcept;
     // Можно ли виду появиться естественно в этой точке (не /summon). Смотрит в таблицу запретных биомов.
     bool natural_spawn_allowed(const char* species, const glm::vec3& position) const;
     Biome_Lookup m_biome_at;
-    void update_breeding(const glm::vec3& player_position);
+    void update_breeding(const glm::vec3& player_position,const Chunk_Manager& chunks);
 
     Mob_Result mount(Horse& horse, const Mob_Player_View& player);
+    bool update_caravan(const Mob_Player_View& player,const Chunk_Manager& chunks);
+    void release_caravan_from(std::size_t keep) noexcept;
+    int caravan_index(const Horse* animal)const noexcept;
 
+    Cold_Family::Population m_cold_families;
+    Cold_Family::Animal* m_target_cold=nullptr;
     Wild_Mob_Save::Store m_sleeping_wild;
+    // Each discovered anchor reserves one persistent home. A null row belongs
+    // either to a live owner or to an already spent encounter, never to spawn.
+    Village_Watch_Save::Snapshot m_village_watch;
+    bool m_village_watch_ready=false;
+    unsigned m_village_watch_probe=0;
+    Marsh_Hut_Save::Ledger m_marsh_huts;
+    unsigned m_marsh_hut_probe=0;
+    bool m_marsh_huts_ready=false;
     unsigned m_wild_restore_grace=0;
     Celestial_Progress::Progress m_celestial_progress;
     void set_celestial_reward(Boss& boss,bool player_credit,bool award_xp);
-    void wake_wild(const Mob_Player_View&, Chunk_Manager&);
+    void wake_wild(const Mob_Player_View&, Chunk_Manager&, Dropped_Item_Manager&);
     Mob_Nav::System m_navigation; // worker joined in destructor; cleared on dimension switch
     std::vector<std::unique_ptr<Aquatic::Creature>> m_aquatic;
     std::vector<glm::vec3> m_fauna_positions;
@@ -335,6 +439,8 @@ private:
     Aquatic::Creature* m_target_aquatic = nullptr;
     std::mt19937 m_aquatic_rng{0x51a7c3u};
     unsigned m_aquatic_spawn_ticks=0, m_aquatic_kind_cursor=0;
+    unsigned m_reef_restock_ticks=0;
+    unsigned m_reef_pressure_ticks=0;
     uint32_t m_aquatic_school=0, m_pet_tick=0;
     void update_aquatic(float dt, const Mob_Player_View&, Chunk_Manager&, Mob_Result&, Dropped_Item_Manager&);
     bool add_aquatic(Aquatic::Kind, const glm::vec3&, uint32_t, bool persistent=false);
@@ -344,9 +450,25 @@ private:
     std::vector<std::unique_ptr<Passive_Animal>> m_sheep;
     std::vector<std::unique_ptr<Passive_Animal>> m_chickens;
     std::vector<std::unique_ptr<Horse>> m_horses;
+    // Borrowed, bounded, simulation-thread-only links. Cargo remains owned
+    // by each actual horse; no pointer, path or link enters a save.
+    struct Caravan_Link {
+        Horse* animal=nullptr;
+        Pack_Caravan::Trail trail;
+        std::optional<glm::vec3> ground_anchor;
+        std::optional<glm::vec3> goal;
+    };
+    std::array<Caravan_Link,Pack_Caravan::max_members> m_caravan;
+    std::size_t m_caravan_count=0;
+    bool m_caravan_guided_on_foot=false;
     std::vector<std::unique_ptr<Hostile_Mob>> m_hostiles;
     std::vector<std::unique_ptr<Boss>> m_bosses; // старые тестовые боссы
     std::vector<std::unique_ptr<Knight_Ai>> m_knights;
+    bool m_rift_watch_victory=false;
+    bool damage_rift_watch(Boss&,float,glm::vec3,Dropped_Item_Manager*,bool credit) noexcept;
+    template<class Actor> bool instant_potion_hp(Actor& m,int delta,glm::vec3 source,Dropped_Item_Manager* drops,
+                                                const Death_Admission* direct_gate=nullptr,bool credit=false);
+    template<class Visit> void for_each_cloud_actor(Visit&& visit);
     // Не уходит из владельца мобов, живёт только до применения результата тика.
     Boss* m_solar_blast_proposer=nullptr;
     void publish_celestial_rewards(Dropped_Item_Manager& drops);
@@ -366,6 +488,38 @@ private:
     std::array<float, 3> m_passive_respawn_cooldown{};
     std::array<float, static_cast<std::size_t>(Hostile_Kind::Count)> m_hostile_respawn_cooldown{};
     unsigned m_dungeon_spawner_ticks = 0;
+    unsigned m_cave_skeleton_ticks = 0;
+    bool m_web_riders=false;
+    uint32_t m_web_seed=0;
+    int m_web_last_day=-1;
+    unsigned m_web_retry=0;
+    struct Web_Pair {std::size_t spider;std::size_t rider;};
+    void spawn_web_rider(const Mob_Player_View&,Chunk_Manager&);
+    void unlink_web_pair(uint64_t,const char* reason) noexcept;
+    void reap_web_riders() noexcept;
+    std::optional<Web_Pair> web_pair(Chunk_Manager&);
+    bool web_seat_valid(const Hostile_Mob&,const Hostile_Mob&,Chunk_Manager&) const;
+    bool m_storm_raid=false;
+    uint32_t m_storm_seed=0;
+    unsigned m_storm_resume=0,m_storm_retry=0;
+    Storm_Raid_State::State m_storm_state;
+    std::unique_ptr<Hostile_Mob> m_storm_omen;
+    void update_storm_raid(float dt,const Mob_Player_View&,Chunk_Manager&,Mob_Result&);
+    bool admit_storm_riders(glm::vec3 origin,const Mob_Player_View&,Chunk_Manager&);
+    bool m_bird_raids=false;
+    uint32_t m_bird_seed=0;
+    int m_bird_last_day=-1;
+    unsigned m_bird_retry=0;
+    struct Bird_Pair {std::size_t rider;Passive_Animal* bird;};
+    void spawn_bird_raid(const Mob_Player_View&,Chunk_Manager&);
+    void unlink_bird_raid(uint64_t,const char*) noexcept;
+    void reap_bird_raids() noexcept;
+    std::optional<Bird_Pair> bird_pair(Chunk_Manager&);
+    void sleep_bird_raid(glm::vec3 player,float limit,Chunk_Manager&);
+    void wake_bird_raid(const Mob_Player_View&,float range,Chunk_Manager&);
+    bool bird_seat_valid(const Passive_Animal&,const Hostile_Mob&,glm::vec3 feet,Chunk_Manager&) const;
+    unsigned m_nether_watch_probe=0;
+    std::array<unsigned,2> m_nether_restock{};
     float m_horse_respawn_cooldown = 0.0f;
     unsigned m_attack_cooldown = 0;
     float m_herd_update_timer = 0.0f;
@@ -378,6 +532,7 @@ private:
 
     // Езда. Указатель на лошадь стабилен, потому что лошади лежат в unique_ptr.
     Horse* m_ridden_horse = nullptr;
+    Pig* m_ridden_pig = nullptr;
     glm::vec3 m_last_seat_position{0.0f}; // где мы поставили игрока в прошлом кадре (чтобы заметить телепорт)
     Horse_Ride_Input m_ride_input;
     bool m_dismount_requested = false;

@@ -35,6 +35,9 @@ public:
     // prior to this call and correct transfer->compute barriers inserted.
     void record(VkCommandBuffer cmd, uint32_t count, const GpuFrustum& planes,
                 const std::array<float,4>& depth = {}, uint32_t nearOnly = 0) const;
+    // Caller owns this frame-slot descriptor and has waited for its prior fence.
+    // Same-sized alternate draw table, used only for visual first-frame preview.
+    bool setDrawSource(VkBuffer source,VkDeviceSize bytes);
     void shutdown(); // must not destroy before all referencing GPU work finishes
     uint32_t maxJobs() const noexcept { return maxJobs_; }
     VkBuffer culledDrawBuffer() const noexcept { return buffers_.buffers[3]; }

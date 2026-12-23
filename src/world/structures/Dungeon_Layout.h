@@ -24,6 +24,9 @@ struct Dungeon_Layout {
     std::vector<Dungeon_Block> chests;
     Dungeon_Block spawner{};
     std::array<Dungeon_Block,3> signal_stations{};
+    // Optional overlay coordinates; base blocks retain the original dungeon.
+    std::array<Dungeon_Block,3> stone_borer_nests{};
+    uint8_t stone_borer_nest_count=0;
     int size_x=0,size_y=0,size_z=0;
 };
 

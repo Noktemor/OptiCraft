@@ -49,17 +49,35 @@ void caveSpawnCell(int cx,int cz,uint worldSeed){
    // A branch has at most half its parent's remaining life. This bound also
    // covers chambers and prevents irrelevant walkers leaving the height atlas.
    if(!caveReachable(w.x,w.z,float(w.life)+32.0f))break;
+#ifdef __cplusplus
+   if(!couldReachDemand(w.x,w.z,w.life))break;
+#endif
    bool shaft=w.shaft && age<14;
+#ifdef __cplusplus
+   if(couldEmitRadius(w.x,w.z)){
+#endif
    precise float nr=caveField(w.x,w.y,w.z,0.03f,0.0f,0.0f,400.0f);
    precise float rr=w.r*(0.85f+0.15f*nr);
    caveEmit(w.x,w.y,w.z,rr,rr*0.7f,shaft?1u:0u);
+#ifdef __cplusplus
+   }
+#endif
    if(age>20 && !shaft && caveUni(rng)<0.015f){float radius=caveRange(rng,6.0f,12.5f);caveEmit(w.x,w.y,w.z,radius,radius*0.6f,0u);}
    w.yaw+=0.10f*caveField(w.x,w.y,w.z,0.02f,0.0f,50.0f,900.0f);
    if(shaft)w.pitch+=0.25f*(-1.25f-w.pitch);
    else{w.pitch+=0.05f*caveField(w.x,w.y,w.z,0.02f,300.0f,0.0f,20.0f);w.pitch=clamp(w.pitch,-0.4f,0.4f);}
+#ifdef __cplusplus
+   if(clip_field_){
+       if(w.y<-50.0f)w.pitch=max(w.pitch,0.25f);
+       if(!shaft && w.pitch>-0.25f && w.y>float(caveHeight(int(floor(w.x)),int(floor(w.z))))-14.0f)
+           w.pitch=-0.25f;
+   }else
+#endif
+   {
    int h=caveHeight(int(floor(w.x)),int(floor(w.z)));
    if(w.y<-50.0f)w.pitch=max(w.pitch,0.25f);
    if(!shaft && w.y>float(h)-14.0f)w.pitch=min(w.pitch,-0.25f);
+   }
    precise float cp=caveCos(w.pitch);
    w.x+=cp*caveCos(w.yaw);w.y+=caveSin(w.pitch);w.z+=cp*caveSin(w.yaw);--w.life;++age;
    if(age>10 && w.budget>0 && caveUni(rng)<0.008f){

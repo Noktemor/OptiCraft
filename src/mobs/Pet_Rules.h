@@ -14,7 +14,7 @@ struct State {
     void tick(){for(auto p:{&love,&cooldown,&baby,&bite})if(*p)--*p;}
     void bred(){love=0;cooldown=cooldown_ticks;}
 };
-inline bool meat(Block_Types b){using B=Block_Types;return b==B::Raw_Porkchop||b==B::Cooked_Porkchop||b==B::Raw_Beef||b==B::Cooked_Beef||b==B::Raw_Chicken||b==B::Cooked_Chicken||b==B::Raw_Horse_Meat||b==B::Cooked_Horse_Meat;}
+inline bool meat(Block_Types b){using B=Block_Types;return b==B::Raw_Porkchop||b==B::Cooked_Porkchop||b==B::Raw_Beef||b==B::Cooked_Beef||b==B::Raw_Chicken||b==B::Cooked_Chicken||b==B::Raw_Rabbit||b==B::Cooked_Rabbit||b==B::Raw_Mutton||b==B::Cooked_Mutton||b==B::Raw_Horse_Meat||b==B::Cooked_Horse_Meat;}
 enum class Feed { None, Tame, Heal, Breed };
 inline Feed action(bool tamable,bool tame_food,bool breed_food,const State& s,bool injured){
     if(tamable&&!s.tamed)return tame_food&&!s.baby?Feed::Tame:Feed::None;

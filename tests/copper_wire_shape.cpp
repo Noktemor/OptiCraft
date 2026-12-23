@@ -6,7 +6,7 @@
 
 using B=Block_Types;
 Block_Registry::Block_Registry(){
-    m_properties.resize(1024);
+    m_properties.resize(1400);
     auto& stone=m_properties[unsigned(B::Stone)];
     stone.is_solid=stone.is_opaque=true;
     m_properties[unsigned(B::Copper_Wire)].shape=Block_Shape::Wire;
@@ -34,8 +34,12 @@ int main(){
     }
     cells.clear();put(p+glm::ivec3(1,0,0),B::Stone);put(p+glm::ivec3(1,1,0),B::Copper_Wire);
     assert(shape(0).arms==10u&&shape(0).rises==2u);
+    for(auto t:{B(260),B(784),B(799)}){put(p+cardinal[1],t);assert(shape(0).rises==2u);}
     put(p+glm::ivec3(0,1,0),B::Stone);
     assert(shape(dot_bit).arms==0u&&shape(dot_bit).rises==0u);
+    for(auto t:{B::Lectern,B::Lightning_Rod,B::Signal_Target,B::Signal_Chest,B::Record_Player,B::Tension_Hook,B::Echo_Sensor,B::Tuned_Echo}){
+        cells.clear();put(p+cardinal[1],t);assert(shape(dot_bit).arms==10u);
+    }
     cells.clear();put(p+cardinal[1],B::Repeater,Block_Meta::facing_north);
     assert(shape(dot_bit).arms==0u);
     put(p+cardinal[1],B::Repeater,Block_Meta::facing_east);
@@ -46,4 +50,12 @@ int main(){
     assert(shape(dot_bit).arms==0u);
     cells.clear();put(p+glm::ivec3(0,1,0),B::Copper_Wire,1);
     assert(shape(1).arms==2u&&shape(1|dot_bit).arms==2u);
+    Shape_Box boxes[16];
+    for(unsigned mount=0;mount<6;++mount){
+        assert(shape_boxes(Block_Shape::Rod,uint8_t(16|mount),boxes)==2);
+        assert(boxes[1].lo[mount/2]==((mount&1)?.75f:0.f));
+    }
+    assert(shape_boxes(Block_Shape::Rod,0,boxes)==1);
+    assert(shape_boxes(Block_Shape::Lectern,0,boxes)==3);
+    assert(shape_boxes(Block_Shape::Lectern,4,boxes)==4);
 }

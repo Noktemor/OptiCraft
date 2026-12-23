@@ -1,5 +1,17 @@
+#include "world/chunks/Far_Horizon_Distant_Mask.h"
+#include "world/chunks/Orgasm_Far_Voxel.h"
+#include "world/chunks/Orgasm_Far_Saved_Producer.h"
+#include "world/chunks/Orgasm_Region_Forecast.h"
+#include "rendering/vulkan/streaming/Visual_Chunk_Snapshot.h"
+#include "utils/profiling/Mesh_Trace.h"
+#include "utils/profiling/Save_Phase_Trace.h"
+#include "utils/profiling/Orgasm_Memory_Trace.h"
+#include "world/fluids/Waterlogged.h"
+#include "world/fluids/Frost_Step.h"
+#include "world/enchanting/Anvil_Wear.h"
 #include "world/storage/Coffer_Payload.h"
 #include "utils/concurrency/Thread_Startup.h"
+#include "world/chunks/Orgasm_Host_Memory_Sampler.h"
 #include "world/logic/Hopper_Unload.h"
 #include "world/blocks/Prepared_Chest_Publication.h"
 #include "world/blocks/Chest_Visual.h"
@@ -14,7 +26,11 @@
 #include "utils/configs/Config_World.h"
 #include "utils/profiling/Profiler.h"
 #include "world/chunks/Chunk_Manager.h"
-#include "world/chunks/ChunkLoadScanBudget.h"
+#include "world/storage/World_Chunk_Read.h"
+#include "world/chunks/Orgasm_Region_Deadlines.h"
+#include "world/chunks/Orgasm_Admission.h"
+#include "world/chunks/Orgasm_Window.h"
+#include "world/chunks/Orgasm_Surface_Lane.h"
 #include "world/chunks/GpuVisualScanPolicy.h"
 #include "world/chunks/GpuRegionStreamingOrder.h"
 #include "world/chunks/Visual_Render_Distance.h"
@@ -31,6 +47,10 @@
 #include "world/structures/Fortress_Loot.h"
 #include "world/structures/Nether_Loot.h"
 #include "world/structures/Rift_Loot.h"
+#include "world/structures/Rift_Pass_Cache.h"
+#include "world/structures/End_City_Loot.h"
+#include "world/structures/End_Ship.h"
+#include "world/structures/Rift_Equipment_Rewards.h"
 #include "world/structures/Beacon_Logic.h"
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
 #include "rendering/vulkan/worldgen/VulkanMaterialWorldgen.h"
@@ -102,6 +122,76 @@ namespace {
 
 namespace { std::atomic<uint64_t> next_chunk_lookup_identity{1}; }
 
+#if defined(__linux__)
+static Host_Memory_Sampler::Sample read_host_memory() {
+    // Host reclaimable RAM constrained by the visible cgroup2 hierarchy.
+    linux_resource_limits::Memory_Sample sample;
+    if (auto* f = std::fopen("/proc/meminfo", "r")) {
+        char line[256]; unsigned long long total = 0, available = 0, value = 0;
+        bool have_total = false, have_available = false;
+        while (std::fgets(line, sizeof(line), f)) {
+            if (std::sscanf(line, "MemTotal: %llu kB", &value) == 1) { total = value; have_total = true; }
+            if (std::sscanf(line, "MemAvailable: %llu kB", &value) == 1) { available = value; have_available = true; }
+            if (have_total && have_available) break;
+        }
+        std::fclose(f);
+        if (have_total && have_available && total <= UINT64_MAX / 1024 && available <= total)
+            sample = {total * 1024, available * 1024};
+    }
+    try {
+        sample = linux_resource_limits::constrain_memory(sample, linux_resource_limits::cgroup2_ancestors());
+    } catch (...) { /* host estimate remains usable if the group cannot be read */ }
+    return {sample.total,sample.available};
+}
+static Host_Memory_Sampler::Sample sample_and_trim_host_memory() {
+#if defined(__GLIBC__)
+#if __GLIBC_PREREQ(2,33)
+    // This is called exclusively by the process-wide background sampler.
+    // Never trim from the owner fallback: allocator arena locks can wait.
+    static const bool trimEnabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_ALLOCATOR_TRIM");return !v||v[0]!='0';}();
+    static auto next=std::chrono::steady_clock::time_point{};
+    static int64_t lastTrimRss=-1;
+    if(trimEnabled){
+        const auto now=std::chrono::steady_clock::now();
+        if(now>=next){
+            next=now+std::chrono::seconds(16);
+            const auto before=::mallinfo2();
+            constexpr size_t threshold=128u*1024u*1024u;
+            if(before.fordblks>=threshold&&before.fordblks>=before.arena/4){
+                const bool trace=Mesh_Trace::on();
+                const auto rssBefore=Orgasm_Trace::rss_bytes();
+                constexpr int64_t growth=64ll*1024ll*1024ll;
+                if(rssBefore>=0&&lastTrimRss>=0&&rssBefore<lastTrimRss+growth)return read_host_memory();
+                const auto begin=std::chrono::steady_clock::now();
+                const int reclaimed=::malloc_trim(0);
+                const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now()-begin).count();
+                lastTrimRss=Orgasm_Trace::rss_bytes();
+                if(trace){
+                    const auto after=::mallinfo2();
+                    Mesh_Trace::event("org_allocator_trim",rssBefore,lastTrimRss,
+                        before.fordblks,after.fordblks,elapsed,reclaimed);
+                }
+            }
+        }
+    }
+#endif
+#endif
+    return read_host_memory();
+}
+static Host_Memory_Sampler* process_host_sampler() noexcept {
+    // Host/cgroup state is process-wide, not world-specific. Keep one
+    // periodic reader through dimension switches and manager replacement.
+    static const auto lane=[]() -> std::unique_ptr<Host_Memory_Sampler> {
+        const char* flag=std::getenv("OPTICRAFT_ORGASM_ASYNC_MEMORY");
+        if(flag&&flag[0]=='0')return {};
+        try{return std::make_unique<Host_Memory_Sampler>(sample_and_trim_host_memory);}
+        catch(...){return {};}
+    }();
+    return lane.get();
+}
+#endif
+
 Chunk_Manager::Chunk_Manager(int load_radius, bool allow_legacy_gpu_worldgen, bool graphics_owned_legacy_worldgen)
     : m_chunk_lookup_identity(next_chunk_lookup_identity.fetch_add(1, std::memory_order_relaxed)), m_load_radius(load_radius),
       m_legacy_gpu_worldgen_allowed(allow_legacy_gpu_worldgen || graphics_owned_legacy_worldgen),
@@ -115,6 +205,12 @@ Chunk_Manager::Chunk_Manager(int load_radius, bool allow_legacy_gpu_worldgen, bo
     const size_t capacity = side * side * static_cast<size_t>(2 * (Config::vertical_render_max + 1) + 1) + kPoolHeadroom;
     m_chunk_pool = std::make_unique<Chunk_Slot_Pool>(capacity);
     m_chunk_io = std::make_unique<Chunk_IO>();
+#if defined(__linux__)
+    if(process_host_sampler()){
+        // Bootstrap a small reservation until the first real headroom arrives.
+        m_request_budget.observe_available(1ull<<30,256ull<<20);
+    }
+#endif
 
     // auto (default): adaptively switch off if GPU compute steals render time.
     // OPTICRAFT_GPU_WORLDGEN=off / force for A/B measurements.
@@ -134,6 +230,7 @@ Chunk_Manager::Chunk_Manager(int load_radius, bool allow_legacy_gpu_worldgen, bo
 }
 
 Chunk_Manager::~Chunk_Manager() {
+    m_surface_lane.reset();
     drain_gpu_generation_stop(true);
     stop_workers();
     clear_gpu_worldgen();
@@ -141,19 +238,60 @@ Chunk_Manager::~Chunk_Manager() {
     save_all();
 }
 
-bool Chunk_Manager::save_all() {
+bool Chunk_Manager::save_all(std::shared_ptr<Checkpoint_Chunk_Overlay>* checkpoint_overlay,bool* checkpoint_busy) {
+    if(checkpoint_busy)*checkpoint_busy=false;
+    Save_Phase_Trace::Timer saveTrace("org_save_chunk_phase");
+    collect_work_receipts(); // already durable dirty revisions need not be restaged
+    if(!m_block_entity_snapshot_writable){
+        LOG_ERROR("Chunk_Manager::save_all: existing container snapshot could not be loaded; refusing to overwrite or checkpoint");
+        return false;
+    }
+    saveTrace.mark(1);
     constexpr auto unlimited=std::numeric_limits<size_t>::max();
     if (!resume_pair_edit(unlimited)) {
         if (!m_chunk_io->drain() || !resume_pair_edit(unlimited)) return false;
     }
     const bool registered = resume_chunk_arrival();
+    saveTrace.mark(2,m_chunks.size(),registered);
+    if(checkpoint_overlay&&registered){
+        try{
+            auto overlay=std::make_shared<Checkpoint_Chunk_Overlay>();
+            const auto root=m_world_file.get_path().parent_path();
+            const auto relative=m_world_file.get_region_path(m_generation_folder).lexically_relative(root);
+            bool captured=m_chunk_io->capture_pending_checkpoint(root,*overlay,checkpoint_busy);
+            if(checkpoint_busy&&*checkpoint_busy)return false;
+            if(captured)m_chunks.for_each_until([&](const glm::ivec3&,const Chunk_Ptr& chunk){
+                if(!chunk->needs_work_snapshot())return true;
+                // A current live dirty revision supersedes its accepted
+                // pending predecessor. Do not mark either working copy clean.
+                captured=overlay->add(relative,{chunk->get_chunk_x(),chunk->get_chunk_y(),chunk->get_chunk_z()},
+                                      chunk->get_blocks());
+                return captured;
+            });
+            if(captured){
+                saveTrace.mark(3,overlay->size(),1);
+                saveTrace.mark(4,1); // no mandatory drain: immutable exact overlay
+                saveTrace.mark(5,1); // region pin flushes the base under its lock
+                snapshot_hopper_cooldowns();
+                saveTrace.mark(6,m_block_entities.size());
+                const bool saved=Block_Entity_Store::save(get_block_entities_path(),m_block_entities);
+                saveTrace.mark(7,saved);
+                if(!saved)return false;
+                Mesh_Trace::event("org_save_chunk_overlay",overlay->size(),overlay->bytes());
+                *checkpoint_overlay=std::move(overlay);
+                return true;
+            }
+        }catch(const std::bad_alloc&){}
+        // Bounded capture unavailable: preserve the original drain and retry
+        // semantics. Nothing was consumed or marked durable.
+    }
     bool accepted = true;
     std::vector<Chunk*> captured;
     m_chunks.for_each_until([this, &accepted, &captured](const glm::ivec3&, const Chunk_Ptr& chunk) {
         if (!chunk->needs_work_snapshot()) return true;
-        if (!save_chunk_to_disk(*chunk)) {
+        if (!save_chunk_to_disk(*chunk,true)) {
             // Explicit save may wait for IO; ordinary edits/unload never do.
-            if (!m_chunk_io->drain() || !save_chunk_to_disk(*chunk)) {
+            if (!m_chunk_io->drain() || !save_chunk_to_disk(*chunk,true)) {
                 accepted = false;
                 return false;
             }
@@ -161,8 +299,11 @@ bool Chunk_Manager::save_all() {
         captured.push_back(chunk.get());
         return true;
     });
+    saveTrace.mark(3,captured.size(),accepted);
     const bool written = m_chunk_io->drain();
+    saveTrace.mark(4,written);
     const bool flushed = m_world_file.flush_chunks(m_generation_folder);
+    saveTrace.mark(5,flushed);
     if (!accepted || !written || !flushed || !registered) {
         LOG_ERROR("Chunk_Manager::save_all: uncommitted chunks; world must remain loaded");
         return false;
@@ -171,7 +312,10 @@ bool Chunk_Manager::save_all() {
     // fails. A retry copies the same bytes; future edits mark them dirty again.
     for(Chunk* chunk:captured)chunk->confirm_work_snapshot();
     snapshot_hopper_cooldowns();
-    return Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
+    saveTrace.mark(6,m_block_entities.size());
+    const bool saved=Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
+    saveTrace.mark(7,saved);
+    return saved;
 }
 
 void Chunk_Manager::snapshot_hopper_cooldowns() {
@@ -257,26 +401,56 @@ void Chunk_Manager::set_hopper_chunk_active(int cx, int cy, int cz, bool active)
 }
 
 void Chunk_Manager::set_world_storage(const World_File& world_file, const std::string& generation_folder) {
+    m_far_saved_lane.reset(); // invalidate old saved draw token before rebinding/clearing storage
+    clear_work_receipts();
+    clear_deferred_interior();clear_exact_visual();clear_surface_previews();m_surface_verified_columns.clear();m_surface_refined_columns.clear();m_far_fluid_visual_holds={};
     cancel_all_gpu_promotions();
     if (m_promotion_storage_bound) m_promotion_tracking_safe=false;
     m_promotion_storage_bound=true;
     // Пресет генерации реально меняется (см. Game::switch_generation_type) — сохраняем
     // содержимое контейнеров ПРЕДЫДУЩЕГО пресета, прежде чем переключиться на новый набор,
     // иначе то, что игрок успел положить в сундук, молча терялось бы при возврате назад.
-    if (!m_generation_folder.empty() && m_generation_folder != generation_folder) {
+    if (m_block_entity_snapshot_writable && !m_generation_folder.empty() && m_generation_folder != generation_folder) {
         snapshot_hopper_cooldowns();
         Block_Entity_Store::save(get_block_entities_path(), m_block_entities);
     }
 
     m_world_file = world_file;
     m_generation_folder = generation_folder;
+    // Legacy per-section saves are read/migrated only; the game never creates
+    // new ones in the exclusive working world. Build its bounded index off-owner.
+    m_legacy_index.bind(m_world_file.get_legacy_chunk_path(0,0,0,m_generation_folder).parent_path());
+    m_legacy_plan_pending=true;
+    m_deadline_latency.clear();
+    m_arrival_timing={};
+    m_arrival_liquid_masks.reset();
+    m_arrival_source_masks.reset();
+    m_arrival_lease={};
     // Загрузка индекса только при открытии/смене мира, не в игровом кадре.
     m_gpu_persistence_region=m_world_file.open_region(m_generation_folder);
     if (m_gpu_persistence_region)
         (void)m_gpu_persistence_region->prepare_index();
 
     m_processing_entities.clear();
-    Block_Entity_Store::load(get_block_entities_path(), m_block_entities);
+    const auto container_path=get_block_entities_path();
+    m_block_entity_snapshot_writable=true;
+    if(!Block_Entity_Store::load(container_path,m_block_entities)){
+        // The loader leaves its destination intact on error. It must not
+        // remain active now that this manager is bound to another world.
+        m_block_entities.clear();
+        std::error_code error;
+        const bool existing=std::filesystem::exists(container_path,error);
+        m_block_entity_snapshot_writable=!existing&&!error;
+        if(m_block_entity_snapshot_writable){
+            // A dangling symbolic link names an existing snapshot path.
+            const auto status=std::filesystem::symlink_status(container_path,error);
+            m_block_entity_snapshot_writable=status.type()==std::filesystem::file_type::not_found&&
+                (!error||error==std::errc::no_such_file_or_directory);
+        }
+        if(!m_block_entity_snapshot_writable)
+            LOG_ERROR("Chunk_Manager::set_world_storage: existing container snapshot is unreadable; keeping it unchanged: "+
+                      container_path.string());
+    }
     for (auto& [pos, entity] : m_block_entities) index_processing_entity(pos, entity);
     restore_hopper_cooldowns();
 }
@@ -296,17 +470,32 @@ Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) {
     // только подтверждённый сундук подземелья или шахты при первом обращении.
     if(!m_world_generator)return nullptr;
     const auto c=get_chunk_coords_for_world(wx,wy,wz);
-    if(!is_chunk_loaded(c.x,c.y,c.z) || get_block_world(wx,wy,wz)!=Block_Types::Chest)return nullptr;
+    if(!is_chunk_loaded(c.x,c.y,c.z))return nullptr;
+    const auto block=get_block_world(wx,wy,wz);
+    // Structures write the block grid directly. Generated workstations
+    // start empty and are admitted on first use, like placed workstations.
+    if(block==Block_Types::Scribe_Shelf || block==Block_Types::Lectern || block==Block_Types::Alchemy_Station || Anvil_Wear::is_anvil(block)){
+        if(!Block_Entity_Admission::insert(m_block_entities,m_processing_entities,m_hoppers,
+                m_hoppers_resident,key,c,block_entity_type_for(block),true))return nullptr;
+        return &m_block_entities.find(key)->second;
+    }
+    if(block!=Block_Types::Chest)return nullptr;
     // Placement order is dungeon -> mine -> temple. The most recently
     // generated structure takes precedence if rare site footprints overlap.
     const uint32_t rift=m_world_generator->rift_chest_kind(wx,wy,wz);
-    const bool nether=!rift && m_world_generator->nether_chest_at(wx,wy,wz);
-    const bool fortress=!rift && !nether && m_world_generator->fortress_chest_at(wx,wy,wz);
-    const bool ocean=!rift && !nether && !fortress && m_world_generator->ocean_chest_at(wx,wy,wz);
-    const bool temple=!rift && !nether && !fortress && !ocean && m_world_generator->temple_chest_at(wx,wy,wz);
-    const bool mine=!rift && !nether && !fortress && !ocean && !temple && m_world_generator->mine_chest_at(wx,wy,wz);
-    const bool dungeon=!rift && !nether && !fortress && !ocean && !temple && !mine && m_world_generator->dungeon_chest_at(wx,wy,wz);
-    if(!dungeon && !mine && !temple && !ocean && !fortress && !nether && !rift)return nullptr;
+    const bool lower_well=!rift&&m_world_generator->rift_well_chest_at(wx,wy,wz);
+    bool waystation=false;
+    const bool nether=!rift && !lower_well && m_world_generator->nether_chest_at(wx,wy,wz,&waystation);
+    const bool fortress=!rift && !lower_well && !nether && m_world_generator->fortress_chest_at(wx,wy,wz);
+    bool survey=false,salvage=false;
+    const bool ocean=!rift && !lower_well && !nether && !fortress && m_world_generator->ocean_chest_at(wx,wy,wz,&survey,&salvage);
+    const auto temple=(!rift && !lower_well && !nether && !fortress && !ocean)
+        ? m_world_generator->temple_chest_info(wx,wy,wz) : std::nullopt;
+    const bool mine=!rift && !lower_well && !nether && !fortress && !ocean && !temple && m_world_generator->mine_chest_at(wx,wy,wz);
+    const bool dungeon=!rift && !lower_well && !nether && !fortress && !ocean && !temple && !mine && m_world_generator->dungeon_chest_at(wx,wy,wz);
+    const bool city=!rift && !lower_well && m_world_generator->end_city_chest_at(wx,wy,wz);
+    const bool pass=!rift&&!lower_well&&!city&&m_world_generator->rift_pass_cache_at(wx,wy,wz);
+    if(!dungeon && !mine && !temple && !ocean && !fortress && !nether && !rift && !lower_well && !city && !pass)return nullptr;
     // Fill a detached node before publishing it or changing a neighboring chest.
     // If allocation fails, propagate as before: treating an uninitialized chest as
     // absent could let destruction discard loot. A later access can retry.
@@ -314,12 +503,33 @@ Block_Entity* Chunk_Manager::get_block_entity(int wx, int wy, int wz) {
         Block_Entity_Map staged;
         auto chest=Block_Entity::make(Block_Entity_Type::Chest);
         if(rift)Rift_Loot::fill(chest,m_world_generator->get_seed(),wx,wz,rift);
-        else if(nether)Nether_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(lower_well){
+            // Ordinary cache: assists the same portal, never substitutes a second one.
+            chest.slots[4]={Block_Types::Eye_Of_Ender,1};
+            chest.slots[10]={Block_Types::Torch,4};
+            chest.slots[16]={Block_Types::Bread,1};
+        }
+        else if(city)End_City_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(pass)Rift_Pass_Cache::fill(chest);
+        else if(nether){
+            if(waystation)Nether_Loot::fill_waystation(chest,m_world_generator->get_seed(),wx,wy,wz);
+            else Nether_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        }
         else if(fortress)Fortress_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
-        else if(ocean)Ocean_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
-        else if(temple)Temple_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        else if(ocean){
+            if(salvage)Ocean_Loot::fill_salvage(chest);
+            else if(survey)Ocean_Loot::fill_survey(chest,m_world_generator->get_seed(),wx,wy,wz);
+            else Ocean_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        }
+        else if(temple)Temple_Loot::fill_detected(chest,m_world_generator->get_seed(),wx,wy,wz,*temple);
         else if(mine)Mine_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
         else Dungeon_Loot::fill(chest,m_world_generator->get_seed(),wx,wy,wz);
+        // This detached chest exists only on first access to a generated
+        // container. Initialized entries (including empty ones) have already
+        // returned above; other dimensions and placed chests stay unchanged.
+        if(m_rift_equipment_rewards&&m_world_generator->get_dimension_id()==Dimension_Id::End&&
+           (city||rift==End_Ship::hold_kind))
+            (void)Rift_Equipment_Rewards::temper(chest,m_world_generator->get_seed(),wx,wy,wz);
         staged.emplace(key,std::move(chest));
         if(!Prepared_Chest_Publication::prepare(m_block_entities,staged)) return nullptr;
         auto& entity = Prepared_Chest_Publication::publish(m_block_entities,staged,key);
@@ -513,9 +723,20 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
         }
         return std::pair{first,partner};
     };
-    const auto notify_container=[&](glm::ivec3 p,Block_Entity& e){
+    const auto shelf_mask=[](const Block_Entity& e){
+        return e.type==Block_Entity_Type::Scribe_Shelf?Book_Shelf::occupied(e):0u;
+    };
+    const auto notify_container=[&](glm::ivec3 p,Block_Entity& e,unsigned before){
+        if(e.type==Block_Entity_Type::Scribe_Shelf){
+            const auto changed=before^shelf_mask(e);
+            for(unsigned i=0;i<6;++i)if(changed&(1u<<i)){
+                const auto old=get_block_meta_world(p.x,p.y,p.z);
+                set_block_meta_world(p.x,p.y,p.z,Book_Shelf::changed(old,i));break;
+            }
+            return;
+        }
         if(!container_changed)return;
-        if(!shared_chest_entity(e.type)&&e.type!=Block_Entity_Type::Furnace&&e.type!=Block_Entity_Type::Infusion_Station)return;
+        // The logic manager filters by the live inventory block type.
         container_changed(p);
         if(paired(p,e))container_changed(p+glm::ivec3(e.paired_dx,0,e.paired_dz));
     };
@@ -535,10 +756,13 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
             Hopper_Schedule::Deadline_Admission sender(m_hopper_ready,k);
             const auto d=Hopper::offset(get_block_meta_world(p.x,p.y,p.z));
             const auto target=p+d,above=p+glm::ivec3(0,1,0);
+            bool transferred=false;
             const auto commit_sender=[&]() noexcept {
+                transferred=true;
                 sender.commit(m_hopper_step+Hopper_Cooldown::transfer_ticks);
             };
             if(auto* dst=entity_at(target)){
+                const auto before=shelf_mask(*dst);
                 bool moved=false;
                 const bool empty=std::all_of(dst->slots.begin(),dst->slots.end(),[](const auto& s){return s.is_empty();});
                 if(empty&&dst->type==Block_Entity_Type::Hopper){
@@ -556,7 +780,7 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
                                :Hopper::push(*h,*first,d.y==-1,recipes);
                     if(moved)commit_sender();
                 }
-                if(moved)notify_container(target,*dst);
+                if(moved)notify_container(target,*dst,before);
             }else if(d.y==-1&&composter.feed&&
                      std::ranges::any_of(h->slots,[](const auto& slot){return !slot.is_empty();})&&
                      loaded(target)&&get_block_world(target.x,target.y,target.z)==Block_Types::Composter){
@@ -566,10 +790,11 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
                 if(push_mobile(target,*h))commit_sender();
             }
             if(auto* src=entity_at(above)){
+                const auto before=shelf_mask(*src);
                 const auto [first,other]=chest_pair_order(above,*src);
                 bool pulled=Hopper::pull(*first,*h);
                 if(!pulled&&other)pulled=Hopper::pull(*other,*h);
-                if(pulled){commit_sender();notify_container(above,*src);}
+                if(pulled){commit_sender();notify_container(above,*src,before);}
             }else if((composter.collect||collect)&&loaded(above)){
                 const auto above_type=get_block_world(above.x,above.y,above.z);
                 if(composter.collect&&above_type==Block_Types::Composter){
@@ -578,6 +803,9 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
                     if(collect(p,*h))commit_sender();
                 }
             }
+            // Sample after push and pull so a balanced transfer cannot
+            // expose a fictitious empty slot for a whole game tick.
+            if(transferred&&container_changed)container_changed(p);
         } catch(const std::bad_alloc&) {
             // No transfer without its deadline; a successful push remains
             // cooling even if a subsequent pull/collection could not allocate.
@@ -620,7 +848,17 @@ void Chunk_Manager::nearby_expedition_beacons(glm::vec3 player,std::vector<Beaco
         });
 }
 
-void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* audio) {
+Block_Entity* Chunk_Manager::record_playlist_chest(glm::ivec3 record) {
+    if(record.y>=Config::world_max_y)return nullptr;
+    const auto p=record+glm::ivec3{0,1,0};
+    const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);
+    if(!is_chunk_loaded(c.x,c.y,c.z)||!shared_chest_block(get_block_world(p.x,p.y,p.z)))return nullptr;
+    auto* chest=get_block_entity(p.x,p.y,p.z);
+    return chest&&Record_Player::playlist_chest(*chest)?chest:nullptr;
+}
+
+void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* audio,
+                                         const Entity_Signal_Change& signal_change,const Brew_Commit& brewed) {
     auto emit=[&](glm::ivec3 pos,bool completed){if(!audio||audio->count>=audio->events.size())return;auto d=glm::vec3(pos)+glm::vec3(.5f)-audio->listener;if(glm::dot(d,d)<=48.f*48.f)audio->events[audio->count++]={pos,completed};};
     OC_ZONE("ChunkMgr::update_block_entities");
     const Smelting_Registry& smelting = Smelting_Registry::get_instance();
@@ -629,16 +867,25 @@ void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* 
         const glm::ivec3 pos{key[0], key[1], key[2]};
         if (m_chunk_arrival.pending() && m_chunk_arrival.contains(get_chunk_coords_for_world(pos.x,pos.y,pos.z))) return;
         if(entity.type==Block_Entity_Type::Record_Player){
-            const bool playing=Record_Player::tick(entity);
+            const int before=Record_Player::comparator_output(entity);
+            // Most ticks only decrement playback; look up the chest when a
+            // transition can actually happen.
+            const auto result=Record_Player::tick_playlist(entity,entity.record_ticks_left<=1
+                ? record_playlist_chest(pos):nullptr);
+            const bool playing=Record_Player::playing(entity);
             const auto old=get_block_meta_world(pos.x,pos.y,pos.z);
             const bool filled=Record_Player::comparator_output(entity)>0;
             const auto next=uint8_t((old&~(Record_Player::playing_bit|Record_Player::filled_bit))|
                 (filled?Record_Player::filled_bit:0u)|(playing?Record_Player::playing_bit:0u));
-            if(old!=next&&set_block_meta_world(pos.x,pos.y,pos.z,next)&&
-               playing&&!(old&Record_Player::playing_bit)&&audio&&audio->count<audio->events.size()){
+            if(old!=next)set_block_meta_world(pos.x,pos.y,pos.z,next);
+            if(signal_change){
+                if(before!=Record_Player::comparator_output(entity))signal_change(pos);
+                if(result.swapped)signal_change(pos+glm::ivec3{0,1,0});
+            }
+            if(playing&&(result.started||!(old&Record_Player::playing_bit))&&audio&&audio->count<audio->events.size()){
                 const auto d=glm::vec3(pos)+glm::vec3(.5f)-audio->listener;
                 if(glm::dot(d,d)<=32.f*32.f)
-                    audio->events[audio->count++]={pos,false,Record_Player::track(entity.slots[0].type)};
+                    audio->events[audio->count++]={pos,false,Record_Player::track(entity.slots[0].type),result.started};
             }
             return;
         }
@@ -646,6 +893,7 @@ void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* 
             const bool brewing=entity.brew_reagent!=Block_Types::Air;
             if(Infusion::tick(entity,delta_time)){
                 emit(pos,true);
+                if(brewing&&brewed)brewed(pos);
                 if(brewing&&std::getenv("OPTICRAFT_CMDFILE"))
                     LOG_INFO("[Brewing] Batch complete, charges="+std::to_string(entity.brew_charges));
             }
@@ -731,7 +979,78 @@ bool Chunk_Manager::requeue_generation(const Chunk_Job& job) {
     return enqueue_generation_column(std::move(column));
 }
 
-void Chunk_Manager::publish_chunk_result(Chunk_Result result) {
+static bool vertical_region_gate_enabled()noexcept{
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_VERTICAL_REGION_GATE");return !v||v[0]!='0';}();
+    return enabled;
+}
+static bool vertical_region_forecast_enabled()noexcept{
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_VERTICAL_REGION_FORECAST");return !v||v[0]!='0';}();
+    return enabled&&vertical_region_gate_enabled();
+}
+static bool arrival_provenance_enabled()noexcept{
+    static const bool enabled=[]{
+        const char* value=std::getenv("OPTICRAFT_ORGASM_ARRIVAL_PROVENANCE");
+        return !value||value[0]!='0';
+    }();return enabled;
+}
+static bool procedural_visual_proof_enabled()noexcept{
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_PROCEDURAL_VISUAL_PROOF");return !v||v[0]!='0';}();
+    return enabled;
+}
+static bool retain_procedural_arrival_enabled()noexcept{
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_RETAIN_PROCEDURAL_ARRIVAL");return !v||v[0]!='0';}();
+    return enabled&&procedural_visual_proof_enabled()&&arrival_provenance_enabled();
+}
+static bool exact_visual_enabled()noexcept{
+    static const bool enabled=[]{
+        const char* f=std::getenv("OPTICRAFT_ORGASM_EXACT_VISUAL");
+        // Exact, normal voxel GPU meshing is independent of the experimental
+        // coarse surface overlay. It is the default Vulkan V9 path.
+        return !f||std::string_view(f)=="1";
+    }();
+    return enabled;
+}
+void Chunk_Manager::publish_chunk_result(Chunk_Result result,bool visualPriority) {
+    if(exact_visual_enabled()&&m_vulkan_primary_worker.load(std::memory_order_relaxed)&&visualPriority&&result.chunk&&!result.chunk->is_modified()&&
+       (arrival_provenance_enabled()?(!result.from_storage&&result.timing.path!=Chunk_Residency::Pipeline_Path::None):
+        result.timing.path==Chunk_Residency::Pipeline_Path::GenerationSelected))try{
+        const auto& c=*result.chunk;const auto p=result.position;
+        result.visual_image=OptiCraft::Vulkan::capture_visual_chunk(c,
+            {int32_t(c.get_dimension_id()),p.x,p.y,p.z},
+            {c.get_instance_id(),c.get_blocks_version(),c.get_dirty_epoch(),c.interactive_mesh_epoch()});
+    }catch(const std::bad_alloc&){}
+    // Private result: compute local liquid wake-up candidates off the owner.
+    // External neighbor planes are intentionally not sampled until commit.
+    if(result.chunk){
+        const auto& grid=result.chunk->get_blocks();
+        const auto& registry=Block_Registry::get_instance();
+        const auto* liquid=registry.liquid_table();
+        const auto* passable=registry.fluid_passable_table();
+        const size_t cap=registry.id_capacity();
+        const auto isLiquid=[&](Block_ID id){return size_t(id)<cap&&liquid[id]!=0;};
+        const auto canReceive=[&](Block_ID id){return id==static_cast<Block_ID>(Block_Types::Air)||size_t(id)>=cap||passable[id]!=0;};
+        const auto* emission=registry.light_emission_table();
+        const auto emitting=[&](Block_ID id){return size_t(id)<cap&&emission[id]!=0;};
+        const auto flame=[&](Block_ID id){return size_t(id)<cap&&Torch_Flame::active(static_cast<Block_Types>(id));};
+        const bool liquids=grid.any_used_block(isLiquid);
+        const bool sources=grid.any_used_block([&](Block_ID id){return emitting(id)||flame(id);});
+        if(liquids||sources){
+            static_assert(Chunk_Block_Grid::voxel_count==Arrival_Source_Masks::volume);
+            static thread_local std::array<Block_ID,Chunk_Block_Grid::voxel_count> flat;
+            grid.unpack(flat.data());
+            if(liquids)try{
+                auto mask=Arrival_Liquid_Masks::prepare(std::span<const Block_ID>(flat),isLiquid,canReceive);
+                result.liquid_masks=std::make_unique<Arrival_Liquid_Masks::Prepared>(std::move(mask));
+            }catch(const std::bad_alloc&){}
+            if(sources)try{
+                auto masks=Arrival_Source_Masks::Prepared::make(std::span<const Block_ID>(flat),emitting,flame);
+                result.source_masks=std::make_unique<Arrival_Source_Masks::Prepared>(std::move(masks));
+            }catch(const std::bad_alloc&){}
+        } // allocation failures preserve the exact owner fallback
+
+    }
+    if(Mesh_Trace::on() && result.chunk && result.chunk->has_blocks())
+        Mesh_Trace::point("voxel_ready",result.position);
     for (;;) {
         try {
             // Admission and the world epoch share the lifecycle lock, even
@@ -820,37 +1139,43 @@ void Chunk_Manager::fail_region_preparation(const Region_Prep_Job& job) {
     }
     for (const auto& column : waiting)
         for (const auto& chunk : column.chunks)
-            publish_chunk_result({chunk.position, chunk.generation_id, nullptr});
+            publish_chunk_result({chunk.position,chunk.generation_id,nullptr,{},chunk.lease});
 }
 
 bool Chunk_Manager::enqueue_generation_column(Chunk_Column_Job column) {
-    if (column.chunks.empty()) return true;
-    const World_Generator* generator = world_generator();
-    const uint8_t missing_parts = generator
-        ? generator->generation_region_missing_parts_for_chunk(column.chunk_x, column.chunk_z) : 0;
-    const int64_t key = generation_region_key_for_chunk(column.chunk_x, column.chunk_z);
-    bool wake = false;
+    if(column.chunks.empty())return true;
+    // Owner only transfers the compact descriptors and their existing leases.
+    // Terrain/cache readiness belongs to the worker's region gate.
+    const auto generation=column.generation_id;
+    const int priority=column.priority==std::numeric_limits<int>::max()?0:column.priority;
     {
         std::lock_guard<std::mutex> lock(m_job_mutex);
-        if (m_stop_workers || column.generation_id != m_generation_id) return false;
-        const int priority = column.priority == std::numeric_limits<int>::max()
-            ? 0 : column.priority;
-        if (missing_parts == 0) {
-            Generation_Job item{std::move(column)};
-            m_pending_job_count.fetch_add(1);
-            try { m_pending_jobs.push_retained(item, priority); }
-            catch (...) { m_pending_job_count.fetch_sub(1); throw; }
-            wake = true;
-        } else {
-            const uint64_t generation = column.generation_id;
-            schedule_region_preparation_locked(column.chunk_x, column.chunk_z,
-                generation, priority, key, missing_parts);
-            m_region_waiting_columns[key].push_back(std::move(column));
-            wake = true;
-        }
+        if(m_stop_workers||generation!=m_generation_id)return false;
+        Generation_Job item{std::move(column)};
+        m_pending_job_count.fetch_add(1);
+        try{m_pending_jobs.push_retained(item,priority);}
+        catch(...){m_pending_job_count.fetch_sub(1);throw;}
     }
-    if (wake) wake_workers();
-    return true;
+    wake_workers();return true;
+}
+
+bool Chunk_Manager::park_generation_column(Chunk_Column_Job& column,uint8_t missing_parts) {
+    if(!missing_parts||column.chunks.empty())return false;
+    const auto generation=column.generation_id;
+    const auto key=generation_region_key_for_chunk(column.chunk_x,column.chunk_z);
+    const int priority=column.priority==std::numeric_limits<int>::max()?0:column.priority;
+    {
+        std::lock_guard<std::mutex> lock(m_job_mutex);
+        if(m_stop_workers||generation!=m_generation_id)return false;
+        auto& waiting=m_region_waiting_columns[key];
+        // Allocate before moving the worker's sole result so a failed park
+        // still owns its tickets and can report/retry the individual requests.
+        if(waiting.size()==waiting.capacity())waiting.reserve(std::max(waiting.size()+1,waiting.capacity()*2));
+        schedule_region_preparation_locked(column.chunk_x,column.chunk_z,generation,priority,key,missing_parts);
+        column.region_waiting_parts=missing_parts;
+        waiting.push_back(std::move(column));
+    }
+    wake_workers();return true;
 }
 
 // Caller holds m_job_mutex. Each regional subsystem is prepared by a separate task so
@@ -862,8 +1187,25 @@ void Chunk_Manager::schedule_region_preparation_locked(int chunk_x, int chunk_z,
     if (active == m_regions_preparing.end() || active->second.generation != generation_id) {
         m_regions_preparing[region_key] = {generation_id, ++m_region_prep_ticket};
         m_region_prep_queued_mask[region_key] = 0;
+        // A queued speculative probe is superseded by the real ticket. If it
+        // already started, keep the ticket but let other workers do unrelated
+        // work until the probe releases its single producer identity.
+        const auto oldSize=m_pending_region_prep_jobs.size();
+        std::erase_if(m_pending_region_prep_jobs,[&](const auto& j){
+            return j.speculative&&j.region_key==region_key&&j.generation_id==generation_id;
+        });
+        if(Mesh_Trace::on()){
+            const auto removed=oldSize-m_pending_region_prep_jobs.size();
+            if(removed)Mesh_Trace::event("org_region_probe_absorbed",chunk_x,chunk_z,removed);
+            if(m_speculative_region_owner.blocks(m_speculative_region_active.load(std::memory_order_acquire),region_key,generation_id))
+                Mesh_Trace::event("org_region_probe_join",chunk_x,chunk_z,missing_parts);
+        }
     }
+    m_regions_preparing.at(region_key).requested|=missing_parts;
     uint8_t& queued_mask = m_region_prep_queued_mask[region_key];
+    // New earlier consumer inherits priority even when sibling work is queued.
+    Chunk_Residency::boost_region(m_pending_region_prep_jobs,region_key,generation_id,
+                                  m_regions_preparing.at(region_key).ticket,priority);
     for (const uint8_t part : {World_Generator::kRegionPartCaves,
                                World_Generator::kRegionPartRivers}) {
         if ((missing_parts & part) == 0 || (queued_mask & part) != 0) continue;
@@ -880,62 +1222,104 @@ void Chunk_Manager::schedule_region_preparation_locked(int chunk_x, int chunk_z,
 
 void Chunk_Manager::prewarm_generation_regions_near_player() {
     OC_ZONE("ChunkMgr::prewarm_generation_regions_near_player");
-    if (m_mesh_work_budget.pressure()) return; // speculative work only
-    if (!m_world_generator || m_player_chunk.x == std::numeric_limits<int>::min()) return;
-
-    // The region lattice is 256 blocks = 8 chunks. Prepare the player's current region
-    // first, then start the next region while still several chunks away from its boundary.
-    // That lead time is intentional: a river region is much more expensive than filling a
-    // 32x32x32 chunk, and should be built concurrently with work for the current region.
-    const int rx = floor_div_chunk(m_player_chunk.x, 8);
-    const int rz = floor_div_chunk(m_player_chunk.y, 8);
-    std::vector<std::pair<int, int>> targets;
-    targets.reserve(4);
-    targets.emplace_back(rx, rz);
-
-    const int local_x = m_player_chunk.x - rx * 8;
-    const int local_z = m_player_chunk.y - rz * 8;
-    int step_x = 0;
-    int step_z = 0;
-    constexpr float kMinLookaheadSpeed = 1.0f;
-    if (std::abs(m_player_velocity.x) >= kMinLookaheadSpeed) {
-        if (m_player_velocity.x > 0.0f && local_x >= 3) step_x = 1;
-        else if (m_player_velocity.x < 0.0f && local_x <= 4) step_x = -1;
+    if (m_mesh_work_budget.pressure()) {
+        if(m_world_generator)if(auto mailbox=m_world_generator->ridge_height_prefetch())
+            mailbox->replaceForecast({}); // optional work only; active fence remains owned
+        return;
     }
-    if (std::abs(m_player_velocity.z) >= kMinLookaheadSpeed) {
-        if (m_player_velocity.z > 0.0f && local_z >= 3) step_z = 1;
-        else if (m_player_velocity.z < 0.0f && local_z <= 4) step_z = -1;
-    }
-    if (step_x != 0) targets.emplace_back(rx + step_x, rz);
-    if (step_z != 0) targets.emplace_back(rx, rz + step_z);
-    if (step_x != 0 && step_z != 0) targets.emplace_back(rx + step_x, rz + step_z);
+    if (!m_world_generator || m_player_chunk.x == std::numeric_limits<int>::min() ||
+        m_world_generator->get_dimension().terrain!=Terrain_Mode::Noise || !m_world_generator->get_dimension().ground) return;
 
-    // Remove duplicate region coordinates (the current region may overlap with no lookahead,
-    // but this also keeps the helper safe if thresholds are changed in the future).
-    std::sort(targets.begin(), targets.end());
-    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-    const int current_rx = rx;
-    const int current_rz = rz;
-    bool wake = false;
-    for (const auto& [target_rx, target_rz] : targets) {
-        // Probe outside m_job_mutex: the generator's readiness query only inspects its cache.
-        const int sample_cx = target_rx * 8 + 4;
-        const int sample_cz = target_rz * 8 + 4;
-        const uint8_t missing = m_world_generator->generation_region_missing_parts_for_chunk(
-            sample_cx, sample_cz);
-        if (missing == 0) continue;
-        const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(target_rx)) << 32) |
-                                static_cast<uint32_t>(target_rz);
-        const int priority = (target_rx == current_rx && target_rz == current_rz) ? -4096 : -2048;
-        {
-            std::lock_guard<std::mutex> lock(m_job_mutex);
-            if (m_stop_workers || m_generation_id == 0) continue;
-            schedule_region_preparation_locked(sample_cx, sample_cz, m_generation_id,
-                priority, static_cast<int64_t>(packed), missing);
+    const auto plan=Chunk_Residency::Region_Prewarm_Plan::predict(
+        m_player_chunk.x,m_player_chunk.y,m_stream_forecast.exact?m_stream_forecast.origin[0]:16.f,
+        m_stream_forecast.exact?m_stream_forecast.origin[2]:16.f,
+        m_player_velocity.x,m_player_velocity.z,m_deadline_latency.horizon());
+    uint8_t forecastParts=World_Generator::kRegionPartCaves|World_Generator::kRegionPartRivers;
+    const bool verticalForecast=vertical_region_forecast_enabled();
+    if(verticalForecast){
+        const auto span=Chunk_Residency::region_forecast_vertical(m_player_chunk_y,m_vertical_half,
+            Config::world_min_chunk_y,Config::world_max_chunk_y,Config::chunk_height,m_player_velocity.y,m_deadline_latency.horizon());
+        forecastParts=0;
+        for(int y=span.lo;y<=span.hi;++y)forecastParts|=m_world_generator->generation_region_parts_for_layer(y);
+        // V9 caves are worker-local, never a regional prewarm dependency.
+        if(m_world_generator->get_generation_algorithm()==9)forecastParts&=~World_Generator::kRegionPartCaves;
+        if(Mesh_Trace::on())Mesh_Trace::event("org_region_forecast_vertical",span.lo,span.hi,forecastParts);
+    }
+    if(m_vulkan_primary_worker.load(std::memory_order_relaxed)){
+        if(auto mailbox=m_world_generator->ridge_height_prefetch()){
+            std::array<Worldgen_Ridge::Height_Prefetch::Region,Worldgen_Ridge::Height_Prefetch::forecastCap> desired{};
+            static_assert(Chunk_Residency::Region_Prewarm_Plan::capacity<=desired.size());
+            size_t count=0;
+            for(size_t i=0;i<plan.count&&(forecastParts&World_Generator::kRegionPartRivers);++i){
+                const auto& target=plan.targets[i];
+                if(m_world_generator->ridge_height_region_needed(target.x,target.z))desired[count++]={target.x,target.z};
+            }
+            mailbox->replaceForecast(std::span<const Worldgen_Ridge::Height_Prefetch::Region>(desired).first(count));
+            if(Mesh_Trace::on())Mesh_Trace::event("org_gpu_ridge_forecast",plan.count,count,plan.count-count);
         }
-        wake = true;
     }
-    if (wake) wake_workers();
+    const auto key=[](int x,int z){return int64_t((uint64_t(uint32_t(x))<<32)|uint32_t(z));};
+    const auto now=std::chrono::steady_clock::now();
+    size_t offers=0,canceled=0,readySkips=0;
+    static const bool skipReady=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_REGION_READY_SKIP");return !v||v[0]!='0';}();
+    {
+        std::lock_guard<std::mutex> lock(m_job_mutex);
+        if(m_stop_workers||m_generation_id==0)return;
+        // Speculative probes do not participate in the real consumer's
+        // regional ownership/ticket. Discard only unstarted probes behind us.
+        const size_t prior=m_pending_region_prep_jobs.size();
+        if(verticalForecast)for(auto& j:m_pending_region_prep_jobs)if(j.speculative&&j.generation_id==m_generation_id){
+            if(j.parts_mask!=forecastParts){
+                auto& recent=m_prewarm_recent[(uint64_t(j.region_key)*0x9e3779b97f4a7c15ULL>>58)&63];
+                if(recent.key==j.region_key&&recent.generation==m_generation_id)recent={};
+                j.parts_mask=forecastParts;
+            }
+        }
+        std::erase_if(m_pending_region_prep_jobs,[&](const auto& j){
+            if(!j.speculative)return false;
+            if(j.generation_id!=m_generation_id||!j.parts_mask)return true;
+            for(size_t i=0;i<plan.count;++i)if(j.region_key==key(plan.targets[i].x,plan.targets[i].z))return false;
+            return true;
+        });
+        canceled=prior-m_pending_region_prep_jobs.size();
+        size_t count=std::count_if(m_pending_region_prep_jobs.begin(),m_pending_region_prep_jobs.end(),
+            [](const auto& j){return j.speculative;});
+        for(size_t i=0;i<plan.count&&count<12&&forecastParts;++i){
+            const auto& target=plan.targets[i];const auto packed=key(target.x,target.z);
+            if(m_regions_preparing.contains(packed))continue; // real consumer already owns prep
+            if(m_speculative_region_owner.blocks(m_speculative_region_active.load(std::memory_order_acquire),packed,m_generation_id))continue;
+            if(std::any_of(m_pending_region_prep_jobs.begin(),m_pending_region_prep_jobs.end(),
+                [&](const auto& j){return j.speculative&&j.region_key==packed;}))continue;
+            auto& recent=m_prewarm_recent[(uint64_t(packed)*0x9e3779b97f4a7c15ULL>>58)&63];
+            if(recent.generation==m_generation_id&&recent.key==packed&&now<recent.next&&
+               (!verticalForecast||recent.parts==forecastParts))continue;
+            // V9 caves are local. Skip only actually ready river-region
+            // leases; an unknown/contended cache must follow the old admission.
+            // Optional prewarm never establishes authoritative readiness.
+            if(skipReady&&forecastParts==World_Generator::kRegionPartRivers&&
+               m_world_generator->get_generation_algorithm()==9&&
+               m_world_generator->river_region_ready_for_forecast(target.x,target.z)){
+                recent={packed,m_generation_id,now+std::chrono::milliseconds(750),forecastParts};
+                ++readySkips;continue;
+            }
+            Region_Prep_Job job{};job.chunk_x=target.sample[0].x;job.chunk_z=target.sample[0].z;
+            job.generation_id=m_generation_id;job.region_key=packed;job.speculative=true;
+            job.priority=i==0?-4096:target.eta<.35f?-2048:Chunk_Residency::Forecast::background+int(target.eta*1000);
+            job.parts_mask=forecastParts;
+            job.sample_count=uint8_t(target.count);
+            for(size_t j=0;j<target.count;++j)job.samples[j]={target.sample[j].x,target.sample[j].z};
+            try{
+                const auto at=std::upper_bound(m_pending_region_prep_jobs.begin(),m_pending_region_prep_jobs.end(),
+                    job.priority,[](int priority,const Region_Prep_Job& p){return priority<p.priority;});
+                m_pending_region_prep_jobs.insert(at,job);
+                recent={packed,m_generation_id,now+std::chrono::milliseconds(750),forecastParts};
+                ++count;++offers;
+            }catch(const std::bad_alloc&){break;}
+        }
+    }
+    if(Mesh_Trace::on())Mesh_Trace::event("org_region_forecast",plan.count,offers,canceled);
+    if(readySkips&&Mesh_Trace::on())Mesh_Trace::event("org_region_forecast_ready_skip",readySkips,plan.count);
+    if(offers)wake_workers();
 }
 
 void Chunk_Manager::request_generation_region(int chunk_x, int chunk_z) {
@@ -961,7 +1345,7 @@ void Chunk_Manager::wake_workers() {
 }
 
 bool Chunk_Manager::try_submit_gpu_column(Gpu_Batch&& batch, const World_Generator& generator) {
-    if(generator.uses_ridge_noise())return false;
+    if(generator.get_generation_algorithm()==5)return false; // V5 has a different ore classifier.
     if (!m_legacy_gpu_worldgen_allowed || !m_legacy_gpu_service.accepting()) return false;
     if ((m_vulkan_primary_worker.load(std::memory_order_relaxed) && !m_vk_worldgen_ready.load(std::memory_order_relaxed)) ||
         m_gpu_disabled.load(std::memory_order_relaxed) ||
@@ -1333,8 +1717,13 @@ void Chunk_Manager::pump_gpu_worldgen_impl() try {
 void Chunk_Manager::disk_reader_loop() {
     // Пачка за раз: все чанки одного региона читаются за один проход, в порядке расположения на диске.
     constexpr size_t kReadBatch = Chunk_IO::kReadReserve;
+    using Clock=std::chrono::steady_clock;
+    using Ns=std::chrono::nanoseconds;
+    const bool tracing=Mesh_Trace::on();
     while (true) {
         std::vector<Chunk_Job> batch;
+        std::array<Clock::time_point,kReadBatch> queued;
+        Clock::time_point dispatched;
         std::shared_ptr<const World_Generator> generatorLease;
         const World_Generator* generator = nullptr;
         const Texture_Atlas* atlas = nullptr;
@@ -1353,7 +1742,10 @@ void Chunk_Manager::disk_reader_loop() {
             world_file = m_world_file;
             folder = m_generation_folder;
             generation = m_generation_id;
-            while (!m_pending_disk_reads.empty() && batch.size() < kReadBatch) {
+            const auto limit=m_pending_disk_reads.batch_limit(kReadBatch);
+            if(tracing)dispatched=Clock::now();
+            while (!m_pending_disk_reads.empty() && batch.size() < limit) {
+                if(tracing)queued[batch.size()]=m_pending_disk_reads.queued_at();
                 batch.push_back(m_pending_disk_reads.front());
                 m_pending_disk_reads.pop_front();
             }
@@ -1365,6 +1757,10 @@ void Chunk_Manager::disk_reader_loop() {
 
         std::vector<uint32_t> stages;
         std::array<bool, kReadBatch> handled{};
+        // Keep trace output outside the scheduler lock.
+        if(tracing)for(size_t i=0;i<batch.size();++i)
+            Mesh_Trace::point("disk_wait",batch[i].position,
+                std::chrono::duration_cast<Ns>(dispatched-queued[i]).count(),batch[i].priority,generation);
         try {
             const auto region = world_file->open_region(folder);
             std::vector<Region_File::Key> keys;
@@ -1377,14 +1773,31 @@ void Chunk_Manager::disk_reader_loop() {
 
             std::vector<Resolved_Block_Light_Cache::Snapshot> resolved;
             std::vector<Resolved_Sky_Light_Cache::Snapshot> resolved_sky;
-            if (!keys.empty()) m_chunk_io->read_batch(region, keys, stages,&resolved,&resolved_sky);
+            std::vector<uint8_t> procedural;
+            if (!keys.empty()){
+                const auto start=tracing ? Clock::now() : Clock::time_point{};
+                try {
+                    m_chunk_io->read_batch(region, keys, stages,&resolved,&resolved_sky,&procedural);
+                } catch (...) {
+                    if(tracing)Mesh_Trace::event("disk_batch",keys.size(),
+                        std::chrono::duration_cast<Ns>(Clock::now()-start).count(),-1,generation);
+                    throw;
+                }
+                if(tracing)Mesh_Trace::event("disk_batch",keys.size(),
+                    std::chrono::duration_cast<Ns>(Clock::now()-start).count(),
+                    std::count(stages.begin(),stages.end(),Chunk_IO::kNone),generation);
+            }
 
             // Задачи, которые не удалось прочитать или построить, уходят генератору; устаревшие — отбрасываются.
-            for (size_t k = 0; k < keys.size(); ++k) {
+            const auto order=Chunk_Residency::disk_publish_order<kReadBatch>(keys.size(),
+                [&](size_t i){return batch[owners[i]].priority;},
+                [&](size_t i){return int(bool(resolved[i]))+int(bool(resolved_sky[i]));});
+            for (size_t rank = 0; rank < keys.size(); ++rank) {
+                const size_t k=order[rank];
                 const Chunk_Job& job = batch[owners[k]];
                 if (stages[k] == Chunk_IO::kNone) {
                     if (!m_chunk_io->confirm_unsaved(region, keys[k]) || !requeue_generation(job))
-                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
                     handled[owners[k]] = true;
                     continue;
                 }
@@ -1394,7 +1807,7 @@ void Chunk_Manager::disk_reader_loop() {
                 if (!chunk) {
                     m_chunk_io->release_stage(stages[k]);
                     stages[k] = Chunk_IO::kNone;
-                    publish_chunk_result({job.position, job.generation_id, nullptr});
+                    publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
                     handled[owners[k]] = true;
                     continue;
                 }
@@ -1406,15 +1819,19 @@ void Chunk_Manager::disk_reader_loop() {
                 chunk->set_texture_atlas(atlas);
                 // Cache misses are resolved by the live Light_System only.
                 // OPCR receives a verified snapshot after the live wave finishes.
+                if(tracing)chunk->trace_disk_channels(bool(resolved[k]),bool(resolved_sky[k]));
+                const auto lightStart=tracing ? Clock::now() : Clock::time_point{};
                 Light_System::initialize_disk_worker_light(*chunk,*generator,*m_chunk_io,region,std::move(resolved[k]),std::move(resolved_sky[k]));
+                if(tracing)Mesh_Trace::point("disk_light_worker",job.position,
+                    std::chrono::duration_cast<Ns>(Clock::now()-lightStart).count(),generation);
 
-                publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
+                publish_chunk_result({job.position, job.generation_id, std::move(chunk),job.timing,job.lease,true,bool(procedural[k])},job.surface_sample);
                 handled[owners[k]] = true;
             }
             // Задачи без ключа (старый мир или нет региона): пусть решает генератор, он же проверит легаси-файлы.
             for (size_t i = 0; i < batch.size(); ++i) {
                 if (!handled[i] && batch[i].generation_id == generation) {
-                    if (!requeue_generation(batch[i])) publish_chunk_result({batch[i].position,batch[i].generation_id,nullptr});
+                    if (!requeue_generation(batch[i])) publish_chunk_result({batch[i].position,batch[i].generation_id,nullptr,{},batch[i].lease});
                     handled[i] = true;
                 }
             }
@@ -1425,7 +1842,7 @@ void Chunk_Manager::disk_reader_loop() {
             }
             for (size_t i = 0; i < batch.size(); ++i)
                 if (!handled[i] && batch[i].generation_id == generation)
-                    publish_chunk_result({batch[i].position,batch[i].generation_id,nullptr});
+                    publish_chunk_result({batch[i].position,batch[i].generation_id,nullptr,{},batch[i].lease});
         }
     }
 }
@@ -1441,6 +1858,12 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
         bool has_generation_job = false;
         bool has_build_job = false;
         bool has_region_prep_job = false;
+        struct SpeculativeRelease {
+            Chunk_Manager& manager;bool held=false;
+            ~SpeculativeRelease(){
+                if(held){manager.m_speculative_region_active.store(false,std::memory_order_release);manager.wake_workers();}
+            }
+        } speculativeRelease{*this};
         bool has_mesh_job = false;
         std::shared_ptr<const World_Generator> generatorLease;
         const World_Generator* generator = nullptr;
@@ -1454,7 +1877,11 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                 if (m_stop_workers) return true;
                 if (dedicated_gl_input && !m_vulkan_primary_worker.load(std::memory_order_relaxed)) return m_pending_mesh_count.load() > 0;
                 if (!m_gpu_validation_pending.empty()) return true;
-                if (!m_pending_region_prep_jobs.empty()) return true;
+                if(!m_pending_region_prep_jobs.empty()&&std::any_of(
+                    m_pending_region_prep_jobs.begin(),m_pending_region_prep_jobs.end(),[&](const auto& j){
+                        return Chunk_Residency::region_prep_eligible(j.speculative,j.priority,m_pending_job_count.load(),
+                            m_speculative_region_active.load(std::memory_order_acquire),m_speculative_region_owner,j.region_key,j.generation_id);
+                    }))return true;
                 if (m_pending_mesh_count.load() > 0) return true;
                 return m_pending_job_count.load() > 0;
             });
@@ -1467,9 +1894,23 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                 generatorLease = world_generator_snapshot();
                 generator = generatorLease.get();
             } else if (!mesh_dedicated && !m_pending_region_prep_jobs.empty()) {
-                region_prep_job = m_pending_region_prep_jobs.front();
-                m_pending_region_prep_jobs.pop_front();
-                has_region_prep_job = true;
+                const bool probeActive=m_speculative_region_active.load(std::memory_order_acquire);
+                auto selected=std::find_if(m_pending_region_prep_jobs.begin(),m_pending_region_prep_jobs.end(),
+                    [&](const auto& j){return !j.speculative&&Chunk_Residency::region_prep_eligible(false,j.priority,
+                        m_pending_job_count.load(),probeActive,m_speculative_region_owner,j.region_key,j.generation_id);});
+                if(selected==m_pending_region_prep_jobs.end()&&!probeActive){
+                    selected=std::min_element(m_pending_region_prep_jobs.begin(),m_pending_region_prep_jobs.end(),
+                        [](const auto& a,const auto& b){return a.priority<b.priority;});
+                    if(selected!=m_pending_region_prep_jobs.end()&&selected->priority>=0&&m_pending_job_count.load()>8)
+                        selected=m_pending_region_prep_jobs.end();
+                    if(selected!=m_pending_region_prep_jobs.end()){
+                        m_speculative_region_owner={selected->region_key,selected->generation_id};
+                        m_speculative_region_active.store(true,std::memory_order_release);speculativeRelease.held=true;
+                    }
+                }
+                if(selected!=m_pending_region_prep_jobs.end()){
+                    region_prep_job=*selected;m_pending_region_prep_jobs.erase(selected);has_region_prep_job=true;
+                }
             }
             // Pop and retire the pending credit under the same lock as queue
             // reset/stop. Previously a worker could pop, then subtract AFTER
@@ -1512,7 +1953,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                     if (!build.chunk) continue; // already accepted by a CPU worker
                     const Chunk_Job job = build.job;
                     if (!build.prepared) {
-                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
                         continue;
                     }
                     // Discard only the uncommitted overlay. Validated prepared data
@@ -1553,10 +1994,29 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
 
         if (has_generation_job && has_region_prep_job) {
             if (!generator) { fail_region_preparation(region_prep_job); continue; }
+            if(region_prep_job.speculative){
+                generator->verify_ridge_height_candidate();
+                const auto started=std::chrono::steady_clock::now();
+                uint8_t remaining=region_prep_job.parts_mask,prepared=0;
+                for(size_t i=0;i<region_prep_job.sample_count&&remaining;++i){
+                    const auto [x,z]=region_prep_job.samples[i];
+                    const uint8_t missing=generator->generation_region_missing_parts_for_chunk(x,z,remaining);
+                    if(!missing)continue;
+                    generator->prewarm_generation_region_parts_for_chunk(x,z,missing);
+                    prepared|=missing;remaining&=~missing;
+                }
+                if(Mesh_Trace::on())Mesh_Trace::event("org_region_probe_complete",region_prep_job.chunk_x,region_prep_job.chunk_z,prepared,
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count());
+                continue; // never publishes or clears a real consumer's region ticket
+            }
+            const bool verticalGate=vertical_region_gate_enabled();
             generator->prewarm_generation_region_parts_for_chunk(
-                region_prep_job.chunk_x, region_prep_job.chunk_z, region_prep_job.parts_mask);
-            const uint8_t missing_parts = generator->generation_region_missing_parts_for_chunk(
-                region_prep_job.chunk_x, region_prep_job.chunk_z);
+                region_prep_job.chunk_x, region_prep_job.chunk_z, region_prep_job.parts_mask,verticalGate);
+            // Unlike a local dry-column probe, this describes the whole 256x256
+            // region. A sibling request may consume hydrology in another X/Z.
+            const uint8_t raw_missing = verticalGate?
+                generator->generation_region_missing_parts_at(region_prep_job.chunk_x,region_prep_job.chunk_z):
+                generator->generation_region_missing_parts_for_chunk(region_prep_job.chunk_x,region_prep_job.chunk_z);
             std::vector<Chunk_Column_Job> ready;
             {
                 std::lock_guard<std::mutex> lock(m_job_mutex);
@@ -1568,7 +2028,9 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                     if (queued != m_region_prep_queued_mask.end())
                         queued->second = static_cast<uint8_t>(queued->second & ~region_prep_job.parts_mask);
                     const auto waiting = m_region_waiting_columns.find(region_prep_job.region_key);
-                    if (missing_parts == 0) {
+                    const uint8_t outstanding=queued==m_region_prep_queued_mask.end()?0:queued->second;
+                    const uint8_t missing_parts=verticalGate?(raw_missing&active->second.requested):raw_missing;
+                    if (Chunk_Residency::region_handoff_ready(missing_parts,outstanding)) {
                         if (waiting != m_region_waiting_columns.end()) {
                             ready = std::move(waiting->second);
                             m_region_waiting_columns.erase(waiting);
@@ -1578,9 +2040,30 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                     } else {
                         const int priority = waiting != m_region_waiting_columns.end() &&
                             !waiting->second.empty() ? waiting->second.front().priority : region_prep_job.priority;
-                        schedule_region_preparation_locked(region_prep_job.chunk_x,
+                        if(missing_parts)schedule_region_preparation_locked(region_prep_job.chunk_x,
                             region_prep_job.chunk_z, region_prep_job.generation_id,
                             priority, region_prep_job.region_key, missing_parts);
+                        if(verticalGate&&waiting!=m_region_waiting_columns.end()&&!waiting->second.empty()){
+                            auto& columns=waiting->second;
+                            // Allocate before transfers. On pressure leave all descriptors
+                            // parked until the normal all-ready no-allocation handoff.
+                            bool reserved=false;
+                            try{ready.reserve(columns.size());reserved=true;}catch(const std::bad_alloc&){}
+                            if(reserved){
+                                static_assert(std::is_nothrow_move_constructible_v<Chunk_Column_Job> &&
+                                              std::is_nothrow_move_assignable_v<Chunk_Column_Job>);
+                                size_t keep=0;
+                                for(size_t i=0;i<columns.size();++i){
+                                    if(Chunk_Residency::region_waiter_ready(columns[i].region_waiting_parts,raw_missing))
+                                        ready.push_back(std::move(columns[i]));
+                                    else {if(keep!=i)columns[keep]=std::move(columns[i]);++keep;}
+                                }
+                                columns.resize(keep);
+                            }
+                        }
+                        if(verticalGate&&!ready.empty()&&Mesh_Trace::on())
+                            Mesh_Trace::event("org_region_partial_handoff",region_prep_job.chunk_x,region_prep_job.chunk_z,
+                                ready.size(),missing_parts,outstanding);
                     }
                 }
             }
@@ -1597,13 +2080,25 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
             continue;
         }
 
-        // Cache eviction or a concurrent cache reset can occur between scheduling and execution.
-        // Never let an ordinary chunk worker pay a cold regional build: route the whole column
-        // back through the prewarm queue instead of blocking six generation workers on one future.
-        if (has_generation_job && !has_build_job && !has_region_prep_job && generator &&
-            !generator->generation_region_ready_for_chunk(column_job.chunk_x, column_job.chunk_z)) {
-            enqueue_generation_column(column_job);
-            continue;
+        // One worker-side readiness query, not one on the simulation owner
+        // plus another here. If cold, park the exact existing column and let
+        // the regional producer run. Never wait for a cold regional future
+        // in an ordinary generation worker.
+        if(has_generation_job&&!has_build_job&&!has_region_prep_job&&generator&&!column_job.chunks.empty()){
+            const auto start=std::chrono::steady_clock::now();
+            uint8_t requested=3;
+            if(vertical_region_gate_enabled()){
+                requested=0;
+                for(const auto& chunk:column_job.chunks)requested|=generator->generation_region_parts_for_layer(chunk.position.y);
+                if(Mesh_Trace::on())Mesh_Trace::event("org_region_gate_vertical",column_job.chunk_x,column_job.chunk_z,requested,column_job.chunks.size());
+            }
+            const auto missing=generator->generation_region_missing_parts_for_chunk(column_job.chunk_x,column_job.chunk_z,requested);
+            if(Mesh_Trace::on())Mesh_Trace::event("org_region_gate",column_job.chunk_x,column_job.chunk_z,missing,
+                column_job.chunks.size(),std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
+            if(missing){
+                (void)park_generation_column(column_job,missing);
+                continue;
+            }
         }
 
         if (has_generation_job) {
@@ -1612,7 +2107,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
             const auto save_and_publish = [&](const Chunk_Job& job, Chunk_Ptr chunk,
                                               const std::shared_ptr<Region_File>& region, bool cache_seed=true) {
                 if (!chunk) {
-                    publish_chunk_result({job.position, job.generation_id, nullptr});
+                    publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
                     return;
                 }
                 const Region_File::Key key{job.position.x, job.position.y, job.position.z};
@@ -1623,16 +2118,25 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                     Initial_Sky_Cache::Snapshot seed;
                     // Known-air fast path uses a different seed rule; do not
                     // substitute its result for the ordinary exact-height path.
-                    if(cache_seed)seed=chunk->take_initial_sky_cache();
-                    try { m_chunk_io->enqueue_procedural_write(region,key,chunk->get_blocks(),std::move(seed)); }
-                    catch (const std::bad_alloc&) {}
+                    static const bool cache_visual=[]{
+                        const char* flag=std::getenv("OPTICRAFT_ORGASM_CACHE_VISUAL");
+                        return flag&&flag[0]=='1';
+                    }();
+                    // Exact visual-only candidates are reproducible and never
+                    // need a disk record just to be meshed. The ordinary cache
+                    // is opportunistic: do not wait on the writer mutex.
+                    if(!job.surface_sample||cache_visual){
+                        if(cache_seed)seed=chunk->take_initial_sky_cache();
+                        try{m_chunk_io->enqueue_procedural_write(region,key,chunk->get_blocks(),std::move(seed),true);}
+                        catch(const std::bad_alloc&){}
+                    }else if(Mesh_Trace::on())Mesh_Trace::point("org_visual_cache_skip",job.position);
                 }
-                publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
+                publish_chunk_result({job.position, job.generation_id, std::move(chunk),job.timing,job.lease},job.surface_sample);
             };
 
             if (has_build_job) {
                 if (!build_job.chunk || !build_job.prepared) {
-                    publish_chunk_result({build_job.job.position, build_job.job.generation_id, nullptr});
+                    publish_chunk_result({build_job.job.position,build_job.job.generation_id,nullptr,{},build_job.job.lease});
                     continue;
                 }
                 if (!build_job.overlay_result.empty()) {
@@ -1641,7 +2145,8 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                 } else {
                     generator->generate_prepared_chunk(build_job.prepared, build_job.prepared_index,
                         *build_job.chunk);
-                    build_job.chunk->finish_generation(false, true);
+                    const auto caveMask=generator->prepared_overlay_cave_mask(build_job.prepared,build_job.prepared_index);
+                    build_job.chunk->finish_generation(false,true,caveMask?&*caveMask:nullptr);
                 }
                 Light_System::initialize_worker_light(*build_job.chunk, *generator, false,
                     generator->prepared_terrain_heights(build_job.prepared),true);
@@ -1668,23 +2173,26 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                                                            job.position.z, *generator),
                                     Chunk_Slot_Release{m_chunk_pool.get()});
                     if (!chunk) {
-                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
                         completed(job);
                         continue;
                     }
                     chunk->set_texture_atlas(m_texture_atlas);
-                    if (world_file->load_chunk(job.position.x, job.position.y, job.position.z,
-                                              generation_folder, chunk->get_blocks_mutable())) {
+                    bool procedural=false;
+                    const auto stored=World_Chunk_Read::load(*world_file,job.position.x,job.position.y,job.position.z,
+                                                              generation_folder,chunk->get_blocks_mutable(),&procedural);
+                    if (stored==World_Chunk_Read::Result::Loaded) {
                         chunk->recalculate_metadata();
                         chunk->clear_modified();
                         Light_System::initialize_worker_light(*chunk, *generator, false);
-                        publish_chunk_result({job.position, job.generation_id, std::move(chunk)});
+                        publish_chunk_result({job.position, job.generation_id, std::move(chunk),job.timing,job.lease,true,procedural},job.surface_sample);
                         completed(job);
                         continue;
                     }
 
-                    if (!region || !m_chunk_io->confirm_unsaved(region, {job.position.x, job.position.y, job.position.z})) {
-                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                    if (stored!=World_Chunk_Read::Result::Absent || !region ||
+                        !m_chunk_io->confirm_unsaved(region,{job.position.x,job.position.y,job.position.z})) {
+                        publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
                         completed(job);
                         continue; // unreadable storage is not proof of absence
                     }
@@ -1748,6 +2256,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
         } else if (has_mesh_job) {
             OC_ZONE("ChunkWorker::build mesh");
             const Mesh_Job& mesh_job = *pending_mesh;
+            Mesh_Trace::point("gl_mesh_begin",mesh_job.position,mesh_job.seq);
             if (!m_texture_atlas) throw std::runtime_error("Missing texture atlas");
 
             // The initial mesh must reflect *resident* neighbours, not a procedural prediction.
@@ -1893,6 +2402,7 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
                              mesh_job.priority, mesh_job.dirty_epoch, mesh_job.instance_id,
                              mesh_job.seq, mesh_job.urgent};
             done.meshes.urgent_update = mesh_job.urgent;
+            Mesh_Trace::point("gl_mesh_done",done.position,done.seq,done.meshes.gpu_words.size());
             publish_mesh_result(std::move(done));
         }
         } catch (...) {
@@ -1907,11 +2417,11 @@ void Chunk_Manager::worker_loop(bool dedicated_gl_input) {
             } else if (has_region_prep_job) {
                 fail_region_preparation(region_prep_job);
             } else if (has_build_job) {
-                publish_chunk_result({build_job.job.position, build_job.job.generation_id, nullptr});
+                publish_chunk_result({build_job.job.position,build_job.job.generation_id,nullptr,{},build_job.job.lease});
             } else {
                 for (const auto& job : column_job.chunks)
                     if (job.generation_id != 0)
-                        publish_chunk_result({job.position, job.generation_id, nullptr});
+                        publish_chunk_result({job.position,job.generation_id,nullptr,{},job.lease});
             }
             try { LOG_WARN("Chunk worker task failed; owner will retry"); } catch (...) {}
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1923,22 +2433,195 @@ bool Chunk_Manager::is_chunk_loaded(int cx, int cy, int cz) const {
     return chunk_visible(cx,cy,cz) && m_chunks.contains(cx, cy, cz);
 }
 
-bool Chunk_Manager::save_chunk_to_disk(const Chunk& chunk) const {
+// The world owner alone reads chunk identity/epoch. A writer receipt carries
+// no Chunk pointer and cannot clear a newer edit or a replacement instance.
+void Chunk_Manager::collect_work_receipts() noexcept {
+    for(auto& pending:m_work_snapshots)if(pending.receipt){
+        const auto state=pending.receipt->state.load(std::memory_order_acquire);
+        if(state==Chunk_IO::Live_Write_State::Pending)continue;
+        auto* chunk=m_chunks.find(pending.position.x,pending.position.y,pending.position.z);
+        const bool matches=chunk&&chunk->get_instance_id()==pending.instance&&
+            chunk->work_snapshot_epoch()==pending.epoch;
+        if(state==Chunk_IO::Live_Write_State::Durable&&matches)chunk->confirm_work_snapshot();
+        else if(chunk&&chunk->get_instance_id()==pending.instance&&chunk->needs_work_snapshot())note_work_snapshot_dirty(*chunk);
+        if(Mesh_Trace::on())Mesh_Trace::point("org_work_snapshot_ack",pending.position,
+            int(state),matches?1:0);
+        pending={};
+    }
+}
+void Chunk_Manager::clear_work_receipts() noexcept {
+    for(auto& pending:m_work_snapshots)pending={};
+    m_work_snapshot_cursor=0;m_work_snapshot_next={};
+    m_work_snapshot_hints.clear();
+    m_autosave_preparing.store(false,std::memory_order_relaxed);
+}
+namespace {
+bool dirty_save_hints_enabled()noexcept{
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_DIRTY_SAVE_HINTS");return !v||v[0]!='0';}();
+    return enabled;
+}
+bool autosave_preflight_enabled() noexcept {
+    static const bool enabled=[]{
+        const char* flag=std::getenv("OPTICRAFT_ORGASM_EARLY_SAVE_STREAMING");
+        // Experimental: actual travel did not establish a lower pause tail.
+        return flag&&flag[0]=='1';
+    }();
+    return enabled;
+}
+}
+void Chunk_Manager::note_work_snapshot_dirty(const Chunk& chunk)const noexcept{
+    if(dirty_save_hints_enabled()&&chunk.needs_work_snapshot())
+        (void)m_work_snapshot_hints.push({chunk.get_chunk_x(),chunk.get_chunk_y(),chunk.get_chunk_z(),chunk.get_instance_id()});
+}
+void Chunk_Manager::advance_work_snapshots(){
+    static const bool enabled=[]{
+        const char* flag=std::getenv("OPTICRAFT_ORGASM_EARLY_SAVE");
+        return !flag||flag[0]!='0';
+    }();
+    const bool busy=m_requested_chunks.size()>=std::max<size_t>(1,max_inflight_chunks()/4);
+    const bool due=m_autosave_preparing.load(std::memory_order_relaxed);
+    const bool hintedDue=dirty_save_hints_enabled()&&due&&!m_work_snapshot_hints.empty();
+    const bool oldPreflight=autosave_preflight_enabled()&&due;
+    const bool preflight=oldPreflight||hintedDue;
+    // Collision/arrival and memory gates stay absolute; only the speculative
+    // backlog gate can be bypassed in the bounded preparation window.
+    // Caller already checks owner time <4ms, below still 64 probes/one offer.
+    if(!enabled||!m_gpu_persistence_region||m_mesh_work_budget.pressure()||m_chunk_arrival.pending()||
+       m_chunks.empty()||(busy&&!preflight)){
+        if(preflight&&Mesh_Trace::on())Mesh_Trace::event("org_work_snapshot_preflight_gate",
+            enabled,bool(m_gpu_persistence_region),m_mesh_work_budget.pressure(),m_chunk_arrival.pending(),busy,m_chunks.size());
+        return;
+    }
+    const auto now=std::chrono::steady_clock::now();
+    if(now<m_work_snapshot_next)return;
+    auto available=std::find_if(m_work_snapshots.begin(),m_work_snapshots.end(),[](const auto& p){return !p.receipt;});
+    if(available==m_work_snapshots.end())return;
+    m_work_snapshot_next=now+std::chrono::milliseconds(hintedDue?15:50);
+    // Dense resident cursor: bounded 64 probes and one immutable block snapshot.
+    // Light cache is optional and reconstructed/verified independently; no
+    // synchronous halo capture/solver is introduced into this speculative path.
+    const size_t count=m_chunks.size();
+    if(preflight&&Mesh_Trace::on())Mesh_Trace::event("org_work_snapshot_preflight_scan",count,busy,m_requested_chunks.size());
+    struct Quiet {uint64_t owner=0,instance=0,epoch=0;std::chrono::steady_clock::time_point since{};};
+    static thread_local std::array<Quiet,256> quiet{};
+    enum class Offer {Skip,Retry,Blocked,Written};
+    const auto consider=[&](const glm::ivec3& pos,const Chunk* chunk,bool hinted){
+        if(!chunk||!chunk->needs_work_snapshot())return Offer::Skip;
+        if(pair_edit_pins(pos))return Offer::Retry;
+        if(std::any_of(m_work_snapshots.begin(),m_work_snapshots.end(),
+            [&](const auto& p){return p.receipt&&p.position==pos;}))return Offer::Skip;
+        auto& q=quiet[(chunk->get_instance_id()*0x9e3779b97f4a7c15ULL>>56)&255];
+        const auto epoch=chunk->work_snapshot_epoch();
+        if(q.owner!=m_chunk_lookup_identity||q.instance!=chunk->get_instance_id()||q.epoch!=epoch){
+            q={m_chunk_lookup_identity,chunk->get_instance_id(),epoch,now};
+            if(!preflight)return Offer::Retry;
+        }
+        if(!preflight&&now-q.since<std::chrono::milliseconds(250))return Offer::Retry;
+        try{
+            auto receipt=std::make_shared<Chunk_IO::Live_Write_Receipt>();
+            const auto stamp=chunk->work_snapshot_epoch();
+            if(!m_chunk_io->enqueue_live_write(m_gpu_persistence_region,{pos.x,pos.y,pos.z},
+                    chunk->get_blocks(),{},true,receipt))return Offer::Blocked;
+            *available={pos,chunk->get_instance_id(),stamp,std::move(receipt)};
+            if(Mesh_Trace::on()){
+                Mesh_Trace::point("org_work_snapshot_offer",pos,stamp);
+                if(preflight)Mesh_Trace::point("org_work_snapshot_prepare_offer",pos,stamp,m_requested_chunks.size(),busy);
+                if(hinted)Mesh_Trace::point("org_work_snapshot_hint_offer",pos,stamp,m_work_snapshot_hints.size(),preflight);
+            }
+            return Offer::Written;
+        }catch(const std::bad_alloc&){return Offer::Blocked;}
+    };
+    // Try a bounded batch of hot dirty-coordinate hints first. Unload/reuse,
+    // stale receipts and ring overflow cannot affect exhaustive save_all.
+    if(dirty_save_hints_enabled()){
+        static const bool burst=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_DIRTY_SAVE_BURST");return !v||v[0]!='0';}();
+        // Due window only: reuse the existing bounded receipts and queue.
+        // A dense snapshot can consume the entire time allowance by itself.
+        // Never start another copy after that limit or when IO admission blocks.
+        const size_t cap=hintedDue&&burst?3u:1u;
+        const auto scanStart=std::chrono::steady_clock::now();
+        size_t offered=0;
+        const size_t hints=std::min<size_t>(m_work_snapshot_hints.size(),16);
+        const auto report=[&]{
+            if(offered&&hintedDue&&Mesh_Trace::on())Mesh_Trace::event("org_work_snapshot_burst",offered,
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-scanStart).count(),
+                m_work_snapshot_hints.size());
+        };
+        for(size_t i=0;i<hints;++i){
+            auto hint=m_work_snapshot_hints.pop();if(!hint)break;
+            auto* chunk=m_chunks.find(hint->x,hint->y,hint->z);
+            if(!chunk||chunk->get_instance_id()!=hint->instance)continue;
+            const auto status=consider({hint->x,hint->y,hint->z},chunk,true);
+            if(status==Offer::Retry||status==Offer::Blocked)(void)m_work_snapshot_hints.push(*hint);
+            if(status==Offer::Blocked){report();return;}
+            if(status==Offer::Written){
+                ++offered;
+                if(offered>=cap||std::chrono::steady_clock::now()-scanStart>=std::chrono::microseconds(200)){report();return;}
+                available=std::find_if(m_work_snapshots.begin(),m_work_snapshots.end(),[](const auto& p){return !p.receipt;});
+                if(available==m_work_snapshots.end()){report();return;}
+            }
+        }
+        if(offered){report();return;}
+    }
+    // Targeted deadline bypass never admits an unrelated speculative scan
+    // during a busy frame. Explicit legacy early-streaming flag retains its path.
+    if(busy&&!oldPreflight)return;
+    for(size_t probes=0;probes<std::min<size_t>(count,64);++probes){
+        if(m_work_snapshot_cursor>=count)m_work_snapshot_cursor=0;
+        const auto [pos,chunk]=m_chunks.resident_at(m_work_snapshot_cursor++);
+        const auto status=consider(pos,chunk,false);
+        if(status==Offer::Written||status==Offer::Blocked)return;
+    }
+}
+
+bool Chunk_Manager::save_chunk_to_disk(const Chunk& chunk,bool force) const {
     // Dirty means the working region may not contain this edit yet. Keep
     // authored provenance separate: it also controls GPU ownership transfer.
     if (!chunk.needs_work_snapshot()) return true;
 
     // Главный поток не ждёт диск: блоки копируются в буфер, а пачку пишет писатель Chunk_IO.
     const Region_File::Key key{chunk.get_chunk_x(), chunk.get_chunk_y(), chunk.get_chunk_z()};
-    const auto region = m_world_file.open_region(m_generation_folder);
-    if (region && m_chunk_io->enqueue_live_write(region, key, chunk.get_blocks(),m_light_system.capture_save_light(chunk))) return true;
+    const auto region=m_gpu_persistence_region?m_gpu_persistence_region:
+        (force?m_world_file.open_region(m_generation_folder):std::shared_ptr<Region_File>{});
+    if(!region)return false;
+    static const bool early=[]{
+        const char* flag=std::getenv("OPTICRAFT_ORGASM_EARLY_SAVE");
+        return !flag||flag[0]!='0';
+    }();
+    // Existing edit/unload writes already carry the current immutable data.
+    // Attach a receipt to those, rather than duplicating them with the scan.
+    const glm::ivec3 pos{key.x,key.y,key.z};
+    auto slot=std::find_if(m_work_snapshots.begin(),m_work_snapshots.end(),
+        [&](const auto& p){return p.receipt&&p.position==pos;});
+    if(early&&slot!=m_work_snapshots.end()&&slot->instance==chunk.get_instance_id()&&
+       slot->epoch==chunk.work_snapshot_epoch()){
+        const auto state=slot->receipt->state.load(std::memory_order_acquire);
+        if(state==Chunk_IO::Live_Write_State::Pending||state==Chunk_IO::Live_Write_State::Durable)
+            return true; // a forced barrier still drains and flushes this exact accepted revision
+    }
+    if(!force&&early&&slot==m_work_snapshots.end())
+        slot=std::find_if(m_work_snapshots.begin(),m_work_snapshots.end(),[](const auto& p){return !p.receipt;});
+    Chunk_IO::Live_Write_Receipt_Ptr receipt;
+    if(!force&&early&&slot!=m_work_snapshots.end())
+        try{receipt=std::make_shared<Chunk_IO::Live_Write_Receipt>();}catch(const std::bad_alloc&){}
+    if (m_chunk_io->enqueue_live_write(region, key, chunk.get_blocks(),
+        m_light_system.capture_save_light(chunk),!force,receipt)){
+        if(receipt){
+            *slot={pos,chunk.get_instance_id(),chunk.work_snapshot_epoch(),std::move(receipt)};
+            if(Mesh_Trace::on())Mesh_Trace::point("org_work_snapshot_offer",pos,chunk.work_snapshot_epoch(),1);
+        }
+        return true;
+    }
 
     // Backpressure: keep the live chunk dirty. Never drain or synchronously write in a tick.
     return false;
 }
 
-void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
-    if (m_chunk_arrival.contains({cx,cy,cz}) || pair_edit_pins({cx,cy,cz})) { m_unload_backlog=true; return; }
+Chunk_Residency::Retention Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
+    using Reason=Chunk_Residency::Retention;
+    if(m_chunk_arrival.contains({cx,cy,cz})){m_unload_backlog=true;return Reason::Arrival;}
+    if(pair_edit_pins({cx,cy,cz})){m_unload_backlog=true;return Reason::PairEdit;}
+    bool removed=false;
     if (Chunk* existing = m_chunks.find(cx, cy, cz)) {
         bool column_still_loaded = false;
         for (int stack_y = Config::world_min_chunk_y; stack_y <= Config::world_max_chunk_y; ++stack_y) {
@@ -1948,7 +2631,7 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
         // indices remain authoritative. The lighting retries are conservative
         // invalidations and are safe even if eviction must be deferred.
         try {
-            if (!save_chunk_to_disk(*existing)) { m_unload_backlog = true; return; }
+            if (!save_chunk_to_disk(*existing)) { m_unload_backlog = true; return Reason::SaveBackpressure; }
             if (m_unloaded_since_last_query.size() == m_unloaded_since_last_query.capacity()) {
                 const auto size = m_unloaded_since_last_query.size();
                 m_unloaded_since_last_query.reserve(size + std::max<size_t>(size, 16));
@@ -1958,12 +2641,15 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
             set_hopper_chunk_active(cx, cy, cz, false); // transactional, last allocating step
         } catch (const std::bad_alloc&) {
             m_unload_backlog = true;
-            return;
+            return Reason::AllocationFailure;
         }
         // Commit: no allocations between removing residency and advancing the epoch.
         m_processing_entities.set_resident({cx, cy, cz}, false);
         m_chunks.erase(cx, cy, cz);
+        m_fluids.retire_section(cx,cy,cz);
+        removed=true;
         ++m_chunk_set_epoch;
+        Mesh_Trace::event("org_drop",cx,cy,cz);
         m_light_system.commit_unload(cx,cy,cz,column_still_loaded);
         m_unloaded_since_last_query.push_back({cx, cy, cz});
     }
@@ -1973,6 +2659,7 @@ void Chunk_Manager::unload_chunk(int cx, int cy, int cz) {
     // enqueue_mesh_rebuild решит, что для него уже что-то летит, и молча пропустит постановку задачи.
     m_pending_mesh_rebuilds.erase(cx, cy, cz);
     m_mesh_rebuild_requeue.erase(cx, cy, cz);
+    return removed?Reason::Removed:Reason::Absent;
 }
 
 void Chunk_Manager::enqueue_chunk_load(int cx, int cy, int cz) {
@@ -1984,13 +2671,13 @@ void Chunk_Manager::enqueue_chunk_load(int cx, int cy, int cz) {
     }
     const int priority = chunk_job_priority(cx, cy, cz);
     const Chunk_Job chunk{{cx, cy, cz}, m_generation_id, priority};
-    if (!enqueue_chunk_column_load(cx, cz, std::vector<Chunk_Job>{chunk})) {
+    if (!enqueue_chunk_column_load(cx, cz, std::span<const Chunk_Job>(&chunk,1))) {
         m_column_backlog_generation=0;
         m_load_backlog=true;
     }
 }
 
-bool Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, const std::vector<Chunk_Job>& requested) {
+bool Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, std::span<const Chunk_Job> requested) {
     if (!m_world_generator || requested.empty()) return true;
     try {
         Chunk_Column_Job generation_column;
@@ -1999,25 +2686,38 @@ bool Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, const std::vector<
         generation_column.generation_id = m_generation_id;
         generation_column.priority = std::numeric_limits<int>::max();
         generation_column.chunks.reserve(requested.size());
-        std::vector<glm::ivec3> marked;
+        std::vector<std::pair<glm::ivec3,uint64_t>> marked;
         marked.reserve(requested.size());
-        const auto region = m_world_file.open_region(m_generation_folder);
+        const auto region = m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder);
         bool admitted_disk_read = false;
         for (const Chunk_Job& input : requested) {
             const int cy = input.position.y;
             if (input.position.x != cx || input.position.z != cz ||
                 m_chunks.contains(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
                 cpu_generation_excluded({cx,cy,cz})) continue;
-            const Chunk_Job job{{cx, cy, cz}, m_generation_id,
-                input.priority >= 0 ? input.priority : chunk_job_priority(cx, cy, cz)};
             const Region_File::Key key{cx, cy, cz};
-            if (region && m_chunk_io->has_saved(region, key)) {
-                m_requested_chunks.insert(cx,cy,cz);
+            const auto storage=region?m_chunk_io->try_admission(region,key):Region_File::Admission::Unknown;
+            const bool disk=region&&storage!=Region_File::Admission::Absent;
+            const bool uncertain=disk&&storage==Region_File::Admission::Unknown;
+            const auto timing=capture_active()?Chunk_Residency::Request_Timing{}:
+                Chunk_Residency::Request_Timing{std::chrono::steady_clock::now(),
+                    disk?Chunk_Residency::Pipeline_Path::DiskSelected:Chunk_Residency::Pipeline_Path::GenerationSelected};
+            Chunk_Job job{{cx,cy,cz},m_generation_id,
+                input.priority>=0?input.priority:chunk_job_priority(cx,cy,cz),timing};
+            job.visual_priority=input.visual_priority;job.surface_sample=input.surface_sample;
+            if (disk) {
+                // Contention is routed to the disk worker for authoritative
+                // classification; reserve for a possible generation fallback.
+                job.lease=m_request_budget.reserve(uncertain?Chunk_Residency::Request_Budget::generation_bytes:
+                    Chunk_Residency::Request_Budget::disk_bytes);
+                if(!job.lease)return false;
+                const auto ticket=job.lease.ticket();
+                if(!m_requested_chunks.insert(cx,cy,cz,ticket))return false;
                 try {
                     std::lock_guard<std::mutex> lock(m_job_mutex);
-                    if (m_stop_workers) { m_requested_chunks.erase(cx,cy,cz); return false; }
+                    if (m_stop_workers) { m_requested_chunks.erase(cx,cy,cz,ticket); return false; }
                     m_pending_disk_reads.push_back(job);
-                } catch (...) { m_requested_chunks.erase(cx,cy,cz); throw; }
+                } catch (...) { m_requested_chunks.erase(cx,cy,cz,ticket); throw; }
                 admitted_disk_read = true;
                 m_job_available.notify_all();
             } else {
@@ -2029,17 +2729,22 @@ bool Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, const std::vector<
         }
         if (!generation_column.chunks.empty()) {
             try {
-                for (const auto& job : generation_column.chunks) {
+                bool admitted=true;
+                for (auto& job : generation_column.chunks) {
                     const auto p=job.position;
-                    m_requested_chunks.insert(p.x,p.y,p.z);
-                    marked.push_back(p); // reserved before inserting any markers
+                    job.lease=m_request_budget.reserve(Chunk_Residency::Request_Budget::generation_bytes+
+                        ((m_vulkan_primary&&exact_visual_enabled()&&job.surface_sample)?(200ull<<10):0));
+                    if(!job.lease){admitted=false;break;}
+                    const auto ticket=job.lease.ticket();
+                    if(!m_requested_chunks.insert(p.x,p.y,p.z,ticket)){admitted=false;break;}
+                    marked.emplace_back(p,ticket); // reserved before inserting any markers
                 }
-                if (enqueue_generation_column(std::move(generation_column))) return true;
+                if (admitted && enqueue_generation_column(std::move(generation_column))) return true;
             } catch (...) {
-                for (const auto& p:marked) m_requested_chunks.erase(p.x,p.y,p.z);
+                for (const auto& [p,ticket]:marked)m_requested_chunks.erase(p.x,p.y,p.z,ticket);
                 throw;
             }
-            for (const auto& p:marked) m_requested_chunks.erase(p.x,p.y,p.z);
+            for (const auto& [p,ticket]:marked)m_requested_chunks.erase(p.x,p.y,p.z,ticket);
             return false;
         }
         // Disk-only prewarm is speculative; a failure cannot revoke admitted reads.
@@ -2054,25 +2759,8 @@ bool Chunk_Manager::enqueue_chunk_column_load(int cx, int cz, const std::vector<
 }
 
 int Chunk_Manager::chunk_job_priority(int cx, int cy, int cz) const {
-    const float dx = static_cast<float>(cx - m_player_chunk.x);
-    const float dz = static_cast<float>(cz - m_player_chunk.y);
-    const float dy = static_cast<float>(cy - m_player_chunk_y);
-    const float dist2 = dx * dx + dz * dz + dy * dy * 4.0f;
-
-    // Смещение к направлению движения: чем быстрее летит игрок (особенно по вертикали),
-    // тем сильнее чанки впереди обгоняют чанки сзади. Вектор скорости переводится в
-    // "шкалу чанков" (вертикаль весит ×2, как и в расстоянии выше, чтобы направления совпадали).
-    const float speed = glm::length(m_player_velocity);
-    float factor = 1.0f;
-    if (speed > 0.5f && dist2 > 0.0f) {
-        const float strength = std::clamp(speed / kSpeedFullBias, 0.0f, 1.0f) * 0.75f;
-        const glm::vec3 dir = m_player_velocity / speed;
-        const glm::vec3 off = glm::vec3(dx, dy * 2.0f, dz);
-        const float cos_angle = glm::dot(off / glm::length(off), dir);
-        factor = cos_angle > 0.0f ? 1.0f - strength * cos_angle          // впереди: ближе по приоритету
-                                  : 1.0f + strength * 0.5f * -cos_angle; // сзади: дальше по приоритету
-    }
-    return static_cast<int>(dist2 * factor * 16.0f);
+    if (m_player_chunk.x == std::numeric_limits<int>::min() || capture_active()) return 0;
+    return m_stream_forecast.priority(cx-m_player_chunk.x,cy-m_player_chunk_y,cz-m_player_chunk.y);
 }
 
 size_t Chunk_Manager::max_inflight_chunks() const {
@@ -2082,7 +2770,8 @@ size_t Chunk_Manager::max_inflight_chunks() const {
     // rule it cannot flood a modest CPU with hundreds of speculative chunk jobs.
     const size_t speed_bonus = static_cast<size_t>(std::clamp(
         glm::length(m_player_velocity) / 25.0f, 0.0f, 16.0f));
-    return m_mesh_work_budget.generation_capacity(base + speed_bonus);
+    return m_request_budget.can_reserve(Chunk_Residency::Request_Budget::disk_bytes)?
+        m_mesh_work_budget.generation_capacity(base+speed_bonus):0;
 }
 
 bool Chunk_Manager::update_vertical_window() {
@@ -2167,6 +2856,17 @@ void Chunk_Manager::refresh_view_rings() {
 
 void Chunk_Manager::reprioritize_pending_jobs() {
     OC_ZONE("ChunkMgr::reprioritize_pending_jobs");
+    if (!capture_active() && m_player_chunk.x!=std::numeric_limits<int>::min()) {
+        const auto window=gpu_world_window_owner();
+        std::lock_guard lock(m_job_mutex);
+        m_pending_disk_reads.update(window,m_stream_forecast,m_generation_id,
+            [&](const auto& job){const auto p=job.position;m_requested_chunks.erase(p.x,p.y,p.z,job.lease.ticket());});
+        Chunk_Residency::reprioritize_regions(m_region_waiting_columns,m_pending_region_prep_jobs,
+            m_generation_id,m_player_chunk_y,
+            [&](const auto& p){return Gpu_World_Streaming::visible(window,p.x,p.y,p.z);},
+            [&](int x,int y,int z){return chunk_job_priority(x,y,z);},
+            [&](const auto& job){const auto p=job.position;m_requested_chunks.erase(p.x,p.y,p.z,job.lease.ticket());});
+    }
     // Re-score both not-yet-prepared columns and individual chunk-build tasks. When the player
     // moves, stale individual tasks are released (including their shared prepared context).
     m_pending_jobs.reprioritize([&](Generation_Job& item) -> std::optional<int> {
@@ -2175,14 +2875,14 @@ void Chunk_Manager::reprioritize_pending_jobs() {
             std::erase_if(column->chunks, [&](const Chunk_Job& job) {
                 const auto& p = job.position;
                 if (is_chunk_wanted(p)) return false;
-                m_requested_chunks.erase(p.x, p.y, p.z);
+                m_requested_chunks.erase(p.x,p.y,p.z,job.lease.ticket());
                 return true;
             });
             if (column->chunks.empty()) return std::nullopt;
             column->priority = std::numeric_limits<int>::max();
             for (auto& job : column->chunks) {
                 const auto& p = job.position;
-                job.priority = chunk_job_priority(p.x, p.y, p.z);
+                job.priority = Chunk_Residency::visual_priority(chunk_job_priority(p.x,p.y,p.z),job.visual_priority);
                 column->priority = std::min(column->priority, job.priority);
             }
             return column->priority;
@@ -2190,10 +2890,10 @@ void Chunk_Manager::reprioritize_pending_jobs() {
         auto& build = std::get<Chunk_Build_Job>(item);
         const auto& p = build.job.position;
         if (!is_chunk_wanted(p)) {
-            m_requested_chunks.erase(p.x, p.y, p.z);
+            m_requested_chunks.erase(p.x,p.y,p.z,build.job.lease.ticket());
             return std::nullopt;
         }
-        return build.job.priority = chunk_job_priority(p.x, p.y, p.z);
+        return build.job.priority = Chunk_Residency::visual_priority(chunk_job_priority(p.x,p.y,p.z),build.job.visual_priority);
     }, &m_pending_job_count);
     wake_workers();
 }
@@ -2537,6 +3237,7 @@ void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, in
     job.priority = mesh_job_priority(position, first_mesh, lod_transition, urgent);
 
     const int priority = job.priority;
+    Mesh_Trace::point("gl_mesh_queue",job.position,job.seq,priority);
     { OC_ZONE("enqueue: push job + wake workers");
     m_pending_mesh_rebuilds.insert(cx,cy,cz);
     // Allocate the immutable job first; reserve its credit before publication.
@@ -2558,14 +3259,15 @@ void Chunk_Manager::enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent, in
     }
 }
 
-bool Chunk_Manager::precipitation_open_column(glm::ivec3 from){
+bool Chunk_Manager::precipitation_open_column(glm::ivec3 from,bool air_only){
     if(!m_world_generator||!m_gpu_persistence_region||!m_chunk_io)return false;
     const auto first=get_chunk_coords_for_world(from.x,from.y,from.z);
     const int lx=from.x-first.x*Config::chunk_size,lz=from.z-first.z*Config::chunk_size;
     const auto& generator=*m_world_generator;
     const auto& dimension=generator.get_dimension();
-    const auto obstruction=[](Block_Types t){
+    const auto obstruction=[air_only](Block_Types t){
         if(t==Block_Types::Air)return false;
+        if(air_only)return true;
         const auto& p=get_block_props(t);
         return p.is_solid||p.state==Block_State::Liquid;
     };
@@ -2579,7 +3281,7 @@ bool Chunk_Manager::precipitation_open_column(glm::ivec3 from){
             for(int y=lo;y<=hi;++y)if(obstruction(chunk->get_block(lx,y-cy*Config::chunk_height,lz)))return false;
         }else{
             const glm::ivec3 key(first.x,cy,first.z);
-            if(cpu_generation_excluded(key)||m_chunk_io->has_saved(m_gpu_persistence_region,{key.x,key.y,key.z}))return false;
+            if(cpu_generation_excluded(key)||m_chunk_io->try_has_saved(m_gpu_persistence_region,{key.x,key.y,key.z}))return false;
             // The unsaved chunks have no player-built roof. The procedural
             // query checks natural ground, liquids and the island body.
             if(dimension.terrain==Terrain_Mode::Noise&&lo>650&&lo>generator.get_height(from.x,from.z))continue;
@@ -2587,6 +3289,47 @@ bool Chunk_Manager::precipitation_open_column(glm::ivec3 from){
         }
     }
     return true;
+}
+
+std::optional<int> Chunk_Manager::rain_visual_floor(int wx,int wz,int y_low,int y_top,bool* solid_surface){
+    if(solid_surface)*solid_surface=false;
+    bool hits_full_cube=false;
+    if(!m_world_generator||y_top>Config::world_max_y||y_low<Config::world_min_y||y_top<=y_low)
+        return std::nullopt;
+    const auto biome=m_world_generator->try_biome_id(wx,(y_low+y_top)/2,wz);
+    if(!biome)return std::nullopt;
+    switch(*biome){
+        case Biome_Id::Tundra: case Biome_Id::Ice_Fields: case Biome_Id::Snowy_Taiga:
+        case Biome_Id::Cold_Desert: case Biome_Id::Desert: case Biome_Id::Stone_Desert:
+        case Biome_Id::Badlands:return std::nullopt;
+        default:break;
+    }
+    const auto from=get_chunk_coords_for_world(wx,y_low,wz);
+    const auto to=get_chunk_coords_for_world(wx,y_top,wz);
+    int floor=y_low;
+    // Topmost obstruction wins, including glass, roofs with non-opaque
+    // collision, and liquid surfaces. The current visible band must be loaded.
+    for(int cy=to.y;cy>=from.y;--cy){
+        const auto* chunk=get_chunk(from.x,cy,from.z);
+        if(!chunk)return std::nullopt;
+        const int base=cy*Config::chunk_height;
+        const int lx=wx-from.x*Config::chunk_size,lz=wz-from.z*Config::chunk_size;
+        bool found=false;
+        for(int y=std::min(y_top,base+Config::chunk_height-1);y>=std::max(y_low,base);--y){
+            const auto block=chunk->get_block(lx,y-base,lz);
+            if(block==Block_Types::Air)continue;
+            const auto& props=get_block_props(block);
+            if(props.is_solid||props.state==Block_State::Liquid){
+                floor=y+1;
+                hits_full_cube=props.is_solid&&props.mesh_type==Block_Mesh_Type::Solid;
+                found=true;break;
+            }
+        }
+        if(found)break;
+    }
+    if(floor>=y_top-1||!precipitation_open_column({wx,y_top,wz}))return std::nullopt;
+    if(solid_surface)*solid_surface=hits_full_cube;
+    return floor;
 }
 
 bool Chunk_Manager::is_chunk_wanted(const glm::ivec3& position) const {
@@ -2603,8 +3346,9 @@ bool Chunk_Manager::is_chunk_wanted(const glm::ivec3& position) const {
     // Otherwise keep the vast empty vertical space out of the streaming queue.
     if (!dimension_chunk_y_may_contain_terrain(m_world_generator, position.y) &&
         std::abs(position.y - m_player_chunk_y) > 1) {
-        const auto region = m_world_file.open_region(m_generation_folder);
-        if (!region || !m_chunk_io->has_saved(region, Region_File::Key{position.x, position.y, position.z}))
+        const auto region = m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder);
+        if (region && !m_chunk_io->try_has_saved(region, Region_File::Key{position.x, position.y, position.z}) &&
+            m_legacy_index.presence({position.x,position.y,position.z})==Chunk_Residency::Legacy_Index::Presence::Absent)
             return false;
     }
     const int dx = std::abs(position.x - m_player_chunk.x);
@@ -2648,7 +3392,7 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
     const size_t cap = max_inflight_chunks();
     // Do not build a new large coordinate backlog during emergency RAM pressure.
     // Retain a retry marker; result collection/unloading still happens outside.
-    if (cap == 0) { m_load_backlog = true; return; }
+    if (cap == 0) { m_column_backlog_generation=0; m_load_backlog = true; return; }
     const size_t inflight = m_requested_chunks.size();
     int min_cy = std::max(Config::world_min_chunk_y, m_player_chunk_y - m_vertical_half);
     int max_cy = std::min(Config::world_max_chunk_y, m_player_chunk_y + m_vertical_half);
@@ -2661,60 +3405,93 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
         m_column_backlog_radius == m_load_radius &&
         m_column_backlog_vertical_half == m_vertical_half &&
         m_column_backlog_min_cy == min_cy && m_column_backlog_max_cy == max_cy &&
+        m_gpu_visual_center_y == m_player_chunk_y &&
         m_column_backlog_generation == m_generation_id;
 
     // Build and sort the window only when its key changes. Follow-up calls merely
     // drain this queue; they never rescan thousands of already-known columns.
     if (!backlog_matches) {
         OC_ZONE("Streaming::rebuild load queues");
-        m_column_load_backlog.clear();
+        const Chunk_Residency::Square next{player_cx,player_cz,m_load_radius};
+        const Chunk_Residency::Square old{m_column_backlog_center.x,m_column_backlog_center.y,m_load_radius};
+        const int guard=std::min(m_load_radius,m_gpu_generation_cpu_radius+1);
+        const Chunk_Residency::Square newGuard{next.x,next.z,guard},oldGuard{old.x,old.z,guard};
+        const bool finite_dimension = m_world_generator &&
+            (m_world_generator->get_dimension().terrain == Terrain_Mode::Nether ||
+             m_world_generator->get_dimension().terrain == Terrain_Mode::End);
+        const auto oldLevels=Chunk_Residency::levels(m_column_backlog_min_cy,m_column_backlog_max_cy);
+        const auto newLevels=Chunk_Residency::levels(min_cy,max_cy);
+        const bool slide=m_column_backlog_generation==m_generation_id &&
+            m_column_backlog_radius==m_load_radius && (oldLevels&newLevels) &&
+            m_gpu_visual_cpu_radius==m_gpu_generation_cpu_radius &&
+            old.contains(player_cx,player_cz);
+        // Finite dimensions retain saved edits even outside natural terrain.
+        // When moving vertically, only layers joining/leaving the near band
+        // change eligibility. Rediscover these, not every overlapping section.
+        Chunk_Residency::Mask reclassify=0;
+        if(slide && finite_dimension){
+            auto changed=oldLevels&newLevels&(
+                Chunk_Residency::levels(m_gpu_visual_center_y-1,m_gpu_visual_center_y+1)^
+                Chunk_Residency::levels(m_player_chunk_y-1,m_player_chunk_y+1));
+            while(changed){
+                const int y=Chunk_Residency::first(changed);changed&=changed-1;
+                if(!dimension_chunk_y_may_contain_terrain(m_world_generator,y))
+                    reclassify|=Chunk_Residency::layer(y);
+            }
+        }
+        const auto cursor=m_column_load_backlog_cursor;
         m_column_load_backlog_cursor = 0;
         m_column_backlog_center = {player_cx, player_cz};
         m_column_backlog_radius = m_load_radius;
         m_column_backlog_vertical_half = m_vertical_half;
         m_column_backlog_min_cy = min_cy;
         m_column_backlog_max_cy = max_cy;
-        m_column_backlog_generation = m_generation_id;
-
-        std::vector<Chunk_Column_Job> columns;
-        columns.reserve(static_cast<size_t>((m_load_radius * 2 + 1) * (m_load_radius * 2 + 1)));
-        const bool finite_dimension = m_world_generator &&
-            (m_world_generator->get_dimension().terrain == Terrain_Mode::Nether ||
-             m_world_generator->get_dimension().terrain == Terrain_Mode::End);
+        // A failed allocation must never validate a half-built plan.
+        m_load_backlog=true;
+        m_column_backlog_generation = 0;
+        auto& columns = m_column_load_backlog;
+        columns.reserve(static_cast<size_t>((m_load_radius * 2 + 1) * (m_load_radius * 2 + 1)) + 64);
         const auto region = finite_dimension
-            ? m_world_file.open_region(m_generation_folder)
+            ? (m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder))
             : std::shared_ptr<Region_File>{};
-        for (int cx = player_cx - m_load_radius; cx <= player_cx + m_load_radius; ++cx) {
-            for (int cz = player_cz - m_load_radius; cz <= player_cz + m_load_radius; ++cz) {
-                Chunk_Column_Job column;
-                column.chunk_x = cx;
-                column.chunk_z = cz;
-                column.generation_id = m_generation_id;
-                column.priority = std::numeric_limits<int>::max();
-                column.chunks.reserve(static_cast<size_t>(max_cy - min_cy + 1));
+        const auto discover=[&](int cx,int cz,Chunk_Residency::Mask candidates){
+                Chunk_Residency::Mask pending=0;
                 // A square column uses every Y section in the configured Y band,
                 // including distant mountain peaks (no horizontal ring taper).
-                for (int cy = min_cy; cy <= max_cy; ++cy) {
+                while(candidates){
+                    const int cy=Chunk_Residency::first(candidates);
+                    candidates&=candidates-1;
                     if (!dimension_chunk_y_may_contain_terrain(m_world_generator, cy) &&
-                        std::abs(cy - m_player_chunk_y) > 1 &&
-                        (!region || !m_chunk_io->has_saved(region, Region_File::Key{cx, cy, cz}))) {
-                        continue;
+                        std::abs(cy - m_player_chunk_y) > 1 && region &&
+                        !m_chunk_io->try_has_saved(region, Region_File::Key{cx, cy, cz})) {
+                        const auto legacy=m_legacy_index.presence({cx,cy,cz});
+                        // Pending out-of-terrain discovery is deferred until
+                        // the index settles; update_player_position rebuilds it.
+                        if(legacy==Chunk_Residency::Legacy_Index::Presence::Absent ||
+                           legacy==Chunk_Residency::Legacy_Index::Presence::Pending)continue;
                     }
                     if (m_chunks.contains(cx, cy, cz) || m_requested_chunks.contains(cx, cy, cz) ||
-                        cpu_generation_excluded({cx,cy,cz})) continue;
-                    const int priority = chunk_job_priority(cx, cy, cz);
-                    column.chunks.push_back({{cx, cy, cz}, m_generation_id, priority});
-                    column.priority = std::min(column.priority, priority);
+                        exact_visual_background(cx,cy,cz)||deferred_interior(cx,cy,cz)||cpu_generation_excluded({cx,cy,cz})) continue;
+                    pending |= Chunk_Residency::layer(cy);
                 }
-                if (!column.chunks.empty()) columns.push_back(std::move(column));
-            }
+                return pending;
+        };
+        const bool uniformPriority=capture_active() ||
+            m_player_chunk.x==std::numeric_limits<int>::min();
+        if(slide){
+            Chunk_Residency::carry(columns,cursor,next,old,oldGuard,newGuard,oldLevels,newLevels,reclassify,
+                [&](int x,int y,int z){return chunk_job_priority(x,y,z);},discover,
+                uniformPriority ? nullptr : &m_stream_forecast,m_player_chunk_y);
+        }else{
+            columns.clear();
+            for(int x=next.x-next.r;x<=next.x+next.r;++x)
+                for(int z=next.z-next.r;z<=next.z+next.r;++z){
+                    const auto pending=discover(x,z,newLevels);
+                    if(pending)Chunk_Residency::append(columns,x,z,pending,
+                        [&](int y){return chunk_job_priority(x,y,z);});
+                }
         }
-
-        std::sort(columns.begin(), columns.end(), [](const Chunk_Column_Job& a, const Chunk_Column_Job& b) {
-            if (a.priority != b.priority) return a.priority < b.priority;
-            if (a.chunk_x != b.chunk_x) return a.chunk_x < b.chunk_x;
-            return a.chunk_z < b.chunk_z;
-        });
+        Chunk_Residency::order(columns);
         // The CPU backlog can be blocked by its own inflight cap for seconds.
         // Build a separate near-first GPU worklist once per view window. A
         // generation-claim cancellation may rebuild the CPU list, but must NOT
@@ -2736,156 +3513,159 @@ void Chunk_Manager::load_around(int player_cx, int player_cz) {
             const bool hadFairPosition=m_gpu_visual_generation==m_generation_id &&
                 previousFairCursor<m_gpu_visual_backlog.size();
             const glm::ivec3 previousFairPosition=hadFairPosition
-                ? m_gpu_visual_backlog[previousFairCursor] : glm::ivec3{};
+                ? m_gpu_visual_backlog.at(previousFairCursor,true) : glm::ivec3{};
             m_gpu_visual_center={player_cx,player_cz};
             m_gpu_visual_center_y=m_player_chunk_y;
             m_gpu_visual_radius=m_load_radius;
             m_gpu_visual_cpu_radius=m_gpu_generation_cpu_radius;
             m_gpu_visual_vertical_half=m_vertical_half;
-            m_gpu_visual_generation=m_generation_id;
+            m_gpu_visual_generation=0;
             m_gpu_visual_cursor=0;
             m_next_gpu_visual_retry={};
-            m_gpu_visual_backlog.clear();
-            const auto window=gpu_world_window_owner();
-            // Include CURRENTLY resident CPU chunks as well as missing ones.
-            // After reducing the ordinary radius, unload_distant() retires CPU
-            // mirrors gradually. A list built only from missing CPU chunks
-            // would permanently miss those newly released positions.
-            // Keep Y sections of one X/Z column adjacent. The owned Vulkan
-            // producer certifies a *column* in one base pass; an individually
-            // sorted section list interleaved dozens of different columns,
-            // defeating the 8-slot preparation coalescer and region cache.
-            // The best section still determines which COLUMN comes first.
-            struct Prioritized {glm::ivec3 position;int priority;};
-            struct ColumnSpan {size_t first,last;int priority,cx,cz;};
-            std::vector<Prioritized> candidates;
-            std::vector<ColumnSpan> columnSpans;
-            candidates.reserve(static_cast<size_t>(Gpu_World_Streaming::requestedGpuSlots(window)));
-            const size_t side=static_cast<size_t>(m_load_radius*2+1);
-            columnSpans.reserve(side*side);
-            for(int cx=player_cx-m_load_radius;cx<=player_cx+m_load_radius;++cx)
-                for(int cz=player_cz-m_load_radius;cz<=player_cz+m_load_radius;++cz){
-                    const size_t columnFirst=candidates.size();
-                    int columnPriority=std::numeric_limits<int>::max();
-                    for(int cy=min_cy;cy<=max_cy;++cy){
-                        if(!Gpu_World_Streaming::candidate(window,cx,cy,cz) ||
-                           (!dimension_chunk_y_may_contain_terrain(m_world_generator,cy) &&
-                            std::abs(cy-m_player_chunk_y)>1))continue;
-                        const int priority=chunk_job_priority(cx,cy,cz);
-                        candidates.push_back({{cx,cy,cz},priority});
-                        columnPriority=std::min(columnPriority,priority);
-                    }
-                    if(columnFirst==candidates.size())continue;
-                    // The original full-section sort becomes expensive with a
-                    // constant-height X/Z square. Sort the at-most-41 Y entries
-                    // locally and sort only the ~side^2 columns globally.
-                    auto first=candidates.begin()+static_cast<std::ptrdiff_t>(columnFirst);
-                    auto last=candidates.end();
-                    std::sort(first,last,[](const Prioritized& a,const Prioritized& b){
-                        if(a.priority!=b.priority)return a.priority<b.priority;
-                        return a.position.y<b.position.y;
-                    });
-                    columnSpans.push_back({columnFirst,candidates.size(),columnPriority,cx,cz});
-                }
-            // Keep near columns in their exact existing priority order. In
-            // the far ring, group columns within bounded four-ring bands by
-            // 256x256-block region: this improves reuse of the costly GPU
-            // hydrology cache without starving nearby visible terrain.
-            std::sort(columnSpans.begin(),columnSpans.end(),
-                [player_cx,player_cz](const ColumnSpan& a,const ColumnSpan& b){
-                    const int ar=GpuRegionStreamingOrder::ring(a.cx,a.cz,player_cx,player_cz);
-                    const int br=GpuRegionStreamingOrder::ring(b.cx,b.cz,player_cx,player_cz);
-                    if(ar<=GpuRegionStreamingOrder::nearRadius && br<=GpuRegionStreamingOrder::nearRadius){
-                        if(a.priority!=b.priority)return a.priority<b.priority;
-                        if(a.cx!=b.cx)return a.cx<b.cx;
-                        return a.cz<b.cz;
-                    }
-                    return GpuRegionStreamingOrder::key(a.cx,a.cz,a.priority,player_cx,player_cz)
-                         < GpuRegionStreamingOrder::key(b.cx,b.cz,b.priority,player_cx,player_cz);
-                });
-            m_gpu_visual_backlog.reserve(candidates.size());
-            for(const auto& column:columnSpans)
-                for(size_t i=column.first;i<column.last;++i)
-                    m_gpu_visual_backlog.push_back(candidates[i].position);
-            m_gpu_visual_fair_cursor=GpuVisualScanPolicy::clampCursor(
+            // Eligibility in Y is common to all GPU columns. Keep resident
+            // positions in this virtual array so retirement cannot leave holes.
+            Chunk_Residency::Mask levels=0;
+            for(int y=min_cy;y<=max_cy;++y)
+                if(dimension_chunk_y_may_contain_terrain(m_world_generator,y) ||
+                   std::abs(y-m_player_chunk_y)<=1)levels|=Chunk_Residency::layer(y);
+            m_gpu_visual_backlog.reset(gpu_world_window_owner(),m_stream_forecast,levels,uniformPriority);
+            if(m_surface_lane)m_surface_lane->restart();
+            m_surface_preview_cursor=0;m_surface_parent_refused.clear();m_surface_refined_columns.clear();
+            const auto fallback=GpuVisualScanPolicy::clampCursor(
                 previousFairCursor,m_gpu_visual_backlog.size());
-            if(hadFairPosition){
-                for(size_t i=0;i<m_gpu_visual_backlog.size();++i){
-                    const auto& next=m_gpu_visual_backlog[i];
-                    if(next.x==previousFairPosition.x && next.y==previousFairPosition.y &&
-                       next.z==previousFairPosition.z){
-                        m_gpu_visual_fair_cursor=i;
-                        break;
-                    }
-                }
-            } else if(!m_gpu_visual_backlog.empty()) {
-                // On the very first scan, begin secondary exploration beyond
-                // the priority frontier rather than duplicate its first entry.
-                m_gpu_visual_fair_cursor=m_gpu_visual_backlog.size()/2;
-            }
+            m_gpu_visual_fair_cursor=hadFairPosition
+                ? m_gpu_visual_backlog.relocate(previousFairPosition,fallback)
+                : m_gpu_visual_backlog.size()/2;
+            m_gpu_visual_generation=m_generation_id;
         }
-        m_column_load_backlog = std::move(columns);
+        m_column_backlog_generation = m_generation_id;
     }
+
+    const bool surfaceCpu=prepare_surface_hints(true);
+    // Cave transition can revoke the deferred plan while preparing hints.
+    // Rebuild next update instead of consuming a now-incomplete ordinary suffix.
+    if(m_column_backlog_generation!=m_generation_id){m_load_backlog=true;return;}
 
     if (inflight >= cap) {
         m_load_backlog = m_column_load_backlog_cursor < m_column_load_backlog.size();
         return;
     }
 
-    ChunkLoadScanBudget cpuBudget(cap - inflight);
+    const auto limits=Chunk_Residency::Admission::limits(m_mesh_work_budget.pressure(),cap,m_stream_forecast);
+    ChunkLoadScanBudget cpuBudget(cap - inflight,limits.cpu_scan);
+    // Columns are ordered by lane. With only reserved slots left, avoid
+    // repeatedly opening the region until work completes or the route changes.
+    if(m_column_load_backlog_cursor<m_column_load_backlog.size() &&
+       !limits.slots(m_column_load_backlog[m_column_load_backlog_cursor].priority,cap-inflight)){
+        m_load_backlog=true;
+        return;
+    }
     const auto gpu_region=m_vulkan_primary
-        ? m_world_file.open_region(m_generation_folder)
+        ? (m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder))
         : std::shared_ptr<Region_File>{};
+    bool surfacePumped=false,fairVisual=false;
     while (m_column_load_backlog_cursor < m_column_load_backlog.size() &&
            cpuBudget.available()) {
-        Chunk_Column_Job& column = m_column_load_backlog[m_column_load_backlog_cursor];
-        if (column.chunks.empty()) {
-            ++m_column_load_backlog_cursor;
-            continue;
+        auto& column = m_column_load_backlog[m_column_load_backlog_cursor];
+        std::array<Chunk_Job,Config::world_height_chunks> storage;
+        size_t count=0;
+        auto allowed=limits.slots(column.priority,cpuBudget.remainingCpuSlots());
+        if(!allowed)break; // Keep the unsubmitted suffix intact.
+        // Never enter this lane ahead of a collision/dependency deadline. For
+        // background work retain at least one ordinary admission per four
+        // when capacity is available. Both share the visual priority bucket
+        // so ordinary fair work cannot be leapfrogged by later surface hints.
+        if(surfaceCpu&&!surfacePumped&&column.priority>=Chunk_Residency::Forecast::background){
+            surfacePumped=true;
+            const size_t fair=allowed==1?size_t((++m_cpu_surface_probe_counter%4)==0):std::max<size_t>(1,allowed/4);
+            const size_t quota=std::min<size_t>(8,allowed-fair);
+            size_t submitted=0,probes=0;
+            Chunk_Residency::Surface_Lane::Candidate hint;
+            const auto levels=Chunk_Residency::levels(min_cy,max_cy);
+            while(submitted<quota && probes<32 && cpuBudget.available() && m_surface_lane->peek(levels,hint)){
+                ++probes;
+                const glm::ivec3 p{hint.x,hint.y,hint.z};
+                const int normal=chunk_job_priority(p.x,p.y,p.z);
+                if(normal<Chunk_Residency::Forecast::background || !is_chunk_wanted(p) ||
+                   m_chunks.contains(p.x,p.y,p.z)||m_requested_chunks.contains(p.x,p.y,p.z)||
+                   exact_visual_background(p.x,p.y,p.z)||deferred_interior(p.x,p.y,p.z)||cpu_generation_excluded(p)||gpu_generation_candidate(p)){
+                    m_surface_lane->consume();cpuBudget.consume(1,0);continue;
+                }
+                Chunk_Job job{p,m_generation_id,Chunk_Residency::visual_priority(normal,true)};
+                job.visual_priority=true;job.surface_sample=exact_visual_enabled()&&exact_visual_far(p);
+                if(!enqueue_chunk_column_load(p.x,p.z,std::span<const Chunk_Job>(&job,1)))break;
+                m_surface_lane->consume();cpuBudget.consume(1,1);++submitted;
+                if(Mesh_Trace::on())Mesh_Trace::point("org_cpu_surface_offer",p);
+            }
+            fairVisual=submitted!=0||(allowed==1&&fair==1&&m_cpu_surface_probe_counter>1);
+            if(!cpuBudget.available())break;
+            allowed=limits.slots(column.priority,cpuBudget.remainingCpuSlots());
+            if(!allowed)break;
         }
-
-        // CPU handles the near radius, saved chunks, and levels unsupported by
-        // hybrid generation. A temporarily full hybrid queue does not redirect
-        // eligible far sections to the CPU.
-        const size_t take = cpuBudget.take(column.chunks.size());
-        std::vector<Chunk_Job> cpu_batch;
-        cpu_batch.reserve(take);
-        size_t consumed = 0;
-        for (; consumed < take; ++consumed) {
-            const auto& job = column.chunks[consumed];
+        const auto selected=column.preview(std::min(allowed,cpuBudget.take(std::popcount(column.pending))),
+            [&](int y){return chunk_job_priority(column.chunk_x,y,column.chunk_z);},
+            [&](int y,int priority){
+                Chunk_Job job{{column.chunk_x,y,column.chunk_z},m_generation_id,priority};
+                if(exact_visual_enabled()&&surfaceCpu&&m_surface_lane&&exact_visual_far({column.chunk_x,y,column.chunk_z}))
+                    if(const auto mask=m_surface_lane->priority_mask({column.chunk_x,column.chunk_z});mask&&(*mask&Chunk_Residency::layer(y)))
+                        job.surface_sample=true;
+                if(fairVisual&&priority>=Chunk_Residency::Forecast::background){
+                    job.visual_priority=true;job.priority=Chunk_Residency::visual_priority(priority,true);
+                    fairVisual=false;
+                }
+                storage[count++]=std::move(job);
+            });
+        const size_t consumed=count;
+        auto committed=selected;
+        size_t admitted=0;
+        for (size_t i=0;i<count;++i) {
+            const auto& job = storage[i];
             const auto& p = job.position;
+            // Independent surface admission can consume a coordinate that is
+            // still present in the compact ordinary suffix. Do not charge it
+            // a second CPU slot; the normal commit still consumes its mask.
+            if(m_chunks.contains(p.x,p.y,p.z)||m_requested_chunks.contains(p.x,p.y,p.z)||
+               exact_visual_background(p.x,p.y,p.z)||deferred_interior(p.x,p.y,p.z)||cpu_generation_excluded(p))continue;
+            if(surfaceCpu&&try_defer_interior(p))continue;
             const bool gpu_ring = gpu_generation_candidate(p);
             if (!gpu_ring) {
-                cpu_batch.push_back(job);
+                storage[admitted++]=job;
                 continue;
             }
-            if (cpu_generation_excluded(p)) continue; // already claimed or promoting
+            // Authored modern saves already require CPU residency; neither a
+            // pending legacy scan nor an unavailable region can authorize GPU.
+            if (!gpu_region ||
+                (m_chunk_io->try_has_saved(gpu_region,Region_File::Key{p.x,p.y,p.z}) &&
+                 !m_chunk_io->try_confirm_recovery_snapshot(gpu_region,{p.x,p.y,p.z}))) {
+                storage[admitted++]=job;
+                continue;
+            }
             // Legacy saves always stay on the ordinary CPU path, even if a
-            // modern procedural record exists at the same coordinate.
-            std::error_code ec;
-            const bool legacy = std::filesystem::exists(m_world_file.get_legacy_chunk_path(
-                p.x,p.y,p.z,m_generation_folder),ec);
-            if (ec || legacy) {
-                cpu_batch.push_back(job);
+            // modern procedural recovery record exists at the same coordinate.
+            const auto legacy=m_legacy_index.presence({p.x,p.y,p.z});
+            if (legacy==Chunk_Residency::Legacy_Index::Presence::Pending) {
+                committed &= ~Chunk_Residency::layer(p.y); // do not lose the unclassified request
                 continue;
             }
-            // Only a proven procedural recovery record may bypass CPU residency.
-            if (gpu_region && m_chunk_io->has_saved(gpu_region,Region_File::Key{p.x,p.y,p.z})) {
-                if(!m_chunk_io->confirm_recovery_snapshot(gpu_region,{p.x,p.y,p.z})) cpu_batch.push_back(job);
+            if (legacy!=Chunk_Residency::Legacy_Index::Presence::Absent) {
+                storage[admitted++]=job; // unknown/unavailable stays on the ordinary CPU path
                 continue;
             }
+            // A confirmed procedural recovery record or never-saved far
+            // section is handled by the independently budgeted GPU producer.
             // Unmodified far sections are handled by pump_gpu_visual_streaming()
             // regardless of the CPU inflight cap. Never block the CPU loader
             // behind a saturated GPU preparation queue.
             continue;
         }
         if (consumed == 0) break;
+        const std::span<const Chunk_Job> cpu_batch(storage.data(),admitted);
         if (!cpu_batch.empty() && !enqueue_chunk_column_load(column.chunk_x,column.chunk_z,cpu_batch)) break;
-        column.chunks.erase(column.chunks.begin(),
-                            column.chunks.begin() + static_cast<std::ptrdiff_t>(consumed));
-        // This charges only actual CPU jobs, never skipped GPU candidates.
+        column.commit(committed);
+        // Charge scan effort, retaining any unclassified bits for the next pass.
         cpuBudget.consume(consumed, cpu_batch.size());
-        if (column.chunks.empty()) ++m_column_load_backlog_cursor;
+        if (!column.pending) ++m_column_load_backlog_cursor;
+        else if(!committed)break; // no spin while background index is pending
     }
 
     m_load_backlog = m_column_load_backlog_cursor < m_column_load_backlog.size();
@@ -2900,17 +3680,19 @@ void Chunk_Manager::unload_distant(int center_cx, int center_cz, int max_distanc
     // Limit selection work as well as actual evictions. Only the world owner
     // touches residency. Arrivals append; successful unload swaps the last
     // key into the cursor, which the scanner then checks before advancing.
-    const int keep_y=std::max(m_vertical_half,m_vertical_normal)+1;
-    const auto gpuWindow=gpu_world_window_owner();
+    const bool grace=m_mesh_work_budget.memory_pressure()==0;
+    const int keep_y=std::max(m_vertical_half,m_vertical_normal)+int(grace);
     const bool gpuProducerAvailable=bool(m_gpu_generation_producer) && m_vulkan_primary &&
         m_promotion_tracking_safe && m_promotion_storage_bound;
     const Chunk_Retirement_Scan::Window window{
-        {center_cx,m_player_chunk_y,center_cz,max_distance,keep_y,m_vertical_half,m_gpu_generation_cpu_radius},
+        {center_cx,m_player_chunk_y,center_cz,max_distance,keep_y,m_vertical_half,m_gpu_generation_cpu_radius,int(grace)},
         gpuProducerAvailable?m_gpu_generation_producer.get():nullptr
     };
     std::optional<std::shared_ptr<Region_File>> region;
     const bool large=m_chunks.size()>20000;
     using Visit=Chunk_Retirement_Scan::Visit;
+    using Reason=Chunk_Residency::Retention;
+    std::array<size_t,size_t(Reason::Count)> reasons{};
     const auto result=m_retirement_scan.run(window,large?2048u:768u,large?192u:32u,
         [this]{return m_chunks.size();},[&](std::size_t index){
             const auto [key,chunk]=m_chunks.resident_at(index);
@@ -2918,22 +3700,36 @@ void Chunk_Manager::unload_distant(int center_cx, int center_cz, int max_distanc
             const auto dz=Gpu_World_Streaming::axisDistance(key.z,center_cz);
             const auto dy=Gpu_World_Streaming::axisDistance(key.y,m_player_chunk_y);
             const bool within=dx<=max_distance && dz<=max_distance && dy<=keep_y;
-            if(within){
-                if(!gpuProducerAvailable || chunk->is_modified() || !gpu_generation_candidate(key))return Visit::Keep;
-                // Unknown storage is not proof of the absence of saved edits.
-                if(!region)region=m_world_file.open_region(m_generation_folder);
-                if(!*region)return Visit::Keep;
-                const bool saved=m_chunk_io->has_saved(*region,{key.x,key.y,key.z});
-                if(!Gpu_Visual_Cpu_Retirement::eligible(gpuWindow,key.x,key.y,key.z,true,false,saved))
-                    return Visit::Keep;
+            Reason reason=Chunk_Residency::retention_policy(within,dy,m_vertical_half,
+                gpuProducerAvailable&&gpu_generation_candidate(key),chunk->is_modified(),
+                std::max(dx,dz),m_gpu_generation_cpu_radius,grace);
+            if(reason==Reason::CheckStorage){
+                // Unknown storage or a legacy record is never proof of absence.
+                if(!region)region=m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder);
+                if(!*region)reason=Reason::StorageUnknown;
+                else {
+                    const bool saved=m_chunk_io->try_has_saved(*region,{key.x,key.y,key.z});
+                    const auto legacy=m_legacy_index.presence({key.x,key.y,key.z});
+                    using Presence=Chunk_Residency::Legacy_Index::Presence;
+                    reason=Chunk_Residency::storage_retention(true,saved,
+                        legacy==Presence::Absent||legacy==Presence::Present,legacy==Presence::Present);
+                }
             }
-            const auto before=m_chunks.size();
-            unload_chunk(key.x,key.y,key.z);
-            if(m_chunks.size()==before)return Visit::Deferred; // pins / busy IO / failed preparation
+            if(reason!=Reason::Retire){++reasons[size_t(reason)];return Visit::Keep;}
+            const auto outcome=unload_chunk(key.x,key.y,key.z);
+            ++reasons[size_t(outcome)];
+            if(outcome!=Reason::Removed)return Visit::Deferred;
             m_gpu_cpu_handoff_dirty|=within;
             return Visit::Removed;
         });
     m_unload_backlog=result.more;
+    if(Mesh_Trace::on()){
+        const auto n=[&](Reason r){return reasons[size_t(r)];};
+        Mesh_Trace::event("org_keep",n(Reason::Window),n(Reason::VerticalGrace),n(Reason::GuardGrace),
+            n(Reason::Authored),n(Reason::ModernSaved)+n(Reason::LegacySaved),n(Reason::StorageUnknown));
+        Mesh_Trace::event("org_retire",n(Reason::Removed),n(Reason::Arrival),n(Reason::PairEdit),
+            n(Reason::SaveBackpressure),n(Reason::AllocationFailure),result.more);
+    }
     OC_PLOT("Retirement probe count",static_cast<int64_t>(result.visited));
     // Once the stale CPU outer ring is drained, rebuild *once* to let GPU
     // claim missing positions. Rebuilding a 48-chunk square on each of hundreds
@@ -2946,34 +3742,33 @@ void Chunk_Manager::unload_distant(int center_cx, int center_cz, int max_distanc
 }
 
 void Chunk_Manager::refresh_host_work_budget() {
-    const auto now = std::chrono::steady_clock::now();
-    if (now < m_next_memory_sample) return;
-    m_next_memory_sample = now + std::chrono::seconds(1);
 #if defined(__linux__)
-    // Read host reclaimable RAM, then constrain it by the visible cgroup2
-    // hierarchy. Procfs is sampled at most once per second.
-    linux_resource_limits::Memory_Sample sample;
-    if (auto* f = std::fopen("/proc/meminfo", "r")) {
-        char line[256]; unsigned long long total = 0, available = 0, value = 0;
-        bool have_total = false, have_available = false;
-        while (std::fgets(line, sizeof(line), f)) {
-            if (std::sscanf(line, "MemTotal: %llu kB", &value) == 1) { total = value; have_total = true; }
-            if (std::sscanf(line, "MemAvailable: %llu kB", &value) == 1) { available = value; have_available = true; }
-            if (have_total && have_available) break;
-        }
-        std::fclose(f);
-        if (have_total && have_available && total <= UINT64_MAX / 1024 && available <= total)
-            sample = {total * 1024, available * 1024};
+    Host_Memory_Sampler::Sample sample;
+    if(auto* lane=process_host_sampler()){
+        const auto ready=lane->latest();
+        if(!ready||ready->published<=m_next_memory_sample)return;
+        sample=*ready;
+        m_next_memory_sample=sample.published; // once per manager per published observation
+    }else{
+        const auto now=std::chrono::steady_clock::now();
+        if(now<m_next_memory_sample)return;
+        m_next_memory_sample=now+std::chrono::seconds(1);
+        sample=read_host_memory(); // rare thread failure or explicit rollback
     }
-    try {
-        sample = linux_resource_limits::constrain_memory(sample, linux_resource_limits::cgroup2_ancestors());
-    } catch (...) { /* host estimate remains usable if the group cannot be read */ }
-    if (sample.valid()) m_mesh_work_budget.observe_memory(sample.total, sample.available);
+    if(sample.valid()){
+        const auto oldMemoryPressure=m_mesh_work_budget.memory_pressure();
+        m_mesh_work_budget.observe_memory(sample.total,sample.available);
+        if(!oldMemoryPressure&&m_mesh_work_budget.memory_pressure())m_unload_backlog=true;
+        m_request_budget.observe_available(sample.total,sample.available);
+    }
+    if(Mesh_Trace::on())Orgasm_Trace::host(m_mesh_work_budget.pressure(),max_inflight_chunks(),
+        m_requested_chunks.size(),sample.available,sample.total);
+    if(Mesh_Trace::on())Mesh_Trace::event("org_request_bytes",m_request_budget.reserved(),m_request_budget.limit(),m_requested_chunks.size());
     if (m_mesh_work_budget.emergency_memory() && !capture_active()) {
         // Only discard unsubmitted coordinate worklists. Accepted jobs, claims,
         // credits, and resident chunks retain their ownership and completion path.
-        std::vector<Chunk_Column_Job>{}.swap(m_column_load_backlog);
-        std::vector<glm::ivec3>{}.swap(m_gpu_visual_backlog);
+        std::vector<Chunk_Residency::Column>{}.swap(m_column_load_backlog);
+        m_gpu_visual_backlog.release();
         m_column_load_backlog_cursor = 0;
         m_gpu_visual_cursor = m_gpu_visual_fair_cursor = 0;
         m_column_backlog_generation = m_gpu_visual_generation = 0;
@@ -2985,11 +3780,81 @@ void Chunk_Manager::refresh_host_work_budget() {
             OC_PLOT("Emergency released generation regions", released);
         }
     }
+#else
+    const auto now=std::chrono::steady_clock::now();
+    if(now<m_next_memory_sample)return;
+    m_next_memory_sample=now+std::chrono::seconds(1);
 #endif
     OC_PLOT("CPU streaming pressure", m_mesh_work_budget.pressure());
 }
 
-void Chunk_Manager::update_player_position(float player_x, float player_y, float player_z) {
+void Chunk_Manager::advance_cold_light_compaction(){
+    // Idle maintenance only: never steal the owner's urgent arrival, edit,
+    // or active propagation budget. Resident light values/revisions stay exact.
+    if(capture_active()||m_load_backlog||!m_requested_chunks.empty()||m_chunk_arrival.pending()||
+       m_mesh_work_budget.pressure()!=0||!m_light_system.stable_for_cold_compaction())return;
+    const auto begin=std::chrono::steady_clock::now();
+    if(begin<m_cold_light_next)return;
+    size_t visited=0,reclaimed=0,converted=0;
+    while(m_cold_light_cursor<m_chunks.size()&&visited<8){
+        const auto [key,chunk]=m_chunks.resident_at(m_cold_light_cursor++);
+        ++visited;
+        // Keep the immediate interaction region on the hot edit representation.
+        if(Gpu_World_Streaming::axisDistance(key.x,m_player_chunk.x)<=1&&
+           Gpu_World_Streaming::axisDistance(key.z,m_player_chunk.y)<=1&&
+           Gpu_World_Streaming::axisDistance(key.y,m_player_chunk_y)<=1)continue;
+        try{if(auto* resident=m_chunks.find(key.x,key.y,key.z)){const size_t saved=resident->compact_cold_light();reclaimed+=saved;converted+=saved!=0;}}
+        catch(const std::bad_alloc&){break;}
+        if(std::chrono::steady_clock::now()-begin>=std::chrono::microseconds(500))break;
+    }
+    if(reclaimed&&Mesh_Trace::on())Mesh_Trace::event("org_cold_light",visited,converted,reclaimed,
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count());
+    if(m_cold_light_cursor>=m_chunks.size()){
+        m_cold_light_cursor=0;m_cold_light_next=begin+std::chrono::seconds(5);
+    }
+}
+
+void Chunk_Manager::advance_memory_census(){
+    static const bool enabled=std::getenv("OPTICRAFT_MEMORY_TRACE")!=nullptr;
+    if(!enabled||!Mesh_Trace::on())return;
+    const auto now=std::chrono::steady_clock::now();
+    if(!m_memory_census_active){
+        if(now<m_memory_census_next)return;
+        m_memory_census_next=now+std::chrono::seconds(5);
+        try{if(!m_resident_census)m_resident_census=std::make_unique<Chunk_Residency::ResidentCensus<>>();}
+        catch(const std::bad_alloc&){return;}
+        m_resident_census->reset();
+        m_memory_census_cursor=0;m_memory_census_target=m_chunks.size();
+        m_memory_census_epoch=m_chunk_set_epoch;m_memory_census_dirty=Chunk::dirty_event_count();
+        m_memory_census_start=now;m_memory_census_active=true;
+    }
+    // Never enumerate thousands of chunks at once. Rapid movement can change
+    // the roster during a census, so mark it rolling rather than pretending
+    // it is an atomic snapshot or using it as a hard eviction threshold.
+    if(m_chunk_set_epoch!=m_memory_census_epoch||Chunk::dirty_event_count()!=m_memory_census_dirty)
+        m_resident_census->unstable=true;
+    const size_t end=std::min({m_memory_census_target,m_chunks.size(),m_memory_census_cursor+256});
+    while(m_memory_census_cursor<end){
+        const auto [key,chunk]=m_chunks.resident_at(m_memory_census_cursor++);
+        m_resident_census->add(chunk->resident_memory());
+    }
+    if(m_memory_census_cursor<std::min(m_memory_census_target,m_chunks.size()))return;
+    const auto& m=*m_resident_census;
+    const auto b=[&](Chunk_Residency::HeapKind k){return m.bytes[size_t(k)];};
+    using H=Chunk_Residency::HeapKind;
+    Mesh_Trace::event("org_resident_heap",b(H::Blocks),b(H::Light),b(H::Height),b(H::Mesh),b(H::Proof),m.unclassified);
+    Mesh_Trace::event("org_resident_pool",m_chunk_pool->reserved_bytes(),m_chunk_pool->occupied_bytes(),
+        m.records,m_chunks.size(),!m.unstable&&m.records==m_chunks.size()&&!m.unclassified,
+        std::chrono::duration_cast<std::chrono::milliseconds>(now-m_memory_census_start).count());
+    if(const auto pages=m_chunk_pool->resident_page_bytes())Mesh_Trace::event("org_pool_pages",*pages,m_chunk_pool->reserved_bytes(),m_chunk_pool->occupied_bytes(),m_chunk_pool->capacity(),m_chunk_pool->in_use());
+    Mesh_Trace::event("org_resident_shared",m.unique,m.duplicates,m.unclassified,m.unstable);
+    Mesh_Trace::event("org_fluid_queue",m_fluids.pending_count(),m_fluids.frost_pending(),
+        m_fluids.queue_sections(),m_fluids.queue_bytes());
+    if(const auto* generator=world_generator())generator->trace_generation_cache_usage();
+    m_memory_census_active=false;
+}
+
+void Chunk_Manager::update_player_position(float player_x,float player_y,float player_z,float body_height) {
     OC_ZONE("ChunkMgr::update_player_position");
     refresh_host_work_budget();
     // Measure completed owner work, not elapsed time between calls or FPS.
@@ -3001,13 +3866,15 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
         ~OwnerSample() { if (enabled) budget.observe_owner_ms(std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count()); }
     } sample{m_mesh_work_budget, !capture_active()};
+    advance_memory_census();
+    collect_work_receipts();
     (void)resume_pair_edit();
     drain_gpu_generation_stop();
     drain_deferred_gpu_claim_cancels();
     drain_gpu_chunk_promotion_cancels();
     drain_retired_gpu_chunk_releases();
     // Пока идёт захват области, загрузкой управляет pump_capture_region().
-    if (capture_active()) {drain_gpu_claim_publications();drain_gpu_promotion_requests();drain_gpu_promotion_commits();drain_gpu_persistence_regions();return;}
+    if (capture_active()) {clear_deferred_interior();clear_exact_visual();clear_surface_previews();drain_gpu_claim_publications();drain_gpu_promotion_requests();drain_gpu_promotion_commits();drain_gpu_persistence_regions();return;}
 
     // Скорость игрока: разность позиций за кадр, сглаженная. Длинная пауза (окно неактивно,
     // телепорт) сбрасывает скорость, чтобы не выстрелить огромным вектором.
@@ -3015,17 +3882,26 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
     const glm::vec3 pos{player_x, player_y, player_z};
     if (m_has_last_pos) {
         const float dt = std::chrono::duration<float>(now - m_last_pos_time).count();
-        if (dt > 0.5f) {
-            m_player_velocity = glm::vec3(0.0f);
-        } else if (dt > 1e-4f) {
+        if (dt > 1e-4f) {
             const glm::vec3 raw = (pos - m_last_player_pos) / dt;
-            m_player_velocity = glm::mix(m_player_velocity, raw, 0.3f);
+            switch (Chunk_Residency::motion(glm::dot(raw,raw),glm::dot(raw,m_player_velocity),dt)) {
+                case Chunk_Residency::Motion::reset: m_player_velocity=glm::vec3(0.0f); break;
+                case Chunk_Residency::Motion::snap: m_player_velocity=raw; break;
+                case Chunk_Residency::Motion::smooth: m_player_velocity=glm::mix(m_player_velocity,raw,0.3f); break;
+            }
         }
     }
     m_last_player_pos = pos;
     m_last_pos_time = now;
     m_has_last_pos = true;
 
+    if(m_legacy_plan_pending && m_legacy_index.settled()){
+        m_unload_backlog=true; // previously unknown sources can now be reconsidered
+        m_legacy_plan_pending=false;
+        m_column_backlog_generation=0;
+        m_load_backlog=true;
+        m_next_gpu_visual_retry={};
+    }
     flush_urgent_mesh_rebuilds();
     collect_finished_chunks();
     collect_finished_mesh_jobs();
@@ -3034,12 +3910,284 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
     const int player_cz = static_cast<int>(std::floor(player_z / Config::chunk_size));
     const int player_cy = static_cast<int>(std::floor(player_y / Config::chunk_height));
 
+    if(m_vulkan_primary&&Chunk_Residency::far_horizon_enabled()&&m_world_generator&&
+       m_world_generator->get_dimension_id()==Dimension_Id::Overworld&&m_world_generator->get_dimension().terrain==Terrain_Mode::Noise){
+        try{
+            const bool firstHorizon=!m_far_horizon;
+            if(firstHorizon)m_far_horizon=std::make_unique<Chunk_Residency::Far_Horizon_Lane>();
+            auto loadingMesh=firstHorizon?std::move(m_far_loading_mesh_sink):Chunk_Residency::Far_Loading_Mesh_Sink{};
+            const auto before=m_far_horizon->snapshot();
+            const auto pressure=m_mesh_work_budget.memory_pressure();
+            const bool adaptive=Chunk_Residency::far_adaptive_detail_enabled();
+            const auto fineDemand=adaptive?m_far_horizon->adaptive_demand(player_x,player_z,now,pressure):Chunk_Residency::Far_Fine_Demand{};
+            const auto lead=adaptive&&pressure<2?m_far_horizon->coarse_lead():std::pair{0,0};
+            m_far_horizon->update(player_cx,player_cz,[gen=world_generator_snapshot(),before,owner=m_chunk_lookup_identity,generation=m_generation_id,lead,player_cx,player_cz,loadingMesh=std::move(loadingMesh)](int cx,int cz,std::stop_token stop){
+                if(Mesh_Trace::on())Mesh_Trace::event("org_far_coarse_request",player_cx,player_cz,cx,cz,lead.first,lead.second);
+                const auto begin=std::chrono::steady_clock::now();
+                const bool detailed=Chunk_Residency::far_voxels_enabled()&&[]{
+                    const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_VOXEL_DETAIL");return !v||v[0]!='0';
+                }();
+                const auto height=[&](int x,int z){return gen->get_height(x,z);};
+                const auto material=[&](int x,int z){
+                        if(detailed)return uint16_t(gen->surface_visual_sample(x,z,32).second);
+                        switch(gen->surface_biome_id(x,z)){
+                            case Biome_Id::Desert:case Biome_Id::Cold_Desert:return uint16_t(Block_Types::Sand);
+                            case Biome_Id::Badlands:return uint16_t(Block_Types::Red_Sand);
+                            case Biome_Id::Ice_Fields:case Biome_Id::Tundra:case Biome_Id::Snowy_Taiga:return uint16_t(Block_Types::Snow_Block);
+                            case Biome_Id::Stone_Desert:return uint16_t(Block_Types::Stone);
+                            default:return uint16_t(Block_Types::Grass);
+                        }
+                    };
+                const bool hydro=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_HYDROLOGY");return !v||v[0]!='0';}();
+                // Bounded inner visual ring. The 500x500 coarse outline never
+                // waits for hundreds of distant watersheds or game chunks.
+                const auto detail=[&](int x,int z,int footprint){
+                    const auto dx=std::abs(int64_t(x)-int64_t(cx)*Config::chunk_size),
+                               dz=std::abs(int64_t(z)-int64_t(cz)*Config::chunk_size);
+                    return hydro&&std::max(dx,dz)<16*Config::chunk_size?
+                        gen->surface_visual_hydro_sample(x,z,footprint):gen->surface_visual_sample(x,z,footprint);
+                };
+                const bool trees=[]{
+                    const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_TREES");return !v||v[0]!='0';
+                }();
+                const auto tree=[&](int x,int z,int step)->std::optional<Chunk_Residency::Far_Horizon_Tree>{
+                    if(!trees)return {};
+                    auto v=gen->surface_visual_tree(x,z,step);if(!v)return {};
+                    return Chunk_Residency::Far_Horizon_Tree{(*v)[0],(*v)[1],(*v)[2],uint8_t((*v)[3]),uint8_t((*v)[4])};
+                };
+                const auto sky=[&](int x,int z,int half,std::stop_token token){
+                    auto prior=before&&before->coarseOwner==owner&&before->coarseGeneration==generation?before->sky:nullptr;
+                    return gen->surface_visual_sky(x,z,half,token,std::move(prior));
+                };
+                const auto settlements=[&](int x,int z,int half,std::stop_token token){
+                    const auto start=std::chrono::steady_clock::now();
+                    auto result=gen->surface_visual_settlements(x,z,half,token);
+                    if(result&&Mesh_Trace::on())Mesh_Trace::event("org_far_settlement_samples",result->sites,result->buildings,result->patches.size(),
+                        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count(),x,z);
+                    return result;
+                };
+                static const bool reuseDetailMaterial=[]{
+                    const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_FAST_CELL_MATERIAL");return !v||v[0]!='0';
+                }();
+                auto f=detailed?Chunk_Residency::build_far_horizon(cx,cz,height,material,World_Generator::sea_level(),
+                    uint16_t(Block_Types::Water),stop,detail,tree,sky,settlements,reuseDetailMaterial,{before,owner,generation,hydro,trees}):Chunk_Residency::build_far_horizon(cx,cz,height,material,
+                    World_Generator::sea_level(),uint16_t(Block_Types::Water),stop);
+                if(f&&Mesh_Trace::on())Mesh_Trace::event("org_far_horizon_ready",f->coveredColumns,f->cells.size(),
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count(),cx,cz);
+                if(f&&Mesh_Trace::on())Mesh_Trace::event("org_far_tree_samples",f->trees.size(),cx,cz);
+                if(f&&Mesh_Trace::on())Mesh_Trace::event("org_far_base_reuse",f->coarseReusedCells,f->coarseReusedSamples,cx,cz);
+                if(f&&Mesh_Trace::on())Mesh_Trace::event("org_far_base_tree_reuse",f->baseTreeQueries,f->baseTreeReusedCells,f->baseTreeReusedTrees,cx,cz);
+                if(f&&f->sky&&Mesh_Trace::on())Mesh_Trace::event("org_far_sky_samples",f->sky->samples,f->sky->footprints.size(),f->sky->ranges.size(),f->sky->coarsenedTiles,cx,cz);
+                if(f&&f->sky&&Mesh_Trace::on())Mesh_Trace::event("org_far_sky_reuse",f->sky->reusedSamples,f->sky->reusedTiles,cx,cz);
+                if(f&&loadingMesh&&!stop.stop_requested())try{loadingMesh(f,stop);}catch(...){/* optional visual preparation */}
+                return f;
+            },pressure<2,lead.first,lead.second);
+            // Keep the first full overview available; finer samples are
+            // optional work only after the near-window bootstrap completed.
+            if(m_far_bootstrap_done)m_far_horizon->refine_once(player_cx,player_cz,
+                [gen=world_generator_snapshot(),view=m_surface_view_octant,history=pressure<2](const auto& base,const auto& previous,int centerX,int centerZ,uint32_t budget,std::stop_token stop){
+                    const auto start=std::chrono::steady_clock::now();
+                    const bool hydro=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_HYDROLOGY");return !v||v[0]!='0';}();
+                    // Refined proxy geometry can keep one/two-block heights
+                    // while choosing the representative material instead of
+                    // enlarging random single-block minority rolls. This is
+                    // an immutable coordinate policy, independent of the
+                    // recenter position, so reused samples cannot drift.
+                    static const bool representativeFine=[]{
+                        const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_FINE_REPRESENTATIVE");return !v||v[0]!='0';
+                    }();
+                    auto refined=Chunk_Residency::refine_far_surface(base,centerX,centerZ,[&](int x,int z,int footprint){
+                        const auto dx=std::abs(int64_t(x)-int64_t(centerX)*Config::chunk_size),
+                                   dz=std::abs(int64_t(z)-int64_t(centerZ)*Config::chunk_size);
+                        const int materialFootprint=representativeFine?std::max(4,footprint):footprint;
+                        return hydro&&std::max(dx,dz)<16*Config::chunk_size?
+                            gen->surface_visual_hydro_sample(x,z,materialFootprint):gen->surface_visual_sample(x,z,materialFootprint);
+                    },stop,previous,hydro,budget,[&](int x,int z,int step)->std::optional<Chunk_Residency::Far_Horizon_Tree>{
+                        static const bool trees=[]{
+                            const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_TREES");return !v||v[0]!='0';
+                        }();
+                        if(!trees)return {};
+                        auto v=gen->surface_visual_tree(x,z,step);if(!v)return {};
+                        return Chunk_Residency::Far_Horizon_Tree{(*v)[0],(*v)[1],(*v)[2],uint8_t((*v)[3]),uint8_t((*v)[4])};
+                    },[&](const auto& settlements,std::stop_token token){
+                        const auto start=std::chrono::steady_clock::now();
+                        auto result=gen->surface_visual_landmarks(base->centerX,base->centerZ,Chunk_Residency::far_horizon_side/2,settlements,token);
+                        if(Mesh_Trace::on()&&result)Mesh_Trace::event("org_far_landmark_samples",result->landmarks,result->patches.size(),
+                            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count(),base->centerX,base->centerZ);
+                        return result;
+                    },[&](int x,int z,std::stop_token token){
+                        return gen->surface_visual_entrances(x,z,token);
+                    },view,history);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_turn_history",refined->historyReusedSamples,
+                        refined->historyStoredSamples,refined->historyBytes,centerX,centerZ,view);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_tree_refinement",refined->extraTrees,refined->treeFreshQueries,
+                        refined->treeReusedCells,centerX,centerZ,refined->trees.size());
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_refined_samples",refined->refinedSamples,refined->fineSamples.size(),
+                        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count(),centerX,centerZ,refined->reusedSamples);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_refinement_demand",budget,refined->refinedSamples,centerX,centerZ,refined->detailViewOctant,refined->detailViewSensitive);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_relief_refinement",refined->reliefSamples,refined->reliefReusedSamples,centerX,centerZ,budget);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_shore_refinement",refined->shoreSamples,refined->shoreReusedSamples,centerX,centerZ,budget);
+                    if(refined&&Mesh_Trace::on()){
+                        Mesh_Trace::event("org_far_river_refinement",refined->riverSamples,refined->riverReusedSamples,centerX,centerZ,budget);
+                        Mesh_Trace::event("org_far_river_mask",refined->riverSampleQueries,refined->riverReusedQueries,
+                            refined->riverSamples-refined->riverSampleQueries,centerX,centerZ,budget);
+                    }
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_material_refinement",refined->materialSamples,refined->materialReusedSamples,centerX,centerZ,budget);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_woodland_refinement",refined->woodlandTrees,refined->woodlandFreshQueries,refined->woodlandReusedCells,centerX,centerZ,budget);
+                    if(refined&&Mesh_Trace::on())Mesh_Trace::event("org_far_entrance_refinement",refined->entranceCutPatches,refined->entranceFreshTiles,refined->entranceReusedTiles,centerX,centerZ,budget);
+                    return refined;
+                },fineDemand,m_surface_view_octant);
+            if(m_far_bootstrap_done&&m_far_horizon->snapshot()&&Chunk_Residency::far_saved_detail_enabled()){
+                if(!m_far_saved_lane)m_far_saved_lane=std::make_unique<Chunk_Residency::Far_Saved_Lane>();
+                const auto beforeSaved=m_far_saved_lane->snapshot();
+                const auto epoch=m_chunk_io?m_chunk_io->visual_author_epoch():0;
+                const int below=Chunk_Residency::far_below_cutoff_at(player_cy,m_load_radius,player_y,m_player_velocity.y,m_deadline_latency.horizon());
+                m_far_saved_lane->update(player_cx,player_cz,m_load_radius,epoch,fineDemand.samples>=160000,now,
+                    [gen=world_generator_snapshot(),region=m_gpu_persistence_region,cx=player_cx,cy=player_cy,cz=player_cz,near=m_load_radius,below](std::stop_token token){
+                        const auto start=std::chrono::steady_clock::now();
+                        Chunk_Residency::Far_Saved_Height_Stats heights;
+                        auto result=Chunk_Residency::load_far_saved(region,*gen,cx,cy,cz,near,token,below,&heights);
+                        if(Mesh_Trace::on()){
+                            Mesh_Trace::event("org_far_saved_scan",bool(result),result?result->readSections:0,
+                                result?result->records.size():0,std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now()-start).count(),cx,cz);
+                            if(result)Mesh_Trace::event("org_far_saved_height_cache",heights.queries,heights.reused,result->readSections,cx,cz);
+                        }
+                        return result;
+                    },below);
+                if(auto current=m_far_saved_lane->snapshot();current){
+                    using V=Chunk_Residency::Visual_Validation;
+                    auto proof=m_chunk_io?m_chunk_io->try_visual_records_mask(m_gpu_persistence_region,current->records,
+                        current->authorProof,current->authorProofMask):std::nullopt;
+                    uint64_t visible=proof.value_or(0);
+                    const auto previousStorage=current->storageRecords;
+                    current->storageRecords=visible;
+                    for(size_t i=0;i<current->records.size()&&i<64;++i){
+                        const auto bit=uint64_t{1}<<i;if(!(visible&bit))continue;
+                        const auto& r=current->records[i];
+                        if(m_gpu_chunk_claims.contains(glm::ivec3(r.x,r.y,r.z)))visible&=~bit;
+                        else if(const auto* chunk=get_chunk(r.x,r.y,r.z);chunk&&chunk->is_modified())visible&=~bit;
+                    }
+                    const auto status=!proof?V::Busy:visible==Chunk_Residency::visual_record_mask(current->records.size())?V::Match:V::Changed;
+                    const auto previous=current->visibleRecords.exchange(visible,std::memory_order_acq_rel);
+                    if((previousStorage!=current->storageRecords||previous!=visible)&&Mesh_Trace::on())
+                        Mesh_Trace::event("org_far_saved_validity",std::popcount(current->storageRecords),
+                            std::popcount(visible),current->records.size(),int64_t(current->storageRecords),int64_t(visible));
+                    if(previous!=visible&&Mesh_Trace::on()){
+                        Mesh_Trace::event("org_far_saved_gate",visible!=0,current->sections.size(),int(status));
+                        Mesh_Trace::event("org_far_saved_record_mask",std::popcount(visible),current->records.size(),int64_t(visible),int64_t(previous));
+                    }
+                    if(current!=beforeSaved&&Mesh_Trace::on())Mesh_Trace::event("org_far_saved_source",current->readSections,current->sections.size(),current->boxes,current->omitted);
+                }
+            }
+            if(auto after=m_far_horizon->snapshot();after&&after!=before&&Mesh_Trace::on()){
+                Mesh_Trace::event("org_far_horizon_publish",after->coveredColumns,after->cells.size(),player_cx,player_cz);
+                if(after->carriedSamples)Mesh_Trace::event("org_far_recenter_carry",after->carriedCells,after->carriedSamples,
+                    after->centerX,after->centerZ,after->detailCenterX,after->detailCenterZ);
+            }
+        }catch(...){m_far_saved_lane.reset();m_far_horizon.reset();}
+    }
+    // Bootstrap a bounded near-window proof sweep before leaving the loading
+    // screen. Unknown/saved columns remain excluded, never guessed.
+    if(m_far_horizon&&m_far_horizon->snapshot()&&!m_far_bootstrap_done&&m_gpu_persistence_region){
+        const int r=std::min(32,m_load_radius);
+        if(m_far_bootstrap_radius!=r||m_far_bootstrap_x!=player_cx||m_far_bootstrap_z!=player_cz){
+            m_far_bootstrap_radius=r;m_far_bootstrap_x=player_cx;m_far_bootstrap_z=player_cz;
+            m_far_bootstrap_cursor=0;m_far_bootstrap_start=std::chrono::steady_clock::now();
+        }
+        const Chunk_Residency::Surface_Columns cols{player_cx,player_cz,r};
+        const auto begin=std::chrono::steady_clock::now();
+        size_t confirmed=0,visited=0;
+        while(m_far_bootstrap_cursor<cols.size()&&visited<256){
+            if(visited&&std::chrono::steady_clock::now()-begin>=std::chrono::milliseconds(1))break;
+            const auto [x,z]=cols.at(m_far_bootstrap_cursor++);++visited;
+            confirmed+=try_authorize_surface_column(x,z);
+        }
+        if(m_far_bootstrap_cursor>=cols.size()||std::chrono::steady_clock::now()-m_far_bootstrap_start>std::chrono::seconds(2))
+            m_far_bootstrap_done=true;
+        if(visited&&Mesh_Trace::on())Mesh_Trace::event("org_far_bootstrap",visited,confirmed,m_far_bootstrap_cursor,cols.size(),m_far_bootstrap_done);
+    }
+    // After the first loading sweep, a teleport or fast crossing must also
+    // request visual proof for the newly protected ring. This does not admit
+    // chunks and never guesses authority for saved/unknown coordinates.
+    if(Chunk_Residency::far_continuous_enabled()&&m_far_horizon&&m_far_horizon->snapshot()&&
+       m_far_bootstrap_done&&m_gpu_persistence_region){
+        const int r=std::min(m_load_radius,Chunk_Residency::far_horizon_protected_radius);
+        if(m_far_bootstrap_x!=player_cx||m_far_bootstrap_z!=player_cz||m_far_bootstrap_radius!=r){
+            m_far_bootstrap_x=player_cx;m_far_bootstrap_z=player_cz;m_far_bootstrap_radius=r;
+            m_far_bootstrap_cursor=0;m_far_bootstrap_start=std::chrono::steady_clock::now();
+        }
+        if(m_far_bootstrap_radius==r){
+            const Chunk_Residency::Surface_Columns cols{player_cx,player_cz,r};
+            const auto start=std::chrono::steady_clock::now();
+            // A try-lock failure is not a negative disk proof. Revisit only
+            // still-unverified protected columns after a bounded quiet time.
+            // Never turn an unknown or authored column into visual authority.
+            if(m_far_bootstrap_cursor>=cols.size()&&start-m_far_bootstrap_start>=std::chrono::milliseconds(250)){
+                m_far_bootstrap_cursor=0;m_far_bootstrap_start=start;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_far_protected_retry",player_cx,player_cz,cols.size());
+            }
+            size_t visited=0,confirmed=0,probes=0;
+            while(m_far_bootstrap_cursor<cols.size()&&visited<16){
+                if(visited&&std::chrono::steady_clock::now()-start>=std::chrono::milliseconds(1))break;
+                const auto [x,z]=cols.at(m_far_bootstrap_cursor++);++visited;
+                if(m_surface_verified_columns.contains(x,0,z)||m_surface_refined_columns.contains(x,0,z))continue;
+                ++probes;confirmed+=try_authorize_surface_column(x,z);
+            }
+            if(visited&&m_far_bootstrap_cursor>=cols.size())m_far_bootstrap_start=std::chrono::steady_clock::now();
+            if(probes&&Mesh_Trace::on())Mesh_Trace::event("org_far_protected_refresh",visited,confirmed,m_far_bootstrap_cursor,cols.size(),player_cx,player_cz);
+        }
+    }
+    m_far_fluid_visual_holds.recenter(player_cx,player_cz);
     m_gpu_player_x.store(player_cx, std::memory_order_relaxed);
     m_gpu_player_z.store(player_cz, std::memory_order_relaxed);
     const bool horizontal_changed = player_cx != m_player_chunk.x || player_cz != m_player_chunk.y;
     const bool vertical_changed = player_cy != m_player_chunk_y;
     const bool window_changed = update_vertical_window();
+    const auto local=[](float p,int c,int size){return float(double(p)-double(c)*size);};
+    const auto next=Chunk_Residency::Forecast::body(
+        m_player_velocity.x,m_player_velocity.y,m_player_velocity.z,
+        local(player_x,player_cx,Config::chunk_size),local(player_y,player_cy,Config::chunk_height),
+        local(player_z,player_cz,Config::chunk_size),Config::player_width,body_height,m_deadline_latency.horizon());
+    const bool direction_changed=next.changed_direction(m_stream_forecast);
+    const bool horizon_changed=std::abs(next.lookahead-m_stream_forecast.lookahead)>.10f;
+    const bool reorient=(direction_changed||next.shifted_body(m_stream_forecast)) &&
+        now-m_last_mesh_reprioritize_time>=std::chrono::milliseconds(50);
+    if (horizontal_changed || vertical_changed || window_changed || reorient) {
+        m_stream_forecast=next;
+        if(Mesh_Trace::on())Mesh_Trace::event("org_lead",std::lround(next.lookahead*1000.f),
+            std::lround(m_deadline_latency.p95(Chunk_Residency::Pipeline_Path::DiskSelected)*1000.f),
+            std::lround(m_deadline_latency.p95(Chunk_Residency::Pipeline_Path::GenerationSelected)*1000.f),
+            std::lround(m_deadline_latency.p99(Chunk_Residency::Pipeline_Path::DiskSelected)*1000.f),
+            std::lround(m_deadline_latency.p99(Chunk_Residency::Pipeline_Path::GenerationSelected)*1000.f));
+    }
     if (!horizontal_changed && !vertical_changed && !window_changed) {
+        const auto beforeWake=m_column_load_backlog.size();
+        refresh_exact_visual();
+        if(!reorient&&m_column_load_backlog.size()!=beforeWake)reprioritize_unsent_columns();
+        if(reorient)refresh_deferred_interior();
+        if (reorient) {
+            // Preserve the coordinate plan and accepted work; only rescore
+            // unissued masks, including newly reactivated visual/interior work.
+            reprioritize_unsent_columns();
+            // A reversal or a substantially changed measured lead refocuses
+            // the independent GPU visual plan without discarding any claim.
+            // Keep the fair cursor by coordinate and restart only the near scan.
+            if((direction_changed||horizon_changed) && !m_gpu_visual_backlog.empty() &&
+               m_gpu_visual_generation==m_generation_id){
+                const bool hadFair=m_gpu_visual_fair_cursor<m_gpu_visual_backlog.size();
+                const glm::ivec3 fair=hadFair?m_gpu_visual_backlog.at(m_gpu_visual_fair_cursor,true):glm::ivec3{};
+                const auto fallback=GpuVisualScanPolicy::clampCursor(m_gpu_visual_fair_cursor,m_gpu_visual_backlog.size());
+                m_gpu_visual_backlog.refocus(next);
+                if(m_surface_lane)m_surface_lane->restart();
+                m_gpu_visual_cursor=0;
+                m_gpu_visual_fair_cursor=hadFair?m_gpu_visual_backlog.relocate(fair,fallback):fallback;
+                m_next_gpu_visual_retry={};
+            }
+            reprioritize_pending_jobs();
+            prewarm_generation_regions_near_player();
+            m_last_mesh_reprioritize_time=now;
+        }
         if (m_pending_jobs.reprioritize_pending()) reprioritize_pending_jobs();
         if (m_pending_mesh_jobs.reprioritize_pending()) reprioritize_pending_meshes();
         if (m_completed_mesh_jobs.reprioritize_pending()) reprioritize_completed_meshes();
@@ -3047,23 +4195,28 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
         drain_gpu_promotion_requests();
         drain_gpu_promotion_commits();
         drain_gpu_persistence_regions();
-        // Пока игрок остаётся в той же чанковой области, пересчёт приоритетов не нужен:
-        // очередь уже отсортирована по последней позиции игрока. Раньше каждые 120 мс
-        // главный поток целиком вынимал и заново вставлял все задания мешинга — это
-        // раздувало update_player_position и не меняло фактическую ближайшую цель.
         if (m_unload_backlog) unload_distant(m_player_chunk.x, m_player_chunk.y, m_load_radius);
         // Очередь могла освободиться: доливаем то, что не влезло при прошлом запросе.
         if (m_load_backlog && m_requested_chunks.size() < max_inflight_chunks()) {
             load_around(m_player_chunk.x, m_player_chunk.y);
         }
+        const bool prepare=(autosave_preflight_enabled()||(dirty_save_hints_enabled()&&!m_work_snapshot_hints.empty()))&&m_autosave_preparing.load(std::memory_order_relaxed);
+        if(prepare&&std::chrono::steady_clock::now()-sample.start<std::chrono::milliseconds(4))advance_work_snapshots();
         pump_gpu_visual_streaming();
+        update_surface_previews();
         rebuild_dirty_chunks();
+        advance_deferred_interior();
+        advance_cold_light_compaction();
+        if(!prepare&&std::chrono::steady_clock::now()-sample.start<std::chrono::milliseconds(4))advance_work_snapshots();
         return;
     }
 
     { OC_ZONE("Streaming::player chunk changed");
+    if(horizontal_changed && Mesh_Trace::on())Mesh_Trace::event("center",player_cx,player_cy,player_cz);
     m_player_chunk = {player_cx, player_cz};
     m_player_chunk_y = player_cy;
+    refresh_exact_visual();
+    refresh_deferred_interior();
     m_gpu_world_window_view.publish(gpu_world_window_owner());
     prune_gpu_generation_claims();
     // Validate against the NEW window, not the previous camera position.
@@ -3084,8 +4237,12 @@ void Chunk_Manager::update_player_position(float player_x, float player_y, float
     m_last_mesh_reprioritize_time = now;
     unload_distant(player_cx, player_cz, m_load_radius);
     load_around(player_cx, player_cz);
+    const bool prepare=(autosave_preflight_enabled()||(dirty_save_hints_enabled()&&!m_work_snapshot_hints.empty()))&&m_autosave_preparing.load(std::memory_order_relaxed);
+    if(prepare&&std::chrono::steady_clock::now()-sample.start<std::chrono::milliseconds(4))advance_work_snapshots();
     pump_gpu_visual_streaming();
+    update_surface_previews();
     rebuild_dirty_chunks();
+    if(!prepare&&std::chrono::steady_clock::now()-sample.start<std::chrono::milliseconds(4))advance_work_snapshots();
     }
 }
 
@@ -3105,7 +4262,36 @@ bool Chunk_Manager::register_arrived_chunk(Chunk_Result& result) {
     }
     // Authority is reserved, but the new chunk is not publicly resident yet.
     // No visible epoch change until the last secondary stage succeeds.
+    const bool diskRoute=result.timing.path==Chunk_Residency::Pipeline_Path::DiskSelected;
+    const bool loaded=arrival_provenance_enabled()?result.from_storage:diskRoute;
+    if(Mesh_Trace::on()&&diskRoute&&!result.from_storage)
+        Mesh_Trace::event("org_disk_fallback_generated",result.position.x,result.position.y,result.position.z,
+            m_surface_verified_columns.contains(result.position.x,0,result.position.z),arrived->is_modified());
+    // A successful read of a committed pure cache does not replace a known
+    // procedural picture with authored geometry. Recheck the whole current
+    // column, including pending writes; a failed try-lock remains conservative.
+    const auto p=result.position;
+    const bool retain=loaded&&result.from_procedural_cache&&!arrived->is_modified()&&
+        retain_procedural_arrival_enabled()&&m_surface_verified_columns.contains(p.x,0,p.z)&&
+        m_chunk_io&&m_gpu_persistence_region&&m_chunk_io->try_confirm_visual_column(m_gpu_persistence_region,p.x,p.z,
+            Config::world_min_chunk_y,Config::world_max_chunk_y);
+    if(retain&&Mesh_Trace::on())Mesh_Trace::event("org_far_proof_cache_arrival",p.x,p.y,p.z);
+    if(arrived->is_modified()||(loaded&&!retain)){
+        if(Mesh_Trace::on()&&m_surface_verified_columns.contains(result.position.x,0,result.position.z))
+            Mesh_Trace::event("org_far_proof_arrival_revoke",result.position.x,result.position.y,result.position.z,
+                result.from_storage,arrived->is_modified(),diskRoute);
+        if(Mesh_Trace::on())for(const auto& t:m_surface_preview_tiles)if(t.contains(result.position.x,result.position.z)){
+            Mesh_Trace::event("org_proxy_drop_arrival",result.position.x,result.position.y,result.position.z,t.span,
+                arrived->is_modified(),result.from_storage);break;
+        }
+        drop_surface_preview(result.position.x,result.position.z);
+    }else if(!arrived->has_blocks())
+        drop_empty_surface_preview(result.position.x,result.position.y,result.position.z);
     m_chunk_arrival.begin(result.position);
+    m_arrival_timing=result.timing;
+    m_arrival_liquid_masks=std::move(result.liquid_masks);
+    m_arrival_source_masks=std::move(result.source_masks);
+    m_arrival_lease=result.lease;
     // Once the CPU acquires the chunk, gameplay can change it. Do not reuse
     // the procedural-source proof even if a later CPU save is byte-identical.
     // Even an unedited CPU acquisition must persist revocation at the next
@@ -3114,6 +4300,7 @@ bool Chunk_Manager::register_arrived_chunk(Chunk_Result& result) {
     if(m_gpu_persistence_region && m_gpu_persistence_region->invalidate_recovery_snapshot(
         {result.position.x,result.position.y,result.position.z}))
         arrived->mark_modified();
+    if(arrived->needs_work_snapshot())note_work_snapshot_dirty(*arrived);
     resume_chunk_arrival();
     return true;
 }
@@ -3131,6 +4318,19 @@ bool Chunk_Manager::resume_chunk_arrival() noexcept {
     // render caches advance together. A neighbour may have been meshed while
     // this arrival was hidden, so invalidate its border again after a retry.
     ++m_chunk_set_epoch;
+    if(m_world_generator)m_exact_visual.erase({int32_t(m_world_generator->get_dimension_id()),position.x,position.y,position.z});
+    // Observe acceptance -> authoritative visibility, after a deferred journal
+    // has really completed. Unsampled GPU promotion/capture results have None.
+    if(m_arrival_timing.path!=Chunk_Residency::Pipeline_Path::None)
+        m_deadline_latency.complete(m_arrival_timing,std::chrono::steady_clock::now());
+    m_arrival_timing={};
+    m_arrival_liquid_masks.reset();
+    m_arrival_source_masks.reset();
+    m_arrival_lease={};
+    if(Mesh_Trace::on())if(const auto* c=m_chunks.find(position.x,position.y,position.z)){
+        Mesh_Trace::point("org_ready",position,c->has_blocks());
+        if(c->has_blocks())Mesh_Trace::point("voxel_visible",position);
+    }
     if (m_chunk_arrival_deferred && (!m_vulkan_primary || capture_active())) {
         for (int dz=-1;dz<=1;++dz) for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx) {
             if ((dx|dy|dz)==0) continue;
@@ -3164,7 +4364,7 @@ void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t 
             for(const auto id:new_chunk->get_blocks().palette()){
                 chest|=shared_chest_block(static_cast<Block_Types>(id));
                 sponge|=id==static_cast<Block_ID>(Block_Types::Sponge);
-                water|=id==static_cast<Block_ID>(Block_Types::Water);
+                water|=Waterlogged::medium(static_cast<Block_Types>(id))==Block_Types::Water;
             }
             constexpr int n=Config::chunk_size,h=Config::chunk_height;
             const glm::ivec3 step(n,h,n),origin=position*step;
@@ -3227,61 +4427,40 @@ void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t 
             }
         }
 
-        static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
-        if (has_liquids) {
-            new_chunk->get_blocks().unpack(flat.data());
-            const int base_x = position.x * Config::chunk_size;
-            const int base_y = position.y * Config::chunk_height;
-            const int base_z = position.z * Config::chunk_size;
-            static constexpr glm::ivec3 k_open_side[5] = {
-                {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}
+        if(has_liquids){
+            static_assert(Config::chunk_size==Arrival_Liquid_Masks::side&&Config::chunk_height==Arrival_Liquid_Masks::height);
+            const auto receive=[&](Block_ID id){return id==static_cast<Block_ID>(Block_Types::Air)||size_t(id)>=id_capacity||fluid_passable[id]!=0;};
+            const auto isLiquid=[&](Block_ID id){return size_t(id)<id_capacity&&liquid[id]!=0;};
+            // Resolve external faces against current *visible* neighbors,
+            // not against a stale worker snapshot or the procedural generator.
+            const auto external=[&](int x,int y,int z){
+                const int ox=x<0?-1:x>=Config::chunk_size?1:0;
+                const int oy=y<0?-1:y>=Config::chunk_height?1:0;
+                const int oz=z<0?-1:z>=Config::chunk_size?1:0;
+                const Chunk* neighbor=get_chunk(position.x+ox,position.y+oy,position.z+oz);
+                if(!neighbor)return true;
+                return receive(static_cast<Block_ID>(neighbor->get_block(x-ox*Config::chunk_size,
+                    y-oy*Config::chunk_height,z-oz*Config::chunk_size)));
             };
-            // Клетка за границей чанка читается только из УЖЕ загруженного соседа. Раньше здесь был
-            // get_block_world(), а он для незагруженного чанка считает блок через генератор мира (шум на
-            // каждую клетку, на главном потоке): при полёте у края загруженной области чанк с водой на
-            // границе давал спайки кадра в 370-720 мс (зона "apply: light/liquid scan of new chunk").
-            // Нет соседа — считаем клетку воздухом: водяная клетка просто один раз тикнет в симуляторе
-            // жидкости (tick_cell сам проверит реальных соседей через read_cell), лишняя работа мала.
-            const auto local_block_id = [&](int x, int y, int z) -> Block_ID {
-                if (x >= 0 && x < Config::chunk_size && y >= 0 && y < Config::chunk_height &&
-                    z >= 0 && z < Config::chunk_size) {
-                    const size_t index = (static_cast<size_t>(y) * Config::chunk_size + z) * Config::chunk_size + x;
-                    return flat[index];
-                }
-                const int ox = x < 0 ? -1 : (x >= Config::chunk_size ? 1 : 0);
-                const int oy = y < 0 ? -1 : (y >= Config::chunk_height ? 1 : 0);
-                const int oz = z < 0 ? -1 : (z >= Config::chunk_size ? 1 : 0);
-                const Chunk* neighbor = get_chunk(position.x + ox, position.y + oy,
-                                                  position.z + oz);
-                if (!neighbor) return static_cast<Block_ID>(Block_Types::Air);
-                return static_cast<Block_ID>(neighbor->get_block(
-                    x - ox * Config::chunk_size, y - oy * Config::chunk_height, z - oz * Config::chunk_size));
+            const auto base=position*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            size_t scheduled=0;
+            const auto emit=[&](int x,int y,int z){
+                const auto id=static_cast<Block_ID>(new_chunk->get_block(x,y,z));
+                m_fluids.schedule(base+glm::ivec3(x,y,z),std::max<uint16_t>(fluid_delay[id],uint16_t{1}));
+                ++scheduled;
             };
-
-            size_t i = 0;
-            for (int ly = 0; ly < Config::chunk_height; ++ly) {
-                for (int lz = 0; lz < Config::chunk_size; ++lz) {
-                    for (int lx = 0; lx < Config::chunk_size; ++lx, ++i) {
-                        const Block_ID id = flat[i];
-                        if (static_cast<size_t>(id) >= id_capacity) continue;
-                        if (liquid[id] == 0u) continue;
-
-                        for (const glm::ivec3& d : k_open_side) {
-                            const Block_ID neighbor_id = local_block_id(lx + d.x, ly + d.y, lz + d.z);
-                            const bool can_receive = neighbor_id == static_cast<Block_ID>(Block_Types::Air) ||
-                                static_cast<size_t>(neighbor_id) >= id_capacity || fluid_passable[neighbor_id] != 0u;
-                            if (can_receive) {
-                                m_fluids.schedule({base_x + lx, base_y + ly, base_z + lz},
-                                    std::max<uint16_t>(fluid_delay[id], uint16_t{1}));
-                                break;
-                            }
-                        }
-                    }
-                }
+            const auto start=std::chrono::steady_clock::now();
+            if(m_arrival_liquid_masks)Arrival_Liquid_Masks::visit_prepared(*m_arrival_liquid_masks,external,emit);
+            else{
+                static thread_local std::array<Block_ID,Chunk_Block_Grid::voxel_count> flat;
+                new_chunk->get_blocks().unpack(flat.data());
+                const auto masks=Arrival_Liquid_Masks::prepare(std::span<const Block_ID>(flat),isLiquid,receive);
+                Arrival_Liquid_Masks::visit_prepared(masks,external,emit);
             }
+            if(Mesh_Trace::on())Mesh_Trace::point("org_arrival_liquid",position,scheduled,bool(m_arrival_liquid_masks),
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
         }
-        m_light_system.arrival_sources(position,new_chunk->get_blocks(),
-            has_liquids ? std::span<const Block_ID>(flat) : std::span<const Block_ID>{});
+        m_light_system.arrival_sources(position,new_chunk->get_blocks(),{},m_arrival_source_masks.get());
     }
 }
 
@@ -3302,9 +4481,13 @@ void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t 
             const int z = (index / Config::chunk_size) % Config::chunk_size;
             const int y = index / (Config::chunk_size * Config::chunk_size);
             const Block_Types block = new_chunk->get_block(x, y, z);
-            if (get_block_props(block).state == Block_State::Liquid) {
+            if(block==Block_Types::Frost_Sheet)
+                m_fluids.schedule_frost({base_x+x,base_y+y,base_z+z},Frost_Step::load_ticks);
+            if(Waterlogged::wet(get_block_props(block).shape,Chunk_MetaWord::value(word)))
+                m_fluids.schedule({base_x+x,base_y+y,base_z+z},get_block_props(Block_Types::Water).fluid_tick_delay);
+            if (get_block_props(Waterlogged::medium(block)).state == Block_State::Liquid) {
                 m_fluids.schedule({base_x + x, base_y + y, base_z + z},
-                                  get_block_props(block).fluid_tick_delay);
+                                  get_block_props(Waterlogged::medium(block)).fluid_tick_delay);
             }
         }
     }
@@ -3425,12 +4608,9 @@ bool Chunk_Manager::promotion_eligible(const glm::ivec3& p, uint64_t bound_claim
         const auto it=m_gpu_chunk_claims.find(p);
         if(it==m_gpu_chunk_claims.end() || it->second.serial!=bound_claim || !it->second.bound)return false;
     } else if(restore) {
-        if(!m_chunk_io->confirm_recovery_snapshot(region,{p.x,p.y,p.z})) return false;
-    } else if(!m_chunk_io->confirm_unsaved(region,{p.x,p.y,p.z})) return false;
-    std::error_code ec;
-    const bool legacy=std::filesystem::exists(m_world_file.get_legacy_chunk_path(
-        p.x,p.y,p.z,m_generation_folder),ec);
-    return !legacy && !ec;
+        if(!m_chunk_io->try_confirm_recovery_snapshot(region,{p.x,p.y,p.z})) return false;
+    } else if(!m_chunk_io->try_confirm_unsaved(region,{p.x,p.y,p.z})) return false;
+    return m_legacy_index.presence({p.x,p.y,p.z})==Chunk_Residency::Legacy_Index::Presence::Absent;
 }
 
 void Chunk_Manager::drain_gpu_generation_stop(bool closing) {
@@ -3490,6 +4670,1257 @@ void Chunk_Manager::prune_gpu_generation_claims(bool all_pending) {
     if (changed) {m_column_backlog_generation=0;m_load_backlog=true;}
 }
 
+bool Chunk_Manager::prepare_surface_hints(bool cpu){
+    if(capture_active()||!m_world_generator||!m_mesh_work_budget.generation_capacity(1))return false;
+    // The V9 generator uses CPU block generation and Vulkan GPU meshing.
+    // Use the GPU worldgen lane only when an actual certified producer exists.
+    bool gpuOwned=false;
+    if(m_vulkan_primary && m_gpu_generation_producer){
+        for(auto bits=m_gpu_visual_backlog.height_mask();bits;bits&=bits-1)
+            if(m_world_generator->hybrid_gpu_level_supported(Chunk_Residency::first(bits))){gpuOwned=true;break;}
+    }
+    if(cpu==gpuOwned)return false;
+    // The surface lane affects only selection inside the existing GPU budget.
+    // Use physical skylight, not time of day, to disable the heuristic in caves.
+    const auto terrain=m_world_generator->get_dimension().terrain;
+    bool surface=(terrain==Terrain_Mode::Noise||terrain==Terrain_Mode::Flat) && m_mesh_work_budget.pressure()<2;
+    bool residentSky=false;
+    if(surface && m_stream_forecast.exact){
+        if(const auto* at=get_chunk(m_player_chunk.x,m_player_chunk_y,m_player_chunk.y)){
+            const auto& q=m_stream_forecast.origin;
+            const int x=std::clamp(int(q[0]),0,Config::chunk_size-1);
+            const int y=std::clamp(int(q[1])+1,0,Config::chunk_height-1);
+            const int z=std::clamp(int(q[2]),0,Config::chunk_size-1);
+            surface=at->get_sky_light(x,y,z)>=12;residentSky=surface;
+        }else if(terrain==Terrain_Mode::Noise){
+            surface=m_player_chunk_y>=Chunk_Residency::section_y(World_Generator::sea_level());
+        }
+    }
+    if(surface && !m_surface_lane){
+        try {
+            auto gen=world_generator_snapshot();
+            m_surface_lane=std::make_unique<Chunk_Residency::Surface_Lane>(
+                [gen=std::move(gen),terrain](int x,int z,Chunk_Residency::Surface_Lane::WorkKind kind){
+                    const auto height=[&](int wx,int wz){return gen->get_height(wx,wz);};
+                    const int sea=terrain==Terrain_Mode::Noise?World_Generator::sea_level():Config::world_min_y;
+                    using Kind=Chunk_Residency::Surface_Lane::WorkKind;
+                    Chunk_Residency::SurfaceHint hint{};
+                    if(kind!=Kind::PreviewOnly)hint.priority=Chunk_Residency::surface_mask(x,z,height,sea);
+                    if(kind!=Kind::Priority&&terrain==Terrain_Mode::Noise&&gen->get_dimension_id()==Dimension_Id::Overworld&&gen->get_dimension().ground)try{
+                        hint.preview=Chunk_Residency::sample_surface_tile(x,z,height,[&](int wx,int wz,int){
+                            const auto biome=gen->surface_biome_id(wx,wz);
+                            switch(biome){
+                                case Biome_Id::Desert:case Biome_Id::Cold_Desert:return uint16_t(Block_Types::Sand);
+                                case Biome_Id::Badlands:return uint16_t(Block_Types::Red_Sand);
+                                case Biome_Id::Ice_Fields:case Biome_Id::Tundra:case Biome_Id::Snowy_Taiga:return uint16_t(Block_Types::Snow_Block);
+                                case Biome_Id::Stone_Desert:return uint16_t(Block_Types::Stone);
+                                default:return uint16_t(Block_Types::Grass);
+                            }
+                        },sea,uint16_t(Block_Types::Water));
+                        if(hint.preview&&Chunk_Residency::structure_proxy_enabled())try{
+                            Chunk_Residency::attach_structure_column(*hint.preview,gen->structure_silhouette(x,z));
+                        }catch(...){/* keep terrain preview even if an optional building fails */}
+                    }catch(...){/* optional visual sample cannot disable the normal priority hint */}
+                    if(Mesh_Trace::on())Mesh_Trace::event("org_surface_hint_work",x,z,int(kind),hint.preview.has_value());
+                    return hint;
+                });
+        }catch(...){surface=false;} // ordinary traversal remains available
+    }
+    if(!surface&&m_mesh_work_budget.pressure()<2)clear_deferred_interior();
+    if(m_surface_lane && (surface!=m_surface_lane_active||cpu!=m_surface_lane_cpu_mode))m_surface_lane->restart();
+    m_surface_lane_cpu_mode=cpu;
+    m_surface_lane_active=surface&&bool(m_surface_lane);
+    if(m_surface_lane_active){
+        using Key=Chunk_Residency::Surface_Lane::Key;
+        const auto proxyMode=Chunk_Residency::surface_proxy_mode();
+        const int baseFloor=proxyMode==Chunk_Residency::SurfaceProxyMode::Auto&&!m_surface_proxy_fade_allowed.load(std::memory_order_relaxed)
+            ?std::numeric_limits<int>::max():Chunk_Residency::surface_proxy_min_distance(proxyMode,m_load_radius);
+        const int proxyFloor=Chunk_Residency::visual_bridge_floor(baseFloor,m_load_radius,proxyMode,residentSky,
+            Chunk_Residency::wide_horizon_enabled()&&Chunk_Residency::bridge_surface_enabled());
+        static thread_local struct Preview_Floor {uint64_t owner=0,generation=0;int floor=-1;} lastPreviewFloor;
+        if(lastPreviewFloor.owner!=m_chunk_lookup_identity||lastPreviewFloor.generation!=m_generation_id||lastPreviewFloor.floor!=proxyFloor){
+            if(lastPreviewFloor.owner==m_chunk_lookup_identity&&lastPreviewFloor.generation==m_generation_id){
+                m_surface_lane->restartPreview();m_surface_preview_cursor=0;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_bridge_floor",lastPreviewFloor.floor,proxyFloor,residentSky);
+            }
+            lastPreviewFloor={m_chunk_lookup_identity,m_generation_id,proxyFloor};
+        }
+        const bool previewEnabled=m_vulkan_primary&&proxyFloor<=m_load_radius&&
+            terrain==Terrain_Mode::Noise&&m_world_generator->get_dimension_id()==Dimension_Id::Overworld&&m_world_generator->get_dimension().ground;
+        const auto wantPreview=[&](Key k){
+            const auto d=std::max(Gpu_World_Streaming::axisDistance(k.x,m_player_chunk.x),
+                Gpu_World_Streaming::axisDistance(k.z,m_player_chunk.y));
+            return d>=proxyFloor&&d<=m_load_radius && !m_surface_refined_columns.contains(k.x,0,k.z);
+        };
+        if(cpu){
+            const Chunk_Residency::Surface_Columns columns{m_player_chunk.x,m_player_chunk.y,m_load_radius};
+            // Storage proof has its own rotating cursor: transient Unknown
+            // must be retried even after the height sampler has visited a
+            // column. Never call storage from inside Surface_Lane's mutex.
+            if(m_vulkan_primary&&(previewEnabled||
+               (exact_visual_enabled()&&m_world_generator->get_generation_algorithm()==9&&
+                m_world_generator->get_dimension_id()==Dimension_Id::Overworld))){
+                static thread_local struct Proof_Cursor {
+                    uint64_t owner=0,generation=0;size_t cursor=0;int x=0,z=0,radius=0;
+                } proof;
+                const auto jumped=std::max(Gpu_World_Streaming::axisDistance(proof.x,m_player_chunk.x),
+                    Gpu_World_Streaming::axisDistance(proof.z,m_player_chunk.y));
+                if(proof.owner!=m_chunk_lookup_identity||proof.generation!=m_generation_id||
+                   proof.radius!=m_load_radius||jumped>std::max(2,m_load_radius/2))
+                    proof={m_chunk_lookup_identity,m_generation_id,0,m_player_chunk.x,m_player_chunk.y,m_load_radius};
+                proof.x=m_player_chunk.x;proof.z=m_player_chunk.y;
+                const auto begin=std::chrono::steady_clock::now();
+                size_t attempts=0,approved=0,probes=0;
+                const bool bulkProof=previewEnabled&&m_load_radius>=32&&Chunk_Residency::bulk_macro_enabled();
+                const size_t budget=bulkProof?(m_mesh_work_budget.pressure()?8:24):(m_mesh_work_budget.pressure()?4:8);
+                const int nearProof=previewEnabled?std::min(proxyFloor,std::max(4,m_gpu_generation_cpu_radius+3)):std::max(4,m_gpu_generation_cpu_radius+3);
+                for(;probes<std::min<size_t>(columns.size(),bulkProof?96:32)&&attempts<budget;){
+                    ++probes;
+                    if(proof.cursor>=columns.size())proof.cursor=0;
+                    const auto [x,z]=bulkProof?columns.facing_at(proof.cursor++,m_surface_view_octant):columns.at(proof.cursor++);
+                    const auto d=std::max(Gpu_World_Streaming::axisDistance(x,m_player_chunk.x),
+                        Gpu_World_Streaming::axisDistance(z,m_player_chunk.y));
+                    if(d>=nearProof&&!m_surface_verified_columns.contains(x,0,z)&&
+                       !m_surface_refined_columns.contains(x,0,z)){
+                        ++attempts;approved+=try_authorize_surface_column(x,z);
+                    }
+                    if(std::chrono::steady_clock::now()-begin>=std::chrono::microseconds(200))break;
+                }
+                if(attempts&&Mesh_Trace::on())Mesh_Trace::event("org_surface_proof",attempts,approved,probes,
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count());
+            }
+            // Build a small permutation for the independent preview lane.
+            // Every fourth early request is swapped with one outer sample
+            // of a wide candidate, leaving the other three for near detail.
+            // The ordinary priority cursor and total work domain are unchanged.
+            static thread_local struct Wide_Preview_Order {
+                uint64_t owner=0,generation=0;
+                int x=0,z=0,radius=0,octant=-1,floor=0;
+                std::array<std::pair<size_t,size_t>,1536> swap{};
+                size_t count=0;
+            } wide;
+            static const bool wideEnabled=[]{
+                const char* flag=std::getenv("OPTICRAFT_ORGASM_SUPER_SURFACE");
+                return !flag||flag[0]!='0';
+            }();
+            const bool broad=Chunk_Residency::wide_horizon_enabled();
+            const bool prioritizeWide=wideEnabled&&previewEnabled&&m_load_radius>=Chunk_Residency::wide_min_radius(broad)&&m_surface_view_octant>=0;
+            const size_t previewStart=previewEnabled?size_t(2*proxyFloor-1)*size_t(2*proxyFloor-1):columns.size();
+            if(prioritizeWide&&(wide.owner!=m_chunk_lookup_identity||wide.generation!=m_generation_id||
+                wide.x!=columns.x||wide.z!=columns.z||wide.radius!=columns.r||
+                wide.octant!=m_surface_view_octant||wide.floor!=proxyFloor)){
+                const bool cameraTurn=wide.owner==m_chunk_lookup_identity&&wide.generation==m_generation_id&&
+                    wide.octant>=0&&wide.octant!=m_surface_view_octant;
+                wide.owner=m_chunk_lookup_identity;wide.generation=m_generation_id;wide.x=columns.x;wide.z=columns.z;
+                wide.radius=columns.r;wide.octant=m_surface_view_octant;wide.floor=proxyFloor;wide.count=0;
+                const bool middle=Chunk_Residency::middle_horizon_enabled()&&broad&&Chunk_Residency::extended_horizon_enabled()&&columns.r>=24;
+                const bool bulk=columns.r>=32&&Chunk_Residency::bulk_macro_enabled()&&Chunk_Residency::extended_horizon_enabled()&&broad;
+                const auto order=Chunk_Residency::wide_region_order(columns,wide.octant,proxyFloor,broad,4,middle);
+                const auto facingIndex=[&](int x,int z){
+                    const int dx=x-columns.x,dz=z-columns.z,ring=std::max(std::abs(dx),std::abs(dz));
+                    if(!ring)return size_t(0);
+                    int at;
+                    if(dz==-ring&&dx<ring)at=dx+ring;
+                    else if(dx==ring&&dz<ring)at=2*ring+dz+ring;
+                    else if(dz==ring&&dx>-ring)at=4*ring+ring-dx;
+                    else at=6*ring+ring-dz;
+                    const int offset=(at-wide.octant*ring+8*ring)%(8*ring);
+                    const int i=offset==0?0:offset<=4*ring?2*offset-1:2*(8*ring-offset);
+                    return size_t(2*ring-1)*size_t(2*ring-1)+size_t(i);
+                };
+                // Dense membership bitset avoids quadratic search while
+                // re-prioritizing a large view. Rebuilt only on view changes.
+                constexpr size_t maxColumns=size_t(2*Config::render_distance_max+1)*size_t(2*Config::render_distance_max+1);
+                std::array<uint64_t,(maxColumns+63)/64> usedWords{};
+                std::array<uint64_t,(maxColumns+63)/64> protectedWords{};
+                // Bulk macros may take distant work ahead of the normal
+                // ring, but must never steal the close visible bridge.
+                // Protect the whole ring below 8 and the forward arc below
+                // 12 before making any disjoint swaps.
+                if(bulk)for(size_t i=previewStart;i<std::min<size_t>(columns.size(),23u*23u);++i){
+                    const auto [x,z]=columns.facing_at(i,wide.octant);
+                    const int d=std::max(std::abs(x-columns.x),std::abs(z-columns.z));
+                    if(d<8||Chunk_Residency::surface_facing_rank(x,z,1,columns.x,columns.z,wide.octant)==2)
+                        protectedWords[i/64]|=uint64_t{1}<<(i%64);
+                }
+                const auto used=[&](size_t i){return ((usedWords[i/64]|protectedWords[i/64])&(uint64_t{1}<<(i%64)))!=0;};
+                const auto mark=[&](size_t i){usedWords[i/64]|=uint64_t{1}<<(i%64);};
+                const bool extended=Chunk_Residency::extended_horizon_enabled()&&broad;
+                const size_t swapLimit=extended&&columns.r>=24?wide.swap.size():broad?768u:256u;
+                size_t nextEarly=previewStart;
+                const auto offerRegion=[&](const auto& region,int span){
+                    const int x=region.x,z=region.z;
+                    const int minimum=span==8?Chunk_Residency::macro_near(columns.r,proxyFloor,bulk):Chunk_Residency::wide_near(columns.r,proxyFloor,broad,middle);
+                    bool eligible=true;
+                    for(int dz=0;dz<span&&eligible;++dz)for(int dx=0;dx<span;++dx){
+                        const int d=std::max(std::abs(x+dx-columns.x),std::abs(z+dz-columns.z));
+                        if(d<minimum||d>=columns.r){eligible=false;break;}
+                    }
+                    if(!eligible)return;
+                    for(int dz=-1;dz<=span;++dz)for(int dx=-1;dx<=span;++dx){
+                        if((dx==-1||dx==span)&&(dz==-1||dz==span))continue;
+                        if(wide.count+2>swapLimit)return;
+                        const size_t target=facingIndex(x+dx,z+dz);
+                        if(target>=columns.size()||target<previewStart||used(target))continue;
+                        const size_t stride=bulk&&span==8?1:broad?2:4;
+                        while(nextEarly<columns.size()&&used(nextEarly))nextEarly+=stride;
+                        const size_t early=nextEarly;nextEarly+=stride;
+                        if(early>=columns.size()||target==early)continue;
+                        wide.swap[wide.count++]={early,target};wide.swap[wide.count++]={target,early};
+                        mark(early);mark(target);
+                    }
+                };
+                // First preserve the closest four wide samples. Then
+                // concentrate two macro footprints instead of scattering
+                // distant requests that cannot yet form a complete tile.
+                size_t ri=0;
+                if(extended&&Chunk_Residency::macro_surface_enabled()&&columns.r>=32&&(!cameraTurn||bulk)){
+                    for(;ri<std::min<size_t>(bulk?2:4,order.count);++ri)offerRegion(order.region[ri],4);
+                    const auto macro=Chunk_Residency::wide_region_order(columns,wide.octant,proxyFloor,true,8,false,bulk);
+                    for(size_t i=0;i<std::min<size_t>(bulk?6:2,macro.count);++i)offerRegion(macro.region[i],8);
+                }
+                for(;ri<order.count;++ri)offerRegion(order.region[ri],4);
+                std::sort(wide.swap.begin(),wide.swap.begin()+wide.count,[](auto a,auto b){return a.first<b.first;});
+            }
+            m_surface_lane->pump(columns.size(),[&](size_t i){
+                const auto [x,z]=columns.at(i);return Key{x,z};
+            },
+                [&](Key k){const int64_t d=std::max(Gpu_World_Streaming::axisDistance(k.x,m_player_chunk.x),
+                    Gpu_World_Streaming::axisDistance(k.z,m_player_chunk.y));return d<=m_load_radius;},wantPreview,previewEnabled,
+                previewStart,
+                [&](size_t i){
+                    if(prioritizeWide){const auto end=wide.swap.begin()+wide.count;
+                        const auto it=std::lower_bound(wide.swap.begin(),end,i,[](auto e,size_t n){return e.first<n;});
+                        if(it!=end&&it->first==i)i=it->second;
+                    }
+                    const auto [x,z]=columns.facing_at(i,m_surface_view_octant);return Key{x,z};
+                });
+        }else m_surface_lane->pump(m_gpu_visual_backlog.column_count(),[&](size_t i){
+            const auto p=m_gpu_visual_backlog.column_at(i);return Key{p.x,p.z};
+        },[&](Key k){return Gpu_World_Streaming::candidate(gpu_world_window_owner(),k.x,m_player_chunk_y,k.z);},wantPreview,previewEnabled);
+    }
+    return m_surface_lane_active;
+}
+
+void Chunk_Manager::set_surface_view_direction(float x,float z)noexcept{
+    const int next=Chunk_Residency::surface_view_octant(x,z,m_surface_view_octant);
+    if(next==m_surface_view_octant)return;
+    m_surface_view_octant=next;
+    m_surface_preview_cursor=0;
+    if(m_surface_lane)m_surface_lane->restartPreview();
+}
+void Chunk_Manager::clear_surface_previews()noexcept{
+    if(!m_surface_preview_tiles.empty()&&Mesh_Trace::on())Mesh_Trace::event("org_proxy_clear",m_surface_preview_tiles.size(),m_player_chunk.x,m_player_chunk.y,m_player_chunk_y);
+    m_surface_preview_tiles.clear();m_surface_parent_refused.clear();m_surface_preview_frame.reset();m_surface_preview_dirty=false;m_surface_preview_cursor=0;
+    if(m_surface_lane)m_surface_lane->restartPreview();
+}
+bool Chunk_Manager::exact_visual_background(int x,int y,int z)const noexcept{
+    return m_world_generator&&m_exact_visual.size()&&m_exact_visual.suppress_background({int32_t(m_world_generator->get_dimension_id()),x,y,z});
+}
+std::shared_ptr<const OptiCraft::Vulkan::PreparedChunk> Chunk_Manager::exact_visual_snapshot(int x,int y,int z)const noexcept{
+    if(!m_world_generator||!m_exact_visual.size())return {};
+    const auto* p=m_exact_visual.image({int32_t(m_world_generator->get_dimension_id()),x,y,z});
+    return p?*p:std::shared_ptr<const OptiCraft::Vulkan::PreparedChunk>{};
+}
+bool Chunk_Manager::exact_visual_far(const glm::ivec3& p)const{
+    return m_vulkan_primary&&m_world_generator&&m_world_generator->get_generation_algorithm()==9&&
+        m_world_generator->get_dimension_id()==Dimension_Id::Overworld&&!capture_active()&&
+        std::max(Gpu_World_Streaming::axisDistance(p.x,m_player_chunk.x),Gpu_World_Streaming::axisDistance(p.z,m_player_chunk.y))>
+            m_gpu_generation_cpu_radius+2&&
+        chunk_job_priority(p.x,p.y,p.z)>=Chunk_Residency::Forecast::background;
+}
+void Chunk_Manager::clear_exact_visual(){
+    if(!m_exact_visual.size())return;
+    m_exact_visual.clear();++m_chunk_set_epoch;m_column_backlog_generation=0;m_load_backlog=true;
+}
+void Chunk_Manager::refresh_exact_visual(){
+    if(!m_exact_visual.size())return;
+    const auto r=m_exact_visual.refresh(
+        [&](const auto& k){return is_chunk_wanted({k.x,k.y,k.z});},
+        [&](const auto& k){return !exact_visual_far({k.x,k.y,k.z});},
+        [&](const auto& k){reactivate_column(k.x,k.z,Chunk_Residency::layer(k.y));});
+    if(r.retired)++m_chunk_set_epoch;
+    if(Mesh_Trace::on()&&(r.retired||r.newAuthority))Mesh_Trace::event("org_exact_visual_refresh",r.retired,r.newAuthority,m_exact_visual.size(),m_exact_visual.bytes());
+}
+bool Chunk_Manager::try_defer_interior(const glm::ivec3& p){
+    if(!exact_visual_enabled()||!m_surface_lane||!m_surface_lane_active||
+       !exact_visual_far(p)||!m_surface_verified_columns.contains(p.x,0,p.z))return false;
+    const auto mask=m_surface_lane->priority_mask({p.x,p.z});
+    if(!mask||!*mask)return false;
+    // A sampled surface is only a priority hint, never a proof of absence.
+    // Keep a full vertical section on each side of the sampled visible band.
+    const auto halo=*mask|(*mask<<1)|(*mask>>1);
+    if(halo&Chunk_Residency::layer(p.y))return false;
+    if(!m_deferred_interior.add(p.x,p.y,p.z))return false;
+    if(Mesh_Trace::on())Mesh_Trace::point("org_defer_interior",p,m_deferred_interior.size(),m_deferred_interior.columns());
+    return true;
+}
+void Chunk_Manager::clear_deferred_interior(){
+    if(!m_deferred_interior.size())return;
+    m_deferred_interior.clear();m_column_backlog_generation=0;m_load_backlog=true;
+}
+void Chunk_Manager::reactivate_column(int x,int z,Chunk_Residency::Mask mask)noexcept{
+    if(!mask)return;
+    m_load_backlog=true;
+    // A valid plan already contains all other wanted coordinates. Append the
+    // returned mask; normal duplicate checks prevent duplicate admission.
+    // Invalid plans are rediscovered by the existing recovery path.
+    if(m_column_backlog_generation!=m_generation_id)return;
+    try{
+        Chunk_Residency::append(m_column_load_backlog,x,z,mask,
+            [&](int y){return chunk_job_priority(x,y,z);});
+        if(Mesh_Trace::on())Mesh_Trace::point("org_reactivate_mask",glm::ivec3{x,0,z},std::popcount(mask));
+    }catch(const std::bad_alloc&){m_column_backlog_generation=0;}
+}
+void Chunk_Manager::reprioritize_unsent_columns()noexcept{
+    if(m_column_backlog_generation!=m_generation_id){m_load_backlog=true;return;}
+    const size_t before=m_column_load_backlog.size()-std::min(m_column_load_backlog.size(),m_column_load_backlog_cursor);
+    const auto start=std::chrono::steady_clock::now();
+    try{
+        Chunk_Residency::reprioritize_suffix(m_column_load_backlog,m_column_load_backlog_cursor,
+            [&](int x,int y,int z){return chunk_job_priority(x,y,z);},&m_stream_forecast,
+            m_player_chunk.x,m_player_chunk_y,m_player_chunk.y);
+        m_column_load_backlog_cursor=0;m_load_backlog=!m_column_load_backlog.empty();
+        if(Mesh_Trace::on())Mesh_Trace::event("org_reprioritize_suffix",before,m_column_load_backlog.size(),
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
+    }catch(const std::bad_alloc&){m_column_backlog_generation=0;m_load_backlog=true;}
+}
+void Chunk_Manager::refresh_deferred_interior(){
+    if(!m_deferred_interior.size())return;
+    // The deferred store exists only in V9 Overworld. Apply one vertical
+    // window mask per column; only predicted-contact columns inspect Y bits.
+    const auto band=Chunk_Residency::levels(
+        std::max(Config::world_min_chunk_y,m_player_chunk_y-m_vertical_half),
+        std::min(Config::world_max_chunk_y,m_player_chunk_y+m_vertical_half));
+    const auto outcome=m_deferred_interior.refresh_masks(
+        [&](int x,int z)->Chunk_Residency::Mask{
+            const auto dist=std::max(Gpu_World_Streaming::axisDistance(x,m_player_chunk.x),
+                Gpu_World_Streaming::axisDistance(z,m_player_chunk.y));
+            return dist<=m_load_radius?band:0;
+        },[&](int x,int z,Chunk_Residency::Mask bits)->Chunk_Residency::Mask{
+            const int dx=x-m_player_chunk.x,dz=z-m_player_chunk.y;
+            if(std::max(std::abs(dx),std::abs(dz))<=m_gpu_generation_cpu_radius+2)return bits;
+            if(m_stream_forecast.outside(dx,dz))return 0;
+            Chunk_Residency::Mask urgent=0;
+            for(;bits;bits&=bits-1){
+                const int y=Chunk_Residency::first(bits);
+                if(chunk_job_priority(x,y,z)<Chunk_Residency::Forecast::background)urgent|=Chunk_Residency::layer(y);
+            }
+            return urgent;
+        },[&](int x,int z,Chunk_Residency::Mask mask){reactivate_column(x,z,mask);});
+    if(Mesh_Trace::on()&&(outcome.urgent||outcome.canceled))
+        Mesh_Trace::event("org_defer_refresh",outcome.canceled,outcome.urgent,m_deferred_interior.size());
+}
+void Chunk_Manager::advance_deferred_interior(){
+    if(!m_deferred_interior.size()||m_load_backlog||m_mesh_work_budget.pressure()!=0||m_chunk_arrival.pending()||
+       m_requested_chunks.size()>=std::max<size_t>(1,max_inflight_chunks()/4))return;
+    // Only after the ordinary surface-prioritized plan has been issued.
+    // Bound work to 4 independent background admissions per update.
+    for(size_t n=0;n<4;++n){
+        const auto next=m_deferred_interior.first_pending();if(!next)break;
+        const glm::ivec3 p{next->x,next->y,next->z};
+        if(!is_chunk_wanted(p)||m_chunks.contains(p.x,p.y,p.z)||m_requested_chunks.contains(p.x,p.y,p.z)){
+            m_deferred_interior.erase(p.x,p.y,p.z);continue;
+        }
+        Chunk_Job job{p,m_generation_id,chunk_job_priority(p.x,p.y,p.z)};
+        if(!enqueue_chunk_column_load(p.x,p.z,std::span<const Chunk_Job>(&job,1)))break;
+        m_deferred_interior.erase(p.x,p.y,p.z);
+        if(Mesh_Trace::on())Mesh_Trace::point("org_defer_release",p,m_deferred_interior.size());
+    }
+}
+void Chunk_Manager::drop_surface_preview(int x,int z)noexcept{
+    if(m_deferred_interior.size()&&m_deferred_interior.erase_column(x,z)){
+        m_column_backlog_generation=0;m_load_backlog=true;
+    }
+    if(m_exact_visual.erase_column(x,z)){
+        ++m_chunk_set_epoch;m_column_backlog_generation=0;m_load_backlog=true;
+    }
+    // A previously verified picture can stay behind the live natural
+    // liquid transition until exact draw, but it is not unmodified proof.
+    // A direct edit or storage arrival always removes this visual hold.
+    if(!m_processing_fluid_ticks)m_far_fluid_visual_holds.erase(x,z);
+    else if(arrival_provenance_enabled()&&m_surface_verified_columns.contains(x,0,z)){
+        m_far_fluid_visual_holds.set(x,z);
+        if(Mesh_Trace::on()&&m_far_fluid_visual_holds.contains(x,z))
+            Mesh_Trace::event("org_far_fluid_hold",x,z);
+    }
+    if(m_surface_preview_tiles.empty()&&m_surface_verified_columns.empty()&&m_surface_refined_columns.empty())return;
+    if(Mesh_Trace::on()&&m_surface_verified_columns.contains(x,0,z))
+        Mesh_Trace::event("org_far_proof_drop",x,z,m_processing_fluid_ticks,
+            m_surface_refined_columns.contains(x,0,z));
+    m_surface_verified_columns.erase(x,0,z);m_surface_refined_columns.erase(x,0,z);
+    if(m_surface_preview_tiles.empty())return;
+    bool changed=false;
+    if(Chunk_Residency::surface_column_retain_enabled()){
+        for(auto& t:m_surface_preview_tiles)if(t.exclude_column(x,z)){
+            changed=true;
+            if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_mask_column",x,z,t.span,std::popcount(t.coverage_mask()),t.x,t.z);
+        }
+        if(changed)std::erase_if(m_surface_preview_tiles,[](const auto& t){return !t.coverage_mask();});
+    }else changed=std::erase_if(m_surface_preview_tiles,[&](const auto& t){
+        if(!t.contains(x,z))return false;
+        if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_drop_column",x,z,t.span,t.x,t.z);
+        return true;
+    })!=0;
+    if(changed){
+        // Drop the immutable publication before any later view can capture a
+        // known stale visual copy. Rebuild the remaining tiles on the owner.
+        m_surface_preview_frame.reset();m_surface_preview_dirty=true;
+    }
+}
+void Chunk_Manager::drop_empty_surface_preview(int x,int y,int z)noexcept{
+    if(m_surface_preview_tiles.empty())return;
+    // An empty authoritative section may be omitted from the Vulkan feed, so
+    // no mesh publication will arrive to acknowledge the approximate surface.
+    // Never leave a phantom mountain over proven empty data.
+    for(const auto& t:m_surface_preview_tiles)if(t.contains(x,z)){
+        if(t.span>=4&&t.superDetail){
+            const auto k=Chunk_Residency::super_column(x-t.x,z-t.z,t.span);
+            if(Chunk_Residency::section_y(int(t.superDetail->columnTop[k])-1)==y){
+                if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_drop_empty",x,y,z,t.span);
+                drop_surface_preview(x,z);return;
+            }
+            break;
+        }
+        for(size_t i=0;i<t.cells.size();++i)if(t.cellColumn(i)==std::pair{x,z}&&Chunk_Residency::section_y(int(t.cells[i].top)-1)==y){
+            if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_drop_empty",x,y,z,t.span);
+            drop_surface_preview(x,z);return;
+        }
+        break;
+    }
+}
+bool Chunk_Manager::try_authorize_surface_column(int x,int z){
+    if(m_surface_refined_columns.contains(x,0,z)||!m_gpu_persistence_region)return false;
+    const bool verified=m_surface_verified_columns.contains(x,0,z);
+    for(int y=Config::world_min_chunk_y;y<=Config::world_max_chunk_y;++y){
+        if(const auto* resident=m_chunks.find(x,y,z);resident&&resident->is_modified()){
+            m_surface_verified_columns.erase(x,0,z);return false;
+        }
+        if(!verified&&(cpu_generation_excluded({x,y,z})||
+           m_legacy_index.presence({x,y,z})!=Chunk_Residency::Legacy_Index::Presence::Absent))return false;
+    }
+    if(verified)return true;
+    const bool proven=procedural_visual_proof_enabled()?
+        m_chunk_io->try_confirm_visual_column(m_gpu_persistence_region,x,z,Config::world_min_chunk_y,Config::world_max_chunk_y):
+        m_chunk_io->try_confirm_unsaved_column(m_gpu_persistence_region,x,z,Config::world_min_chunk_y,Config::world_max_chunk_y);
+    if(!proven)return false;
+    // Bounded session-only evidence. Authored changes and disk-selected
+    // arrivals revoke it; generated procedural cache writes do not create
+    // a new authority after a known-absent observation.
+    try{
+        // Proof is cache evidence, not authority. Retire one old entry on
+        // sustained exploration rather than discarding every verified column.
+        // Explicit edits/disk arrivals still revoke their own XZ proof.
+        static thread_local struct Proof_FIFO {
+            uint64_t owner=0,generation=0;
+            size_t head=0,count=0;
+            std::array<std::pair<int,int>,8192> entries{};
+        } fifo;
+        if(fifo.owner!=m_chunk_lookup_identity||fifo.generation!=m_generation_id||
+           m_surface_verified_columns.empty()){
+            fifo.owner=m_chunk_lookup_identity;fifo.generation=m_generation_id;fifo.head=0;fifo.count=0;
+        }
+        if(fifo.count==fifo.entries.size()){
+            const auto [ox,oz]=fifo.entries[fifo.head];
+            m_surface_verified_columns.erase(ox,0,oz);
+            fifo.head=(fifo.head+1)%fifo.entries.size();--fifo.count;
+        }
+        // A manager handoff can lose the thread-local ordering. Fall back
+        // conservatively rather than exceed the fixed proof budget.
+        if(m_surface_verified_columns.size()>=fifo.entries.size())m_surface_verified_columns.clear();
+        m_surface_verified_columns.insert(x,0,z);
+        fifo.entries[(fifo.head+fifo.count)%fifo.entries.size()]={x,z};++fifo.count;
+        return true;
+    }catch(const std::bad_alloc&){return false;}
+}
+Chunk_Residency::Far_Horizon_Window Chunk_Manager::far_horizon_window()const{
+    Chunk_Residency::Far_Horizon_Window result;
+    if(!m_far_horizon||!m_far_horizon->snapshot()||m_player_chunk.x==std::numeric_limits<int>::min())return result;
+    const int r=m_load_radius;
+    result.x=m_player_chunk.x-r;result.z=m_player_chunk.y-r;result.side=2*r+1;
+    result.bits.resize((size_t(result.side)*result.side+31)/32);
+    result.belowExclusive=m_has_last_pos?
+        Chunk_Residency::far_below_cutoff_at(m_player_chunk_y,r,m_last_player_pos.y,m_player_velocity.y,m_deadline_latency.horizon()):
+        Chunk_Residency::far_below_cutoff(m_player_chunk_y,r);
+    if(result.belowExclusive>Config::world_min_chunk_y)result.belowBits.resize(result.bits.size());
+    const bool provenance=arrival_provenance_enabled();
+    static const bool bulkMask=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_BULK_WINDOW");return !v||v[0]!='0';}();
+    const bool bulk=provenance&&bulkMask;
+    if(bulk)Chunk_Residency::fill_far_distant_columns(result,Chunk_Residency::far_horizon_protected_radius);
+    const int scan=bulk?std::min(r,Chunk_Residency::far_horizon_protected_radius):r;
+    for(int dz=-scan;dz<=scan;++dz)for(int dx=-scan;dx<=scan;++dx){
+        const int x=m_player_chunk.x+dx,z=m_player_chunk.y+dz;
+        // The user's large first view is approximate outside the immediate
+        // interaction/physics zone, including pending distant disk data.
+        // It never becomes block authority. Inside the protected ring only
+        // previously verified evidence may supply a temporary picture.
+        const bool distant=std::max(std::abs(dx),std::abs(dz))>Chunk_Residency::far_horizon_protected_radius;
+        // Refined is a local tile receipt, not a promise that the exact GPU
+        // image will remain resident. Outside the protected ring the render
+        // owner compares live publications each frame instead of a sticky
+        // receipt. Near the player only strict proof or a prior verified
+        // liquid-only visual hold may supply a picture.
+        if(provenance&&distant)result.set(x,z);
+        else if(!m_surface_refined_columns.contains(x,0,z)&&(distant||m_surface_verified_columns.contains(x,0,z)||
+                (provenance&&m_far_fluid_visual_holds.contains(x,z))))result.set(x,z);
+        else if(!distant&&!result.belowBits.empty())result.mark_below(x,z);
+    }
+    return result;
+}
+void Chunk_Manager::update_surface_previews(){
+    const auto proxyMode=Chunk_Residency::surface_proxy_mode();
+    const int baseFloor=proxyMode==Chunk_Residency::SurfaceProxyMode::Auto&&!m_surface_proxy_fade_allowed.load(std::memory_order_relaxed)
+        ?std::numeric_limits<int>::max():Chunk_Residency::surface_proxy_min_distance(proxyMode,m_load_radius);
+    bool residentSky=false;
+    if(m_stream_forecast.exact)if(const auto* at=get_chunk(m_player_chunk.x,m_player_chunk_y,m_player_chunk.y)){
+        const auto& q=m_stream_forecast.origin;
+        const int x=std::clamp(int(q[0]),0,Config::chunk_size-1);
+        const int y=std::clamp(int(q[1])+1,0,Config::chunk_height-1);
+        const int z=std::clamp(int(q[2]),0,Config::chunk_size-1);
+        residentSky=at->get_sky_light(x,y,z)>=12;
+    }
+    const int proxyFloor=Chunk_Residency::visual_bridge_floor(baseFloor,m_load_radius,proxyMode,residentSky,
+        Chunk_Residency::wide_horizon_enabled()&&Chunk_Residency::bridge_surface_enabled());
+    if(proxyFloor>m_load_radius||!m_vulkan_primary||!m_surface_lane_active||!m_surface_lane||
+       !m_gpu_persistence_region||capture_active()||
+       (m_world_generator->get_dimension().terrain!=Terrain_Mode::Noise||m_world_generator->get_dimension_id()!=Dimension_Id::Overworld||!m_world_generator->get_dimension().ground)){
+        if(!m_surface_preview_tiles.empty()||m_surface_preview_frame)clear_surface_previews();
+        return;
+    }
+    // Do not retain a sky proxy after descending into a cave while the
+    // authoritative CPU backlog is already drained.
+    if(m_stream_forecast.exact)if(const auto* at=get_chunk(m_player_chunk.x,m_player_chunk_y,m_player_chunk.y)){
+        const auto& q=m_stream_forecast.origin;
+        const int x=std::clamp(int(q[0]),0,Config::chunk_size-1);
+        const int y=std::clamp(int(q[1])+1,0,Config::chunk_height-1);
+        const int z=std::clamp(int(q[2]),0,Config::chunk_size-1);
+        if(at->get_sky_light(x,y,z)<12){clear_surface_previews();return;}
+    }
+    // The render owner confirms a completely refined tile in the exact
+    // immutable frame. Retire its preview slot only then. The coordinates
+    // are copied from that frame; a reused index in a newer frame is not
+    // mistaken for the preceding tile.
+    if(m_surface_preview_frame){
+        const auto words=m_surface_preview_frame->acknowledgements();
+        for(size_t page=0;page<words.size();++page){
+          auto bits=words[page];
+          while(bits){
+            const size_t at=page*64+std::countr_zero(bits);bits&=bits-1;
+            if(at>=m_surface_preview_frame->tiles.size())continue;
+            const auto& finished=m_surface_preview_frame->tiles[at];
+            if(std::erase_if(m_surface_preview_tiles,[&](const auto& t){return t.x==finished.x&&t.z==finished.z&&t.span==finished.span&&t.coverage_mask()==finished.coverage_mask();})){
+                m_surface_preview_dirty=true;
+                for(int dz=0;dz<finished.span;++dz)for(int dx=0;dx<finished.span;++dx){
+                    if(!finished.contains(finished.x+dx,finished.z+dz))continue;
+                    m_surface_verified_columns.erase(finished.x+dx,0,finished.z+dz);
+                    try{
+                        if(m_surface_refined_columns.size()>=8192)m_surface_refined_columns.clear();
+                        m_surface_refined_columns.insert(finished.x+dx,0,finished.z+dz);
+                    }catch(const std::bad_alloc&){}
+                }
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_refined",finished.x,finished.z);
+            }
+          }
+        }
+    }
+    const bool extended=Chunk_Residency::extended_horizon_enabled()&&Chunk_Residency::wide_horizon_enabled();
+    const bool dense=Chunk_Residency::dense_horizon_enabled();
+    const size_t limit=Chunk_Residency::surface_tile_budget(m_load_radius,extended,dense);
+    using Key=Chunk_Residency::Surface_Lane::Key;
+    const auto distance=[&](int x,int z){return std::max(Gpu_World_Streaming::axisDistance(x,m_player_chunk.x),
+        Gpu_World_Streaming::axisDistance(z,m_player_chunk.y));};
+    const auto eligible=[&](int x,int z){
+        const auto d=distance(x,z);return d>=proxyFloor&&d<=m_load_radius;
+    };
+    const auto invalidColumn=[&](int x,int z,const Chunk_Residency::SurfaceTile& t){
+        if(!eligible(x,z)){
+            if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_drop_window",x,z,t.span,proxyFloor);
+            return true;
+        }
+        for(int y=Config::world_min_chunk_y;y<=Config::world_max_chunk_y;++y)
+            if(const auto* c=m_chunks.find(x,y,z);c&&c->is_modified()){
+                if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_drop_modified",x,y,z,t.span);
+                return true;
+            }
+        return false;
+    };
+    if(Chunk_Residency::surface_column_retain_enabled()){
+        for(auto& t:m_surface_preview_tiles)for(int dz=0;dz<t.span;++dz)for(int dx=0;dx<t.span;++dx){
+            const int x=t.x+dx,z=t.z+dz;
+            if(t.contains(x,z)&&invalidColumn(x,z,t)&&t.exclude_column(x,z)){
+                m_surface_preview_dirty=true;
+                m_surface_verified_columns.erase(x,0,z);m_surface_refined_columns.erase(x,0,z);
+                if(Mesh_Trace::on())Mesh_Trace::event("org_proxy_mask_column",x,z,t.span,std::popcount(t.coverage_mask()),t.x,t.z);
+            }
+        }
+        std::erase_if(m_surface_preview_tiles,[](const auto& t){return !t.coverage_mask();});
+    }else{
+        const auto validTile=[&](const Chunk_Residency::SurfaceTile& t){
+            for(int dz=0;dz<t.span;++dz)for(int dx=0;dx<t.span;++dx)
+                if(invalidColumn(t.x+dx,t.z+dz,t))return false;
+            return true;
+        };
+        if(std::erase_if(m_surface_preview_tiles,[&](const auto& t){return !validTile(t);}))
+            m_surface_preview_dirty=true;
+    }
+    if(m_surface_preview_tiles.size()>limit){
+        // Settings decreased the visual budget. Preserve near and landmark
+        // hints first; this does not alter any authoritative residency.
+        std::sort(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),[&](const auto& a,const auto& b){
+            if(bool(a.structures)!=bool(b.structures))return bool(a.structures);
+            const auto da=distance(a.x+a.span/2,a.z+a.span/2),db=distance(b.x+b.span/2,b.z+b.span/2);
+            if(da!=db)return da<db;
+            if(a.z!=b.z)return a.z<b.z;
+            return a.x<b.x;
+        });
+        m_surface_preview_tiles.resize(limit);m_surface_preview_dirty=true;
+    }
+    const auto child=[&](int x,int z){return m_surface_lane->preview(Key{x,z});};
+    static const bool super_enabled=[]{
+        const char* flag=std::getenv("OPTICRAFT_ORGASM_SUPER_SURFACE");
+        return !flag||flag[0]!='0';
+    }();
+    const bool broad=Chunk_Residency::wide_horizon_enabled();
+    const bool middle=Chunk_Residency::middle_horizon_enabled()&&broad&&extended&&m_load_radius>=24;
+    const int wideNear=Chunk_Residency::wide_near(m_load_radius,proxyFloor,broad,middle);
+    const int parentNear=Chunk_Residency::parent_near(m_load_radius,proxyFloor,broad,middle);
+    const bool nearBridge=middle&&proxyFloor<=4&&Chunk_Residency::near_bridge_enabled()&&m_surface_view_octant>=0;
+    // A third tier never crosses the exact/near boundary. Convert a parent
+    // only with all four immutable child parents ready; no transient holes.
+    bool superChanged=false;
+    for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+        const auto parent=m_surface_preview_tiles[i];
+        if(parent.span<4||m_surface_preview_tiles.size()+3>limit)continue;
+        const int half=parent.span/2;
+        auto near=std::numeric_limits<uint64_t>::max();
+        for(int dz=0;dz<parent.span;++dz)for(int dx=0;dx<parent.span;++dx)
+            if(parent.contains(parent.x+dx,parent.z+dz))near=std::min<uint64_t>(near,distance(parent.x+dx,parent.z+dz));
+        const int splitNear=parent.span==8?(m_load_radius<32?m_load_radius+1:Chunk_Residency::macro_near(m_load_radius,proxyFloor,extended&&Chunk_Residency::bulk_macro_enabled())-1):(broad?wideNear-1:16);
+        if(near>=uint64_t(splitNear))continue;
+        std::array<Chunk_Residency::SurfaceTile,4> smaller;
+        bool ready=true;size_t count=0;
+        for(size_t k=0;k<4;++k){
+            const int x=parent.x+int(k%2)*half,z=parent.z+int(k/2)*half;
+            bool active=false;
+            for(int dz=0;dz<half;++dz)for(int dx=0;dx<half;++dx)active|=parent.contains(x+dx,z+dz);
+            if(!active)continue;
+            auto t=half==4?Chunk_Residency::aggregate_super_surface_region(x,z,child):Chunk_Residency::aggregate_surface_region(x,z,child);
+            if(!t){ready=false;break;}
+            for(int dz=0;dz<half;++dz)for(int dx=0;dx<half;++dx)if(!parent.contains(x+dx,z+dz))t->exclude_column(x+dx,z+dz);
+            if(t->coverage_mask())smaller[count++]=std::move(*t);
+        }
+        if(!ready||!count)continue;
+        try{
+            m_surface_preview_tiles.reserve(m_surface_preview_tiles.size()+count-1);
+            m_surface_preview_tiles[i]=std::move(smaller[0]);
+            for(size_t k=1;k<count;++k)m_surface_preview_tiles.push_back(std::move(smaller[k]));
+            m_surface_preview_dirty=true;superChanged=true;
+            if(Mesh_Trace::on())Mesh_Trace::event(parent.span==8?"org_surface_macro_split":"org_surface_super_split",parent.x,parent.z);
+            break;
+        }catch(const std::bad_alloc&){}
+    }
+    // Contract parent regions only when all four immutable child samples
+    // exist and the new frame fits; never show both levels of the same region.
+    for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+        const auto parent=m_surface_preview_tiles[i];
+        if(parent.span!=2||m_surface_preview_tiles.size()+3>limit)continue;
+        uint64_t near=std::numeric_limits<uint64_t>::max();
+        for(size_t k=0;k<4;++k){const auto [x,z]=parent.cellColumn(k);if(parent.contains(x,z))near=std::min<uint64_t>(near,distance(x,z));}
+        if(near>=uint64_t(nearBridge?proxyFloor:(broad?parentNear-1:12)))continue;
+        std::array<Chunk_Residency::SurfaceTile,4> fine;bool ready=true;size_t count=0;
+        for(size_t k=0;k<4;++k){
+            auto [x,z]=parent.cellColumn(k);if(!parent.contains(x,z))continue;
+            const auto* p=child(x,z);
+            if(!p){ready=false;break;}fine[count++]=*p;
+        }
+        if(!ready||!count)continue;
+        try{
+            m_surface_preview_tiles.reserve(m_surface_preview_tiles.size()+count-1);
+            m_surface_preview_tiles[i]=fine[0];
+            for(size_t k=1;k<count;++k)m_surface_preview_tiles.push_back(fine[k]);
+            m_surface_preview_dirty=true;
+        }catch(const std::bad_alloc&){}
+    }
+    const auto untouched=[&](int x,int z){return try_authorize_surface_column(x,z);};
+    const auto exactEmpty=[&](const Chunk_Residency::SurfaceTile& tile){
+        if(tile.span>=4&&tile.superDetail){
+            for(int dz=0;dz<tile.span;++dz)for(int dx=0;dx<tile.span;++dx){
+                if(!tile.contains(tile.x+dx,tile.z+dz))continue;
+                const auto k=Chunk_Residency::super_column(dx,dz,tile.span);
+                const auto* c=get_chunk(tile.x+dx,Chunk_Residency::section_y(int(tile.superDetail->columnTop[k])-1),tile.z+dz);
+                if(c&&!c->has_blocks())return true;
+            }
+            return false;
+        }
+        for(size_t i=0;i<tile.cells.size();++i){
+            const auto [x,z]=tile.cellColumn(i);
+            if(!tile.contains(x,z))continue;
+            const auto* c=get_chunk(x,Chunk_Residency::section_y(int(tile.cells[i].top)-1),z);
+            if(c&&!c->has_blocks())return true;
+        }
+        return false;
+    };
+    const auto coarseWanted=[&](int x,int z){
+        for(int dz=0;dz<2;++dz)for(int dx=0;dx<2;++dx)
+            if(distance(x+dx,z+dz)<uint64_t(parentNear)||!eligible(x+dx,z+dz))return false;
+        return true;
+    };
+    const Chunk_Residency::Surface_Columns columns{m_player_chunk.x,m_player_chunk.y,m_load_radius};
+    const auto rank=[&](int x,int z,int span){return Chunk_Residency::surface_facing_rank(
+        x,z,span,m_player_chunk.x,m_player_chunk.y,m_surface_view_octant);};
+    size_t replacements=0;
+    const auto victim=[&](int x,int z,int span)->std::optional<size_t>{
+        if(replacements>=2||m_surface_view_octant<0)return {};
+        int best=rank(x,z,span);std::optional<size_t> result;
+        for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+            const auto& t=m_surface_preview_tiles[i];if(t.span!=span)continue;
+            const int r=rank(t.x,t.z,t.span);
+            if(t.structures&&r>=1)continue; // keep visible landmarks
+            if(r<best){best=r;result=i;}
+        }
+        return result;
+    };
+    // Independently offer aligned wide regions along the far view ray.
+    // Waiting for four near-ring parents is insufficient: the normal parent
+    // budget may fill before it ever reaches the outer ring. Authorize at
+    // most four new disk columns per pass, sharing that budget with the
+    // ordinary cursor, and publish only when every column has proof.
+    size_t storageChecks=0;
+    const bool superWanted=super_enabled&&m_load_radius>=Chunk_Residency::wide_min_radius(broad)&&m_surface_view_octant>=0;
+    const bool macroWanted=superWanted&&extended&&Chunk_Residency::macro_surface_enabled()&&m_load_radius>=32;
+    const bool bulkMacro=macroWanted&&Chunk_Residency::bulk_macro_enabled();
+    static thread_local struct Wide_View {
+        uint64_t owner=0,generation=0;int x=0,z=0,radius=0,octant=-1,floor=0;
+        Chunk_Residency::Wide_Region_Order order,macro;
+        std::chrono::steady_clock::time_point macroAfter{};
+    } wideView;
+    if(superWanted&&(wideView.owner!=m_chunk_lookup_identity||wideView.generation!=m_generation_id||
+        wideView.x!=columns.x||wideView.z!=columns.z||wideView.radius!=columns.r||
+        wideView.octant!=m_surface_view_octant||wideView.floor!=proxyFloor)){
+        const auto now=std::chrono::steady_clock::now();
+        const bool cameraTurn=wideView.owner==m_chunk_lookup_identity&&wideView.generation==m_generation_id&&
+            wideView.octant>=0&&wideView.octant!=m_surface_view_octant;
+        // A turn must not wait behind the old distant macro footprint.
+        // Discard only behind-view visual hints; immutable sample cache,
+        // saved proof, exact residency and front/side terrain stay intact.
+        if(cameraTurn&&macroWanted&&!bulkMacro){
+            const auto dropped=std::erase_if(m_surface_preview_tiles,[&](const auto& t){
+                return t.span==8&&rank(t.x,t.z,8)==0;
+            });
+            if(dropped){m_surface_preview_dirty=true;if(Mesh_Trace::on())Mesh_Trace::event("org_surface_macro_turn_retire",dropped);}
+        }
+        const auto macroAfter=cameraTurn&&!bulkMacro?now+std::chrono::milliseconds(1500):
+            std::max(now,wideView.owner==m_chunk_lookup_identity&&wideView.generation==m_generation_id?wideView.macroAfter:now);
+        wideView={m_chunk_lookup_identity,m_generation_id,columns.x,columns.z,columns.r,m_surface_view_octant,proxyFloor,
+            Chunk_Residency::wide_region_order(columns,m_surface_view_octant,proxyFloor,broad,4,middle),
+            macroWanted?Chunk_Residency::wide_region_order(columns,m_surface_view_octant,proxyFloor,true,8,false,bulkMacro):Chunk_Residency::Wide_Region_Order{},macroAfter};
+    }
+    const size_t superLimit=superWanted?wideView.order.limit(broad,m_load_radius,extended,dense):0;
+    const auto countSuper=[&](){return std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+        [](const auto& t){return t.span==4;});};
+    const size_t macroLimit=macroWanted?std::min<size_t>(bulkMacro?32:8,wideView.macro.count):0;
+    const auto countMacro=[&](){return std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+        [](const auto& t){return t.span==8;});};
+    const auto wideReserve=[&](){
+        // An existing macro occupies the surface of four wide tiles. Do
+        // not reserve four nonexistent wide replacements after merging it;
+        // use the reclaimed slots for actual remaining visible terrain.
+        const size_t equivalent=size_t(countSuper())+4u*size_t(countMacro());
+        return std::min<size_t>(broad?limit/8:4,superLimit-std::min(superLimit,equivalent))+
+            std::min<size_t>(2,macroLimit-std::min<size_t>(macroLimit,size_t(countMacro())));
+    };
+    // A short, independently scheduled front bridge connects the exact ring
+    // to the middle horizon. Admit only proven columns, never the entire
+    // parent on the strength of a partial proof. Existing fine coverage
+    // must be preserved; at capacity trade at most one remote fine slot.
+    if(nearBridge){
+        static thread_local struct Bridge_Order {
+            uint64_t owner=0,generation=0;int x=0,z=0,radius=0,octant=-1,floor=0;
+            size_t at=0;Chunk_Residency::Wide_Region_Order order;
+        } bridge;
+        if(bridge.owner!=m_chunk_lookup_identity||bridge.generation!=m_generation_id||
+            bridge.x!=columns.x||bridge.z!=columns.z||bridge.radius!=columns.r||
+            bridge.octant!=m_surface_view_octant||bridge.floor!=proxyFloor){
+            bridge={m_chunk_lookup_identity,m_generation_id,columns.x,columns.z,columns.r,
+                m_surface_view_octant,proxyFloor,0,
+                Chunk_Residency::wide_region_order(columns,m_surface_view_octant,proxyFloor,true,2,true)};
+        }
+        const size_t bridgeCount=std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+            [&](const auto& t){return t.span==2&&distance(t.x+t.span/2,t.z+t.span/2)<uint64_t(wideNear)&&rank(t.x,t.z,2)==2;});
+        if(bridgeCount<24)for(size_t probes=0;probes<std::min<size_t>(8,bridge.order.count)&&storageChecks<4;++probes){
+            if(bridge.at>=bridge.order.count)bridge.at=0;
+            const auto r=bridge.order.region[bridge.at++];const int bx=r.x,bz=r.z;
+            const auto intersects=[&](const auto& t){return t.x<bx+2&&t.x+t.span>bx&&t.z<bz+2&&t.z+t.span>bz;};
+            if(std::any_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+                [&](const auto& t){return t.span>=2&&intersects(t);}))continue;
+            auto parent=Chunk_Residency::aggregate_surface_region(bx,bz,child);if(!parent)continue;
+            size_t covered=0;bool preserves=true;
+            for(int dz=0;dz<2;++dz)for(int dx=0;dx<2;++dx){
+                const int x=bx+dx,z=bz+dz;const auto* fine=child(x,z);
+                bool allowed=eligible(x,z)&&fine&&!exactEmpty(*fine)&&!m_surface_refined_columns.contains(x,0,z);
+                if(allowed){
+                    if(!m_surface_verified_columns.contains(x,0,z)){
+                        if(storageChecks>=4)allowed=false;
+                        else ++storageChecks;
+                    }
+                    if(allowed)allowed=untouched(x,z);
+                }
+                const bool shown=std::any_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+                    [&](const auto& t){return t.span==1&&t.contains(x,z);});
+                if(!allowed){parent->exclude_column(x,z);if(shown)preserves=false;}
+                else covered+=shown;
+            }
+            const auto visible=std::popcount(parent->coverage_mask());
+            if(!preserves||visible<3||size_t(visible)<=covered)continue;
+            std::optional<size_t> replace;
+            if(m_surface_preview_tiles.size()+1>limit-wideReserve()+covered){
+                for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+                    const auto& t=m_surface_preview_tiles[i];
+                    if(t.span!=1||t.structures||intersects(t)||distance(t.x,t.z)<uint64_t(wideNear))continue;
+                    if(!replace||rank(t.x,t.z,1)<rank(m_surface_preview_tiles[*replace].x,m_surface_preview_tiles[*replace].z,1)||
+                       (rank(t.x,t.z,1)==rank(m_surface_preview_tiles[*replace].x,m_surface_preview_tiles[*replace].z,1)&&
+                        distance(t.x,t.z)>distance(m_surface_preview_tiles[*replace].x,m_surface_preview_tiles[*replace].z)))replace=i;
+                }
+                if(!replace||m_surface_preview_tiles.size()>limit-wideReserve()+covered)continue;
+            }
+            try{
+                m_surface_preview_tiles.reserve(limit);
+                if(replace)m_surface_preview_tiles.erase(m_surface_preview_tiles.begin()+*replace);
+                std::erase_if(m_surface_preview_tiles,[&](const auto& t){return t.span==1&&intersects(t);});
+                m_surface_preview_tiles.push_back(std::move(*parent));m_surface_preview_dirty=true;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_near_bridge",bx,bz,visible,covered,bridgeCount);
+                break;
+            }catch(const std::bad_alloc&){break;}
+        }
+    }
+    // Large landmarks may occupy the far edge of the view, while the
+    // ordinary fine budget fills at its inner edge. Give an already
+    // computed building column one bounded admission before plain terrain.
+    // It is still subject to normal column proof and tile coverage.
+    if(Chunk_Residency::structure_proxy_enabled()&&m_load_radius>=12){
+        static thread_local struct Structure_Cursor {
+            uint64_t owner=0,generation=0;int x=0,z=0,radius=0,octant=-1;size_t at=0;
+        } landmarks;
+        const auto floorIndex=size_t(2*proxyFloor-1)*size_t(2*proxyFloor-1);
+        if(landmarks.owner!=m_chunk_lookup_identity||landmarks.generation!=m_generation_id||
+           landmarks.x!=columns.x||landmarks.z!=columns.z||landmarks.radius!=columns.r||landmarks.octant!=m_surface_view_octant){
+            landmarks={m_chunk_lookup_identity,m_generation_id,columns.x,columns.z,columns.r,m_surface_view_octant,
+                size_t(2*columns.r-1)*size_t(2*columns.r-1)};
+        }
+        const auto dedicated=std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+            [](const auto& t){return t.span==1&&bool(t.structures);});
+        for(size_t probes=0;probes<32&&storageChecks<4;++probes){
+            if(landmarks.at<floorIndex||landmarks.at>=columns.size())landmarks.at=floorIndex;
+            auto [x,z]=columns.facing_at(landmarks.at++,m_surface_view_octant);
+            if(!eligible(x,z)||m_surface_refined_columns.contains(x,0,z))continue;
+            const auto* t=child(x,z);
+            if(!t||!t->structures||exactEmpty(*t))continue;
+            const int desired=rank(x,z,1);if(m_surface_view_octant>=0&&desired==0)continue;
+            if(std::any_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+                [&](const auto& q){return q.contains(x,z);}))continue;
+            const size_t available=limit-wideReserve();
+            std::optional<size_t> replace;
+            if(dedicated>=8||m_surface_preview_tiles.size()>=available){
+                int best=3;uint64_t far=0;
+                for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+                    const auto& q=m_surface_preview_tiles[i];if(q.span!=1)continue;
+                    const int qr=rank(q.x,q.z,1);
+                    if(q.structures&&(qr>=desired||dedicated<8))continue;
+                    if(!q.structures&&dedicated>=8)continue;
+                    if(qr>desired)continue;
+                    const auto dist=distance(q.x,q.z);
+                    if(!replace||qr<best||(qr==best&&dist>far)){replace=i;best=qr;far=dist;}
+                }
+                if(!replace)continue;
+            }
+            if(!m_surface_verified_columns.contains(x,0,z))++storageChecks;
+            if(!untouched(x,z))continue;
+            try{
+                if(replace)m_surface_preview_tiles[*replace]=*t;
+                else{m_surface_preview_tiles.reserve(limit);m_surface_preview_tiles.push_back(*t);}
+                m_surface_preview_dirty=true;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_structure_admit",x,z,m_surface_preview_tiles.size());
+                break;
+            }catch(const std::bad_alloc&){break;}
+        }
+    }
+    // The sampling halo is still mandatory for seams, but an unrelated
+    // saved/modified/unknown column must not prevent its neighbors being
+    // published. Only individually proven columns are in the visible mask.
+    // The admission is atomic with respect to existing child coverage.
+    const bool maskedWide=Chunk_Residency::masked_wide_enabled();
+    const auto partialWideProof=[&](int bx,int bz,int span,int minDistance,size_t proofLimit)->uint64_t{
+        uint64_t mask=0,unresolved=0,required=0;
+        for(const auto& t:m_surface_preview_tiles){
+            if(t.x>=bx+span||t.x+t.span<=bx||t.z>=bz+span||t.z+t.span<=bz)continue;
+            for(int dz=0;dz<t.span;++dz)for(int dx=0;dx<t.span;++dx){
+                const int x=t.x+dx,z=t.z+dz;
+                if(t.contains(x,z)&&x>=bx&&z>=bz&&x<bx+span&&z<bz+span)
+                    required|=uint64_t{1}<<((z-bz)*span+x-bx);
+            }
+        }
+        for(int dz=0;dz<span;++dz)for(int dx=0;dx<span;++dx){
+            const int x=bx+dx,z=bz+dz;const auto bit=uint64_t{1}<<(dz*span+dx);
+            if(!eligible(x,z)||distance(x,z)<uint64_t(minDistance)||m_surface_refined_columns.contains(x,0,z))continue;
+            const auto* f=child(x,z);if(!f||exactEmpty(*f))continue;
+            if(m_surface_verified_columns.contains(x,0,z)){
+                if(untouched(x,z))mask|=bit;
+            }else unresolved|=bit;
+        }
+        const auto minimum=Chunk_Residency::masked_wide_min_columns(span);
+        if(std::popcount(mask|unresolved)<minimum||(required&~(mask|unresolved)))return 0;
+        // Prove existing coverage first; never discard a shown child because
+        // a partial parent happens to be eligible elsewhere.
+        while(unresolved&&storageChecks<proofLimit){
+            const auto priority=unresolved&required;
+            const int k=std::countr_zero(priority?priority:unresolved);
+            const auto bit=uint64_t{1}<<k;unresolved&=~bit;++storageChecks;
+            if(untouched(bx+k%span,bz+k/span))mask|=bit;
+        }
+        if(std::popcount(mask)<minimum||(required&~mask))return 0;
+        return mask;
+    };
+    if(macroWanted&&!superChanged&&std::chrono::steady_clock::now()>=wideView.macroAfter){
+        // One 256x256 macro tile covers sixteen 64x64 parents. It is
+        // authoritative only as a visual hint: every one of its 64 columns
+        // must be preview-ready, eligible, and known to have no saved edit.
+        // Incomplete proofs consume at most two of this pass's four checks.
+        const size_t proofLimit=std::min<size_t>(4,storageChecks+2);
+        const auto macroStart=std::chrono::steady_clock::now();
+        const auto beforeProof=storageChecks;
+        for(size_t ri=0;ri<wideView.macro.count;++ri){
+            if(ri&&std::chrono::steady_clock::now()-macroStart>=std::chrono::microseconds(150))break;
+            const auto& region=wideView.macro.region[ri];const int bx=region.x,bz=region.z;
+            const auto intersects=[&](const auto& t){return t.x<bx+8&&t.x+t.span>bx&&t.z<bz+8&&t.z+t.span>bz;};
+            bool ok=true;size_t inside=0;
+            for(const auto& t:m_surface_preview_tiles)if(intersects(t)){
+                if(t.span==8||t.x<bx||t.z<bz||t.x+t.span>bx+8||t.z+t.span>bz+8){ok=false;break;}++inside;
+            }
+            if(!ok)continue;
+            std::optional<size_t> replace;
+            if(size_t(countMacro())>=macroLimit){
+                for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+                    const auto& t=m_surface_preview_tiles[i];
+                    const int facing=rank(t.x,t.z,8);
+                    if(t.span==8&&facing<(bulkMacro?rank(bx,bz,8):2)&&(!t.structures||facing==0)){replace=i;break;}
+                }
+                if(!replace)continue;
+            }
+            if(m_surface_preview_tiles.size()+1>limit+inside+size_t(bool(replace))){
+                if(replace)continue;
+                for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+                    const auto& t=m_surface_preview_tiles[i];
+                    if(t.span==1&&!t.structures&&rank(t.x,t.z,1)<(bulkMacro?rank(bx,bz,8):2)&&!intersects(t)){replace=i;break;}
+                }
+                if(!replace)continue;
+            }
+            for(int dz=0;dz<8&&ok;++dz)for(int dx=0;dx<8;++dx){
+                const int x=bx+dx,z=bz+dz;
+                if(!child(x,z)||(!maskedWide&&(distance(x,z)<uint64_t(Chunk_Residency::macro_near(columns.r,proxyFloor,bulkMacro))||!eligible(x,z)||
+                    m_surface_refined_columns.contains(x,0,z)))){ok=false;break;}
+            }
+            for(int k=0;k<8&&ok;++k)
+                ok=child(bx-1,bz+k)&&child(bx+8,bz+k)&&child(bx+k,bz-1)&&child(bx+k,bz+8);
+            if(!ok)continue;
+            uint64_t proofMask=Chunk_Residency::SurfaceTile::full_mask(8);
+            if(maskedWide){
+                proofMask=partialWideProof(bx,bz,8,Chunk_Residency::macro_near(columns.r,proxyFloor,bulkMacro),proofLimit);
+                if(!proofMask)continue;
+            }else{
+            bool pending=false;
+            for(int dz=0;dz<8&&ok&&!pending;++dz)for(int dx=0;dx<8;++dx){
+                const int x=bx+dx,z=bz+dz;
+                // Incremental proof advances only unresolved columns.
+                // The verified cache is revoked on edits and disk arrivals;
+                // recheck all 64 resident columns once at publication.
+                if(m_surface_verified_columns.contains(x,0,z))continue;
+                if(storageChecks>=proofLimit){pending=true;break;}
+                ++storageChecks;
+                if(!untouched(x,z)){ok=false;break;}
+            }
+            if(pending)break;
+            if(!ok){if(storageChecks>=proofLimit)break;continue;}
+            for(int dz=0;dz<8&&ok;++dz)for(int dx=0;dx<8;++dx)
+                if(!m_surface_verified_columns.contains(bx+dx,0,bz+dz)||!untouched(bx+dx,bz+dz)){ok=false;break;}
+            if(!ok)continue;
+            }
+            try{
+                auto macro=Chunk_Residency::aggregate_super_surface_region(bx,bz,child,8);
+                if(!macro)continue;
+                macro->excludedColumns=Chunk_Residency::SurfaceTile::full_mask(8)&~proofMask;
+                if(exactEmpty(*macro))continue;
+                if(Mesh_Trace::on()&&macro->excludedColumns)Mesh_Trace::event("org_surface_partial_wide",bx,bz,8,std::popcount(proofMask));
+                m_surface_preview_tiles.reserve(limit);
+                if(replace)m_surface_preview_tiles.erase(m_surface_preview_tiles.begin()+*replace);
+                std::erase_if(m_surface_preview_tiles,intersects);
+                m_surface_preview_tiles.push_back(std::move(*macro));
+                m_surface_preview_dirty=true;superChanged=true;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_macro_merge",bx,bz,m_surface_preview_tiles.size());
+                break;
+            }catch(const std::bad_alloc&){break;}
+        }
+        if(Mesh_Trace::on())Mesh_Trace::event("org_surface_macro_cost",
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-macroStart).count(),
+            storageChecks-beforeProof);
+    }
+    if(superWanted&&!superChanged){
+        // Deterministic front-band sequence, cached until view changes.
+        // No extra world requests or procedural fallback on disk Unknown.
+        const auto wideStart=std::chrono::steady_clock::now();
+        for(size_t ri=0;ri<wideView.order.count;++ri){
+            if(maskedWide&&ri&&std::chrono::steady_clock::now()-wideStart>=std::chrono::microseconds(150))break;
+            const auto& region=wideView.order.region[ri];
+            const int bx=region.x,bz=region.z;
+            const auto intersects=[&](const auto& t){return t.x<bx+4&&t.x+t.span>bx&&t.z<bz+4&&t.z+t.span>bz;};
+            if(rank(bx,bz,4)!=2)continue;
+            bool ok=true;size_t inside=0;
+            for(const auto& t:m_surface_preview_tiles)if(intersects(t)){
+                if(t.span==4||t.x<bx||t.z<bz||t.x+t.span>bx+4||t.z+t.span>bz+4){ok=false;break;}
+                ++inside;
+            }
+            if(!ok)continue;
+            std::optional<size_t> replace;
+            if(size_t(countSuper())>=superLimit){
+                for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+                    const auto& t=m_surface_preview_tiles[i];
+                    if(t.span==4&&rank(t.x,t.z,4)<2){replace=i;break;}
+                }
+                if(!replace)continue;
+            }
+            if(m_surface_preview_tiles.size()+1>limit+inside+size_t(bool(replace))){
+                if(!broad||replace)continue;
+                for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+                    const auto& t=m_surface_preview_tiles[i];
+                    if(t.span==1&&!t.structures&&rank(t.x,t.z,1)<2&&!intersects(t)){replace=i;break;}
+                }
+                if(!replace)continue;
+            }
+            for(int dz=0;dz<4&&ok;++dz)for(int dx=0;dx<4;++dx){
+                const int x=bx+dx,z=bz+dz;
+                if(!child(x,z)||(!maskedWide&&(distance(x,z)<uint64_t(wideNear)||!eligible(x,z)||m_surface_refined_columns.contains(x,0,z)))){
+                    ok=false;break;
+                }
+            }
+            // Need all cross-halo samples, including at a window edge.
+            for(int k=0;k<4&&ok;++k)
+                ok=child(bx-1,bz+k)&&child(bx+4,bz+k)&&child(bx+k,bz-1)&&child(bx+k,bz+4);
+            if(!ok)continue;
+            uint64_t proofMask=Chunk_Residency::SurfaceTile::full_mask(4);
+            if(maskedWide){
+                proofMask=partialWideProof(bx,bz,4,wideNear,4);
+                if(!proofMask)continue;
+            }else{
+            bool pending=false;
+            for(int dz=0;dz<4&&ok&&!pending;++dz)for(int dx=0;dx<4;++dx){
+                const int x=bx+dx,z=bz+dz;
+                if(!m_surface_verified_columns.contains(x,0,z)){
+                    if(storageChecks>=4){pending=true;break;}
+                    ++storageChecks;
+                }
+                if(!untouched(x,z)){ok=false;break;}
+            }
+            if(pending){if(Mesh_Trace::on())Mesh_Trace::event("org_surface_super_proof_pending",bx,bz,storageChecks);break;}
+            if(!ok){if(storageChecks>=4)break;continue;}
+            }
+            try{
+                auto super=Chunk_Residency::aggregate_super_surface_region(bx,bz,child);
+                if(!super)continue;
+                super->excludedColumns=Chunk_Residency::SurfaceTile::full_mask(4)&~proofMask;
+                if(exactEmpty(*super))continue;
+                if(Mesh_Trace::on()&&super->excludedColumns)Mesh_Trace::event("org_surface_partial_wide",bx,bz,4,std::popcount(proofMask));
+                m_surface_preview_tiles.reserve(limit);
+                if(replace){if(Mesh_Trace::on()){const auto& old=m_surface_preview_tiles[*replace];Mesh_Trace::event("org_proxy_drop_rebalance",old.x,old.z,old.span);}m_surface_preview_tiles.erase(m_surface_preview_tiles.begin()+*replace);}
+                std::erase_if(m_surface_preview_tiles,intersects);
+                m_surface_preview_tiles.push_back(std::move(*super));
+                m_surface_preview_dirty=true;superChanged=true;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_super_merge",bx,bz,m_surface_preview_tiles.size());
+                break;
+            }catch(const std::bad_alloc&){break;}
+        }
+    }
+    // Reserve at most the missing four wide slots. Regular fine/parent
+    // geometry still has at least 60 slots and can be prioritized as before.
+    const size_t fillLimit=limit-wideReserve();
+    if(m_surface_view_octant>=0&&m_surface_preview_tiles.empty()&&m_surface_lane->preferFirstPublication())m_surface_preview_cursor=0;
+    const bool rebalance=m_surface_view_octant>=0&&std::any_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+        [&](const auto& t){return rank(t.x,t.z,t.span)<2;});
+    for(size_t probes=0;probes<32&&storageChecks<4&&
+        (m_surface_preview_tiles.size()<fillLimit||(rebalance&&replacements<2))&&columns.size();++probes){
+        const size_t first=size_t(2*proxyFloor-1)*size_t(2*proxyFloor-1);
+        if(m_surface_preview_cursor<first||m_surface_preview_cursor>=columns.size())m_surface_preview_cursor=first;
+        const auto [x,z]=columns.facing_at(m_surface_preview_cursor++,m_surface_view_octant);
+        if(!eligible(x,z)||m_surface_refined_columns.contains(x,0,z)||!child(x,z))continue;
+        const int bx=x-((x%2+2)%2),bz=z-((z%2+2)%2);
+        const auto parents=std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+            [](const auto& t){return t.span==2;});
+        const int parentLimit=broad?int(limit*3/8):16;
+        const auto oldParent=parents>=parentLimit?victim(bx,bz,2):std::optional<size_t>{};
+        if((parents<parentLimit||oldParent)&&coarseWanted(bx,bz)&&
+           std::none_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+               [&](const auto& t){return t.span>=2&&t.x<bx+2&&t.x+t.span>bx&&t.z<bz+2&&t.z+t.span>bz;})&&
+           std::none_of(m_surface_parent_refused.begin(),m_surface_parent_refused.end(),
+               [&](const auto& p){return p.x==bx&&p.y==bz;})){
+            if(auto coarse=Chunk_Residency::aggregate_surface_region(bx,bz,child);coarse&&!exactEmpty(*coarse)){
+                size_t need=0;
+                for(int dz=0;dz<2;++dz)for(int dx=0;dx<2;++dx)
+                    need+=!m_surface_verified_columns.contains(bx+dx,0,bz+dz);
+                // Keep progress across owner passes when a wider tile has
+                // already used part of the disk-proof budget. Do not block
+                // this cursor behind a four-column proof that can never fit.
+                if(!nearBridge&&need>4-storageChecks){--m_surface_preview_cursor;break;}
+                bool ok=true,pending=false;
+                for(int dz=0;dz<2&&ok&&!pending;++dz)for(int dx=0;dx<2;++dx){
+                    if(!m_surface_verified_columns.contains(bx+dx,0,bz+dz)){
+                        if(storageChecks>=4){pending=true;break;}
+                        ++storageChecks;
+                    }
+                    if(!untouched(bx+dx,bz+dz)){ok=false;break;}
+                }
+                if(pending){
+                    if(Mesh_Trace::on())Mesh_Trace::event("org_surface_parent_proof_pending",bx,bz,storageChecks);
+                    --m_surface_preview_cursor;break;
+                }
+                if(ok){
+                    const auto replacedFine=std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+                        [&](const auto& t){return t.span==1&&coarse->contains(t.x,t.z);});
+                    if(m_surface_preview_tiles.size()+1>fillLimit+size_t(replacedFine)+size_t(bool(oldParent)))continue;
+                    try{
+                        m_surface_preview_tiles.reserve(limit);
+                        if(oldParent){m_surface_preview_tiles.erase(m_surface_preview_tiles.begin()+*oldParent);++replacements;}
+                        std::erase_if(m_surface_preview_tiles,[&](const auto& t){return t.span==1&&coarse->contains(t.x,t.z);});
+                        m_surface_preview_tiles.push_back(*coarse);m_surface_preview_dirty=true;
+                        continue;
+                    }catch(const std::bad_alloc&){}
+                }else if(m_surface_parent_refused.size()<64){
+                    try{m_surface_parent_refused.push_back({bx,bz});}catch(const std::bad_alloc&){}
+                }
+            }
+        }
+        if(storageChecks>=4)break;
+        const bool fullFine=std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+            [](const auto& t){return t.span==1;})>=48||m_surface_preview_tiles.size()>=fillLimit;
+        const auto oldFine=fullFine?victim(x,z,1):std::optional<size_t>{};
+        if(fullFine&&!oldFine)continue;
+        if(std::any_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+            [&](const auto& t){return t.contains(x,z);}))continue;
+        const auto* tile=child(x,z);
+        if(!tile||exactEmpty(*tile))continue;
+        storageChecks+=!m_surface_verified_columns.contains(x,0,z);
+        if(!untouched(x,z))continue;
+        try{
+            m_surface_preview_tiles.reserve(limit);
+            if(oldFine){m_surface_preview_tiles[*oldFine]=*tile;++replacements;}
+            else m_surface_preview_tiles.push_back(*tile);
+            m_surface_preview_dirty=true;
+        }catch(const std::bad_alloc&){break;}
+    }
+    // Merge already authorised 2x2 parents into one 4x4 region. No new
+    // disk proof scan or data requests are issued here. Bound it to four
+    // super tiles and one change per owner pass; insufficient proof retains
+    // the existing smaller regions, never publishes an approximation over an edit.
+    if(superWanted&&!superChanged&&size_t(countSuper())<superLimit){
+        for(size_t i=0;i<m_surface_preview_tiles.size();++i){
+            const auto p=m_surface_preview_tiles[i];
+            if(p.span!=2)continue;
+            const int bx=p.x-((p.x%4+4)%4),bz=p.z-((p.z%4+4)%4);
+            uint8_t covered=0;
+            for(const auto& t:m_surface_preview_tiles)if(t.span==2&&t.coverage_mask()==0xf&&t.x>=bx&&t.x<bx+4&&t.z>=bz&&t.z<bz+4)
+                covered|=uint8_t(1u<<((t.z-bz)/2*2+(t.x-bx)/2));
+            if(covered!=15||(broad&&rank(bx,bz,4)!=2))continue;
+            bool allowed=true;
+            // Existing parents must be the only coverage inside the region.
+            for(const auto& t:m_surface_preview_tiles)if(t.span!=2&&
+                t.x<bx+4&&t.x+t.span>bx&&t.z<bz+4&&t.z+t.span>bz){allowed=false;break;}
+            for(int dz=0;dz<4&&allowed;++dz)for(int dx=0;dx<4;++dx){
+                const int x=bx+dx,z=bz+dz;
+                if(!eligible(x,z)||distance(x,z)<uint64_t(broad?wideNear:18)||m_surface_refined_columns.contains(x,0,z)||
+                   !m_surface_verified_columns.contains(x,0,z)){allowed=false;break;}
+            }
+            if(!allowed)continue;
+            try{
+                auto super=Chunk_Residency::aggregate_super_surface_region(bx,bz,child);
+                if(!super||exactEmpty(*super))continue;
+                // Capacity cannot shrink across erase/push; after successful
+                // aggregation no allocation or half-published replacement.
+                std::erase_if(m_surface_preview_tiles,[&](const auto& t){return t.span==2&&super->contains(t.x,t.z);});
+                m_surface_preview_tiles.push_back(std::move(*super));
+                m_surface_preview_dirty=true;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_surface_super_merge",bx,bz,m_surface_preview_tiles.size());
+                break;
+            }catch(const std::bad_alloc&){}
+        }
+    }
+    // Fill holes of a published parent only with existing, individually
+    // proven evidence. Fine tiles admitted above take precedence. This does
+    // not request disk work, add slots, or promote approximate data.
+    if(Chunk_Residency::refill_wide_enabled()&&Chunk_Residency::surface_column_retain_enabled()&&
+       !m_surface_preview_tiles.empty()){
+        static thread_local struct Refill_Cursor {
+            uint64_t owner=0,generation=0;size_t tile=0;
+        } refill;
+        if(refill.owner!=m_chunk_lookup_identity||refill.generation!=m_generation_id)
+            refill={m_chunk_lookup_identity,m_generation_id,0};
+        size_t masked=0,checks=0;
+        const auto start=std::chrono::steady_clock::now();
+        for(size_t probes=0;probes<std::min<size_t>(16,m_surface_preview_tiles.size())&&masked<2&&checks<8;++probes){
+            if(probes&&std::chrono::steady_clock::now()-start>=std::chrono::microseconds(100))break;
+            if(refill.tile>=m_surface_preview_tiles.size())refill.tile=0;
+            auto& t=m_surface_preview_tiles[refill.tile++];
+            if(t.span<2||!t.excludedColumns)continue;
+            ++masked;
+            auto missing=Chunk_Residency::SurfaceTile::full_mask(t.span)&~t.coverage_mask();
+            const int floor=t.span==8?Chunk_Residency::macro_near(m_load_radius,proxyFloor,bulkMacro):
+                t.span==4?wideNear:nearBridge?proxyFloor:parentNear;
+            size_t restored=0;
+            while(missing&&checks<8){
+                const int k=std::countr_zero(missing);const uint64_t bit=uint64_t{1}<<k;missing&=~bit;
+                const int x=t.x+k%t.span,z=t.z+k/t.span;
+                if(!eligible(x,z)||distance(x,z)<uint64_t(floor)||
+                    !m_surface_verified_columns.contains(x,0,z)||m_surface_refined_columns.contains(x,0,z)||
+                    !child(x,z))continue;
+                if(std::any_of(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),
+                    [&](const auto& other){return &other!=&t&&other.contains(x,z);}))continue;
+                ++checks;
+                if(!untouched(x,z))continue;
+                auto only=t;only.excludedColumns=Chunk_Residency::SurfaceTile::full_mask(t.span)&~bit;
+                if(exactEmpty(only)||exactEmpty(*child(x,z)))continue;
+                t.excludedColumns&=~bit;++restored;m_surface_preview_dirty=true;
+            }
+            if(restored&&Mesh_Trace::on())Mesh_Trace::event("org_surface_refill_wide",t.x,t.z,t.span,restored,std::popcount(t.coverage_mask()));
+        }
+    }
+    if(replacements&&Mesh_Trace::on())Mesh_Trace::event("org_surface_view_rebalance",replacements,m_surface_view_octant,m_surface_preview_tiles.size());
+    if(m_surface_preview_dirty){
+        try{
+            auto frame=std::make_shared<Chunk_Residency::SurfaceFrame>();
+            frame->revision=++m_surface_preview_revision;
+            frame->dimension=int(m_world_generator->get_dimension_id());
+            frame->tiles=m_surface_preview_tiles;
+            m_surface_preview_frame=std::move(frame);m_surface_preview_dirty=false;
+            if(Mesh_Trace::on()){
+                Mesh_Trace::event("org_surface_preview_tiles",m_surface_preview_tiles.size(),m_surface_preview_revision,
+                    std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),[](const auto& t){return t.span==2;}),
+                    std::count_if(m_surface_preview_tiles.begin(),m_surface_preview_tiles.end(),[](const auto& t){return t.span==4;}));
+                size_t fronts=0,footprint=0,midFront=0;std::array<size_t,5> bands{};
+                for(const auto& t:m_surface_preview_tiles){
+                    footprint+=std::popcount(t.coverage_mask());
+                    for(int dz=0;dz<t.span;++dz)for(int dx=0;dx<t.span;++dx)
+                        if(t.contains(t.x+dx,t.z+dz)&&rank(t.x+dx,t.z+dz,1)==2){
+                            ++fronts;const auto d=distance(t.x+dx,t.z+dz);
+                            midFront+=d<8;
+                            ++bands[d<8?0:d<12?1:d<16?2:d<24?3:4];
+                        }
+                }
+                Mesh_Trace::event("org_surface_front_cols",fronts,footprint,m_surface_preview_tiles.size(),
+                    m_surface_view_octant,m_load_radius,m_surface_preview_revision);
+                Mesh_Trace::event("org_surface_bridge_cols",midFront,proxyFloor,m_surface_preview_revision);
+                Mesh_Trace::event("org_surface_front_bands",bands[0],bands[1],bands[2],bands[3],bands[4],m_surface_view_octant);
+                if(countMacro())Mesh_Trace::event("org_surface_macro_tiles",countMacro(),m_surface_preview_revision);
+            }
+        }catch(const std::bad_alloc&){m_surface_preview_frame.reset();}
+    }
+}
+
 // Independent, bounded GPU-only admission. This intentionally runs every
 // player update even when all CPU worker slots are full. Saved player data
 // stays on CPU; proven procedural snapshots can be restored on GPU.
@@ -3499,50 +5930,68 @@ void Chunk_Manager::pump_gpu_visual_streaming() {
     if(m_mesh_work_budget.generation_capacity(1) == 0) return;
     if(!m_vulkan_primary || !m_gpu_generation_producer || capture_active() ||
        m_gpu_visual_backlog.empty() || m_stop_workers) return;
+    // A renderer can exist even when the selected generator has no certified
+    // GPU-owned worldgen path (notably V9). Do not spend time on visual
+    // worldgen hints that this producer cannot possibly admit.
+    auto supported=m_gpu_visual_backlog.height_mask();
+    while(supported && !m_world_generator->hybrid_gpu_level_supported(Chunk_Residency::first(supported)))
+        supported&=supported-1;
+    if(!supported)return;
     const auto now=std::chrono::steady_clock::now();
     if(now < m_next_gpu_visual_retry) return;
-    const auto region=m_world_file.open_region(m_generation_folder);
+    const auto region=m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder);
     if(!region) {
         m_next_gpu_visual_retry=now+std::chrono::milliseconds(100);
         return;
     }
+    const bool surfaceGpu=prepare_surface_hints(false);
     Gpu_World_Streaming::Budget gpu_budget;
-    size_t scanned=0;
+    size_t scanned=0, storageChecks=0;
     // Bound both expensive filesystem/claim checks AND cheap skips. At high
     // visual radii the list can contain >10K entries; never scan all in a tick.
-    constexpr size_t max_scanned=128;
-    while(gpu_budget.available() && scanned<max_scanned &&
+    const auto limits=Chunk_Residency::Admission::limits(m_mesh_work_budget.pressure(),0,m_stream_forecast);
+    while(gpu_budget.available() && limits.can_probe(scanned,gpu_budget) && storageChecks<limits.gpu_checks &&
           m_gpu_visual_cursor<m_gpu_visual_backlog.size()) {
         const bool fair=GpuVisualScanPolicy::fairProbe(m_gpu_visual_probe_counter++);
         size_t& cursor=fair ? m_gpu_visual_fair_cursor : m_gpu_visual_cursor;
         if(fair && cursor>=m_gpu_visual_backlog.size()) cursor=0;
-        const glm::ivec3 p=m_gpu_visual_backlog[cursor];
+        Chunk_Residency::Surface_Lane::Candidate hint;
+        const bool useSurface=!fair&&surfaceGpu&&
+            m_surface_lane->peek(m_gpu_visual_backlog.height_mask(),hint);
+        const glm::ivec3 p=useSurface?glm::ivec3{hint.x,hint.y,hint.z}:m_gpu_visual_backlog.at(cursor,fair);
+        const auto advance=[&]{if(useSurface)m_surface_lane->consume();else ++cursor;};
         ++scanned;
         if(!gpu_generation_candidate(p) || m_chunks.contains(p.x,p.y,p.z) ||
            m_requested_chunks.contains(p.x,p.y,p.z) || cpu_generation_excluded(p)) {
-            ++cursor;
+            advance();
             continue;
         }
+        // Saved/legacy skips also cost storage lookups, even if offer() is never reached.
+        ++storageChecks;
         // Saved modifications must stay authoritative even in the far ring.
-        if(m_chunk_io->has_saved(region,Region_File::Key{p.x,p.y,p.z}) &&
-           !m_chunk_io->confirm_recovery_snapshot(region,{p.x,p.y,p.z})) {
-            ++cursor;
+        if(m_chunk_io->try_has_saved(region,Region_File::Key{p.x,p.y,p.z}) &&
+           !m_chunk_io->try_confirm_recovery_snapshot(region,{p.x,p.y,p.z})) {
+            advance();
             continue;
         }
-        std::error_code ec;
-        const bool legacy=std::filesystem::exists(m_world_file.get_legacy_chunk_path(
-            p.x,p.y,p.z,m_generation_folder),ec);
-        if(ec) {m_next_gpu_visual_retry=now+std::chrono::milliseconds(100);break;}
-        if(legacy) {++cursor;continue;}
+        const auto legacy=m_legacy_index.presence({p.x,p.y,p.z});
+        if(legacy==Chunk_Residency::Legacy_Index::Presence::Pending ||
+           legacy==Chunk_Residency::Legacy_Index::Presence::Unknown) {
+            m_next_gpu_visual_retry=now+std::chrono::milliseconds(100);
+            break; // absence has not been proved; keep the position
+        }
+        if(legacy==Chunk_Residency::Legacy_Index::Presence::Present) {advance();continue;}
         const auto admitted=gpu_budget.admissions;
         const auto checked=gpu_budget.checks;
         offer_gpu_generation(p,gpu_budget);
         if(gpu_budget.admissions>admitted || cpu_generation_excluded(p)) {
-            ++cursor;
+            if(useSurface && gpu_budget.admissions>admitted && Mesh_Trace::on())
+                Mesh_Trace::point("org_surface_offer",p);
+            advance();
             m_next_gpu_visual_retry={};
         } else if(gpu_budget.checks==checked) {
             // Rejected by a permanent guard, not by the bounded producer.
-            ++cursor;
+            advance();
         } else {
             // CPU preparation queue or GPU memory temporarily full. Retry
             // this same position later, without spinning or shifting to CPU.
@@ -3563,7 +6012,7 @@ void Chunk_Manager::offer_gpu_generation(const glm::ivec3& position,Gpu_World_St
     ++budget.checks;
     const auto dimension=m_world_generator->get_dimension_id();
     const auto region=m_gpu_persistence_region;
-    const bool restore=m_chunk_io->confirm_recovery_snapshot(region,{position.x,position.y,position.z});
+    const bool restore=m_chunk_io->try_confirm_recovery_snapshot(region,{position.x,position.y,position.z});
     const auto claim=claim_gpu_chunk(position,dimension,restore);
     if (!claim) return;
     m_gpu_chunk_claims.at(position).policy=true;
@@ -3687,7 +6136,7 @@ bool Chunk_Manager::cancel_gpu_chunk_claim(const glm::ivec3& position,uint64_t c
     const bool restore=m_gpu_chunk_claims.at(position).restore;
     m_gpu_claim_read_view->revoke(position.x,position.y,position.z,claim);
     m_gpu_chunk_claims.erase(position);
-    if(restore && !m_chunk_io->confirm_recovery_snapshot(m_gpu_persistence_region,{position.x,position.y,position.z})) {
+    if(restore && !m_chunk_io->try_confirm_recovery_snapshot(m_gpu_persistence_region,{position.x,position.y,position.z})) {
         m_column_backlog_generation=0;m_load_backlog=true;
     }
     // GPU-only cancellations are normal backpressure/eviction events, not a
@@ -3867,60 +6316,60 @@ void Chunk_Manager::collect_finished_chunks() {
     if (m_legacy_gpu_service.is_owner()) pump_gpu_worldgen();
     else return_stalled_gpu_pending_to_cpu();
 
-    // Insert completed chunks in short bursts. The old four-chunk cap throttled the
-    // hand-off to meshing even when workers had already finished many chunks.
-    // A time budget protects frame time; the soft cap guarantees steady queue progress.
-    const float speed = glm::length(m_player_velocity);
-    // Fast travel creates a much larger stream of completed columns. Increasing the main-
-    // thread apply count with speed caused the worst possible feedback loop: at creative-flight
-    // speed ~198 blocks/s the old formula tried to insert up to 18 chunks in one frame.
-    // Throttle hand-off while moving quickly; worker queues continue in the background and the
-    // priority system keeps the nearest chunks first.
-    // Минимум, который применяется безусловно, раньше был 6 чанков: на загрузке мира это 6-12 мс на кадр
-    // (вставка, 26 соседей, скан света, первая постановка меша) независимо от бюджета ниже. Теперь
-    // безусловно идут 2-3 чанка, остальное — пока не вышел бюджет по времени; очередь готовых чанков
-    // дорабатывается в следующие кадры.
-    const size_t chunk_soft_cap = capture_active()
-        ? capture_max_finished_chunks_per_frame
-        : (speed >= 32.0f ? 2u : 3u);
-    const size_t chunk_hard_cap = capture_active() ? capture_max_finished_chunks_per_frame : 8u;
-    constexpr double chunk_apply_budget_ms = 1.25;
+    using Budget=Chunk_Residency::ArrivalBudget;
+    const bool capturing=capture_active();
+    const size_t chunk_hard_cap=capturing ? capture_max_finished_chunks_per_frame : Budget::limit;
     const auto chunk_apply_start = std::chrono::steady_clock::now();
     size_t processed_chunks = 0;
     resume_chunk_arrival();
     while (!m_chunk_arrival.pending() && processed_chunks < chunk_hard_cap) {
-        if (!capture_active() && processed_chunks >= chunk_soft_cap &&
+        if (!capturing && !Budget::allow(processed_chunks,
             std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - chunk_apply_start).count() >= chunk_apply_budget_ms) break;
+                std::chrono::steady_clock::now() - chunk_apply_start).count())) break;
         Chunk_Result result;
         if (m_chunk_arrival_waiting.chunk) result=std::move(m_chunk_arrival_waiting);
         else if (!m_completed_jobs.try_pop(result)) break;
         ++processed_chunks;
 
-        // A late worker result must not publish into an exclusive GPU promotion.
-        if (result.generation_id != m_generation_id || cpu_generation_excluded(result.position)) continue;
+        const auto ticket=result.lease.ticket();
+        const auto p=result.position;
+        // Reservation is retained by the result until its destructor, even if
+        // an earlier cancellation removed its coordinate marker.
+        if(result.generation_id!=m_generation_id||!m_requested_chunks.matches(p.x,p.y,p.z,ticket))continue;
+        if(cpu_generation_excluded(p)){
+            m_requested_chunks.erase(p.x,p.y,p.z,ticket);
+            continue;
+        }
         if (!result.chunk) {
-            m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);
+            m_requested_chunks.erase(p.x,p.y,p.z,ticket);
             if (is_chunk_wanted(result.position)) { m_column_backlog_generation=0; m_load_backlog=true; }
             continue;
         }
         if (is_chunk_loaded(result.position.x, result.position.y, result.position.z) ||
             !is_chunk_wanted(result.position)) {
-            m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);
+            m_requested_chunks.erase(p.x,p.y,p.z,ticket);
             continue;
         }
         // CPU work already running when the ordinary slider shrank must not
         // resurrect unsaved procedural chunks in the GPU-only visual ring.
         if(m_vulkan_primary && m_gpu_generation_producer &&
            gpu_generation_candidate(result.position) && !result.chunk->is_modified()){
-            const auto region=m_world_file.open_region(m_generation_folder);
-            const bool saved=region && m_chunk_io->has_saved(region,Region_File::Key{
+            const auto region=m_gpu_persistence_region?m_gpu_persistence_region:m_world_file.open_region(m_generation_folder);
+            const bool saved=region && m_chunk_io->try_has_saved(region,Region_File::Key{
                 result.position.x,result.position.y,result.position.z});
-            if(!saved){m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);m_column_backlog_generation=0;m_load_backlog=true;continue;}
+            if(!saved){m_requested_chunks.erase(p.x,p.y,p.z,ticket);m_column_backlog_generation=0;m_load_backlog=true;continue;}
+        }
+        if(result.visual_image&&exact_visual_far(p)&&!result.chunk->is_modified()&&
+           m_surface_verified_columns.contains(p.x,0,p.z)&&
+           m_exact_visual.insert(std::move(result.visual_image))){
+            ++m_chunk_set_epoch;
+            m_requested_chunks.erase(p.x,p.y,p.z,ticket);
+            if(Mesh_Trace::on())Mesh_Trace::point("org_exact_visual_ready",p,m_exact_visual.size(),m_exact_visual.bytes());
+            continue; // private Chunk is released; only immutable render source remains
         }
         try {
             if (!register_arrived_chunk(result)) {m_column_backlog_generation=0;m_load_backlog=true;}
-            m_requested_chunks.erase(result.position.x,result.position.y,result.position.z);
+            m_requested_chunks.erase(p.x,p.y,p.z,ticket);
         } catch (const std::bad_alloc&) {
             // Table growth failed before publication. Retain the exact result and
             // requested marker; even capture mode can retry without regeneration.
@@ -4009,6 +6458,7 @@ void Chunk_Manager::collect_finished_mesh_jobs() {
         const bool geometry_dirty_before_apply = chunk->is_geometry_dirty();
         result.meshes.urgent_update = result.urgent;
         if (!chunk->apply_mesh(std::move(result.meshes))) continue;
+        Mesh_Trace::point("gl_mesh_apply",result.position,result.seq,chunk->get_meshes().gpu_words.size());
 
         // Если данные изменились во время обычного мешинга, не запускаем ещё один
         // проход немедленно: оставляем чанк dirty, чтобы rebuild_dirty_chunks дождался
@@ -4139,6 +6589,9 @@ void Chunk_Manager::prepare_for_reload() {
 }
 
 void Chunk_Manager::clear() {
+    m_far_saved_lane.reset(); // invalidate old saved draw token before rebinding/clearing storage
+    clear_work_receipts();
+    clear_deferred_interior();clear_exact_visual();clear_surface_previews();m_surface_verified_columns.clear();m_surface_refined_columns.clear();m_far_fluid_visual_holds={};
     drain_gpu_claim_publications(true);
     drain_deferred_gpu_claim_cancels(true);
     cancel_all_gpu_promotions();
@@ -4157,15 +6610,24 @@ void Chunk_Manager::clear() {
     });
     m_processing_entities.deactivate_all();
     m_chunk_arrival.clear();
+    m_arrival_liquid_masks.reset();
+    m_arrival_source_masks.reset();
+    m_arrival_lease={};
+    m_arrival_timing={};
+    m_deadline_latency.clear();
     m_pair_edit.reset();
     if (m_gpu_arrival_ticket) {
         m_gpu_promotion_commit_inbox.discard_accepted(m_gpu_arrival_ticket);
         m_gpu_arrival_ticket=0;
     }
     m_chunk_arrival_deferred = false;
-    m_chunk_arrival_waiting.chunk.reset();
+    m_chunk_arrival_waiting={};
     m_chunks.clear();
+    Mesh_Trace::event("org_reset");
     m_retirement_scan.reset();
+    m_has_last_pos=false;
+    m_player_velocity=glm::vec3(0.0f);
+    m_stream_forecast={};
     m_unload_backlog=false;
     m_gpu_cpu_handoff_dirty=false;
     ++m_chunk_set_epoch;
@@ -4308,6 +6770,7 @@ bool Chunk_Manager::set_block_meta_world(int wx, int wy, int wz, uint8_t meta) {
     if(old_meta==meta)return false;
     const auto old_type=chunk->get_block(lx,ly,lz);
     chunk->set_meta(lx, ly, lz, meta);
+    drop_surface_preview(cx,cz);
     // Метаданные блока (направление, состояние печи и т.п.) сохраняются тем же путём,
     // что и id блока. Запись асинхронная, поэтому кадр не ждёт завершения дискового IO.
     if (!save_chunk_to_disk(*chunk)) {
@@ -4324,6 +6787,25 @@ bool Chunk_Manager::set_block_meta_world(int wx, int wy, int wz, uint8_t meta) {
 
 // Центральная точка изменения блока в мировых координатах. Помимо самих данных здесь
 // синхронизируются block entities, свет, меши соседей и флаг сохранения чанка.
+bool Chunk_Manager::freeze_surface_source(glm::ivec3 p) {
+    if(p.y<=Config::world_min_y||p.y>=Config::world_max_y)return false;
+    // Only touch an already resident, clear raw water source. Do not generate a
+    // chunk to decide, overwrite metadata, or roof over an aquatic plant.
+    auto sample=[&](glm::ivec3 q)->std::optional<Block_Types>{
+        const auto c=get_chunk_coords_for_world(q.x,q.y,q.z);const auto* ch=get_chunk(c.x,c.y,c.z);
+        if(!ch)return {};
+        const auto l=q-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+        return ch->get_block(l.x,l.y,l.z);
+    };
+    const auto here=sample(p);
+    if(here!=Block_Types::Water||get_block_meta_world(p.x,p.y,p.z)!=0)return false;
+    const auto above=sample(p+glm::ivec3(0,1,0)),below=sample(p-glm::ivec3(0,1,0));
+    if(!above||!below||!Frost_Step::eligible(*here,0,*above,*below))return false;
+    try{
+        return set_block_world(p.x,p.y,p.z,Block_Types::Frost_Sheet,Frost_Step::marker);
+    }catch(const std::bad_alloc&){return false;}
+}
+
 bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, uint8_t meta) {
     if (pair_edit_contains({wx,wy,wz})) return false;
     if (wy < Config::world_min_y || wy > Config::world_max_y) {
@@ -4342,8 +6824,17 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
         return false;
     }
 
+    // Even diagnostic/Creative placement must not make the transient block
+    // permanent. Queue the thaw before the primary write. Older persisted
+    // frost cells are re-admitted from their nonzero sparse marker.
+    if(type==Block_Types::Frost_Sheet) {
+        meta=Frost_Step::marker;
+        m_fluids.schedule_frost({wx,wy,wz},Frost_Step::thaw_ticks(wx,wz));
+    }
+
     const Block_Types old_type = chunk->get_block(lx, ly, lz);
-    if (block_entity_type_for(old_type)!=block_entity_type_for(type))
+    if (block_entity_type_for(old_type)!=block_entity_type_for(type) ||
+        (old_type!=type&&Anvil_Wear::is_anvil(old_type)&&Anvil_Wear::is_anvil(type)))
         return set_entity_block_world({wx,wy,wz},*chunk,{lx,ly,lz},old_type,type,meta);
     const Block_Registry& registry = Block_Registry::get_instance();
     const bool* sky_transparent = registry.sky_transparent_table();
@@ -4424,6 +6915,7 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
 
     // Соседние жидкости должны отреагировать на правку (вода хлынет в пробитую стену).
     m_fluids.notify_changed(*this, world_pos);
+    if(old_type!=type||meta_changed)drop_surface_preview(cx,cz);
     if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(world_pos,Old_Block{old_type,old_meta});
 
     return true;
@@ -4441,7 +6933,8 @@ bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::iv
     if (get_chunk(c.x,c.y,c.z)!=&chunk || chunk.get_block(local.x,local.y,local.z)!=old_type) return false;
     const auto old_entity=block_entity_type_for(old_type), new_entity=block_entity_type_for(type);
     if(coffer_slots&&(new_entity!=Block_Entity_Type::Rift_Coffer||coffer_slots->size()!=Block_Entity_Slots::chest))return false;
-    if (old_entity==new_entity || (old_entity!=Block_Entity_Type::None && new_entity!=Block_Entity_Type::None))
+    const bool same_anvil=old_type!=type&&Anvil_Wear::is_anvil(old_type)&&Anvil_Wear::is_anvil(type);
+    if (!same_anvil && (old_entity==new_entity || (old_entity!=Block_Entity_Type::None && new_entity!=Block_Entity_Type::None)))
         return false;
     Pair_Edit_Journal journal{};
     journal.count=1;
@@ -4457,7 +6950,7 @@ bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::iv
         if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
             (void)m_light_system.sunlight_height_at(pos.x,pos.z);
         chunk.prepare_pair_write(type,size_t(meta!=0));
-        if (new_entity!=Block_Entity_Type::None) {
+        if (new_entity!=Block_Entity_Type::None && !same_anvil) {
             // All entity/index allocations precede the grid commit. No observer
             // or callback runs between this admission and the prepared write.
             if (!Block_Entity_Admission::insert(m_block_entities,m_processing_entities,m_hoppers,
@@ -4468,9 +6961,39 @@ bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::iv
     m_pair_edit=std::move(journal);
     chunk.set_block(local.x,local.y,local.z,type);
     chunk.set_meta(local.x,local.y,local.z,meta);
-    if (old_entity!=Block_Entity_Type::None) // allocation-free removal
+    if (old_entity!=Block_Entity_Type::None && !same_anvil) // allocation-free removal
         sync_block_entity(pos.x,pos.y,pos.z,old_type,type);
     (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::advance_anvil_wear_world(glm::ivec3 p,const Block_Entity* expected,
+        Block_Types observed,const Anvil_Spill_Reserve& reserve) {
+    if (!expected || !Anvil_Wear::is_anvil(observed) ||
+        p.y<Config::world_min_y || p.y>Config::world_max_y || !resume_pair_edit()) return false;
+    const auto c=get_chunk_coords_for_world(p.x,p.y,p.z);
+    auto still_here=[&]{
+        return is_chunk_loaded(c.x,c.y,c.z) && get_block_world(p.x,p.y,p.z)==observed &&
+               std::as_const(*this).get_block_entity(p.x,p.y,p.z)==expected &&
+               expected->type==Block_Entity_Type::Anvil &&
+               expected->slots.size()==Block_Entity_Slots::enchanting_table;
+    };
+    if(!still_here())return false;
+    const auto next=Anvil_Wear::advanced(observed);
+    const auto l=p-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+    std::function<void()> publish;
+    if(next==Block_Types::Air&&std::ranges::any_of(expected->slots,
+        [](const Item_Stack& item){return !item.is_empty();})){
+        // Generic set_block_world removes the old entity; the remaining
+        // slots must have a guaranteed destination before reaching that point.
+        try{
+            if(!reserve || !reserve(expected->slots,publish) || !publish || !still_here())return false;
+        }catch(const std::bad_alloc&){return false;}
+    }
+    auto* chunk=get_chunk(c.x,c.y,c.z);
+    if(!chunk || !set_entity_block_world(p,*chunk,l,observed,next,
+        next==Block_Types::Air?0:chunk->get_meta(l.x,l.y,l.z)))return false;
+    if(publish)publish();
     return true;
 }
 
@@ -4520,6 +7043,10 @@ bool Chunk_Manager::place_player_block_world(glm::ivec3 pos, Block_Types type, u
     if (!chunk) return false;
     const auto l=pos-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
     const auto old=chunk->get_block(l.x,l.y,l.z);
+    if(Waterlogged::aquatic(type)){
+        if(old!=Block_Types::Water)return false; // no free water created by placing an item on land
+        meta=Waterlogged::level(chunk->get_meta(l.x,l.y,l.z));
+    }
     if (old==type || block_entity_type_for(old)!=Block_Entity_Type::None ||
         m_block_entities.contains(pos)) return false;
     if (block_entity_type_for(type)!=Block_Entity_Type::None)
@@ -4679,9 +7206,12 @@ bool Chunk_Manager::set_blast_blocks_world(
             auto* chunk=chunks[i]=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
             if (!chunk) return false;
             e.old_type=chunk->get_block(e.local.x,e.local.y,e.local.z);
-            // Blast may remove containers, but cannot create or replace them.
+            // These transactions never create containers. A sponge absorption
+            // can wet the sponge and clear a co-located source atomically.
             if (e.new_type!=Block_Types::Air && e.new_type!=e.old_type &&
-                !(e.old_type==Block_Types::Air && e.new_type==Block_Types::Dynamite)) return false;
+                !(e.old_type==Block_Types::Air && e.new_type==Block_Types::Dynamite) &&
+                !(e.old_type==Block_Types::Sponge && e.new_type==Block_Types::Wet_Sponge && metadata[i]==0))
+                return false;
             e.changed=e.old_type!=e.new_type || chunk->get_meta(e.local.x,e.local.y,e.local.z)!=metadata[i];
             if (!e.changed) continue;
             auto [it,first]=meta_capacity.try_emplace(chunk,0);
@@ -4693,10 +7223,13 @@ bool Chunk_Manager::set_blast_blocks_world(
             if (e.sky_changed && (!m_world_generator || m_world_generator->get_dimension().has_sky_light))
                 (void)m_light_system.sunlight_height_at(e.pos.x,e.pos.z);
         }
-        // Prepare Air and the optional primed TNT destination. Retractions keep their ID.
+        // Prepare Air plus the narrow, non-container replacement cases.
         for (auto [chunk,metas]:meta_capacity) chunk->prepare_pair_write(Block_Types::Air,metas,false);
-        for(size_t i=0;i<j.count;++i) if(j.blast_cells[i].changed && j.blast_cells[i].new_type==Block_Types::Dynamite)
-            chunks[i]->prepare_pair_write(Block_Types::Dynamite,0,false);
+        for(size_t i=0;i<j.count;++i){
+            const auto& cell=j.blast_cells[i];
+            if(cell.changed&&(cell.new_type==Block_Types::Dynamite||cell.new_type==Block_Types::Wet_Sponge))
+                chunks[i]->prepare_pair_write(cell.new_type,0,false);
+        }
     } catch (const std::bad_alloc&) { return false; }
     m_pair_edit=std::move(j);
     for (size_t i=0;i<writes.size();++i) {
@@ -4716,8 +7249,9 @@ bool Chunk_Manager::set_blast_blocks_world(
 
 bool Chunk_Manager::set_structure_blocks_world(
     const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
-    std::vector<glm::ivec3>& out_changed, Block_Entity_Map* prepared_chests) {
-    if (!resume_pair_edit()) return false;
+    std::vector<glm::ivec3>& out_changed, Block_Entity_Map* prepared_chests,
+    const std::vector<uint8_t>* metadata) {
+    if ((metadata&&metadata->size()!=writes.size())||!resume_pair_edit()) return false;
     if (writes.empty()) return !prepared_chests || prepared_chests->empty();
     // Keep first occurrence order, but last value wins. Tree plans can clear
     // a sapling and then place a trunk in the same cell, or overlap leaves.
@@ -4727,15 +7261,19 @@ bool Chunk_Manager::set_structure_blocks_world(
         if (writes.size() > std::numeric_limits<unsigned>::max()/7u) return false;
         std::map<std::array<int,3>,size_t> indices;
         j.blast_cells.reserve(writes.size());
-        for (const auto& [pos,type]:writes) {
+        for (size_t i=0;i<writes.size();++i) {
+            const auto& [pos,type]=writes[i];
             if (pos.y<Config::world_min_y || pos.y>Config::world_max_y) return false;
             const auto [it,inserted]=indices.try_emplace({pos.x,pos.y,pos.z},j.blast_cells.size());
-            if (inserted) { Pair_Edit_Cell e{}; e.pos=pos; e.new_type=type; j.blast_cells.push_back(e); }
-            else j.blast_cells[it->second].new_type=type;
+            if (inserted) { Pair_Edit_Cell e{}; e.pos=pos; j.blast_cells.push_back(e); }
+            auto& e=j.blast_cells[it->second];
+            e.new_type=type;
+            e.target_meta=metadata?(*metadata)[i]:0;
         }
         j.count=j.blast_cells.size();
         chunks.resize(j.count);
         std::map<Chunk*,std::set<Block_Types>> targets;
+        std::map<Chunk*,size_t> target_metadata;
         const auto& registry=Block_Registry::get_instance();
         const auto* sky=registry.sky_transparent_table();
         const auto* transparent=registry.sky_transparent_table();
@@ -4758,12 +7296,13 @@ bool Chunk_Manager::set_structure_blocks_world(
                 if (chest.type!=Block_Entity_Type::Chest || chest.slots.size()!=Block_Entity_Slots::chest) return false;
                 ++chest_count;
             }
-            e.changed=e.old_type!=e.new_type || chunk->get_meta(e.local.x,e.local.y,e.local.z)!=0;
+            e.changed=e.old_type!=e.new_type || chunk->get_meta(e.local.x,e.local.y,e.local.z)!=e.target_meta;
             if (!e.changed) continue;
             ++changed;
             auto [it,first]=targets.try_emplace(chunk);
             e.save_first=first;
             it->second.insert(e.new_type);
+            if(e.target_meta)++target_metadata[chunk];
             e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(e.new_type)];
             e.light_changed=transparent[static_cast<Block_ID>(e.old_type)]!=transparent[static_cast<Block_ID>(e.new_type)] ||
                 get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
@@ -4777,15 +7316,18 @@ bool Chunk_Manager::set_structure_blocks_world(
         out_changed.reserve(out_changed.size()+changed);
         // Distinct IDs are prepared once per chunk. Never reuse an empty slot
         // reserved for a different ID earlier in this same transaction.
-        for (const auto& [chunk,ids]:targets)
-            for (const auto id:ids) chunk->prepare_pair_write(id,0,false);
+        for (const auto& [chunk,ids]:targets) {
+            const auto stored=target_metadata.find(chunk);
+            const size_t meta_slots=stored==target_metadata.end()?0:stored->second;
+            for (const auto id:ids) chunk->prepare_pair_write(id,meta_slots,false);
+        }
     } catch (const std::bad_alloc&) { return false; }
     m_pair_edit=std::move(j);
     for(size_t i=0;i<m_pair_edit->count;++i) {
         const auto& e=m_pair_edit->cell(i);
         if(!e.changed) continue;
         chunks[i]->set_block(e.local.x,e.local.y,e.local.z,e.new_type);
-        chunks[i]->set_meta(e.local.x,e.local.y,e.local.z,0);
+        chunks[i]->set_meta(e.local.x,e.local.y,e.local.z,e.target_meta);
         out_changed.push_back(e.pos);
     }
     // All grid writes and detached map nodes are prepared. Publish chests in
@@ -4813,6 +7355,7 @@ bool Chunk_Manager::resume_pair_edit(size_t max_blast_visits) noexcept {
             const auto& p=e.pos; const auto& c=e.chunk; const auto& l=e.local;
             if (e.changed) switch (phase) {
                 case 0:
+                    drop_surface_preview(c.x,c.z);
                     if (shared_chest_block(e.old_type)||shared_chest_block(e.new_type))
                         refresh_chest_visual_neighbors(p);
                     for (int dz=-1;dz<=1;++dz) for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx) {
@@ -4929,6 +7472,7 @@ void Chunk_Manager::set_blocks_world_batch(const std::vector<std::pair<glm::ivec
 
         m_fluids.notify_changed(*this, pos);
         out_changed.push_back(pos);
+        if(old_type!=type||meta_changed)drop_surface_preview(cx,cz);
         if(m_block_change_listener&&(old_type!=type||meta_changed))m_block_change_listener(pos,Old_Block{old_type,old_meta});
     }
 
@@ -5265,6 +7809,8 @@ void Chunk_Manager::set_vulkan_primary(bool enabled) {
     cancel_all_gpu_promotions();
     m_vulkan_primary = enabled;
     if (!enabled) {
+        clear_deferred_interior();clear_exact_visual();clear_surface_previews();
+        m_surface_verified_columns.clear();m_surface_refined_columns.clear();m_far_fluid_visual_holds={};
         drain_gpu_generation_stop(true);
         prune_gpu_generation_claims(true);
         // Far jobs skipped by the former GPU policy must be rediscovered even
@@ -5287,9 +7833,12 @@ const std::vector<Renderable_Chunk>& Chunk_Manager::get_vulkan_resident_chunks()
     // Include air chunks: they carry neighbour lighting and boundary state.
     if(m_vulkan_resident_epoch!=m_chunk_set_epoch){
         m_vulkan_resident_cache.clear();
-        m_vulkan_resident_cache.reserve(get_loaded_count());
+        m_vulkan_resident_cache.reserve(get_loaded_count()+m_exact_visual.size());
         m_chunks.for_each([&](const glm::ivec3& key, const Chunk_Ptr& chunk){
             if (m_chunk_arrival.visible(key)) m_vulkan_resident_cache.push_back({key,nullptr,chunk->get_mesh_version()});
+        });
+        m_exact_visual.for_each([&](const auto& k,const auto& image){
+            if(!get_chunk(k.x,k.y,k.z))m_vulkan_resident_cache.push_back({{k.x,k.y,k.z},nullptr,image->meshVersion});
         });
         m_vulkan_resident_epoch=m_chunk_set_epoch;
     }
@@ -5442,6 +7991,7 @@ void Chunk_Manager::begin_capture_region(int center_cx, int center_cz, int radiu
         LOG_ERROR("Capture region: retire GPU world claims first");
         return;
     }
+    clear_deferred_interior();clear_exact_visual();
     cancel_all_gpu_promotions();
     m_promotion_tracking_safe=false;
     m_capture = Capture_Region{};

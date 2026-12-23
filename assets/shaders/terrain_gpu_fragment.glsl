@@ -32,6 +32,10 @@ uniform vec3 cameraPosition;
 uniform vec3 fogColor;
 uniform vec2 fogRange;
 uniform vec3 sunDirection;
+uniform sampler2D cloudMask;
+uniform ivec4 wetParams;
+uniform ivec4 wetTops[64];
+uniform vec2 cloudFrame; // x simulation seconds, y cloudiness
 
 float appearance_hash(vec3 cell_position) {
     vec3 p = fract(cell_position * vec3(0.1031, 0.11369, 0.13787));
@@ -59,6 +63,27 @@ int volume_outside_axes(ivec3 c) {
 // свет — среднее по четырём клеткам вокруг угла без непрозрачных и кольца), затем билинейно по пикселю.
 // Итог — значения на углах клетки, а не на углах объединённого квада, поэтому слитый квад даёт
 // те же значения, что и мелкие квады.
+struct FaceLightSample { uint opaque; uint light; };
+
+FaceLightSample faceLightSample(ivec3 p) {
+    const uint v = volume_byte(p);
+    const uint solid = uint(v == 0xFFu);
+    // Six bits per sum (four contributions of at most 15) and then count.
+    // These disjoint fields cannot carry into one another.
+    const uint l = solid == 0u && volume_outside_axes(p) < 2
+        ? (v >> 4u) | ((v & 15u) << 6u) | (1u << 12u) : 0u;
+    return FaceLightSample(solid,l);
+}
+
+vec3 faceLightCorner(FaceLightSample middle,FaceLightSample a,FaceLightSample b,FaceLightSample diagonal) {
+    const uint both = a.opaque & b.opaque;
+    const uint either = a.opaque | b.opaque;
+    const uint level = both != 0u ? 0u : 3u-a.opaque-b.opaque-diagonal.opaque;
+    const uint term = middle.light+a.light+b.light+(either!=0u ? 0u : diagonal.light);
+    const float count = float(max(term>>12u,1u));
+    return vec3(float(term&63u)/count,float((term>>6u)&63u)/count,float(level));
+}
+
 void volume_face_light(out float sky, out float blk, out float ao) {
     const vec3 lp = WorldPos - ChunkOrigin;
     const int axis = abs(WorldNormal.x) > 0.5 ? 0 : (abs(WorldNormal.y) > 0.5 ? 1 : 2);
@@ -72,47 +97,22 @@ void volume_face_light(out float sky, out float blk, out float ao) {
     const float fu = clamp(lp[ua] - float(cell[ua]), 0.0, 1.0);
     const float fv = clamp(lp[va] - float(cell[va]), 0.0, 1.0);
 
-    uint samples[9];int outside[9];
-    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){
-        ivec3 q=front;q[ua]+=x;q[va]+=y;int k=(y+1)*3+x+1;
-        samples[k]=volume_byte(q);outside[k]=volume_outside_axes(q);
-    }
-    float c_sky[4];
-    float c_blk[4];
-    float c_ao[4];
-    for (int cv = 0; cv < 2; ++cv) {
-        for (int cu = 0; cu < 2; ++cu) {
-            const int du = cu == 1 ? 1 : -1;
-            const int dv = cv == 1 ? 1 : -1;
-            const int a=4+du,b=4+3*dv,c=a+b-4;
-            const uint b1=samples[a],b2=samples[b],b3=samples[c];
-            const bool s1 = b1 == 0xFFu;
-            const bool s2 = b2 == 0xFFu;
-            const bool s3 = b3 == 0xFFu;
-            const int level = (s1 && s2) ? 0 : 3 - (int(s1) + int(s2) + int(s3));
+    ivec3 u=ivec3(0),v=ivec3(0);
+    u[ua]=1;v[va]=1;
+    const FaceLightSample mid=faceLightSample(front);
+    const FaceLightSample u0=faceLightSample(front-u);
+    const FaceLightSample u1=faceLightSample(front+u);
+    const FaceLightSample v0=faceLightSample(front-v);
+    const FaceLightSample v1=faceLightSample(front+v);
 
-            // Свет: четыре клетки вокруг угла. Клетки за двумя границами чанка и непрозрачные не учитываются.
-            const int indices[4]=int[4](4,a,b,c);
-            int sky_sum = 0;
-            int blk_sum = 0;
-            int count = 0;
-            for (int i = 0; i < 4; ++i) {
-                int k=indices[i];uint value=samples[k];
-                if (outside[k] >= 2 || value == 0xFFu || (i==3 && (s1 || s2))) continue;
-                sky_sum += int(value >> 4u);
-                blk_sum += int(value & 15u);
-                ++count;
-            }
-            count = max(count, 1);
-            const int ci = cu + 2 * cv;
-            c_sky[ci] = float(sky_sum) / float(count);
-            c_blk[ci] = float(blk_sum) / float(count);
-            c_ao[ci] = float(level);
-        }
-    }
-    sky = mix(mix(c_sky[0], c_sky[1], fu), mix(c_sky[2], c_sky[3], fu), fv);
-    blk = mix(mix(c_blk[0], c_blk[1], fu), mix(c_blk[2], c_blk[3], fu), fv);
-    ao = mix(mix(c_ao[0], c_ao[1], fu), mix(c_ao[2], c_ao[3], fu), fv);
+    const vec3 c00=faceLightCorner(mid,u0,v0,faceLightSample(front-u-v));
+    const vec3 c10=faceLightCorner(mid,u1,v0,faceLightSample(front+u-v));
+    const vec3 c01=faceLightCorner(mid,u0,v1,faceLightSample(front-u+v));
+    const vec3 c11=faceLightCorner(mid,u1,v1,faceLightSample(front+u+v));
+
+    sky = mix(mix(c00.x,c10.x,fu),mix(c01.x,c11.x,fu),fv);
+    blk = mix(mix(c00.y,c10.y,fu),mix(c01.y,c11.y,fu),fv);
+    ao  = mix(mix(c00.z,c10.z,fu),mix(c01.z,c11.z,fu),fv);
 }
 
 // ATMOSPHERIC_LIGHT_BEGIN
@@ -165,9 +165,28 @@ vec4 cinematicSky(vec3 ray,vec3 sun){
     return vec4((gradient*a*(1.0-light)+tint*light)/max(alpha,1e-6),alpha);
 }
 // CINEMATIC_SKY_END
+
+// DAYLIGHT_PROFILE_BEGIN
+// An angular gradient, not a screen overlay: match the distant scene tint
+// to the same sky ray. Let the weather-adjusted clear color remain visible.
+vec4 daylightProfile(vec3 ray,vec3 sun){
+    if(sun.y<=.16 || dot(sun,sun)<.01)return vec4(0.0);
+    float day=smoothstep(.16,.52,sun.y);
+    float y=ray.y;
+    float elevation=smoothstep(.02,.78,y);
+    float rim=(1.0-elevation)*smoothstep(-.19,.01,y);
+    float sunward=smoothstep(-.18,.88,dot(ray,sun));
+    vec3 horizon=mix(vec3(.74,.86,.90),vec3(.91,.88,.76),sunward*.64);
+    vec3 upper=vec3(.28,.56,.84);
+    return vec4(mix(horizon,upper,elevation),day*(.48*rim+.75*elevation));
+}
+// DAYLIGHT_PROFILE_END
 vec3 atmosphericFogColor(vec3 base,vec3 delta,vec3 sun,float fogAmount){
-    // No angular evaluation for unfogged fragments, daytime, night or non-solar dimensions.
-    if(fogAmount<=0.0 || dot(sun,sun)<.01 || cinematicTwilight(sun.y)<=0.0)return base;
+    if(fogAmount<=0.0 || dot(sun,sun)<.01)return base;
+    if(sun.y>.16){
+        vec4 day=daylightProfile(cinematicUnit(delta),sun);
+        base=mix(base,day.rgb,day.a);
+    }
     vec4 scattering=cinematicSky(delta,sun);
     return mix(base,scattering.rgb,scattering.a);
 }
@@ -177,32 +196,216 @@ float voxelLightBrightness(float level){
     level=clamp(level,0.0,1.0);
     return level/(4.0-3.0*level);
 }
-vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
-    // Vanilla-style face shading, independent of sun direction and camera range.
+// LOCAL_LIGHT_CHROMA_BEGIN
+// A bounded exposure lift for the already-lit pool, not a world exposure
+// change. Near-zero blocklight, daylight and the gameplay light stay intact.
+vec3 localLightChroma(float skylight,float blocklight){
+    const vec3 regular=vec3(1.0,.85,.65);
+    float shade=1.0-smoothstep(.12,.70,skylight);
+    float core=smoothstep(.25,.86,blocklight);
+    const vec3 fringe=vec3(.74,.87,1.02);
+    const vec3 nearSource=vec3(1.19,.85,.50);
+    // Lift the middle and bright parts of the torch pool. Ease back at
+    // saturated light levels to leave a soft shoulder around the source.
+    float pool=smoothstep(.30,.81,blocklight);
+    float shoulder=1.0-.27*smoothstep(.85,1.0,blocklight);
+    float lift=1.0+1.26*pool*shoulder;
+    vec3 graded=mix(fringe,nearSource,core)*lift;
+    // Roll off all channels together. Clipping red first would turn the
+    // strongest part of the amber light into a yellow-green patch.
+    float b=clamp(blocklight,0.0,1.0);
+    float luminance=b/(4.0-3.0*b);
+    float peak=luminance*max(graded.r,max(graded.g,graded.b));
+    graded*=min(1.0,.94/max(peak,1e-4));
+    return mix(regular,graded,shade);
+}
+// LOCAL_LIGHT_CHROMA_END
+
+// DIMENSION_BOUNCE_BEGIN
+// Encoded render ambient only: -(2 + sky scale) for Nether and
+// -(4 + sky scale) for Rift. Non-negative values retain the old response.
+float dimensionSkyAmbient(float ambientCode){
+    return ambientCode<0.0?-ambientCode-(ambientCode<=-4.0?4.0:2.0):ambientCode;
+}
+vec3 dimensionBounce(float ambientCode,float skyResponse,float blockResponse){
+    if(ambientCode>=0.0)return vec3(0.0);
+    // Leave bright pools and emitters alone; keep the regular face shading.
+    vec3 tint=ambientCode<=-4.0?vec3(.145,.150,.170):vec3(.132,.119,.111);
+    return tint*clamp(1.0-2.5*max(skyResponse,blockResponse),0.0,1.0);
+}
+// DIMENSION_BOUNCE_END
+// SUNLIT_VOXELS_BEGIN
+vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,float soft,float solarOcclusion){
     float face=n.y>0.5?1.0:(n.y<-.5?.5:(abs(n.x)>.5?.6:.8));
-    float skyBrightness=voxelLightBrightness(sky)*ambient;
+    float skyBrightness=voxelLightBrightness(sky)*dimensionSkyAmbient(ambient);
     float blockBrightness=voxelLightBrightness(block);
-    // Skylight and emitted light are separate additive lightmap channels.
-    // No directional sunlight term: indirect sky levels already encode cover.
     vec3 skyColor=vec3(.94,.97,1.0);
     if(dot(sun,sun)<.01)skyColor=vec3(1.0);
-    vec3 color=vec3(.03)+skyColor*skyBrightness+vec3(1.0,.85,.65)*blockBrightness;
-    return clamp(color,0.0,1.0)*face;
+    else if(sun.y>-.04 && sky>.70){
+        // The packed sky channel is authoritative. It gates the visual
+        // sunlight; enclosed caves and emissive block lights stay unchanged.
+        float openSky=smoothstep(.70,.94,sky);
+        float lit=clamp(dot(n,sun),0.0,1.0);
+        float warm=smoothstep(-.04,.16,sun.y)*(1.0-smoothstep(.24,.57,sun.y));
+        float daylight=smoothstep(.01,.34,sun.y);
+        float warmth=openSky*warm*mix(.32,1.0,lit);
+        skyColor=mix(skyColor,vec3(1.20,1.04,.83),warmth);
+        face=mix(face,face*(.94+.19*lit),openSky*daylight*.72);
+    }
+    vec3 color=vec3(.03)+skyColor*(skyBrightness*(1.0-solarOcclusion))+localLightChroma(sky,block)*blockBrightness;
+    return clamp(color+dimensionBounce(ambient,skyBrightness,blockBrightness),0.0,1.0)*face;
 }
-vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
+// SUNLIT_VOXELS_END
+vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft,float solarOcclusion){
     // Visual-only floor: preserve normal daylight, torch color and actual world light.
-    if(ambient<2.0)return atmosphericLightBase(sky,block,ambient,n,sun,soft);
+    if(ambient<2.0)return atmosphericLightBase(sky,block,ambient,n,sun,soft,solarOcclusion);
     float strength=ambient>=4.0?.72:.48;
     float original=ambient-(ambient>=4.0?4.0:2.0);
     float hemi=mix(.78+.22*max(n.y,0.0),.90,soft*.65);
-    return max(atmosphericLightBase(sky,block,original,n,sun,soft),vec3(strength*hemi));
+    return max(atmosphericLightBase(sky,block,original,n,sun,soft,solarOcclusion),vec3(strength*hemi));
 }
 // ATMOSPHERIC_LIGHT_END
+
+// CLOUD_LOWER_FIELD_BEGIN
+// Same world scale, direction and speed for the sky and terrain.
+vec2 lowCloudUv(vec2 worldXZ,vec2 horizontalSlope,float time){
+    return horizontalSlope*.087+worldXZ/3200.0+vec2(time*.00092,time*.00027)+vec2(.36,.51);
+}
+float lowCloudBody(float density,float cloudiness){
+    float threshold=mix(.66,.25,cloudiness);
+    return smoothstep(threshold,threshold+.20,density);
+}
+// CLOUD_LOWER_FIELD_END
+
+// CLOUD_SHADOW_BEGIN
+float cloudSolarOcclusion(sampler2D mask,vec2 worldXZ,vec3 sun,vec3 normal,float sky,
+                         float time,float cloudiness){
+    if(cloudiness<=0.0 || sun.y<=.13 || sky<=.85)return 0.0;
+    float facing=max(dot(normal,sun),0.0);
+    if(facing<=0.0)return 0.0;
+    // The lower sky deck uses a fixed angular projection; applying the same
+    // slope from each world XZ column keeps the footprint independent of the camera.
+    float density=textureLod(mask,lowCloudUv(worldXZ,sun.xz/sun.y,time),0.0).a;
+    float body=lowCloudBody(density,cloudiness);
+    // Rain already dims the sky; leave broad shade for broken cloud cover.
+    float contrast=.47*mix(.70,1.0,smoothstep(.08,.45,cloudiness))
+                       *(1.0-.8*smoothstep(.50,.95,cloudiness));
+    return contrast*body*smoothstep(.13,.43,sun.y)*smoothstep(.85,1.0,sky)*sqrt(facing);
+}
+// CLOUD_SHADOW_END
+
+// DISTANT_RAIN_BEGIN
+// A soft world-space shower cell, sheared slightly with elevation. Its
+// support never touches the lattice edges, so there is no tile seam.
+float showerDensity(vec3 p,float seconds){
+    vec2 uv=(p.xz+vec2(70.0,18.0)+seconds*vec2(.31,-.12)
+             -(p.y-80.0)*vec2(.105,-.055))/156.0;
+    vec2 id=floor(uv);
+    vec2 offset=fract(vec2(dot(id,vec2(.75488,.56984)),dot(id,vec2(.43858,.91439))));
+    vec2 center=mix(vec2(.43),vec2(.57),offset);
+    vec2 q=(fract(uv)-center)/vec2(.28,.34);
+    float body=1.0-smoothstep(.10,1.0,dot(q,q));
+    float base=1.0-smoothstep(127.0,174.0,p.y);
+    float bands=.84+.16*cos(q.x*7.0+q.y*2.1);
+    return body*base*bands;
+}
+float distantRain(vec3 eye,vec3 ray,float reach,vec3 sun,float seconds,float cloudiness){
+    // Weather only supplies permission to render this optical effect. It
+    // neither creates near-player particles nor changes the world's weather.
+    if(cloudiness<=.31 || reach<=44.0 || sun.y<=.02)return 0.0;
+    float daylight=smoothstep(.02,.32,sun.y);
+    float weather=smoothstep(.31,.70,cloudiness);
+    float wet=0.0;
+    // Fixed optical sample distances keep the air along a sky ray continuous
+    // with the shorter ray to terrain. Each sample enters gradually.
+    for(int i=0;i<4;++i){
+        float d=54.0+26.0*float(i);
+        float path=smoothstep(d-10.0,d+14.0,reach);
+        if(path>0.0)wet+=path*showerDensity(eye+ray*d,seconds);
+    }
+    return weather*daylight*(1.0-exp2(-.94*wet));
+}
+vec3 distantRainTint(){return vec3(.54,.60,.65);}
+// DISTANT_RAIN_END
+
+// WET_SURFACE_BEGIN
+// A frame-proven precipitation hit, not a skylight guess. Match both the
+// exact X/Z cell and the height of the exposed top; lower roofs stay dry.
+vec2 wetSurface(vec3 p,vec3 normal,vec3 eye,vec3 sun){
+    if(wetParams.z<=0 || normal.y<.99)return vec2(1.0,0.0);
+    ivec2 cell=ivec2(floor(p.xz))-wetParams.xy;
+    if(any(lessThan(cell,ivec2(0)))||any(greaterThanEqual(cell,ivec2(16))))
+        return vec2(1.0,0.0);
+    int index=cell.x+16*cell.y;
+    int encoded=wetTops[index/4][index&3];
+    if(encoded<=0 || abs(float((encoded>>8)-2048)-p.y)>.025)return vec2(1.0,0.0);
+    vec2 horizontal=abs(p.xz-eye.xz);
+    float edge=1.0-smoothstep(4.4,7.35,max(horizontal.x,horizontal.y));
+    float w=float(wetParams.z)*(1.0/1024.0)*float(encoded&255)*(1.0/255.0)*edge;
+    if(w<=0.0)return vec2(1.0,0.0);
+    vec3 delta=eye-p;
+    vec3 view=delta*inversesqrt(max(dot(delta,delta),1e-6));
+    vec3 lightDirection=normalize(vec3(sun.x,max(sun.y,.20),sun.z));
+    vec3 h=lightDirection+view;
+    float facing=max(0.0,h.y*inversesqrt(max(dot(h,h),1e-6)));
+    // Broad sky sheen, not an environment reflection.
+    float sheen=.16*w*smoothstep(.54,.97,facing)*smoothstep(-.08,.25,sun.y);
+    return vec2(1.0-.28*w,sheen);
+}
+// WET_SURFACE_END
+
+// LOWLAND_MIST_BEGIN
+// Overworld sea level (World_Generator::sea_level). This is a lowland layer,
+// not a blanket over the camera: raised terrain and enclosed faces stay clear.
+float lowlandDawnMist(float height,float range,float sky,vec3 sun){
+    const float seaLevel=63.0;
+    if(range<=20.0 || height>=seaLevel+47.0 || sky<=0.88 || sun.x<=0.0 || sun.y<=0.0 || sun.y>=0.54)
+        return 0.0;
+    float morning=smoothstep(.00,.14,sun.y)*(1.0-smoothstep(.23,.54,sun.y));
+    float heightWeight=(1.0-smoothstep(seaLevel+8.0,seaLevel+47.0,height));
+    float depth=smoothstep(20.0,114.0,range);
+    return .64*morning*heightWeight*depth*smoothstep(.88,.99,sky);
+}
+// LOWLAND_MIST_END
+
+// CAVE_DEPTH_BEGIN
+// Scatter only light that is already present: an unlit cave stays unlit.
+// Sky-lit faces, night vision, and dimensions with no daylight use the old path.
+vec3 caveDepth(vec3 surface,vec3 delta,float range,float sky,float block,float ambient,vec3 sun){
+    if(range<=28.0 || sky>=.40 || block<=0.0 || ambient>=2.0 || dot(sun,sun)<.1)return surface;
+    float depth=smoothstep(28.0,70.0,range)*(1.0-smoothstep(.07,.40,sky));
+    float lowAir=1.0-smoothstep(-1.2,4.0,delta.y);
+    float energy=smoothstep(.03,.52,block);
+    float luma=dot(surface,vec3(.2126,.7152,.0722));
+    vec3 scattered=luma*vec3(.53,.94,1.47)
+        +vec3(.022,.036,.056)*energy*smoothstep(.015,.10,luma);
+    return mix(surface,scattered,depth*(.76+.23*lowAir));
+}
+// CAVE_DEPTH_END
+
+
+// WATER_OPTICS_BEGIN
+// Preserve the first half-block, then absorb red and scatter toward the
+// medium color. Objects and terrain share the same visibility curve.
+vec3 waterOptics(vec3 lit,vec3 medium,float range,float reach){
+    float d=clamp((range-.55)/max(1.0,reach-.55),0.0,1.0);
+    float transmittance=(1.0-d)*(1.0-d);
+    vec3 spectrum=mix(vec3(.45,.82,1.0),vec3(1.0),1.0-d);
+    return mix(medium,lit*spectrum,transmittance);
+}
+// WATER_OPTICS_END
+
+// An opening lid draws in the object pass; the old closed cube must not
+// occlude it or become a false Hi-Z blocker. Default: no active cells.
+uniform int chestClipCount;
+uniform ivec4 chestClip[4];
 
 void main() {
     // Each voxel reveals as one stable unit. The face-normal offset maps all six
     // faces back to the same block cell, avoiding different dissolve patterns per face.
     const vec3 block_cell = floor(WorldPos - WorldNormal * 0.001);
+    for(int i=0;i<chestClipCount;++i)
+        if(all(equal(ivec3(block_cell),chestClip[i].xyz)))discard;
     if (Appearance < 1.0 && appearance_hash(block_cell) > Appearance) discard;
 
     // Текстура блока повторяется внутри слитого квада: fract даёт позицию внутри клетки.
@@ -220,7 +423,9 @@ void main() {
     float range=distance(WorldPos,cameraPosition),soft=atmosphericDistance(range);
     // Keep contact shadows readable through the lighting LOD transition.
     float ao_shade=mix(mix(.30,1.0,clamp(ao_level/3.0,0.0,1.0)),1.0,soft*.20);
-    vec3 lighting=atmosphericLight(sky_light/15.0,block_light/max(maxLightLevel,1.0),ambient,WorldNormal,sunDirection,soft);
+    float sky=sky_light/15.0;
+    float cloudShade=cloudSolarOcclusion(cloudMask,WorldPos.xz,sunDirection,WorldNormal,sky,cloudFrame.x,cloudFrame.y);
+    vec3 lighting=atmosphericLight(sky,block_light/max(maxLightLevel,1.0),ambient,WorldNormal,sunDirection,soft,cloudShade);
     if (solarLight.w > 0.0) {
         vec3 delta=solarLight.xyz-WorldPos;
         float distanceToSun=length(delta);
@@ -229,7 +434,22 @@ void main() {
         lighting+=vec3(1.0,.85,.48)*(solarLight.w*attenuation*attenuation*incidence);
     }
     vec3 lit_color=tex_color.rgb*lighting*ao_shade;
+    if(fogRange.x<0.0){ FragColor=vec4(waterOptics(lit_color,fogColor,range,fogRange.y),tex_color.a);return; }
+    lit_color=caveDepth(lit_color,WorldPos-cameraPosition,range,sky_light/15.0,
+        block_light/max(maxLightLevel,1.0),ambient,sunDirection);
+    vec2 wet=wetSurface(WorldPos,WorldNormal,cameraPosition,sunDirection);
+    lit_color=mix(lit_color*wet.x,vec3(.57,.65,.72),wet.y);
     float fog_amount=smoothstep(fogRange.x,fogRange.y,range);
     vec3 fog_tint=atmosphericFogColor(fogColor,WorldPos-cameraPosition,sunDirection,fog_amount);
-    FragColor = vec4(mix(lit_color, fog_tint, fog_amount), tex_color.a);
+    float mist=lowlandDawnMist(WorldPos.y,range,sky,sunDirection);
+    if(mist>0.0){
+        vec3 mistTint=atmosphericFogColor(mix(fogColor,vec3(.76,.80,.81),.55),
+                                          WorldPos-cameraPosition,sunDirection,mist);
+        lit_color=mix(lit_color,mistTint,mist);
+    }
+    if(sky>.84 && range>44.0 && cloudFrame.y>.31){
+        float shaft=distantRain(cameraPosition,(WorldPos-cameraPosition)/range,range,sunDirection,cloudFrame.x,cloudFrame.y);
+        lit_color=mix(lit_color,distantRainTint(),shaft*smoothstep(.84,.99,sky));
+    }
+    FragColor = vec4(mix(lit_color,fog_tint,fog_amount),tex_color.a);
 }

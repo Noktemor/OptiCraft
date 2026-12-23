@@ -4,6 +4,7 @@
 #include "rendering/vulkan/core/DeviceMemoryUsage.h"
 #include "rendering/vulkan/core/VulkanDeviceLost.h"
 #include "rendering/vulkan/core/VulkanSubmissionFence.h"
+#include "rendering/vulkan/core/VulkanPipelineCacheFile.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -48,6 +49,11 @@ public:
     // false when minimized or when the swapchain was recreated. No submission.
     bool beginFrame(Frame& frame);
     bool frameSlotReady() const;
+    // Graphics owner, during an open frame. Current slot is already known
+    // safe; poll only requested other slots without waiting or resetting.
+    uint32_t completedFrameSlots(const Frame& frame,uint32_t requested)const;
+    // Exact slot fence handle, only associate after successful endFrame submission.
+    VkFence submissionFence(uint32_t slot)const noexcept{return slot<kFramesInFlight?frames_[slot].completed:VK_NULL_HANDLE;}
     void beginColorPass(const Frame& frame, std::array<float, 4> clearColor,
                         bool recordSecondaryDraws = false, bool split = false);
     void resumeColorPass(const Frame& frame, bool secondary = false);
@@ -84,6 +90,7 @@ public:
     VkInstance instance() const noexcept { return instance_; }
     VkPhysicalDevice physicalDevice() const noexcept { return physical_; }
     VkDevice device() const noexcept { return device_; }
+    VkPipelineCache pipelineCache()const noexcept{return pipelineCache_.get();}
     VkQueue graphicsQueue() const noexcept { return graphicsQueue_; }
     VkQueue worldgenQueue() const noexcept { return worldgenQueue_ ? worldgenQueue_ : graphicsQueue_; }
     bool separateWorldgenQueue() const noexcept { return worldgenQueue_ != VK_NULL_HANDLE; }
@@ -142,6 +149,7 @@ private:
     VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    VulkanPipelineCacheFile pipelineCache_;
     VkQueue graphicsQueue_ = VK_NULL_HANDLE;
     VkQueue worldgenQueue_ = VK_NULL_HANDLE;
     uint32_t graphicsFamily_ = UINT32_MAX;

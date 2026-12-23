@@ -1,9 +1,16 @@
+#include "world/enchanting/Silk_Mining.h"
+#include "world/structures/Depth_Hum.h"
+#include "world/structures/Stone_Borer_Nest.h"
+#include "physics/Liquid_Physics.h"
+#include "entities/player/Chorus_Fruit.h"
+#include "world/fluids/Waterlogged.h"
 #include "world/blocks/Flower_Pot.h"
 #include "world/blocks/Torch_Mount.h"
 #include "physics/Web_Contact.h"
 #include "world/storage/Coffer_Payload.h"
 #include "world/blocks/Banner_Rules.h"
 #include "world/blocks/Cake_Rules.h"
+#include "world/logic/Book_Shelf.h"
 #include "world/blocks/Gourd_Carving.h"
 #include <cstdlib>
 #include "utils/logging/Logger.h"
@@ -18,6 +25,9 @@
 #include "utils/profiling/Profiler.h"
 #include "world/blocks/Block_Interaction.h"
 #include "entities/player/Golden_Food.h"
+#include "entities/player/Bowl_Meals.h"
+#include "world/crafting/Cocoa_Pods.h"
+#include "world/crafting/Chorus_Cultivation.h"
 #include "world/blocks/Block_Shapes.h"
 #include "world/blocks/Bed_Mechanics.h"
 #include <glad/gl.h>
@@ -32,6 +42,7 @@
 #include "math/Math_Helpers.h"
 #include "world/crafting/Crop_Manager.h"
 #include "world/crafting/Farming_Interaction.h"
+#include "world/crafting/Grass_Bonemeal.h"
 #include "world/crafting/Sapling_Manager.h"
 #include "world/logic/Copper_Gates.h"
 #include "world/logic/Logic_Manager.h"
@@ -159,7 +170,9 @@ bool break_furniture_or_block(const glm::ivec3& at, Block_Types type, uint8_t me
     }
     if(block_entity_type_for(type)!=Block_Entity_Type::None)
         return manager.set_block_world(at.x,at.y,at.z,Block_Types::Air);
-    return manager.set_plant_block_world(at,Block_Types::Air,0);
+    if(Waterlogged::aquatic(type))
+        return manager.set_plant_block_world(at,Block_Types::Water,Waterlogged::level(meta));
+    return manager.set_plant_block_world(at,Waterlogged::wet(get_block_props(type).shape,meta)?Block_Types::Water:Block_Types::Air,0);
 }
 }
 
@@ -328,7 +341,7 @@ void Block_Interaction::update(float delta_time,
                                Dropped_Item_Manager& items,
                                float entity_hit_distance,
                                const std::function<std::optional<bool>(glm::ivec3)>& assemble_golem,
-                               bool* unused_secondary_click) {
+                               bool* unused_secondary_click,Logic_Manager* logic) {
     if(unused_secondary_click)*unused_secondary_click=false;
     m_action_cooldown = std::max(0.0f, m_action_cooldown - delta_time);
     m_current_hit = Raycast::cast(eye_position, look_direction, k_max_reach, chunk_manager);
@@ -374,9 +387,14 @@ void Block_Interaction::update(float delta_time,
         // Морковь на грядке сажается, а не съедается; моб на луче кормится (см. Game).
         const bool aimed_at_farmland = m_current_hit.hit && (held == Block_Types::Carrot || held == Block_Types::Potato) &&
             Crop_Manager::is_farmland(m_current_hit.block_type);
+        const bool sow_chorus=held==Block_Types::Chorus_Fruit&&m_current_hit.hit&&
+            m_current_hit.block_type==Block_Types::End_Stone&&
+            m_current_hit.place_x==m_current_hit.block_x&&m_current_hit.place_z==m_current_hit.block_z&&
+            m_current_hit.place_y==m_current_hit.block_y+1&&
+            (input.is_key_held(GLFW_KEY_LEFT_SHIFT)||input.is_key_held(GLFW_KEY_RIGHT_SHIFT));
         const bool wants_to_eat = survival && inventory.has_selected_resource(held) && held_props.food_points > 0 &&
-                                  (player.can_eat()||Golden_Food::can_eat_when_full(held)) && player.is_alive() && !aimed_at_container &&
-                                  !target_cake && !aimed_at_farmland && !m_entity_targeted &&
+                                  (player.can_eat()||held==Block_Types::Chorus_Fruit||Golden_Food::can_eat_when_full(held)) && player.is_alive() && !aimed_at_container &&
+                                  !target_cake && !aimed_at_farmland && !sow_chorus && !m_entity_targeted &&
                                   input.tick_mouse_button_held(MOUSE_BUTTON_RIGHT);
 
         if (wants_to_eat && (m_eat_timer == 0.0f || (m_eating_type == held && m_eating_slot == selected))) {
@@ -386,9 +404,16 @@ void Block_Interaction::update(float delta_time,
             m_eat_progress = std::clamp(m_eat_timer / Config::eat_duration, 0.0f, 1.0f);
             if (m_eat_timer >= Config::eat_duration) {
                 try {
-                    m_food_consumed=inventory.use_selected_after_commit(held,[&]{
-                        return player.eat_item(held,held_props.food_points,held_props.food_saturation);
-                    });
+                    auto eat=[&]{
+                        if(!player.eat_item(held,held_props.food_points,held_props.food_saturation))return false;
+                        if(held==Block_Types::Chorus_Fruit)Chorus_Fruit::try_relocate(player,chunk_manager);
+                        return true;
+                    };
+                    m_food_consumed=Bowl_Meals::is_meal(held)
+                        ?Bowl_Meals::consume(inventory,held,eat)
+                        :inventory.use_selected_after_commit(held,eat);
+                    if(m_food_consumed&&Bowl_Meals::is_meal(held)&&std::getenv("OPTICRAFT_CMDFILE"))
+                        LOG_INFO("[Bowl Meal] Ate "+held_props.name+"; bowl returned.");
                 } catch(const std::bad_alloc&) { m_food_consumed=false; }
                 // Следующая порция начинается заново — как в Minecraft, нужно снова держать ПКМ.
                 m_eat_timer = 0.0f;
@@ -414,6 +439,15 @@ void Block_Interaction::update(float delta_time,
 
     // --- Добыча ------------------------------------------------------------------------------
     const bool left_held = input.tick_mouse_button_held(MOUSE_BUTTON_LEFT);
+    if(survival&&player.is_alive()&&left_held&&m_current_hit.hit&&!m_entity_targeted&&
+       m_action_cooldown<=0.f&&m_current_hit.block_type==Block_Types::Rift_Coffer&&
+       input.tick_mouse_button_pressed(MOUSE_BUTTON_LEFT)){
+        const auto& h=m_current_hit;
+        const auto key=chunk_manager.get_chunk_coords_for_world(h.block_x,h.block_y,h.block_z);
+        if(chunk_manager.is_chunk_loaded(key.x,key.y,key.z))
+            m_coffer_vent=m_coffer_vents.strike({h.block_x,h.block_y,h.block_z},{h.place_x,h.place_y,h.place_z});
+    }
+
 
     if (survival) {
         // Смотрим на другой блок (или никуда) / отпустили кнопку — прогресс сбрасывается,
@@ -435,7 +469,11 @@ void Block_Interaction::update(float delta_time,
                 m_mining_type = m_current_hit.block_type;
                 m_mining_time = 0.0f;
             }
-            m_mining_time += delta_time;
+            // Integrate real work per step: crossing a waterline or putting
+            // on a helmet must not retroactively reprice the last few steps.
+            const bool wet_eyes=inventory.equipped_depth_grip()!=1&&!player.is_riding()&&!player.is_flying()&&
+                Liquid_Physics::eye_below_mining_waterline(chunk_manager,eye_position);
+            m_mining_time += Depth_Hum::work_seconds(delta_time,wet_eyes,player.effects().has(Status_Effect::Reef_Pressure));
 
             const Item_Stack held_stack = inventory.get_selected_stack();
             const float required = get_survival_break_time(m_mining_type, held_stack);
@@ -481,8 +519,19 @@ void Block_Interaction::update(float delta_time,
                     m_broken_blocks.reserve(std::max(m_broken_blocks.size()+2,m_broken_blocks.size()*2));
                 std::optional<std::pair<glm::ivec3,Block_Types>> companion;
                 std::function<void()> commit_loot;
-                if (items.prepare_player_drops(event.position,coffer?Block_Types::Air:event.type,!coffer&&event.harvested,
-                        event.fortune_level,event.container_contents,commit_loot) &&
+                const bool nest=event.type==Stone_Borer_Nest::block;
+                const auto natural_material=Stone_Borer_Nest::disguise(event.type);
+                const bool silk=!entity&&Silk_Mining::captures(natural_material,broken_meta,held_stack,event.harvested);
+                auto loot_block=coffer?Block_Types::Air:event.type;
+                bool harvested=!coffer&&event.harvested;
+                if(nest){
+                    const auto disposition=Stone_Borer_Nest::decide(true,silk);
+                    loot_block=disposition.drop;
+                    harvested=loot_block!=Block_Types::Air;
+                    event.release_stone_borer=disposition.release;
+                }
+                if (items.prepare_player_drops(event.position,loot_block,harvested,
+                        event.fortune_level,event.container_contents,commit_loot,silk) &&
                     break_furniture_or_block(m_mining_pos,m_mining_type,broken_meta,chunk_manager,true,&companion)) {
                     commit_loot();
                     event.container_contents.clear();
@@ -544,7 +593,7 @@ void Block_Interaction::update(float delta_time,
                 m_broken_blocks.reserve(std::max(m_broken_blocks.size()+2,m_broken_blocks.size()*2));
             Item_Stack packed;
             std::function<void()> fallback;
-            if(broken_type==Block_Types::Record_Player){
+            if(broken_type==Block_Types::Record_Player||broken_type==Block_Types::Lectern){
                 const auto* entity=chunk_manager.get_block_entity(broken_pos.x,broken_pos.y,broken_pos.z);
                 if(entity&&!entity->slots.empty()&&!entity->slots[0].is_empty()){
                     packed=entity->slots[0];
@@ -591,6 +640,34 @@ void Block_Interaction::update(float delta_time,
         // Блок, на который сейчас смотрит игрок (а не клетка, куда встал бы новый блок) —
         // если это контейнер, ПКМ его открывает, как в Minecraft, а не ставит блок ему на грань.
         const bool sneak_place = input.is_key_held(GLFW_KEY_LEFT_SHIFT) || input.is_key_held(GLFW_KEY_RIGHT_SHIFT);
+        if(m_crop_manager){
+            using B=Block_Types;
+            const glm::ivec3 p(m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z);
+            const glm::ivec3 place(m_current_hit.place_x,m_current_hit.place_y,m_current_hit.place_z);
+            const auto held=inventory.get_selected_block();
+            if(sneak_place&&held==B::Chorus_Fruit&&m_current_hit.block_type==B::End_Stone&&
+               place==p+glm::ivec3(0,1,0)){
+                if(!player.intersects_block_aabb(place.x,place.y,place.z)&&
+                   inventory.use_selected_after_commit(held,[&]{return m_crop_manager->plant_chorus_world(place,chunk_manager);})){
+                    invalidate_chunk_and_neighbors(place.x,place.y,place.z,chunk_manager,renderer);
+                    m_sound_event=Block_Sound_Event{place,B::Chorus_Plant};
+                    m_action_cooldown=k_action_delay;
+                }
+                return;
+            }
+            if(held==B::Air&&m_current_hit.block_type==B::Chorus_Plant&&
+               chunk_manager.get_block_meta_world(p.x,p.y,p.z)==Chorus_Cultivation::crown){
+                std::function<void()> drop;
+                if(items.prepare_mob_drop(glm::vec3(p)+glm::vec3(.5f),{B::Chorus_Fruit,1},drop)&&
+                   m_crop_manager->harvest_chorus_world(p,chunk_manager)){
+                    drop();
+                    invalidate_chunk_and_neighbors(p.x,p.y,p.z,chunk_manager,renderer);
+                    m_sound_event=Block_Sound_Event{p,B::Chorus_Plant};
+                    m_action_cooldown=k_action_delay;
+                }
+                return;
+            }
+        }
         if(!sneak_place&&m_current_hit.block_type==Flower_Pot::block){
             const auto held=inventory.get_selected_block();
             const auto code=Flower_Pot::encode(held);
@@ -647,7 +724,34 @@ void Block_Interaction::update(float delta_time,
             } catch(const std::bad_alloc&){}
             return;
         }
-        if (!sneak_place && block_entity_type_for(m_current_hit.block_type) != Block_Entity_Type::None) {
+        if(!sneak_place&&m_current_hit.block_type==Block_Types::Scribe_Shelf){
+            const glm::ivec3 pos{m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z};
+            const glm::ivec3 place{m_current_hit.place_x,m_current_hit.place_y,m_current_hit.place_z};
+            const auto hit=eye_position+glm::normalize(look_direction)*m_current_hit.distance;
+            const int index=Book_Shelf::slot(place-pos,hit-glm::vec3(pos));
+            auto* shelf=chunk_manager.get_block_entity(pos.x,pos.y,pos.z);
+            if(index<0||!shelf||shelf->type!=Block_Entity_Type::Scribe_Shelf||shelf->slots.size()!=6)return;
+            auto& slot=shelf->slots[index];
+            const auto old=chunk_manager.get_block_meta_world(pos.x,pos.y,pos.z);
+            const auto mark=[&]{return chunk_manager.set_block_meta_world(pos.x,pos.y,pos.z,Book_Shelf::changed(old,index));};
+            if(slot.is_empty()){
+                auto stack=inventory.get_hotbar_slot(size_t(inventory.get_selected_index()));
+                if(!Book_Shelf::accepts(stack))return;
+                stack.count=1;
+                if(!inventory.use_selected_after_commit(stack.type,[&]{
+                    if(!mark())return false;
+                    slot=std::move(stack);return true;
+                }))return;
+            }else{
+                if(!inventory.try_add_stack_exact(slot))return;
+                slot={};mark();
+            }
+            m_sound_event=Block_Sound_Event{pos,Block_Types::Scribe_Shelf};
+            m_action_cooldown=k_action_delay;
+            return;
+        }
+        if (!sneak_place && (m_current_hit.block_type==Block_Types::Anchor_Vault ||
+            block_entity_type_for(m_current_hit.block_type)!=Block_Entity_Type::None)) {
             if(m_current_hit.block_type==Block_Types::Hopper) chunk_manager.ensure_hopper({m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z});
             m_container_open_request = glm::ivec3(
                 m_current_hit.block_x, m_current_hit.block_y, m_current_hit.block_z);
@@ -661,7 +765,7 @@ void Block_Interaction::update(float delta_time,
         const bool tweak_wire=!sneak_place&&m_place_block==Block_Types::Air&&
             m_current_hit.block_type==Block_Types::Copper_Wire;
         if (tweak_wire||(Logic_Manager::is_interactable(m_current_hit.block_type)&&
-            (!sneak_place||m_current_hit.block_type!=Block_Types::Copper_Resonator))) {
+            (!sneak_place||(m_current_hit.block_type!=Block_Types::Copper_Resonator&&m_current_hit.block_type!=Block_Types::Bell)))) {
             m_copper_logic_interact = glm::ivec3(m_current_hit.block_x, m_current_hit.block_y, m_current_hit.block_z);
             m_action_cooldown = k_action_delay;
             m_current_hit.hit = false;
@@ -737,7 +841,37 @@ void Block_Interaction::update(float delta_time,
                 }
                 return;
             }
+            if(m_place_block==Block_Types::Cocoa_Beans&&m_crop_manager){
+                const glm::ivec3 spot(m_current_hit.place_x,m_current_hit.place_y,m_current_hit.place_z);
+                if(m_current_hit.block_type==Block_Types::Jungle_Log&&!player.intersects_block_aabb(spot.x,spot.y,spot.z)&&
+                   inventory.use_selected_after_commit(m_place_block,[&]{return m_crop_manager->plant_cocoa_world(spot,target,chunk_manager);})){
+                    m_sound_event=Block_Sound_Event{spot,chunk_manager.get_block_world(spot.x,spot.y,spot.z)};
+                    invalidate_chunk_and_neighbors(spot.x,spot.y,spot.z,chunk_manager,renderer);
+                    m_action_cooldown=k_action_delay;
+                }
+                return;
+            }
             if (m_place_block == Block_Types::Bone_Meal) {
+                if(m_current_hit.block_type==Block_Types::Kelp){
+                    // Treat the clicked tip as a cutting. The ordinary placement transaction
+                    // insists on a resident water voxel and carries its exact fluid level.
+                    if(inventory.use_selected_after_commit(m_place_block,[&]{
+                        return chunk_manager.place_player_block_world(above,Block_Types::Kelp,0);
+                    })){
+                        m_sound_event=Block_Sound_Event{above,Block_Types::Kelp};
+                        m_action_cooldown=k_action_delay;
+                    }
+                    return;
+                }
+                if (m_current_hit.block_type == Block_Types::Grass) {
+                    if (top_face && inventory.use_selected_after_commit(m_place_block,[&] {
+                        return Grass_Bonemeal::grow(chunk_manager,target)==Grass_Bonemeal::Result::Grew;
+                    })) {
+                        m_sound_event=Block_Sound_Event{target,Block_Types::Grass};
+                        m_action_cooldown=k_action_delay;
+                    }
+                    return;
+                }
                 const glm::ivec3 crop = Crop_Manager::is_farmland(m_current_hit.block_type) ? above : target;
                 if (m_crop_manager && inventory.use_selected_after_commit(m_place_block,[&]{
                     return m_crop_manager->fertilize(crop,chunk_manager);
@@ -798,10 +932,9 @@ void Block_Interaction::update(float delta_time,
 
             // Семена / морковь: посадка на грядку сверху.
             const auto seed=Crop_Manager::seed_kind(m_place_block);
-            if (seed && m_crop_manager &&
-                (m_current_hit.block_type == Block_Types::Farmland || m_current_hit.block_type == Block_Types::Farmland_Wet)) {
+            if (seed && m_crop_manager && Crop_Manager::accepts_player_soil(*seed,m_current_hit.block_type)) {
                 if (top_face && above_free && !player.intersects_block_aabb(above.x, above.y, above.z) &&
-                    Farming_Rules::can_plant(chunk_manager.get_packed_light_world(above.x,above.y,above.z))) {
+                    (*seed==Crop_Kind::Nether_Wart||Farming_Rules::can_plant(chunk_manager.get_packed_light_world(above.x,above.y,above.z)))) {
                     const Crop_Kind kind=*seed;
                     if (inventory.use_selected_after_commit(m_place_block,[&]{
                         return m_crop_manager->plant_world(above,kind,chunk_manager);
@@ -904,6 +1037,12 @@ void Block_Interaction::update(float delta_time,
                 if (place_props.shape == Block_Shape::Stairs) {
                     placed_meta = opposite_facing(placed_meta);
                 }
+            }
+
+            if (Half_Block::supported(place_props.shape)) {
+                const int face_y = m_current_hit.place_y - m_current_hit.block_y;
+                const float hit_y = eye_position.y + glm::normalize(look_direction).y * m_current_hit.distance;
+                placed_meta |= Half_Block::placement(face_y, hit_y - float(m_current_hit.block_y));
             }
 
             if(place_props.shape==Block_Shape::Banner){
@@ -1053,7 +1192,16 @@ void Block_Interaction::update(float delta_time,
                     return m_sapling_manager && m_sapling_manager->plant_world(base,m_place_block,chunk_manager);
                 if (m_place_block==Block_Types::Farmland || m_place_block==Block_Types::Farmland_Wet)
                     return m_crop_manager && m_crop_manager->till_world(base,m_place_block,chunk_manager,false);
-                return chunk_manager.place_player_block_world(base,m_place_block,placed_meta);
+                const bool retain_source=Waterlogged::supports(place_props.shape)&&existing==Block_Types::Water&&
+                    chunk_manager.get_block_meta_world(base.x,base.y,base.z)==0;
+                const auto final_meta=retain_source?Waterlogged::fill(placed_meta):placed_meta;
+                if(logic&&m_place_block==Block_Types::Repeater){
+                    const auto world=make_chunk_world(chunk_manager);
+                    return logic->apply_player_repeater_edit(world,base,final_meta,[&]{
+                        return chunk_manager.place_player_block_world(base,m_place_block,final_meta);
+                    });
+                }
+                return chunk_manager.place_player_block_world(base,m_place_block,final_meta);
             })) return;
             m_sound_event=Block_Sound_Event{base,m_place_block,false,true};
             if (is_copper_logic_node) m_copper_logic_placed = base;

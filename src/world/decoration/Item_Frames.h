@@ -11,11 +11,16 @@
 class Item_Frames {
 public:
     static constexpr unsigned limit=512;
+    static constexpr uint8_t art_count=3;
+    static constexpr float frame_radius=.352f,art_radius=.46f;
     static constexpr std::array<glm::ivec3,4> normals{{{0,0,-1},{1,0,0},{0,0,1},{-1,0,0}}};
     struct Frame {
         glm::ivec3 support{};
         uint8_t side=0,angle=0;
         Item_Stack item{};
+        uint8_t art=0; // zero is a normal frame, 1..art_count a painting
+        Block_Types drop()const{return art?Block_Types::Wall_Art:Block_Types::Item_Frame;}
+        float radius()const{return art?art_radius:frame_radius;}
         glm::ivec3 cell()const{return support+normals[side];}
         glm::vec3 center()const{return glm::vec3(support)+glm::vec3(.5f)+glm::vec3(normals[side])*.543f;}
     };
@@ -24,12 +29,16 @@ public:
         for(uint8_t i=0;i<4;++i)if(normals[i]==normal)return i;
         return {};
     }
-    bool place(glm::ivec3 support,uint8_t side){
-        if(!ready_||!valid(support)||side>=4||frames_.size()>=limit||find(support,side))return false;
-        frames_.push_back({support,side,0,{}});reindex();dirty_=true;return true;
+    bool place(glm::ivec3 support,uint8_t side,uint8_t art=0){
+        if(!ready_||!valid(support)||side>=4||art>art_count||frames_.size()>=limit||find(support,side))return false;
+        frames_.push_back({support,side,0,{},art});reindex();dirty_=true;return true;
+    }
+    bool next_art(size_t index){
+        if(index>=frames_.size()||!frames_[index].art)return false;
+        auto& f=frames_[index];f.art=f.art%art_count+1;dirty_=true;return true;
     }
     bool display(size_t index,Item_Stack v){
-        if(index>=frames_.size()||!frames_[index].item.is_empty()||v.is_empty()||
+        if(index>=frames_.size()||frames_[index].art||!frames_[index].item.is_empty()||v.is_empty()||
            v.count!=1||v.type==Block_Types::Item_Frame||!World_Transaction::item_codec_detail::valid(v))return false;
         auto& f=frames_[index];f.item=std::move(v);f.angle=0;dirty_=true;return true;
     }
@@ -56,7 +65,7 @@ public:
             const float at=glm::dot(center-eye,normal)/denom;
             if(at<0||at>reach||(hit&&at>=hit->distance))continue;
             const auto p=eye+at*ray-center;
-            if(std::abs(p.y)<=.352f&&std::abs(glm::dot(p,glm::cross(glm::vec3(0,1,0),normal)))<=.352f)
+            if(std::abs(p.y)<=f.radius()&&std::abs(glm::dot(p,glm::cross(glm::vec3(0,1,0),normal)))<=f.radius())
                 hit=Hit{i,at};
         }
         return hit;
@@ -66,7 +75,7 @@ public:
         const auto side=face(outward);
         if(!ready_||!side)return {};
         const Frame* frame=find(support,*side);
-        if(!frame)return {};
+        if(!frame||frame->art)return {};
         return frame->item.is_empty()?0:int(frame->angle)+1;
     }
     const auto& frames()const{return frames_;}
@@ -95,9 +104,11 @@ public:
     }
     void write(std::ostream& out)const{
         static constexpr char digits[]="0123456789abcdef";
-        out<<"OPTICRAFT_ITEM_FRAMES 1\n"<<frames_.size()<<'\n';
+        const bool art=std::ranges::any_of(frames_,[](const Frame& f){return f.art!=0;});
+        out<<"OPTICRAFT_ITEM_FRAMES "<<(art?2:1)<<'\n'<<frames_.size()<<'\n';
         for(const auto& f:frames_){
             out<<f.support.x<<' '<<f.support.y<<' '<<f.support.z<<' '<<unsigned(f.side)<<' '<<unsigned(f.angle)<<' ';
+            if(art)out<<unsigned(f.art)<<' ';
             if(f.item.is_empty()){out<<"-\n";continue;}
             const auto data=World_Transaction::item_bytes(f.item);
             if(!data){out.setstate(std::ios::failbit);return;}
@@ -107,18 +118,19 @@ public:
     }
     bool read(std::istream& in){
         std::string magic;unsigned version,n;
-        if(!(in>>std::setw(32)>>magic>>version>>n)||magic!="OPTICRAFT_ITEM_FRAMES"||version!=1||n>limit)return false;
+        if(!(in>>std::setw(32)>>magic>>version>>n)||magic!="OPTICRAFT_ITEM_FRAMES"||(version!=1&&version!=2)||n>limit)return false;
         std::vector<Frame> staged;staged.reserve(n);
         constexpr size_t max_hex=Coffer_Payload::hex_limit+256;
         const auto nib=[](char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
         for(unsigned i=0;i<n;++i){
-            Frame f;unsigned side,angle;std::string encoded;
-            if(!(in>>f.support.x>>f.support.y>>f.support.z>>side>>angle>>std::setw(max_hex+1)>>encoded)||
+            Frame f;unsigned side,angle,art=0;std::string encoded;
+            if(!(in>>f.support.x>>f.support.y>>f.support.z>>side>>angle)||(version==2&&!(in>>art))||
+               !(in>>std::setw(max_hex+1)>>encoded)||art>art_count||
                !valid(f.support)||side>=4||angle>7||occupied(staged,f.support,side))return false;
-            f.side=uint8_t(side);f.angle=uint8_t(angle);
+            f.side=uint8_t(side);f.angle=uint8_t(angle);f.art=uint8_t(art);
             if(encoded=="-"){if(angle)return false;}
             else{
-                if(encoded.empty()||encoded.size()>max_hex||(encoded.size()&1u))return false;
+                if(art||encoded.empty()||encoded.size()>max_hex||(encoded.size()&1u))return false;
                 std::string raw;raw.reserve(encoded.size()/2);
                 for(size_t j=0;j<encoded.size();j+=2){
                     const int a=nib(encoded[j]),b=nib(encoded[j+1]);if(a<0||b<0)return false;

@@ -3,9 +3,12 @@
 #include "world/lighting/Light_Saved_Roofs.h"
 
 #include "utils/logging/Logger.h"
+#include "utils/profiling/Mesh_Trace.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cassert>
+#include <cstdlib>
 #include <stdexcept>
 #include <map>
 #include <utility>
@@ -159,8 +162,9 @@ bool Chunk_IO::enqueue_write(const std::shared_ptr<Region_File>& region, const R
 }
 
 bool Chunk_IO::enqueue_live_write(const std::shared_ptr<Region_File>& region,const Region_File::Key& key,
-        const Chunk_Block_Grid& blocks,Light_Save_Certificate::Snapshot_Ptr light) {
-    return enqueue_write_impl(region,key,blocks,false,{},true,std::move(light));
+        const Chunk_Block_Grid& blocks,Light_Save_Certificate::Snapshot_Ptr light,bool nonblocking,
+        Live_Write_Receipt_Ptr receipt) {
+    return enqueue_write_impl(region,key,blocks,false,{},true,std::move(light),nonblocking,std::move(receipt));
 }
 
 bool Chunk_IO::enqueue_light_checkpoint(const std::shared_ptr<Region_File>& region,
@@ -175,26 +179,100 @@ bool Chunk_IO::enqueue_light_checkpoint(const std::shared_ptr<Region_File>& regi
     return true;
 }
 
+Chunk_IO::Procedural_Write_Pause::Procedural_Write_Pause(Chunk_IO& io,bool discard_optional)
+    :io_(io),discard_optional_(discard_optional) {
+    size_t dropped=0;bool light_dropped=false;
+    {
+        std::lock_guard lock(io_.m_mutex);
+        ++io_.m_procedural_pauses;
+        if(discard_optional_){
+            io_.m_discard_optional_pauses.fetch_add(1,std::memory_order_release);
+            io_.discard_queued_optional_locked(dropped,light_dropped);
+        }
+    }
+    if(dropped||light_dropped){
+        io_.m_idle_cv.notify_all();
+        Mesh_Trace::event("org_autosave_optional_drop",dropped,light_dropped,0);
+    }
+}
+
+Chunk_IO::Procedural_Write_Pause::~Procedural_Write_Pause(){
+    std::lock_guard lock(io_.m_mutex);
+    if(discard_optional_)io_.m_discard_optional_pauses.fetch_sub(1,std::memory_order_release);
+    --io_.m_procedural_pauses;
+}
+
+void Chunk_IO::discard_queued_optional_locked(size_t& dropped,bool& light_dropped){
+    // A coalesced author edit has already cleared procedural on both the
+    // queue and index. Never discard such an edit or an in-flight stage.
+    std::erase_if(m_queue,[&](const Write_Item& item){
+        if(!item.procedural||item.live_write||item.receipt)return false;
+        const auto it=m_pending.find(Pending_Key{item.region.get(),item.key});
+        if(it!=m_pending.end()&&it->second.stage==item.stage){
+            assert(it->second.procedural);
+            m_pending.erase(it);
+            ++m_write_admission_epoch;
+        }
+        assert(m_procedural_stages);
+        --m_procedural_stages;
+        release_stage(item.stage);
+        ++dropped;
+        return true;
+    });
+    if(m_light_checkpoint){
+        if(m_light_checkpoint->receipt)
+            m_light_checkpoint->receipt->channels.store(0,std::memory_order_release);
+        m_light_checkpoint.reset();light_dropped=true;
+    }
+}
+
+bool Chunk_IO::procedural_capacity_locked()const noexcept{
+    static const bool bounded=[]{
+        const char* flag=std::getenv("OPTICRAFT_ORGASM_CACHE_IO_LIMIT");
+        return !flag||flag[0]!='0';
+    }();
+    return !bounded||m_procedural_stages<(m_stage_count>1?std::max<size_t>(1,m_stage_count/4):0);
+}
+
 bool Chunk_IO::enqueue_procedural_write(const std::shared_ptr<Region_File>& region,
                                         const Region_File::Key& key, const Chunk_Block_Grid& blocks,
-                                        Initial_Sky_Cache::Snapshot initial_sky) {
-    return enqueue_write_impl(region, key, blocks, true, std::move(initial_sky));
+                                        Initial_Sky_Cache::Snapshot initial_sky,bool nonblocking) {
+    return enqueue_write_impl(region, key, blocks, true, std::move(initial_sky),false,{},nonblocking);
 }
 
 bool Chunk_IO::enqueue_write_impl(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
                                   const Chunk_Block_Grid& blocks, bool procedural,
                                   Initial_Sky_Cache::Snapshot initial_sky, bool live_write,
-                                  Light_Save_Certificate::Snapshot_Ptr live_light) {
+                                  Light_Save_Certificate::Snapshot_Ptr live_light,bool nonblocking,Live_Write_Receipt_Ptr receipt) {
     if (!region) return false;
+    // The live owner is never obliged to wait for queue contention. Probe
+    // before copying; validate again under the admission lock after copy.
+    if(nonblocking||procedural){
+        std::unique_lock probe(m_mutex,std::defer_lock);
+        if(nonblocking){if(!probe.try_lock())return false;}else probe.lock();
+        if(m_stop||(procedural&&(m_procedural_pauses||!procedural_capacity_locked())))return false;
+        if(procedural){
+            if(m_pending.count(Pending_Key{region.get(),key}))return false;
+            const auto status=region->try_admission(key);
+            if(status==Region_File::Admission::Saved||status==Region_File::Admission::Recovery)return false;
+        }
+    }
+    std::optional<Chunk_Block_Grid> snapshot;
+    try{
+        snapshot.emplace(blocks);
+        if(initial_sky)snapshot->set_initial_sky_cache(std::move(initial_sky));
+    }catch(const std::bad_alloc&){return false;}
+    static_assert(std::is_nothrow_move_assignable_v<Chunk_Block_Grid>);
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_stop || (procedural && m_procedural_pauses != 0)) return false;
+        std::unique_lock lock(m_mutex,std::defer_lock);
+        if(nonblocking){if(!lock.try_lock())return false;}else lock.lock();
+        if (m_stop || (procedural && (m_procedural_pauses != 0||!procedural_capacity_locked()))) return false;
         const Pending_Key pending_key{region.get(), key};
         const auto pending = m_pending.find(pending_key);
         // A delayed generator must never replace a queued, in-flight or failed edit.
         // Unknown disk presence is resolved atomically by the region writer.
         if (procedural && (pending != m_pending.end() ||
-            region->cached_presence(key) == Region_File::Presence::Present)) return false;
+            [&]{const auto a=region->try_admission(key);return a==Region_File::Admission::Saved||a==Region_File::Admission::Recovery;}())) return false;
         if (pending != m_pending.end()) {
             const auto same = [&](const Write_Item& item) {
                 return item.region.get() == region.get() && item.key == key && item.stage == pending->second.stage;
@@ -202,16 +280,16 @@ bool Chunk_IO::enqueue_write_impl(const std::shared_ptr<Region_File>& region, co
             for (auto* list : {&m_queue, &m_failed}) {
                 const auto it = std::find_if(list->begin(), list->end(), same);
                 if (it != list->end()) {
-                    try {
-                        Chunk_Block_Grid snapshot(blocks);
-                        if(initial_sky)snapshot.set_initial_sky_cache(initial_sky);
-                        m_stages[it->stage] = std::move(snapshot);
-                    } catch (const std::bad_alloc&) { return false; }
+                    if(!procedural)m_visual_author_epoch.fetch_add(1,std::memory_order_release);
+                    m_stages[it->stage]=std::move(*snapshot);
+                    if(it->procedural&&!procedural){assert(m_procedural_stages);--m_procedural_stages;}
                     it->procedural = procedural; // an edit promotes an optional queued snapshot
                     it->live_write = live_write;
                     it->live_light = std::move(live_light);
                     it->certified = {};
                     it->certification_done = false;
+                    if(it->receipt)it->receipt->state.store(Live_Write_State::Superseded,std::memory_order_release);
+                    it->receipt=std::move(receipt);
                     pending->second.procedural = procedural;
                     ++m_write_admission_epoch;
                     return true; // not in flight, safe to coalesce without another stage
@@ -221,12 +299,13 @@ bool Chunk_IO::enqueue_write_impl(const std::shared_ptr<Region_File>& region, co
         const uint32_t index = acquire_stage();
         if (index == kNone) return false;
         try {
+            if(!procedural)m_visual_author_epoch.fetch_add(1,std::memory_order_release);
             // The stage is private until both queue and pending index agree.
-            m_stages[index] = blocks;
-            if(initial_sky)m_stages[index].set_initial_sky_cache(std::move(initial_sky));
-            m_queue.push_back({region,key,index,procedural,live_write,std::move(live_light),{},false});
+            m_stages[index]=std::move(*snapshot);
+            m_queue.push_back({region,key,index,procedural,live_write,std::move(live_light),{},false,std::move(receipt)});
             try { m_pending.insert_or_assign(pending_key,Pending_Value{index, procedural}); }
             catch (...) { m_queue.pop_back(); throw; }
+            if(procedural)++m_procedural_stages;
             ++m_write_admission_epoch;
         } catch (const std::bad_alloc&) {
             release_stage(index);
@@ -235,6 +314,65 @@ bool Chunk_IO::enqueue_write_impl(const std::shared_ptr<Region_File>& region, co
     }
     m_queue_cv.notify_one();
     return true;
+}
+
+Chunk_Residency::Visual_Validation Chunk_IO::try_visual_records(const std::shared_ptr<Region_File>& region,
+        std::span<const Chunk_Residency::Visual_Record> records,uint64_t* authorProof){
+    using V=Chunk_Residency::Visual_Validation;
+    if(!region)return V::Changed;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock){
+        // The pending queue is unchanged since a successful authored check.
+        // Procedural insert-only work cannot overwrite these existing saved
+        // records. Still revalidate their exact region identities, and sample
+        // the authored-admission epoch both before and after the index read.
+        const auto before=m_visual_author_epoch.load(std::memory_order_acquire);
+        if(!authorProof||!*authorProof||*authorProof!=before)return V::Busy;
+        const auto status=region->try_visual_records(records);
+        if(m_visual_author_epoch.load(std::memory_order_acquire)!=before)return V::Busy;
+        return status;
+    }
+    if(m_stop)return V::Busy;
+    for(const auto& r:records)if(m_pending.count(Pending_Key{region.get(),{r.x,r.y,r.z}}))return V::Changed;
+    const auto status=region->try_visual_records(records);
+    if(status==V::Match&&authorProof)*authorProof=m_visual_author_epoch.load(std::memory_order_acquire);
+    return status;
+}
+
+std::optional<uint64_t> Chunk_IO::try_visual_records_mask(const std::shared_ptr<Region_File>& region,
+        std::span<const Chunk_Residency::Visual_Record> records,uint64_t& authorProof,uint64_t& authorMask){
+    if(!region||records.size()>64)return std::nullopt;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock){
+        const auto before=m_visual_author_epoch.load(std::memory_order_acquire);
+        if(!authorProof||authorProof!=before)return std::nullopt;
+        const auto mask=region->try_visual_records_mask(records);
+        if(!mask||m_visual_author_epoch.load(std::memory_order_acquire)!=before)return std::nullopt;
+        return *mask&authorMask;
+    }
+    if(m_stop)return std::nullopt;
+    uint64_t eligible=0;
+    for(size_t i=0;i<records.size();++i){
+        const auto& r=records[i];
+        if(!m_pending.count(Pending_Key{region.get(),{r.x,r.y,r.z}}))eligible|=uint64_t{1}<<i;
+    }
+    const auto mask=region->try_visual_records_mask(records);
+    // Queue admission proof is independent of the region identity proof.
+    authorProof=m_visual_author_epoch.load(std::memory_order_acquire);
+    authorMask=eligible;
+    if(!mask)return std::nullopt;
+    return *mask&eligible;
+}
+
+Region_File::Admission Chunk_IO::try_admission(const std::shared_ptr<Region_File>& region,const Region_File::Key& key){
+    using A=Region_File::Admission;
+    if(!region)return A::Unknown;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock||m_stop)return A::Unknown;
+    // Retain the short queue lock for the *nonblocking* index check, so
+    // pending author writes cannot race an absence/recovery certificate.
+    if(m_pending.count(Pending_Key{region.get(),key}))return A::Saved;
+    return region->try_admission(key);
 }
 
 bool Chunk_IO::has_saved(const std::shared_ptr<Region_File>& region, const Region_File::Key& key) {
@@ -264,6 +402,24 @@ bool Chunk_IO::confirm_unsaved(const std::shared_ptr<Region_File>& region, const
     return region->cached_presence(key) == Region_File::Presence::Absent;
 }
 
+bool Chunk_IO::try_confirm_unsaved_column(const std::shared_ptr<Region_File>& region,int x,int z,int min_y,int max_y){
+    if(!region||min_y<Config::world_min_chunk_y||max_y>Config::world_max_chunk_y||min_y>max_y)return false;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock||m_stop)return false;
+    for(int y=min_y;y<=max_y;++y)if(m_pending.contains({region.get(),{x,y,z}}))return false;
+    return region->try_cached_column_absent(x,z,min_y,max_y);
+}
+
+bool Chunk_IO::try_confirm_visual_column(const std::shared_ptr<Region_File>& region,int x,int z,int min_y,int max_y){
+    if(!region||min_y<Config::world_min_chunk_y||max_y>Config::world_max_chunk_y||min_y>max_y)return false;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock||m_stop)return false;
+    for(int y=min_y;y<=max_y;++y){
+        const auto i=m_pending.find({region.get(),{x,y,z}});
+        if(i!=m_pending.end()&&!i->second.procedural)return false;
+    }
+    return region->try_cached_column_reproducible(x,z,min_y,max_y);
+}
 bool Chunk_IO::try_light_optics(const std::shared_ptr<Region_File>& region,
         std::span<const Block_Light_Dependency::Position> positions,
         std::span<Resolved_Light_Proof::Digest> out){
@@ -360,9 +516,11 @@ Region_File::Resolved_Light_Result Chunk_IO::read_resolved_sky_light(
 void Chunk_IO::read_batch(const std::shared_ptr<Region_File>& region,
                           const std::vector<Region_File::Key>& keys, std::vector<uint32_t>& stages,
                           std::vector<Resolved_Block_Light_Cache::Snapshot>* resolved,
-                          std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky) {
+                          std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky,
+                          std::vector<uint8_t>* procedural_cache) {
     if (keys.size() > kReadReserve) throw std::invalid_argument("Chunk_IO: read batch exceeds reserve");
     stages.assign(keys.size(), kNone);
+    if(procedural_cache)procedural_cache->assign(keys.size(),0);
     if(resolved)resolved->assign(keys.size(),{});
     if(sky)sky->assign(keys.size(),{});
     if (!region || keys.empty()) return;
@@ -418,7 +576,11 @@ void Chunk_IO::read_batch(const std::shared_ptr<Region_File>& region,
         std::vector<uint8_t> ok;
         std::vector<Resolved_Block_Light_Cache::Snapshot> disk_resolved;
         std::vector<Resolved_Sky_Light_Cache::Snapshot> disk_sky;
-        region->read_batch(read_keys, read_outs, ok,resolved?&disk_resolved:nullptr,sky?&disk_sky:nullptr);
+        std::vector<uint8_t> disk_procedural;
+        region->read_batch(read_keys, read_outs, ok,resolved?&disk_resolved:nullptr,sky?&disk_sky:nullptr,
+                           procedural_cache?&disk_procedural:nullptr);
+        if(procedural_cache)for(size_t j=0;j<disk_index.size();++j)
+            if(ok[j])(*procedural_cache)[disk_index[j]]=disk_procedural[j];
         if(sky)for(size_t j=0;j<disk_index.size();++j)
             if(ok[j])(*sky)[disk_index[j]]=std::move(disk_sky[j]);
         if(resolved)for(size_t j=0;j<disk_index.size();++j)
@@ -438,6 +600,7 @@ void Chunk_IO::read_batch(const std::shared_ptr<Region_File>& region,
                     m_stages[stages[i]] = m_stages[it->second.stage];
                     if(resolved)(*resolved)[i].reset(); // pending blocks have no durable resolved proof
                     if(sky)(*sky)[i].reset();
+                    if(procedural_cache)(*procedural_cache)[i]=0;
                     ok[j] = 1;
                 }
             }
@@ -456,6 +619,21 @@ void Chunk_IO::read_batch(const std::shared_ptr<Region_File>& region,
         }
         throw;
     }
+}
+
+bool Chunk_IO::capture_pending_checkpoint(const std::filesystem::path& root,Checkpoint_Chunk_Overlay& out,bool* busy) {
+    if(busy)*busy=false;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock){if(busy)*busy=true;return false;}
+    if(m_stop)return false;
+    // Writer may attach a derived light cache only while holding this mutex.
+    // Slots remain pinned by the writer until it removes the pending record.
+    for(const auto& [key,value]:m_pending){
+        if(value.procedural)continue;
+        if(!key.region||value.stage>=m_stage_count||
+           !out.add(key.region->path().lexically_relative(root),key.key,m_stages[value.stage]))return false;
+    }
+    return true;
 }
 
 bool Chunk_IO::drain() {
@@ -495,11 +673,19 @@ void Chunk_IO::writer_loop() {
         }
         std::fill_n(saved.begin(), batch.size(), uint8_t{0});
         try {
-            std::map<std::pair<const Region_File*, bool>, std::vector<size_t>> groups;
+            // Mandatory edits across all regions precede optional cache groups.
+            std::map<std::pair<bool,const Region_File*>, std::vector<size_t>> groups;
             for (size_t i = 0; i < batch.size(); ++i)
-                groups[{batch[i].region.get(), batch[i].procedural}].push_back(i);
+                groups[{batch[i].procedural,batch[i].region.get()}].push_back(i);
             for (const auto& [group, indices] : groups) {
-                const bool procedural = group.second;
+                const bool procedural = group.first;
+                // Once an optional region group starts, finish it normally.
+                // Not-yet-started groups can be regenerated; normal cleanup
+                // releases their stages and latest pending marker (saved=0).
+                if(procedural&&m_discard_optional_pauses.load(std::memory_order_acquire)){
+                    Mesh_Trace::event("org_autosave_optional_drop",indices.size(),0,1);
+                    continue;
+                }
                 std::vector<Region_File::Key> keys;
                 std::vector<const Chunk_Block_Grid*> blocks;
                 std::vector<Resolved_Block_Light_Cache::Snapshot> final_block;
@@ -596,14 +782,24 @@ void Chunk_IO::writer_loop() {
         // so the owner can retry a rejected/incomplete certificate later.
         if(checkpoint){
             uint8_t attached=0;
-            try{
+            const bool discard=m_discard_optional_pauses.load(std::memory_order_acquire)!=0;
+            if(discard)Mesh_Trace::event("org_autosave_optional_drop",0,1,1);
+            else try{
                 const auto& halo=*checkpoint->light->halo;
                 const auto& registry=Block_Registry::get_instance();
+                const bool trace=Mesh_Trace::on();
+                const auto began=trace?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
                 auto cert=certify_checkpoint(*checkpoint->region,halo,
                     {registry.sky_transparent_table(),registry.id_capacity()},
                     {registry.light_emission_table(),registry.id_capacity()});
+                const uint8_t certified=uint8_t((cert.block?Light_Save_Certificate::block_saved:0)|
+                    (cert.sky?Light_Save_Certificate::sky_saved:0));
                 if(!checkpoint->region->attach_verified_light({halo.center[0],halo.center[1],halo.center[2]},
                     std::move(cert.block),std::move(cert.sky),&attached))attached=0;
+                // A missing proof and a failed durable attach are different
+                // pipeline outcomes, even when both yield an empty receipt.
+                if(trace)Mesh_Trace::event("org_light_certificate_validation",halo.center[0],halo.center[1],halo.center[2],
+                    certified,attached,std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-began).count());
             }catch(...){attached=0;}
             if(checkpoint->receipt)checkpoint->receipt->channels.store(attached,std::memory_order_release);
         }
@@ -616,17 +812,26 @@ void Chunk_IO::writer_loop() {
                 auto& item = batch[i];
                 const auto it = m_pending.find(Pending_Key{item.region.get(), item.key});
                 const bool latest = it != m_pending.end() && it->second.stage == item.stage;
-                if (!saved[i] && latest) {
-                    m_failed.push_back(std::move(item)); // retain latest snapshot until acknowledged
+                if (!saved[i] && latest && !item.procedural) {
+                    m_failed.push_back(std::move(item)); // required edit retains its exact snapshot
                     continue;
                 }
+                // A failed insert-only procedural cache is reproducible. Drop
+                // its stage and pending marker; it cannot hold an authored
+                // checkpoint behind repeated optional failures. Region flush
+                // remains the mandatory durability barrier for staged indices.
+                if(item.receipt)item.receipt->state.store(
+                    saved[i]&&latest?Live_Write_State::Durable:Live_Write_State::Superseded,std::memory_order_release);
                 if (latest) m_pending.erase(it);
+                if(item.procedural){assert(m_procedural_stages);--m_procedural_stages;}
                 release_stage(item.stage);
             }
             failed_count = m_failed.size();
             m_light_checkpoint_inflight=false;
             m_busy = false;
             stopping = m_stop && m_queue.empty() && !m_light_checkpoint;
+            if(stopping)for(auto& item:m_failed)if(item.receipt)
+                item.receipt->state.store(Live_Write_State::Failed,std::memory_order_release);
         }
         m_idle_cv.notify_all();
         try { if (failed_count) LOG_ERROR("Chunk_IO: retained uncommitted snapshots: " + std::to_string(failed_count)); } catch (...) {}

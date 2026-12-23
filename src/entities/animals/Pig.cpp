@@ -1,5 +1,8 @@
+#include "utils/logging/Logger.h"
+#include <cstdlib>
 #include "utils/configs/Config_Mobs.h"
 #include "utils/configs/Config_Physics.h"
+#include "utils/configs/Config_Player.h"
 #include "entities/animals/Pig.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
@@ -15,7 +18,45 @@ Pig::Pig(std::string name, const glm::vec3& spawn_position)
 }
 
 bool Pig::load_model(const std::string& glb_path) {
-    return m_mob.load(glb_path);
+    if(!m_mob.load(glb_path))return false;
+    m_saddle_body_joint=m_mob.bone_index("Body");
+    return true;
+}
+
+void Pig::set_saddled(bool value) noexcept {
+    if(!value)stop_ride_boost();
+    m_saddled=value;
+    if(!value||m_saddle_visual)return;
+    // Equipment ownership does not depend on a client visual asset.
+    try{
+        auto view=std::make_unique<Mob>();
+        if(view->load("assets/mobs/pig_saddle.glb"))m_saddle_visual=std::move(view);
+    }catch(const std::bad_alloc&){}
+    catch(...){} // a missing visual must never duplicate or destroy a real saddle
+}
+
+bool Pig::rider_clear_at(glm::vec3 pig_feet,const Chunk_Manager& chunks) const {
+    for(const float coordinate:{pig_feet.x,pig_feet.y,pig_feet.z})
+        if(!std::isfinite(coordinate)||std::abs(coordinate)>16'000'000.f)return false;
+    const auto seat=Pig_Ride::seat_at(pig_feet);
+    constexpr float epsilon=.001f;
+    constexpr float width=std::max(Config::pig_width,Config::player_width)*.5f;
+    const auto lo=glm::ivec3(glm::floor(pig_feet-glm::vec3(width-epsilon,-epsilon,width-epsilon)));
+    const auto hi=glm::ivec3(glm::floor(seat+glm::vec3(width-epsilon,Config::player_height-epsilon,width-epsilon)));
+    for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
+        const auto key=chunks.get_chunk_coords_for_world(x,y,z);
+        if(!chunks.is_chunk_loaded(key.x,key.y,key.z)||
+           get_block_props(chunks.get_block_world(x,y,z)).is_solid)return false;
+    }
+    return true;
+}
+
+bool Pig::ready_ride_boost(const Chunk_Manager& chunks) const {
+    if(!m_saddled||is_baby()||is_dying()||!m_on_ground||leash)return false;
+    const auto at=get_position();
+    if(!rider_clear_at(at,chunks))return false;
+    const auto wet=Liquid_Physics::sample(chunks,at,Config::pig_height);
+    return wet.head_resident&&!wet.body_in_liquid;
 }
 
 void Pig::pick_new_walk_direction() {
@@ -113,9 +154,11 @@ glm::vec3 Pig::get_hitbox_max() const {
     return hi;
 }
 
-bool Pig::take_drowning_damage(float amount) {
+bool Pig::take_drowning_damage(float amount,Death_Admission admission) {
     if (m_dying || amount <= 0.0f) return false;
-    m_health -= amount*m_effects.damage_factor();
+    amount*=m_effects.damage_factor();
+    if(m_health-amount<=0.f&&!admission())return false;
+    m_health -= amount;
     m_hurt_flash_timer = 0.4f;
     if (m_health <= 0.0f) {
         m_dying = true;
@@ -171,7 +214,11 @@ void Pig::seek_towards(const glm::vec3& target) {
     m_mob.set_yaw_degrees(glm::degrees(std::atan2(m_seek_dir.x, m_seek_dir.z)));
 }
 
-void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav) {
+void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav,
+                 const Pig_Ride::Input& ride) {
+    const bool mounted=ride.mounted&&m_saddled&&!is_baby();
+    const bool was_mounted=m_was_mounted;
+    m_was_mounted=mounted;
     const int regen_ticks = m_effects.update(delta_time);
     if (!m_dying && regen_ticks > 0) m_health = std::min(Config::pig_max_health, m_health + static_cast<float>(regen_ticks));
     if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
@@ -185,6 +232,7 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     }
 
     if (m_dying) {
+        stop_ride_boost();
         // Падение на бок за ~75% анимации, остальное лежит; не двигается и не думает.
         m_death_timer += delta_time;
         const float fall_t = std::clamp(m_death_timer / (Config::pig_death_seconds * 0.75f), 0.0f, 1.0f);
@@ -207,10 +255,10 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     }
     m_mob.set_hurt_flash(m_hurt_flash_timer / 0.4f);
 
-    m_ai.update(delta_time);
+    if(!mounted)m_ai.update(delta_time);
 
     const Pig_State state = m_ai.get_state();
-    if (state != m_last_applied_state) {
+    if (!mounted&&(state != m_last_applied_state||was_mounted)) {
         m_last_applied_state = state;
         if (state == Pig_State::Walking) pick_new_walk_direction();
 
@@ -246,7 +294,15 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     const bool seeking = !panicking && (m_lead_goal?Animal_Lead::pull(position,*m_lead_goal):m_seek_timer>0.f);
     bool nav_jump = false;
     const bool roaming = !m_lead_goal && state == Pig_State::Walking;
-    if (nav && (panicking || seeking || roaming)) {
+    const auto boost=m_ride_boost.advance(mounted&&ride.guided&&m_on_ground&&!wet.body_in_liquid);
+    const auto drive=(mounted?Pig_Ride::guidance(ride):glm::vec3(0.f))*boost.scale;
+    const bool driven=glm::dot(drive,drive)>0.f;
+    if(mounted){
+        m_navigation_agent.reset();
+        horizontal_velocity+=drive;
+        if(driven)
+            m_mob.set_yaw_degrees(glm::degrees(std::atan2(drive.x,drive.z)));
+    } else if (nav && (panicking || seeking || roaming)) {
         glm::vec3 goal = panicking ? m_panic_target : (seeking ? m_lead_goal.value_or(m_seek_target) : m_wander_target);
         if (panicking && glm::length(glm::vec2(goal.x-position.x,goal.z-position.z))<2.5f) {
             m_panic_target = position + m_walk_direction * 10.0f;
@@ -271,6 +327,73 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     if (glm::length(m_knockback) < 0.05f) m_knockback = glm::vec3(0.0f);
     // В воде замедляется и сносится течением.
     horizontal_velocity = horizontal_velocity * Liquid_Physics::horizontal_drag(wet) * m_effects.speed_factor() + wet.flow;
+
+    if(mounted){
+        // Check the full pig+rider height in loaded chunks for every swept
+        // horizontal and vertical increment. Keep intentional drive separate
+        // from normal water flow, gravity and combat knockback.
+        const float dt=std::clamp(delta_time,0.f,.125f);
+        const glm::vec3 delta=horizontal_velocity*dt;
+        const glm::vec3 start=position;
+        const auto clear=[&](glm::vec3 feet){return rider_clear_at(feet,chunk_manager);};
+        const auto normal_support=[&](glm::vec3 raised){
+            constexpr float half=Config::pig_width*.5f-.001f;
+            const int y=int(std::floor(raised.y-.01f));
+            for(int z=int(std::floor(raised.z-half));z<=int(std::floor(raised.z+half));++z)
+                for(int x=int(std::floor(raised.x-half));x<=int(std::floor(raised.x+half));++x){
+                    const auto key=chunk_manager.get_chunk_coords_for_world(x,y,z);
+                    if(!chunk_manager.is_chunk_loaded(key.x,key.y,key.z))continue;
+                    const auto& props=get_block_props(chunk_manager.get_block_world(x,y,z));
+                    if(props.is_solid&&props.shape==Block_Shape::None)return true;
+                }
+            return false;
+        };
+        const auto steps=std::max(1,int(std::ceil(std::max(std::abs(delta.x),std::abs(delta.z))/Pig_Ride::max_step)));
+        bool stepped=false;
+        for(int i=0;i<steps;++i)for(int axis:{0,2}){
+            const float amount=delta[axis]/float(steps);
+            if(amount==0.f)continue;
+            auto wanted=position;wanted[axis]+=amount;
+            if(clear(wanted)){position=wanted;continue;}
+            if(stepped||!m_on_ground||wet.body_in_liquid||!driven)continue;
+            // Settle onto the exact upper voxel plane rather than preserving
+            // the tiny gap left by the downward sweep on the previous floor.
+            const float step_y=std::floor(position.y+.015f)+1.f;
+            auto raised_here=position;raised_here.y=step_y;
+            auto raised_wanted=wanted;raised_wanted.y=step_y;
+            if(clear(raised_here)&&clear(raised_wanted)&&normal_support(raised_wanted)){
+                position=raised_wanted;stepped=true;m_vertical_velocity=0.f;
+            }
+        }
+        if(!stepped){
+            const float rise=m_vertical_velocity*dt;
+            const int vertical_steps=std::max(1,int(std::ceil(std::abs(rise)/Pig_Ride::max_step)));
+            for(int i=0;i<vertical_steps&&rise!=0.f;++i){
+                const auto wanted=position+glm::vec3(0.f,rise/float(vertical_steps),0.f);
+                if(!clear(wanted)){
+                    m_on_ground=rise<0.f;m_vertical_velocity=0.f;break;
+                }
+                position=wanted;m_on_ground=false;
+            }
+        }
+        const auto moved=glm::vec2(position.x-start.x,position.z-start.z);
+        if((boost.cancelled||boost.tick==1||(boost.tick&&boost.tick%20u==0u))&&std::getenv("OPTICRAFT_CMDFILE")){
+            try{
+                if(boost.cancelled)LOG_INFO("[Pig boost] Cancelled");
+                else{
+                    LOG_INFO("[Pig boost] Tick n="+std::to_string(boost.tick)+
+                        " speed="+std::to_string(dt>0.f?glm::length(moved)/dt:0.f)+
+                        " x="+std::to_string(position.x)+" y="+std::to_string(position.y)+" z="+std::to_string(position.z));
+                    if(boost.ended)LOG_INFO("[Pig boost] Complete");
+                }
+            }catch(const std::bad_alloc&){}
+        }
+        const char* animation=glm::dot(moved,moved)>1.e-6f?"Walk":"Idle";
+        if(m_mob.has_animation(animation))m_mob.play_animation(animation);
+        m_mob.set_position(position);
+        m_mob.update(delta_time);
+        return;
+    }
 
     bool blocked = false;
     glm::vec3 target = position;
@@ -313,6 +436,20 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
 
 void Pig::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const {
     m_mob.render(shader, view, projection, ambient_intensity);
+    if(!m_saddled||!m_saddle_visual)return;
+    glm::mat4 body(1.f);
+    if(!m_mob.sample_joint_transforms({&m_saddle_body_joint,1},m_mob.animation_time(),get_position(),
+                                    m_mob.get_yaw_degrees(),{&body,1})){
+        body=glm::translate(body,get_position());
+        body=glm::rotate(body,glm::radians(m_mob.get_yaw_degrees()),glm::vec3(0.f,1.f,0.f));
+        const glm::vec3 pivot(0.f,Config::pig_width*.5f,0.f);
+        body=glm::translate(body,pivot);
+        body=glm::rotate(body,glm::radians(m_mob.roll_degrees()),glm::vec3(0.f,0.f,1.f));
+        body=glm::translate(body,-pivot);
+        body=glm::scale(body,glm::vec3(m_mob.get_scale()));
+        body=glm::translate(body,glm::vec3(0.f,.8125f,-.125f));
+    }
+    m_saddle_visual->render_at(shader,view,projection,ambient_intensity,body,"",0.f);
 }
 
 void Pig::on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill) {

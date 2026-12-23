@@ -28,7 +28,9 @@ enum class Block_Entity_Type : uint8_t {
     Crafting_Table = 2,
     Furnace = 3,
     Enchanting_Table = 4,
-    Infusion_Station = 5, Anvil = 6, Hopper = 7, Copper_Dispenser = 8, Copper_Dropper = 9, Rift_Coffer = 10, Record_Player = 11, Expedition_Beacon = 12, Copper_Assembler = 13, Signal_Chest = 14
+    Infusion_Station = 5, Anvil = 6, Hopper = 7, Copper_Dispenser = 8, Copper_Dropper = 9, Rift_Coffer = 10, Record_Player = 11, Expedition_Beacon = 12, Copper_Assembler = 13, Signal_Chest = 14,
+    Lectern = 17, Scribe_Shelf = 18,
+    Anchor_Vault = 15, Pack_Donkey = 16 // UI-only; never per-cell block entities.
 };
 
 inline constexpr bool shared_chest_entity(Block_Entity_Type type) {
@@ -40,6 +42,7 @@ inline constexpr bool shared_chest_entity(Block_Entity_Type type) {
 // assets/smelting.json (см. Smelting.h), состояние горения лежит в полях ниже.
 namespace Block_Entity_Slots {
     constexpr size_t chest = 27;
+    constexpr size_t pack_donkey = 15;
     constexpr size_t crafting_table = 9; // сетка 3x3, выход не хранится — считается на лету по Recipe_Registry
     constexpr size_t furnace = 3;
     constexpr size_t infusion = 7;
@@ -76,6 +79,7 @@ struct Block_Entity {
     // representation; during simulation Chunk_Manager maintains absolute deadlines.
     // An absent field in older saves means immediately ready.
     uint8_t hopper_cooldown_ticks = 0;
+    int8_t record_playlist_slot = -1; // last slot visited in the chest above
     uint16_t record_ticks_left = 0; // тики записи, независимо от аудиоустройства
     // Рецепт, которому принадлежит накопленный прогресс печи.
     Block_Types furnace_input = Block_Types::Air;
@@ -90,6 +94,10 @@ struct Block_Entity {
         Block_Entity entity;
         entity.type = entity_type;
         switch (entity_type) {
+            case Block_Entity_Type::Scribe_Shelf:
+                entity.slots.resize(6);
+                break;
+            case Block_Entity_Type::Lectern:
             case Block_Entity_Type::Record_Player:
                 entity.slots.resize(1);
                 break;
@@ -104,6 +112,7 @@ struct Block_Entity {
             case Block_Entity_Type::Rift_Coffer:
             case Block_Entity_Type::Chest:
             case Block_Entity_Type::Signal_Chest:
+            case Block_Entity_Type::Anchor_Vault:
                 entity.slots.assign(Block_Entity_Slots::chest, Item_Stack{});
                 break;
             case Block_Entity_Type::Crafting_Table:
@@ -118,6 +127,9 @@ struct Block_Entity {
                 break;
             case Block_Entity_Type::Furnace:
                 entity.slots.assign(Block_Entity_Slots::furnace, Item_Stack{});
+                break;
+            case Block_Entity_Type::Pack_Donkey:
+                entity.slots.resize(Block_Entity_Slots::pack_donkey);
                 break;
             case Block_Entity_Type::Expedition_Beacon:
             case Block_Entity_Type::None:

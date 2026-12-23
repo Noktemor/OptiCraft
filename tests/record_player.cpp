@@ -28,16 +28,18 @@ int main(){
         auto chest=Block_Entity::make(Block_Entity_Type::Chest),repeat=chest;
         Dungeon_Loot::fill(chest,seed,x,y,z);
         Dungeon_Loot::fill(repeat,seed,x,y,z);
-        unsigned defaults=0,discs=0,tags=0;
+        unsigned defaults=0,discs=0,tags=0,beet=0,barding=0;
         for(size_t j=0;j<chest.slots.size();++j) {
             const auto& item=chest.slots[j];
             assert(item.type==repeat.slots[j].type&&item.count==repeat.slots[j].count);
             const int track=Record_Player::track(item.type);
             if(track>=0){assert(item.count==1);++found[track];++discs;}
             else if(item.type==B::Mob_Name_Tag){assert(item.count==1);++tags;}
+            else if(item.type==B::Beetroot_Seeds){++beet;assert(item.count>=2&&item.count<=4);}
+            else if(Horse_Barding::is(item.type)){assert(item.count==1);++barding;}
             else if(!item.is_empty())++defaults;
         }
-        assert(defaults>=3&&defaults<=7&&discs<=1&&tags<=1);occupied+=discs;
+        assert(defaults>=3&&defaults<=7&&discs<=1&&tags<=1&&beet<=1&&barding<=1);occupied+=discs;
     }
     assert(occupied>900&&occupied<1150);
     for(unsigned n:found)assert(n>250&&n<450);
@@ -50,6 +52,36 @@ int main(){
         player.slots[0]={B::Cinder_Disc,1};assert(Record_Player::comparator_output(player)==3);
         player.slots[0]={B::Cinder_Disc,2};assert(Record_Player::comparator_output(player)==0);
         player.slots[0]={B::Stone,1};assert(Record_Player::comparator_output(player)==0);
+    }
+    {
+        using namespace Record_Player;
+        auto box=Block_Entity::make(Block_Entity_Type::Record_Player);
+        auto chest=Block_Entity::make(Block_Entity_Type::Signal_Chest);
+        chest.slots[0]={B::Torch,6};chest.slots[3]={B::Rift_Disc,1};chest.slots[19]={B::Cinder_Disc,1};
+        chest.paired_dx=1;
+        assert(!tick_playlist(box,&chest).started&&box.slots[0].is_empty());
+        chest.paired_dx=0;
+        const auto start=tick_playlist(box,&chest);
+        assert(start.started&&start.swapped&&box.record_playlist_slot==3);
+        assert(comparator_output(box)==2&&chest.slots[3].is_empty()&&playing(box));
+        assert(!tick_playlist(box,&chest).started);
+        box.record_ticks_left=1;
+        const auto next=tick_playlist(box,&chest);
+        assert(next.started&&next.swapped&&comparator_output(box)==3&&box.record_playlist_slot==19);
+        assert(chest.slots[19].type==B::Rift_Disc&&chest.slots[0].count==6);
+        box.record_ticks_left=1;
+        assert(tick_playlist(box,&chest).swapped&&box.record_playlist_slot==19&&comparator_output(box)==2);
+        assert(chest.slots[19].type==B::Cinder_Disc);
+        chest.slots[19]={};box.record_ticks_left=1;
+        const auto replay=tick_playlist(box,&chest);
+        assert(replay.started&&!replay.swapped&&box.record_playlist_slot==-1&&comparator_output(box)==2);
+        assert(interact(box,{},reject,[](const Item_Stack& v){return v.type==B::Rift_Disc;}));
+        chest.slots[24]={B::Dawn_Disc,1};
+        const auto after_eject=advance(box,&chest,false);
+        assert(after_eject.started&&chest.slots[24].is_empty()&&comparator_output(box)==1);
+        box.record_ticks_left=1;
+        assert(!tick_playlist(box,nullptr).started&&!playing(box));
+        assert(box.slots[0].type==B::Dawn_Disc);
     }
     std::array<std::vector<int16_t>,Audio::recordTracks> pcm;
     for(unsigned i=0;i<pcm.size();++i){

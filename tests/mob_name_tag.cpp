@@ -39,6 +39,18 @@ int main() {
     Wild_Mob_Save::Store loaded;loaded.load(file);
     assert(loaded.wake(wild.position,2,1,[&](const auto& row){return row.custom_name==title&&row.position==wild.position;})==1);
     assert(loaded.count()==0);
+    wild.kind=1;wild.fleece_color=14;wild.wool=false;wild.wool_timer=80;
+    assert(Wild_Mob_Save::valid(wild));
+    assert(Sheep_Fleece::wool(14)==B(262)&&Sheep_Fleece::dye_color(B(461))==14);
+    std::stringstream dyed;dyed<<Wild_Mob_Save::magic<<'\n';Wild_Mob_Save::write(dyed,wild);
+    loaded.load(dyed);
+    assert(loaded.has_colored_fleece()&&loaded.count()==1);
+    loaded.each([&](auto& r){assert(r.fleece_color==14&&!r.wool&&r.custom_name==title);});
+    std::stringstream white;white<<Wild_Mob_Save::v9_magic<<'\n';Wild_Mob_Save::write(white,wild,9);
+    loaded.load(white);assert(!loaded.has_colored_fleece()&&loaded.count()==1);
+    wild.kind=2;assert(!Wild_Mob_Save::valid(wild));
+    wild.kind=1;wild.fleece_color=16;assert(!Wild_Mob_Save::valid(wild));
+
     std::stringstream old;old<<Wild_Mob_Save::v4_magic<<'\n'
         <<"1 0 0 -3 65 9 6 0 0 0 0 0 0 0 1 0 360 0 0 0 \"\" 0 0 0 0 0 0 0\n";
     loaded.load(old);assert(loaded.count()==1);
@@ -67,13 +79,15 @@ int main() {
     for(int x=-256;x<256;++x){
         Block_Entity e;e.type=Block_Entity_Type::Chest;e.slots.resize(slots);
         Dungeon_Loot::fill(e,19,x,64,9);
-        int count=0,tag=0,disc=0;
+        int count=0,tag=0,disc=0,beet=0,barding=0;
         for(const auto& st:e.slots) if(!st.is_empty()){
             if(st.type==B::Mob_Name_Tag){++tag;assert(st.count==1);}
             else if(st.type==B::Dawn_Disc||st.type==B::Rift_Disc||st.type==B::Cinder_Disc)++disc;
+            else if(st.type==B::Beetroot_Seeds){++beet;assert(st.count>=2&&st.count<=4);}
+            else if(Horse_Barding::is(st.type)){++barding;assert(st.count==1);}
             else ++count;
         }
-        assert(tag<=1&&disc<=1&&count>=3&&count<=7);
+        assert(tag<=1&&disc<=1&&beet<=1&&barding<=1&&count>=3&&count<=7);
         tags+=tag;both+=tag&&disc;
     }
     assert(tags>75&&tags<180&&both>0);

@@ -1,11 +1,14 @@
+#include "utils/profiling/Save_Phase_Trace.h"
 #include "world/lighting/Local_Block_Light_Cache.h"
 #include "utils/configs/Config_World.h"
 #include "world/storage/Region_File.h"
+#include "world/storage/Packed_Block_Rle.h"
 
 #include "utils/logging/Logger.h"
 
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <array>
 #include <limits>
 #include "world/storage/Durable_File.h"
@@ -48,7 +51,7 @@ namespace {
     std::unordered_map<std::string, std::shared_ptr<Region_File>> g_registry;
 
     // CRC-32/ISO-HDLC. A checksum detects accidental corruption, not malicious edits.
-    uint32_t crc32(const uint8_t* data, size_t size) {
+    uint32_t crc32(const uint8_t* data, size_t size, uint32_t previous = 0) {
         static constexpr auto table = [] {
             std::array<uint32_t, 256> t{};
             for (uint32_t i = 0; i < t.size(); ++i) {
@@ -58,11 +61,12 @@ namespace {
             }
             return t;
         }();
-        uint32_t c = 0xffffffffu;
+        uint32_t c = ~previous;
         for (size_t i = 0; i < size; ++i) c = (c >> 8) ^ table[(c ^ data[i]) & 255u];
         return c ^ 0xffffffffu;
     }
     constexpr uint32_t checksum_flag = 0x80000000u;
+    constexpr uint32_t procedural_flag = 0x40000000u;
     // Format 5 readers already ignore bytes following the metadata array.
     // Keep the marker inside the payload CRC and the legacy maximum size.
     constexpr std::array<uint8_t,16> recovery_marker{
@@ -140,22 +144,37 @@ void Region_File::forget_under(const std::filesystem::path& directory) {
     }
 }
 
-bool Region_File::checkpoint_under(const std::filesystem::path& directory, const std::function<bool()>& copy) {
+bool Region_File::checkpoint_under(const std::filesystem::path& directory, const std::function<bool()>& copy,bool* busy) {
+    Save_Phase_Trace::Timer saveTrace("org_save_region_lock_phase");
     const auto prefix = directory.lexically_normal();
-    std::lock_guard registry_lock(g_registry_mutex);
+    if(busy)*busy=false;
+    std::unique_lock registry_lock(g_registry_mutex,std::defer_lock);
+    if(busy){if(!registry_lock.try_lock()){*busy=true;return false;}}
+    else registry_lock.lock();
+    saveTrace.mark(1);
     std::vector<std::unique_lock<std::mutex>> locks;
     for (const auto& [key, file] : g_registry) {
         const auto path = std::filesystem::path(key).lexically_normal();
         if (std::mismatch(prefix.begin(), prefix.end(), path.begin(), path.end()).first != prefix.end()) continue;
-        locks.emplace_back(file->m_mutex);
+        if(busy){
+            locks.emplace_back(file->m_mutex,std::try_to_lock);
+            if(!locks.back().owns_lock()||file->m_index_dirty.load(std::memory_order_acquire)){
+                *busy=true;return false;
+            }
+        }else locks.emplace_back(file->m_mutex);
+        // Opportunistic path got a clean index under its lock: no fsync.
         if (!file->flush_locked()) return false;
     }
-    return copy();
+    saveTrace.mark(2,locks.size());
+    const bool copied=copy();
+    saveTrace.mark(3,copied);
+    return copied;
 }
 
 bool Region_File::capture_checkpoint_under(const std::filesystem::path& directory,
-    const std::function<bool(Checkpoint_Region_Sources)>& capture) {
+    const std::function<bool(Checkpoint_Region_Sources)>& capture,bool* busy) {
     return checkpoint_under(directory, [&] {
+        Save_Phase_Trace::Timer saveTrace("org_save_region_pin_phase");
         namespace fs = std::filesystem;
         Checkpoint_Region_Sources regions;
         std::error_code ec;
@@ -180,8 +199,11 @@ bool Region_File::capture_checkpoint_under(const std::filesystem::path& director
             auto& source = regions[path.lexically_relative(directory.lexically_normal())];
             if (!entry->second->capture_checkpoint_locked(source)) return false;
         }
-        return !ec && capture(std::move(regions));
-    });
+        saveTrace.mark(1,regions.size());
+        const bool captured=!ec&&capture(std::move(regions));
+        saveTrace.mark(2,captured);
+        return captured;
+    },busy);
 }
 
 bool Region_File::capture_checkpoint_locked(Checkpoint_Region_Source& source) {
@@ -336,7 +358,7 @@ bool Region_File::read_header_locked() {
         if (!m_stream || std::memcmp(header, "OPCR", 4) != 0) continue;
         ++observed;
         const uint32_t version = read_u32(header + 4);
-        const bool checked = version == 2 || version == 3 || version == k_version;
+        const bool checked = version == 2 || version == 3 || version == 4 || version == k_version;
         if ((!checked && (version != 1 || slot != 0)) || read_u32(header + 8) != k_sector_size) continue;
         if (checked && (read_u32(header + 48) != crc32(header, 48) || !read_u64(header + 36))) continue;
         if (read_u32(header + 24) != Config::chunk_size || read_u32(header + 28) != Config::chunk_height ||
@@ -472,7 +494,11 @@ bool Region_File::read_index_locked(uint64_t index_offset, uint32_t index_count,
             entry.payload_bytes = read_u32(p+20);
             entry.format = read_u32(p+24);
             entry.checksummed = checked && (entry.format & checksum_flag);
-            if (entry.checksummed) { entry.format &= ~checksum_flag; entry.checksum = read_u32(p+28); }
+            if (entry.checksummed) {
+                entry.procedural_cache=version>=5&&(entry.format&procedural_flag);
+                entry.format &= ~(checksum_flag|(version>=5?procedural_flag:0u));
+                entry.checksum = read_u32(p+28);
+            }
             if(version>=4&&entry.checksummed){
                 entry.optical_digest={read_u64(p+32),read_u64(p+40)};
                 entry.optical_tag=read_u64(p+48);
@@ -622,8 +648,10 @@ void Region_File::release_sectors_locked(uint32_t first_sector, uint32_t sector_
 // ---------------------------------------------------------------------------
 bool Region_File::read_batch(const std::vector<Key>& keys, const std::vector<Chunk_Block_Grid*>& outs,
                              std::vector<uint8_t>& ok, std::vector<Resolved_Block_Light_Cache::Snapshot>* resolved,
-                             std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky) {
+                             std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky,
+                             std::vector<uint8_t>* procedural_cache) {
     ok.assign(keys.size(), 0);
+    if(procedural_cache)procedural_cache->assign(keys.size(),0);
     if(resolved)resolved->assign(keys.size(),{});
     if(sky)sky->assign(keys.size(),{});
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -642,6 +670,11 @@ bool Region_File::read_batch(const std::vector<Key>& keys, const std::vector<Chu
     for (const auto& [sector, i] : order) {
         (void)sector;
         ok[i] = read_locked(keys[i], *outs[i],false,resolved?&(*resolved)[i]:nullptr,false,sky?&(*sky)[i]:nullptr) ? 1 : 0;
+        if(procedural_cache&&ok[i]&&!m_index_dirty.load(std::memory_order_acquire)){
+            const auto at=m_index.find(keys[i]);
+            if(at!=m_index.end())(*procedural_cache)[i]=at->second.procedural_cache&&
+                at->second.checksummed&&!at->second.recovery_snapshot;
+        }
         all_ok = all_ok && ok[i];
     }
     return all_ok;
@@ -670,7 +703,7 @@ bool Region_File::write_procedural_batch(const std::vector<Key>& keys,
     // Never overwrite a saved entry, including one staged by a failed commit.
     for (size_t i = 0; i < keys.size(); ++i) {
         if (m_index.find(keys[i]) != m_index.end()) continue;
-        if (!write_locked(keys[i], *blocks[i])) return false;
+        if (!write_locked(keys[i], *blocks[i],false,false,{},{},Write_Provenance::Procedural)) return false;
     }
     // A prior failure can leave staged records: skipping them must still flush.
     return flush_locked();
@@ -734,7 +767,7 @@ bool Region_File::attach_verified_light(const Key& key,Resolved_Block_Light_Cach
     // index commit also succeeds (including retries after failed fsync).
     const bool ok=(!block&&!sky)?flush_locked():
         (write_locked(key,current,true,false,block?std::move(block):std::move(old_block),
-                         sky?std::move(sky):std::move(old_sky))&&flush_locked());
+                         sky?std::move(sky):std::move(old_sky),Write_Provenance::Preserve)&&flush_locked());
     if(ok&&attached)*attached=accepted;
     return ok;
 }
@@ -908,7 +941,7 @@ Region_File::Resolved_Light_Result Region_File::resolve_saved_block_light(const 
         for(size_t i=1;i<chunks.size();++i)if(!loaded[i]&&!load(i))return Result::Unavailable;
         R::solve(chunks,t,e,next);
         auto encoded=R::encode(stamp,chunks[0],t,e,next);
-        if(!encoded||!write_locked(center,chunks[0],true,false,std::move(encoded))||!flush_locked())return Result::Unavailable;
+        if(!encoded||!write_locked(center,chunks[0],true,false,std::move(encoded),{},Write_Provenance::Preserve)||!flush_locked())return Result::Unavailable;
         out=next;if(proof)*proof=stamp;return Result::Built;
 #else
         return Result::Unavailable;
@@ -1006,7 +1039,7 @@ Region_File::Resolved_Light_Result Region_File::resolve_saved_sky_light(const Ke
         S::Levels next;
         if(!solver.finish(next))return Result::Unavailable;
         auto encoded=S::encode(stamp,next);
-        if(!encoded||!write_locked(center,target,true,false,std::move(block),std::move(encoded))||!flush_locked())return Result::Unavailable;
+        if(!encoded||!write_locked(center,target,true,false,std::move(block),std::move(encoded),Write_Provenance::Preserve)||!flush_locked())return Result::Unavailable;
         out=next;if(proof)*proof=std::move(stamp);return Result::Built;
 #else
         return Result::Unavailable;
@@ -1037,12 +1070,144 @@ bool Region_File::try_light_optics(std::span<const Block_Light_Dependency::Posit
     return true;
 }
 
+bool Region_File::collect_visual_candidates(const Key& center,int radius,size_t limit,
+        std::vector<Key>& out,uint64_t& revision,int minRadius,int belowExclusive){
+    out.clear();revision=0;
+    if(radius<0||radius>128||minRadius>=radius||!limit||limit>128||
+       std::abs(int64_t(center.x))>INT32_MAX-512||std::abs(int64_t(center.z))>INT32_MAX-512||
+       center.y<Config::world_min_chunk_y||center.y>Config::world_max_chunk_y)return false;
+    const auto low=page_key({center.x-radius,Config::world_min_chunk_y,center.z-radius});
+    const auto high=page_key({center.x+radius,Config::world_max_chunk_y,center.z+radius});
+    const auto mid=page_key(center);
+    std::vector<Key> pages;
+    for(int z=low.z;z<=high.z;++z)for(int x=low.x;x<=high.x;++x){
+        const auto far=std::max({std::abs(int64_t(x)*8-center.x),std::abs(int64_t(x)*8+7-center.x),
+                                 std::abs(int64_t(z)*8-center.z),std::abs(int64_t(z)*8+7-center.z)});
+        for(int y=low.y;y<=high.y;++y)
+            if(far>minRadius||int64_t(y)*8<belowExclusive)pages.push_back({x,y,z});
+    }
+    const auto score=[](const Key& a,const Key& b){return std::max(std::abs(int64_t(a.x)-b.x),std::abs(int64_t(a.z)-b.z))*8+std::abs(int64_t(a.y)-b.y);};
+    const auto less=[&](const Key& a,const Key& b,const Key& c){
+        const auto x=score(a,c),y=score(b,c);
+        if(x!=y)return x<y;
+        if(a.x!=b.x)return a.x<b.x;if(a.z!=b.z)return a.z<b.z;return a.y<b.y;
+    };
+    std::sort(pages.begin(),pages.end(),[&](const Key& a,const Key& b){return less(a,b,mid);});
+    constexpr size_t pageBudget=512,recordBudget=8192;
+    std::vector<Key> candidates;candidates.reserve(std::min(recordBudget,limit*8));
+    {
+        // The group membership is owned by the region writer mutex. Never
+        // wait on fsync or open a world file from an optional visual lookup.
+        std::unique_lock lock(m_mutex,std::try_to_lock);
+        if(!lock||!m_index_ready.load(std::memory_order_acquire)||m_index_dirty.load(std::memory_order_acquire))return false;
+        revision=m_generation;
+        size_t visited=0,scanned=0;
+        for(const auto& page:pages){
+            if(visited++>=pageBudget||scanned>=recordBudget)break;
+            const auto group=m_groups.find(page);if(group==m_groups.end())continue;
+            for(const auto& key:group->second){
+                if(scanned++>=recordBudget)break;
+                const auto distance=std::max(std::abs(int64_t(key.x)-center.x),std::abs(int64_t(key.z)-center.z));
+                if(distance>radius||(distance<=minRadius&&key.y>=belowExclusive))continue;
+                const auto it=m_index.find(key);
+                if(it!=m_index.end()&&!it->second.procedural_cache)candidates.push_back(key);
+            }
+        }
+    }
+    // Sort outside the region lock. The consumer checks the root revision
+    // again before publication; candidates are never authoritative data.
+    std::sort(candidates.begin(),candidates.end(),[&](const Key& a,const Key& b){return less(a,b,center);});
+    if(candidates.size()>limit)candidates.resize(limit);
+    out=std::move(candidates);
+    return true;
+}
+bool Region_File::try_visual_revision(uint64_t revision){
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    return lock&&m_index_ready.load(std::memory_order_acquire)&&!m_index_dirty.load(std::memory_order_acquire)&&m_generation==revision;
+}
+
+bool Region_File::read_visual_batch(const std::vector<Key>& keys,const std::vector<Chunk_Block_Grid*>& grids,
+        uint64_t revision,std::vector<Chunk_Residency::Visual_Record>& records,std::vector<uint8_t>& ok){
+    records.clear();ok.clear();
+    if(keys.size()!=grids.size()||keys.size()>24)return false;
+    std::unique_lock lock(m_mutex,std::try_to_lock);
+    if(!lock||!m_open||!m_index_ready.load(std::memory_order_acquire)||m_index_dirty.load(std::memory_order_acquire)||m_generation!=revision)return false;
+    records.resize(keys.size());ok.resize(keys.size());
+    std::vector<std::pair<uint32_t,size_t>> order;
+    for(size_t i=0;i<keys.size();++i){
+        const auto it=m_index.find(keys[i]);
+        if(grids[i]&&it!=m_index.end()&&it->second.checksummed&&!it->second.procedural_cache)
+            order.emplace_back(it->second.first_sector,i);
+    }
+    std::sort(order.begin(),order.end());
+    for(const auto& [sector,i]:order){
+        const auto& key=keys[i];const auto& e=m_index.at(key);
+        if(!read_locked(key,*grids[i],false,nullptr,true))continue;
+        records[i]={key.x,key.y,key.z,sector,e.payload_bytes,e.format,e.checksum};ok[i]=1;
+    }
+    return true;
+}
+Chunk_Residency::Visual_Validation Region_File::try_visual_records(std::span<const Chunk_Residency::Visual_Record> records)const{
+    using V=Chunk_Residency::Visual_Validation;
+    std::shared_lock lock(m_index_mutex,std::try_to_lock);
+    if(!lock||!m_index_ready.load(std::memory_order_acquire))return V::Busy;
+    for(const auto& r:records){
+        const auto it=m_index.find({r.x,r.y,r.z});
+        if(it==m_index.end())return V::Changed;
+        const auto& e=it->second;
+        if(!e.checksummed||e.procedural_cache||e.first_sector!=r.sector||e.payload_bytes!=r.bytes||
+            e.format!=r.format||e.checksum!=r.checksum)return V::Changed;
+    }
+    return V::Match;
+}
+std::optional<uint64_t> Region_File::try_visual_records_mask(std::span<const Chunk_Residency::Visual_Record> records)const{
+    if(records.size()>64)return std::nullopt;
+    std::shared_lock lock(m_index_mutex,std::try_to_lock);
+    if(!lock||!m_index_ready.load(std::memory_order_acquire))return std::nullopt;
+    uint64_t result=0;
+    for(size_t i=0;i<records.size();++i){
+        const auto& r=records[i];const auto it=m_index.find({r.x,r.y,r.z});
+        if(it==m_index.end())continue;
+        const auto& e=it->second;
+        if(e.checksummed&&!e.procedural_cache&&e.first_sector==r.sector&&e.payload_bytes==r.bytes&&
+            e.format==r.format&&e.checksum==r.checksum)result|=uint64_t{1}<<i;
+    }
+    return result;
+}
+Region_File::Admission Region_File::try_admission(const Key& key) const {
+    if(!m_index_ready.load(std::memory_order_acquire))return Admission::Unknown;
+    std::shared_lock lock(m_index_mutex,std::try_to_lock);
+    if(!lock||!m_index_ready.load(std::memory_order_acquire))return Admission::Unknown;
+    const auto it=m_index.find(key);
+    if(it==m_index.end())return Admission::Absent;
+    return it->second.recovery_snapshot?Admission::Recovery:Admission::Saved;
+}
+
 Region_File::Presence Region_File::cached_presence(const Key& key) const {
     if (!m_index_ready.load(std::memory_order_acquire)) return Presence::Unknown;
     std::shared_lock lock(m_index_mutex);
     return m_index.find(key) == m_index.end() ? Presence::Absent : Presence::Present;
 }
 
+bool Region_File::try_cached_column_absent(int x,int z,int min_y,int max_y)const{
+    if(min_y<Config::world_min_chunk_y||max_y>Config::world_max_chunk_y||min_y>max_y||!m_index_ready.load(std::memory_order_acquire))return false;
+    std::shared_lock lock(m_index_mutex,std::try_to_lock);
+    if(!lock||!m_index_ready.load(std::memory_order_acquire))return false;
+    for(int y=min_y;y<=max_y;++y)if(m_index.contains({x,y,z}))return false;
+    return true;
+}
+
+bool Region_File::try_cached_column_reproducible(int x,int z,int min_y,int max_y)const{
+    if(min_y<Config::world_min_chunk_y||max_y>Config::world_max_chunk_y||min_y>max_y||
+        !m_index_ready.load(std::memory_order_acquire)||m_index_dirty.load(std::memory_order_acquire))return false;
+    std::shared_lock lock(m_index_mutex,std::try_to_lock);
+    if(!lock||!m_index_ready.load(std::memory_order_acquire)||m_index_dirty.load(std::memory_order_acquire))return false;
+    for(int y=min_y;y<=max_y;++y){
+        const auto i=m_index.find({x,y,z});
+        if(i!=m_index.end()&&!i->second.procedural_cache)return false;
+    }
+    return true;
+}
 bool Region_File::contains(const Key& key) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!open_locked()) return false;
@@ -1054,9 +1219,16 @@ bool Region_File::confirmed_absent(const Key& key) {
     return m_open && m_stream.good() && m_index.find(key)==m_index.end();
 }
 
-bool Region_File::read(const Key& key, Chunk_Block_Grid& blocks) {
+bool Region_File::read(const Key& key, Chunk_Block_Grid& blocks,bool* procedural_cache) {
+    if(procedural_cache)*procedural_cache=false;
     std::lock_guard<std::mutex> lock(m_mutex);
-    return read_locked(key, blocks);
+    const bool ok=read_locked(key, blocks);
+    if(procedural_cache&&ok&&!m_index_dirty.load(std::memory_order_acquire)){
+        const auto at=m_index.find(key);
+        if(at!=m_index.end())*procedural_cache=at->second.procedural_cache&&
+            at->second.checksummed&&!at->second.recovery_snapshot;
+    }
+    return ok;
 }
 
 bool Region_File::read_light_cache_candidate(const Key& key,Chunk_Block_Grid& blocks) {
@@ -1261,11 +1433,17 @@ bool Region_File::write_if_changed(const Key& key, const Chunk_Block_Grid& block
 }
 
 bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, bool compare_existing, bool recovery,
-                              Resolved_Block_Light_Cache::Snapshot resolved, Resolved_Sky_Light_Cache::Snapshot resolved_sky) {
+                              Resolved_Block_Light_Cache::Snapshot resolved, Resolved_Sky_Light_Cache::Snapshot resolved_sky,
+                              Write_Provenance provenance) {
     if (!open_locked()) return false;
 
     // A normal write (including a byte-identical CPU save) revokes provenance.
-    invalidate_recovery_snapshot(key);
+    const bool had_recovery_marker = invalidate_recovery_snapshot(key);
+    static const bool prefix_reuse = [] {
+        const char* setting = std::getenv("OPTICRAFT_ORGASM_RECOVERY_PREFIX");
+        return !setting || std::strcmp(setting,"0")!=0;
+    }();
+    const bool prefix_candidate = prefix_reuse && compare_existing && !recovery && had_recovery_marker;
     // Preserve the optional resolved field across optically equivalent saves.
     // It is never adopted without rechecking the *current* durable halo.
     // Read before unpacking the new blocks: read_locked reuses our scratch.
@@ -1291,17 +1469,34 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
             }
         }catch(const std::bad_alloc&){} // optional cache must not prevent a save
     }
-    // Пишем всегда 16-битными id: ограничения на число видов блоков на диске нет.
+    // Same 16-bit IDs and same RLE-vs-raw choice. Read immutable packed
+    // palette words directly when possible, avoiding the full flat field.
     std::vector<Block_ID>& flat = m_scratch_flat;
-    flat.resize(Chunk_Block_Grid::voxel_count);
-    blocks.unpack(flat.data());
-    const size_t raw_bytes = flat.size() * sizeof(Block_ID);
-    const uint8_t* raw = reinterpret_cast<const uint8_t*>(flat.data());
-
-    compress_rle<Block_ID>(flat.data(), flat.size(), m_scratch_compress);
-    // Сжатый вариант берём, только если он короче сырого (шумный чанк с рудами — сырой).
-    const bool use_rle = m_scratch_compress.size() < raw_bytes;
-    const uint8_t* block_bytes = use_rle ? m_scratch_compress.data() : raw;
+    constexpr size_t raw_bytes=Chunk_Block_Grid::voxel_count*sizeof(Block_ID);
+    static const bool packed_rle=[]{
+        const char* v=std::getenv("OPTICRAFT_REGION_PACKED_RLE");return !v||v[0]!='0';
+    }();
+    auto encoded=Packed_Block_Rle::Result::Invalid;
+    if(packed_rle){
+        // Scratch belongs to this writer thread, never the stored snapshot.
+        // At most one section's packed words (64 KiB).
+        static thread_local std::vector<uint64_t> words;
+        if(blocks.palette_index_bits())blocks.copy_palette_words(words);
+        else words.clear();
+        encoded=Packed_Block_Rle::encode(blocks.palette_index_bits(),blocks.palette(),words,
+            Chunk_Block_Grid::voxel_count,m_scratch_compress);
+    }
+    bool use_rle=encoded==Packed_Block_Rle::Result::Rle;
+    if(!use_rle){
+        flat.resize(Chunk_Block_Grid::voxel_count);
+        blocks.unpack(flat.data());
+        if(encoded==Packed_Block_Rle::Result::Invalid){
+            compress_rle<Block_ID>(flat.data(),flat.size(),m_scratch_compress);
+            use_rle=m_scratch_compress.size()<raw_bytes;
+        }
+    }
+    const uint8_t* block_bytes=use_rle?m_scratch_compress.data():
+        reinterpret_cast<const uint8_t*>(flat.data());
     const uint32_t block_len = static_cast<uint32_t>(use_rle ? m_scratch_compress.size() : raw_bytes);
 
     const uint8_t* payload = block_bytes;
@@ -1324,7 +1519,13 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
         Local_Block_Light_Cache::supported(*sky);
     const bool with_resolved=!recovery&&resolved&&resolved->size()<=Resolved_Block_Light_Cache::max_bytes;
     const bool with_final_sky=!recovery&&resolved_sky&&resolved_sky->size()<=Resolved_Sky_Light_Cache::max_bytes;
-    if (meta_count || recovery || with_sky || with_resolved || with_final_sky) {
+    // Keep the metadata-free container on identical later saves too; otherwise
+    // the next CPU checkpoint would rewrite the just-revoked prefix as raw/RLE.
+    const auto previous_container=m_index.find(key);
+    const bool retain_empty_container=prefix_reuse && compare_existing && !recovery &&
+        previous_container!=m_index.end() && previous_container->second.format==k_format_blocks_meta16 &&
+        previous_container->second.payload_bytes==block_len+9;
+    if (meta_count || recovery || with_sky || with_resolved || with_final_sky || prefix_candidate || retain_empty_container) {
         meta_payload.reserve(1 + 4 + block_len + 4 + static_cast<size_t>(meta_count) * 3 +
                              (with_sky?sky->size():0)+(with_resolved?resolved->size():0)+(with_final_sky?8+resolved_sky->size():with_resolved?4:0));
         meta_payload.push_back(use_rle ? 1 : 0);
@@ -1370,9 +1571,43 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
     const auto old = m_index.find(key);
     const bool had_old_entry = old != m_index.end();
     const Entry old_entry = [&]{std::shared_lock lock(m_index_mutex);return had_old_entry ? old->second : Entry{};}();
+    // A normal CPU write must promote even an identical procedural image;
+    // only explicitly reproducible insert-only writes set this bit.
+    entry.procedural_cache=provenance==Write_Provenance::Procedural||
+        (provenance==Write_Provenance::Preserve&&had_old_entry&&old_entry.procedural_cache);
     // CRC is a filter, never proof of equality. Read the existing encoded
     // payload under the same disk lock; no per-chunk RAM shadow or hash table.
     const uint32_t checksum = crc32(payload, payload_bytes);
+    // The recovery suffix is outside the logical block/metadata payload.
+    // Both roots can share the exact same immutable sector extent, with
+    // different logical lengths and CRCs. Never edit the suffix in place:
+    // the previous root must remain valid until the new root is durable.
+    if (prefix_candidate && had_old_entry && old_entry.checksummed &&
+        old_entry.recovery_encoded && old_entry.format == k_format_blocks_meta16 &&
+        format == k_format_blocks_meta16 && old_entry.first_sector &&
+        old_entry.sector_count == needed_sectors &&
+        old_entry.payload_bytes == payload_bytes + recovery_marker.size() &&
+        old_entry.checksum == crc32(recovery_marker.data(), recovery_marker.size(), checksum)) {
+        m_scratch_read.resize(old_entry.payload_bytes);
+        m_stream.seekg(static_cast<std::streamoff>(old_entry.first_sector) * k_sector_size,
+                       std::ios::beg);
+        m_stream.read(reinterpret_cast<char*>(m_scratch_read.data()), old_entry.payload_bytes);
+        if (m_stream &&
+            std::memcmp(payload, m_scratch_read.data(), payload_bytes)==0 &&
+            std::memcmp(recovery_marker.data(), m_scratch_read.data()+payload_bytes,
+                        recovery_marker.size())==0) {
+            m_dirty_pages.insert(page_key(key));
+            entry.first_sector = old_entry.first_sector;
+            entry.sector_count = old_entry.sector_count;
+            entry.payload_bytes = payload_bytes;
+            entry.format = format;
+            entry.checksummed = true;
+            entry.checksum = checksum;
+            {std::unique_lock index_lock(m_index_mutex);old->second=entry;m_index_dirty=true;}
+            return true;
+        }
+        m_stream.clear();
+    }
     if (compare_existing && had_old_entry && old_entry.checksummed &&
         old_entry.format == format && old_entry.payload_bytes == payload_bytes &&
         old_entry.checksum == checksum) {
@@ -1383,9 +1618,14 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
         if (m_stream && std::memcmp(payload, m_scratch_read.data(), payload_bytes) == 0) {
             // No payload rewrite for a legacy cache or an equivalent save.
             // A metadata-only COW index commit is permitted if its tag changed.
-            if(entry.optical_tag && (old_entry.optical_tag!=entry.optical_tag||old_entry.optical_digest!=entry.optical_digest)) {
+            const bool update_optics=entry.optical_tag&&(old_entry.optical_tag!=entry.optical_tag||old_entry.optical_digest!=entry.optical_digest);
+            if(update_optics||old_entry.procedural_cache!=entry.procedural_cache) {
                 m_dirty_pages.insert(page_key(key));
-                {std::unique_lock index_lock(m_index_mutex);old->second.optical_tag=entry.optical_tag;old->second.optical_digest=entry.optical_digest;}
+                {
+                    std::unique_lock index_lock(m_index_mutex);
+                    old->second.procedural_cache=entry.procedural_cache;
+                    if(update_optics){old->second.optical_tag=entry.optical_tag;old->second.optical_digest=entry.optical_digest;}
+                }
                 m_index_dirty=true;
             }
             return true; // caller MUST still flush a dirty index
@@ -1493,7 +1733,7 @@ bool Region_File::flush_locked() {
                 write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
                 write_u32(p+12, entry.first_sector); write_u32(p+16, entry.sector_count);
                 write_u32(p+20, entry.payload_bytes);
-                write_u32(p+24, entry.format | (entry.checksummed ? checksum_flag : 0u));
+                write_u32(p+24, entry.format | (entry.checksummed ? checksum_flag : 0u) | (entry.procedural_cache ? procedural_flag : 0u));
                 write_u32(p+28, entry.checksum);
                 write_u64(p+32,entry.optical_digest[0]);write_u64(p+40,entry.optical_digest[1]);write_u64(p+48,entry.optical_tag);
             }

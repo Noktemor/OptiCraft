@@ -12,7 +12,14 @@ float appearance_hash(vec3 cell_position) {
     return fract((p.x + p.y) * p.z);
 }
 
+// An opening lid draws in the object pass; the old closed cube must not
+// occlude it or become a false Hi-Z blocker. Default: no active cells.
+uniform int chestClipCount;
+uniform ivec4 chestClip[4];
+
 void main() {
     const vec3 block_cell = floor(WorldPos - WorldNormal * 0.001);
+    for(int i=0;i<chestClipCount;++i)
+        if(all(equal(ivec3(block_cell),chestClip[i].xyz)))discard;
     if (appearance_hash(block_cell) > Appearance) discard;
 }

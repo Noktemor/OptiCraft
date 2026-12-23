@@ -101,7 +101,24 @@ public:
         std::function<bool(const std::vector<Block_Edit>&,std::span<const glm::ivec3>,
                            glm::ivec3,bool&,std::function<void()>&)> piston_rail_carts;
         std::function<void(glm::ivec3)> observe_cauldron;
+        // At the point of delivery, all neighboring columns must be resident.
+        // A headless simulation may supply its own residency policy.
+        std::function<bool(glm::ivec3)> echo_delivery_ready;
     };
+
+    // Owner Input scope: command or player edit happens before the next
+    // logical world clock tick. Do not use for other simulation callbacks.
+    class Input_Edit_Scope {
+        bool& flag; const bool previous;
+        explicit Input_Edit_Scope(bool& f):flag(f),previous(f){flag=true;}
+        friend class Logic_Manager;
+    public:
+        ~Input_Edit_Scope(){flag=previous;}
+        Input_Edit_Scope(const Input_Edit_Scope&)=delete;
+        Input_Edit_Scope& operator=(const Input_Edit_Scope&)=delete;
+        Input_Edit_Scope(Input_Edit_Scope&&)=delete;
+    };
+    [[nodiscard]] Input_Edit_Scope input_edit_scope(){return Input_Edit_Scope(m_owner_input_edit);}
 
     static constexpr float k_copper_logic_tick_seconds = 0.05f;
     static constexpr int k_button_ticks = 20;       // Каменная кнопка: 20 игровых тиков
@@ -140,6 +157,8 @@ public:
     // ПКМ по рычагу (переключает), кнопке (нажимает), повторителю (меняет задержку).
     // true — узел обработан, и ставить блок по ПКМ не нужно.
     bool interact(const World_Access& world, glm::ivec3 pos);
+    std::optional<glm::ivec3> redirect_lightning(const World_Access& world,glm::ivec3 impact,
+        const std::function<bool(glm::ivec3)>& open_sky);
     bool hit_signal_target(const World_Access& world,glm::ivec3 pos,uint8_t strength,bool arrow);
     void notify_impact_vibration(const World_Access& world,glm::vec3 origin);
     void notify_step_vibration(const World_Access& world,glm::vec3 feet);
@@ -152,6 +171,11 @@ public:
     // --- Симуляция ---
     // Запомнить узел для симуляции (ставится при установке и при обнаружении в мире).
     void track(glm::ivec3 pos);
+    // Confirmed successful player inventory/block commit, not a raw edit.
+    void track_player_placement(const World_Access& world,glm::ivec3 pos);
+    // Exact physical block write inside the successful item transaction.
+    bool apply_player_repeater_edit(const World_Access& world,glm::ivec3 pos,uint8_t meta,
+                                    const std::function<bool()>& commit);
     // Найти узлы в кубе вокруг center (радиус radius) и запомнить их. Дорого: вызывать раз в секунду.
     void discover(const World_Access& world, glm::ivec3 center, int radius);
     void discover_slice(const World_Access& world, glm::ivec3 center, int radius, int first_y, int last_y);
@@ -214,12 +238,22 @@ public:
                               std::optional<Previous_Block> previous={});
     void notify_block_changed(glm::ivec3 pos, Block_Types type, uint8_t meta, Chunk_Manager& chunks,
                               std::optional<Previous_Block> previous={});
-    // Вызывается после подтверждённого изменения аналогового уровня сундука.
+    // Command writes use normal world callbacks. Additional command timing
+    // is published only after the world actually accepts the write.
+    bool apply_command_edit(const World_Access& world,glm::ivec3 pos,Block_Types type,
+                            const std::function<bool()>& commit);
+    // In-tick owner, before this tick's diode processing.
     void notify_chest_signal(const World_Access& world,glm::ivec3 chest);
+    // Committed UI inventory edit between completed simulation ticks.
+    void notify_chest_signal_between_ticks(const World_Access& world,glm::ivec3 chest);
     // Снимок нити, удалённой обычным способом; ножницы этот фронт не создают.
     void notify_tripwire_cut(const World_Access& world,glm::ivec3 cut,uint8_t previous_meta);
+    struct Signal_Chest_View {
+        std::span<const glm::ivec3> cells;
+        uint8_t strength=0;
+    };
     void open_signal_chest(const World_Access& world,std::optional<glm::ivec3> pos,
-                           std::optional<glm::ivec3> partner={});
+                           std::optional<glm::ivec3> partner={},unsigned viewers=1);
     // Drain committed piston notifications before a world checkpoint.
     bool flush_piston_effects() noexcept;
     // Number of ordered NC deliveries awaiting consumption. Repeated deliveries
@@ -237,22 +271,42 @@ public:
     std::vector<glm::ivec3> take_triggered();
 
 private:
-    using Qc_At_Edit = std::function<bool(glm::ivec3,Block_Types)>;
+    using Input_At_Edit = std::function<bool(glm::ivec3,Block_Types,glm::ivec3,int&)>;
+    bool m_owner_input_edit=false; // transient owner phase, not serialized
+    std::optional<Copper_Logic_Key> m_command_edit_target; // actual setblock commit only
+    std::optional<Copper_Logic_Key> m_player_repeater_edit_target; // scoped verified front-dot placement only
+    bool eligible_player_repeater_input(const World_Access& world,glm::ivec3 pos,uint8_t meta) const;
+    std::optional<Copper_Logic_Key> m_cosmetic_wire_receiver; // exact bookkeeping callback only
+    void admit_native_repeater_placement(const World_Access& world,glm::ivec3 pos,Block_Types type,
+                                         std::optional<Previous_Block> previous);
+    void admit_repeater_installation(const World_Access& world,glm::ivec3 pos,Block_Types type);
+    void schedule_owner_direct_repeater(const World_Access& world,glm::ivec3 pos,Block_Types type,uint8_t meta,
+                                        std::optional<Previous_Block> previous);
+    void normalize_wire_dot_on_edit(const World_Access& world,glm::ivec3 pos,Block_Types type,
+                                     uint8_t meta,std::optional<Previous_Block> previous);
     void notify_edited_block(glm::ivec3 pos, Block_Types type, uint8_t meta,
-                             const Qc_At_Edit& qc, bool known_type=true,
+                             const Input_At_Edit& qc, bool known_type=true,
                              const World_Access* edit_world=nullptr);
-    bool capture_actuator_qc(const World_Access& world, glm::ivec3 target, Block_Types expected) const;
+    bool capture_mechanism_input(const World_Access& world, glm::ivec3 target, Block_Types expected, glm::ivec3 source, int& sample) const;
+    // Complete bounded settled floor-wire components on proven owner edits.
+    void refresh_owner_wire_component(const World_Access& world,glm::ivec3 source,Previous_Block before);
+    bool near_cached_wire(glm::ivec3 source) const;
+    template<class Sample> void deliver_wire_level_change(glm::ivec3 p,uint8_t meta,uint8_t level,
+                                                          uint8_t connections,const Sample& sample);
     void capture_source_wire_edges(const World_Access& world, glm::ivec3 source,Block_Types t,uint8_t m,
                                    std::optional<Previous_Block> previous);
     // Передаёт соседям уведомление об изменении уровня провода даже без замены блока.
     // Маска задаёт выходы провода в порядке W, E, D, U, N, S.
     void notify_change_internal(glm::ivec3 pos, Block_Types type, uint8_t meta,
                                 int wire_level, uint8_t wire_connections,
-                                const Qc_At_Edit& qc = {},const World_Access* edit_world=nullptr,bool observe=true);
+                                const Input_At_Edit& qc = {},const World_Access* edit_world=nullptr,bool observe=true);
     // Единственная точка записи в мир: запоминает изменённые клетки.
     void write_block(const World_Access& world, glm::ivec3 pos, Block_Types type, uint8_t meta);
 
     std::vector<glm::ivec3> m_changed;
+    // One-shot inputs awaiting a loaded simulation step, including pulses
+    // that ended before the next steady-state wire solve.
+    std::set<Copper_Logic_Key> m_pending_ignitions;
     std::vector<glm::ivec3> m_triggered;
     std::set<Copper_Logic_Key> m_nodes;
     Copper_Resident_Node_Index m_resident_node_index; // производный, не сериализуемый
@@ -261,6 +315,10 @@ private:
     void queue_echo_vibration(const World_Access& world,glm::vec3 origin,uint8_t event,bool relay=false);
     uint8_t echo_event(const Copper_Logic_Key& key,uint8_t meta) const;
     std::map<Copper_Logic_Key,uint8_t> m_echo_extended_events; // редкие дополнительные классы
+    // Only candidates queued since the last admitted copper tick may compete.
+    // The chosen candidate already owns the persistent timer and class.
+    struct Echo_Candidate {Block_Types type;float distance;uint8_t event;};
+    std::map<Copper_Logic_Key,Echo_Candidate> m_fresh_echo;
     // Производная ревизия регистрации; нужна для сохранения NC порядка,
     // если обработчик механизма зарегистрировал новый узел посреди тика.
     uint64_t m_node_registration_generation = 0;
@@ -275,6 +333,7 @@ private:
         Block_Types target = Block_Types::Air;
         int priority = 0;
         uint64_t sequence = 0;
+        int command_sample = -1; // comparator meta at a coincident deadline
     };
     std::map<Copper_Logic_Key,uint8_t> m_presence_recheck;
     struct Tripwire_Cut_Pulse {Copper_Logic_Key hook;uint8_t facing;uint64_t last_tick;};
@@ -307,7 +366,7 @@ private:
     void clear_button_pulse(const Copper_Logic_Key& key);
     struct Observer_Snapshot { Copper_Logic_Key watched; uint32_t value; };
     std::map<Copper_Logic_Key, Observer_Snapshot> m_observed_state;
-    std::set<Copper_Logic_Key> m_observer_wakes; // explicit edits to watched face only
+    std::map<Copper_Logic_Key,uint64_t> m_observer_wakes; // explicit edits to watched face only
     struct Observer_Pulse {
         int remaining = 0;
         uint64_t sequence = 0; // Порядок назначения следующего переключения
@@ -317,6 +376,11 @@ private:
     void set_observer_pulse(const Copper_Logic_Key& key,int duration);
     void clear_observer_pulse(const Copper_Logic_Key& key);
     std::set<Copper_Logic_Key> m_powered_doors;
+    // Keyed by the bottom half. A pulse must not operate a replacement.
+    // The last queued edge is always a rise. Odd length starts HIGH,
+    // even length starts LOW after a previously committed rise.
+    struct Gate_Input {Block_Types type;size_t remaining=1;};
+    std::map<Copper_Logic_Key,Gate_Input> m_gate_rises;
     std::set<Copper_Logic_Key> m_direct_consumer_rechecks; // створки и динамит рядом с неподвижным источником
 
     struct Piston_Effects {
@@ -329,11 +393,14 @@ private:
     bool resume_piston_effects() noexcept;
     void notify_change_direction(glm::ivec3 pos, Block_Types type, uint8_t meta,
                                  int wire_level, uint8_t wire_connections, unsigned direction,
-                                 const Qc_At_Edit& qc = {},const World_Access* edit_world=nullptr,bool observe=true);
+                                 const Input_At_Edit& qc = {},const World_Access* edit_world=nullptr,bool observe=true);
+    using Landed_Piston_Cells = std::map<Copper_Logic_Key,Copper_Logic_Key>;
     bool piston_set(const World_Access& world, glm::ivec3 pos, Block_Types type, uint8_t meta,
-                    bool extend, bool& busy, bool drop_load = false);
+                    bool extend, bool& busy, const Landed_Piston_Cells& landed_cells, bool drop_load = false);
     // Only extensions with a real load completing in the current tick qualify.
-    std::set<Copper_Logic_Key> advance_piston_motions(const World_Access& world);
+    std::set<Copper_Logic_Key> advance_piston_motions(const World_Access& world,
+                                                    Landed_Piston_Cells& landed_cells,
+                                                    std::vector<Copper_Logic_Key>& observer_landings);
     std::set<Copper_Logic_Key> m_short_retractions;
     std::map<Copper_Logic_Key,Piston_Motion_State> m_piston_motions;
     std::set<Copper_Logic_Key> m_piston_reserved;
@@ -343,7 +410,8 @@ private:
     // Наблюдатели, завершившие перемещение на данном игровом тике.
     std::set<Copper_Logic_Key> m_just_landed_observers;
     std::set<Copper_Logic_Key> m_restored_motions; // wait for streamed final cells before resuming
-    struct Actuator_Pending { Block_Types type; int remaining; };
+    struct Actuator_Pending { Block_Types type; int remaining; uint64_t sequence; };
+    uint64_t m_actuator_sequence=0;
     std::map<Copper_Logic_Key,Actuator_Pending> m_actuators;
     Copper_Resident_Node_Index m_actuator_tick_index;
     void schedule_actuator_tick(const Copper_Logic_Key& key,Block_Types type);
@@ -421,10 +489,10 @@ private:
     std::map<Copper_Logic_Key,uint64_t> m_torch_burn_until;
     uint64_t m_logic_tick = 0;
     std::array<glm::ivec3,2> m_signal_chests{};
-    uint8_t m_signal_chest_count=0;
-    std::span<const glm::ivec3> active_signal_chests() const {
-        return {m_signal_chests.data(),m_signal_chest_count};
-    } // только текущий пользователь интерфейса, не сохраняется
+    uint8_t m_signal_chest_count=0,m_signal_chest_level=0;
+    Signal_Chest_View active_signal_chests() const {
+        return {{m_signal_chests.data(),m_signal_chest_count},m_signal_chest_level};
+    } // Runtime viewer count belongs to the open session, never to the save.
     std::map<Copper_Logic_Key,int> m_wire_power;
     std::set<Copper_Logic_Key> m_retry_pistons;
     std::set<Copper_Logic_Key> m_relocated;

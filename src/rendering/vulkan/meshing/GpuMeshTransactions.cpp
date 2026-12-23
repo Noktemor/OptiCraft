@@ -103,7 +103,8 @@ bool GpuMeshTransactions::batchInteractive(uint32_t index) const noexcept {
     return index<batches_.size() && std::any_of(batches_[index].jobs.begin(),batches_[index].jobs.end(),
         [](const Entry& j){return j.interactive;});
 }
-bool GpuMeshTransactions::startCount() {
+bool GpuMeshTransactions::startCount(uint32_t budget,bool permitOversize) {
+    if(!budget)budget=workBudget_;
     if (batch().phase!=Phase::Idle) return false;
     batch().jobs.clear();
     uint64_t work=0;
@@ -113,7 +114,7 @@ bool GpuMeshTransactions::startCount() {
             const auto slot=queue.front();
             auto& s=slots_[slot];
             if(s.inFlight){queue.splice(queue.end(),queue,queue.begin());continue;}
-            if(!batch().jobs.empty() && work+s.workCost>workBudget_)break;
+            if((!permitOversize||!batch().jobs.empty()) && work+s.workCost>budget)break;
             work+=s.workCost;cancelPending(s);s.inFlight=true;
             batch().jobs.push_back({slot,s.generation,s.revision});
             batch().jobs.back().workCost=s.workCost;
@@ -124,7 +125,29 @@ bool GpuMeshTransactions::startCount() {
     };
     drain(interactivePending_);
     // Keep interactive batches short rather than mixing them with distant work.
-    if(batch().jobs.empty())drain(pending_);
+    if(batch().jobs.empty()&&(permitOversize||!hasReadyInteractive())){
+        // Preserve the preallocated queue and interactive lane. Look only
+        // at a bounded prefix, move at most one first appearance, and
+        // admit the FIFO head after three such reorders to bound starvation.
+        if(preferFirstAppearance_&&firstReorders_<3){
+            auto first=pending_.end(),chosen=pending_.end();
+            size_t scanned=0;
+            for(auto it=pending_.begin();it!=pending_.end()&&scanned++<64;++it){
+                const auto& s=slots_[*it];
+                if(!s.active||s.inFlight)continue;
+                if(first==pending_.end()){
+                    first=it;
+                    if(!s.publishedRevision)break; // FIFO is already first visual
+                    continue;
+                }
+                if(!s.publishedRevision&&(permitOversize||s.workCost<=budget)){chosen=it;break;}
+            }
+            if(chosen!=pending_.end()){
+                pending_.splice(pending_.begin(),pending_,chosen);++firstReorders_;
+            }
+        }else firstReorders_=0;
+        drain(pending_);
+    }
     if (batch().jobs.empty()) return false;
     batch().phase=Phase::Counting;
     return true;

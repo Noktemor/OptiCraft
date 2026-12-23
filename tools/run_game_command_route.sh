@@ -30,7 +30,11 @@ source = r'''
 struct Game {
     Tick_Scheduler m_tick;
     Simulation_Command_Inbox m_simulation_commands;
-    struct { bool pending() const {return false;} } m_dimension_transition;
+    struct Session {
+        bool requested=false;
+        const Session& transition() const {return *this;}
+        bool pending() const {return requested;}
+    } m_world_session;
     std::vector<std::string> processed, feedback;
     Simulation_Command_Inbox::Post_Result post_simulation_command(std::string_view line,bool control=false) {
         return m_simulation_commands.post(m_simulation_commands.ticket(), line,control);
@@ -43,6 +47,7 @@ struct Game {
 };
 bool execute_command(Game& game, const std::string& line, std::string& reply) {
     game.processed.push_back(line);
+    if (line=="request transition") game.m_world_session.requested=true;
     if (line == "dimension switch") {
         game.m_simulation_commands.reset_world();
         game.m_tick.reset();
@@ -78,6 +83,12 @@ int main() {
     game.run_command("next world");
     game.m_tick.run_frame(Tick::STEP);
     check("new world commands still execute",game.processed.back()=="<physics>"&&game.processed[game.processed.size()-2]=="next world");
+    Game moving; moving.install_tick_systems();
+    moving.run_command("request transition");
+    moving.run_command("setblock 0 64 0 stone");
+    moving.m_tick.run_frame(Tick::STEP);
+    check("transition cancels following setblock",moving.processed==std::vector<std::string>({"request transition","<physics>"}) &&
+        moving.feedback.size()==2 && moving.feedback.back().find("cancelled")!=std::string::npos);
     Game many; many.install_tick_systems();
     for (int i=0;i<100;++i) many.run_command("cmd:"+std::to_string(i));
     many.m_tick.run_frame(Tick::STEP);
@@ -86,7 +97,7 @@ int main() {
     check("Game eventually completes remaining batch",many.m_simulation_commands.pending()==0 && many.processed.size()==102);
     Game full;full.install_tick_systems();
     auto t=full.m_simulation_commands.ticket();
-    for (int i=0;i<4096;++i) full.m_simulation_commands.post(t,"x");
+    for (int i=0;i<4096;++i) (void)full.m_simulation_commands.post(t,"x");
     full.run_command("overflow command");
     check("Game reports queue overflow explicitly",full.feedback.size()==1&&full.feedback.back().find("queue full")!=std::string::npos);
     full.run_command(std::string(1025,'z'));

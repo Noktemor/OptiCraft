@@ -2,6 +2,8 @@
 #include "world/lighting/Resolved_Light_Proof.h"
 #include "world/storage/Checkpoint_Integrity.h"
 #include <span>
+#include <array>
+#include <cstdlib>
 
 // Canonical optical content fingerprint shared by generation, disk and the
 // owner proof. The byte encoding and XXH3 inputs are unchanged from OPCR v4.
@@ -34,6 +36,23 @@ bool fingerprint(const Grid& blocks,std::span<const bool> transparent,
     constexpr size_t count=Resolved_Light_Proof::Levels{}.size();
     static thread_local std::array<uint16_t,count> flat;
     static thread_local std::array<uint8_t,count> optical_cells;
+    // Callers that supplied a shared flat field still receive that field
+    // using the old path. Otherwise decode the optical byte projection
+    // directly, preserving the canonical byte stream and XXH3 digest.
+    if constexpr(requires{blocks.palette();blocks.unpack_palette_bytes(std::span<const uint8_t>{},std::span<uint8_t>{});}){
+        static const bool direct=[]{
+            const char* v=std::getenv("OPTICRAFT_LIGHT_DIRECT_OPTICS");return !v||v[0]!='0';
+        }();
+        if(direct&&shared.size()!=count&&blocks.palette().size()<=count){
+            std::array<uint8_t,count> map;
+            const auto& palette=blocks.palette();
+            for(size_t i=0;i<palette.size();++i)map[i]=optical(palette[i]);
+            if(blocks.unpack_palette_bytes(std::span<const uint8_t>(map).first(palette.size()),optical_cells)){
+                const auto h=XXH3_128bits(optical_cells.data(),optical_cells.size());
+                out={h.low64,h.high64};return true;
+            }
+        }
+    }
     auto* cells=shared.size()==count?shared.data():flat.data();
     blocks.unpack(cells);
     if(unpacked&&shared.size()==count)*unpacked=true;

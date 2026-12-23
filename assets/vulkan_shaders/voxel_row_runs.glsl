@@ -190,6 +190,59 @@ void writeExactRect(ChunkSlot chunk,uint slot,uint face,uint slice,uint job,
     planeRects[index]=rect;
 }
 #endif
+// Data-oriented scratch: two independent classifications (emitters, occluders)
+// and two row directions (X, Z). Each occupies 1024 uints in the existing
+// 4096-word per-job LOD scratch; exact and coarse jobs never share that area.
+uint bitRowWord(uint job,uint channel,uint orientation,uint y,uint a){
+    return coarseWord(job,channel*2048u+orientation*1024u+y*32u+a);
+}
+void classifyBitRows(ChunkSlot chunk,uint job,uint y,uint lane){
+    // Adjacent lanes read adjacent packed voxel words (coalesced) rather
+    // than one entire strided row per lane. planeKeys is temporary during
+    // classification and never persists between compute dispatches.
+    for(uint w=lane;w<512u;w+=64u){
+        uint pair=VOXEL_WORD(blocks,chunk.source.x,y*512u+w,chunk.origin.w,VOXEL_UNIFORM_BLOCK);
+        uint lo=materialFlags[pair&65535u],hi=materialFlags[pair>>16u];
+        uint e=(lo&BLOCK_CUBE)|((hi&BLOCK_CUBE)<<1u);
+        uint o=((lo&BLOCK_OCCLUDER)>>1u)|(hi&BLOCK_OCCLUDER);
+        planeKeys[w]=e|(o<<2u);
+    }
+    barrier();
+    if(lane<32u){
+        uint emitters=0u,occluders=0u;
+        for(uint x=0u;x<32u;x+=2u){
+            uint pair=planeKeys[lane*16u+x/2u];
+            emitters|=(pair&3u)<<x;
+            occluders|=(pair>>2u)<<x;
+        }
+        rowLive[lane]=emitters;rowBreak[lane]=occluders;
+        cachedWords[bitRowWord(job,0u,0u,y,lane)]=emitters;
+        cachedWords[bitRowWord(job,1u,0u,y,lane)]=occluders;
+    }
+    barrier();
+    // Transpose the two bitplanes without another material-table/voxel read.
+    uint x=lane&31u,ch=lane>>5u,mask=0u;
+    for(uint z=0u;z<32u;++z){
+        uint bits=ch==0u?rowLive[z]:rowBreak[z];
+        mask|=((bits>>x)&1u)<<z;
+    }
+    cachedWords[bitRowWord(job,ch,1u,y,x)]=mask;
+}
+uint exactInteriorRow(uint job,uint face,uint slice,uint row){
+    uint nextSlice=(face&1u)==0u?slice-1u:slice+1u;
+    uint own,front;
+    if(face<2u){
+        own=bitRowWord(job,0u,1u,row,slice);
+        front=bitRowWord(job,1u,1u,row,nextSlice);
+    }else if(face<4u){
+        own=bitRowWord(job,0u,0u,slice,row);
+        front=bitRowWord(job,1u,0u,nextSlice,row);
+    }else{
+        own=bitRowWord(job,0u,0u,row,slice);
+        front=bitRowWord(job,1u,0u,row,nextSlice);
+    }
+    return cachedWords[own]&~cachedWords[front];
+}
 void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
     uint lane=gl_LocalInvocationID.x;
     bool lod=(uint(chunk.origin.w)&16u)!=0u;
@@ -204,6 +257,30 @@ void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
         // of materializing 1024 keys and scanning them again for row runs.
         buildCoarseRows(chunk,face,slice,job,lane);
     }else{
+        // Boundary planes still need the authoritative neighbour halo.
+        // Solid-palette jobs dispatch only boundary planes and need no prepass.
+        bool bitInterior=useBitRows()&&(uint(chunk.origin.w)&4u)==0u &&
+            slice!=((face&1u)==0u?0u:31u);
+        if(bitInterior){
+            // A lane owns a complete visibility row. Decode payload only at
+            // set bits; unset planeKeys deliberately remain uninitialized.
+            if(lane<32u){
+                uint live=exactInteriorRow(job,face,slice,lane),pending=live,breaks=0u,prev=0u;
+                rowLive[lane]=live;
+                while(pending!=0u){
+                    uint x=uint(findLSB(pending));
+                    pending&=pending-1u;
+                    ivec3 p=planePosition(face,slice,lane,x);
+                    uint key=lod?1u:(cellAt(chunk,p)|(metaAt(chunk,slot,p)<<16u)|(faceLight(slot,chunk,p,face)<<24u));
+                    planeKeys[lane*32u+x]=key;
+                    // A gap is already represented by ~rowLive, so comparing
+                    // to the previous live key is sufficient even across gaps.
+                    if(key!=prev)breaks|=1u<<x;
+                    prev=key;
+                }
+                rowBreak[lane]=breaks;
+            }
+        }else{
         for(uint i=lane;i<1024u;i+=64u){
             ivec3 p=planePosition(face,slice,i>>5u,i&31u);
             uint material=cellAt(chunk,p);
@@ -267,6 +344,7 @@ void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
             rowLive[lane]=live;rowBreak[lane]=breaks;
         }
 #endif
+        }
         barrier();
     }
     if(lane==0u){
@@ -303,11 +381,15 @@ void buildPlane(ChunkSlot chunk,uint slot,uint face,uint slice,uint job){
                 uint key=coarse?1u:planeKeys[y*32u+x];
                 uint afterX=(0xffffffffu<<x)&~(1u<<x);
                 uint stops=(~rowLive[y]|(coarse?0u:rowBreak[y]))&afterX;
-                uint width=(stops==0u?32u:uint(findLSB(stops)))-x;
+                const uint material=key&65535u;
+                // Exact lids can replace one chest independently from every
+                // adjacent same-color chest, without a new mesh submission.
+                const bool singleChest=!lod&&(material==50u||material==983u);
+                uint width=singleChest?1u:(stops==0u?32u:uint(findLSB(stops)))-x;
                 uint rectMask=(0xffffffffu>>(32u-width))<<x;
                 uint inside=rectMask&~(1u<<x);
                 uint height=1u;
-                while(y+height<32u){
+                while(!singleChest && y+height<32u){
                     uint next=y+height;
                     if((rowLive[next]&rectMask)!=rectMask)break;
                     if(!coarse && ((rowBreak[next]&inside)!=0u || planeKeys[next*32u+x]!=key))break;

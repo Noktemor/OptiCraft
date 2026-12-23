@@ -7,6 +7,7 @@
 #include "utils/text/Localization.h"
 
 #include <algorithm>
+#include <charconv>
 #include <istream>
 #include <ostream>
 
@@ -26,6 +27,11 @@ void Game_Options::read(std::istream& file, Audio::WorldAudio& audio, Input_Mana
             else if (key == "gui_scale") gui_scale_setting = std::clamp(std::stoi(value), 0, 4);
             else if (key == "mouse_sensitivity") input.set_mouse_sensitivity(std::clamp(std::stof(value), 0.05f, 1.0f));
             else if (key == "difficulty") difficulty = std::clamp(std::stoi(value), 0, 2);
+            else if (key == "pack_caravan_limit") {
+                int n=0;
+                const auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),n);
+                if(error==std::errc{}&&end==value.data()+value.size())pack_caravan_limit=Pack_Caravan::clamp_limit(n);
+            }
             else if (key == "render_distance") render_distance = Visual_Render_Distance::clamp(std::stoi(value));
             else if (key == "visual_render_distance")
                 legacy_visual_distance = Visual_Render_Distance::clamp(std::stoi(value));
@@ -64,6 +70,7 @@ void Game_Options::write(std::ostream& file, float volume, float sensitivity, bo
          << "gui_scale=" << gui_scale_setting << "\n"
          << "mouse_sensitivity=" << sensitivity << "\n"
          << "difficulty=" << difficulty << "\n"
+         << "pack_caravan_limit=" << Pack_Caravan::clamp_limit(pack_caravan_limit) << "\n"
          << "render_distance=" << render_distance << "\n"
          << "flora_distance=" << flora_distance << "\n"
          << "vertical_distance=" << vertical_distance_setting << "\n"

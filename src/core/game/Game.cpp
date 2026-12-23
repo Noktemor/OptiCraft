@@ -1,3 +1,4 @@
+#include "utils/profiling/Mesh_Trace.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -182,6 +183,9 @@ bool Game::initialize() {
     m_is_running = true;
     register_tick_systems();
     m_tick.enable_timing(std::getenv("OPTICRAFT_TICK_TELEMETRY") != nullptr);
+    // Pre-create the parked-world capture lane outside the frame/autosave pause.
+    const char* capture_worker=std::getenv("OPTICRAFT_AUTOSAVE_CAPTURE_WORKER");
+    if(!capture_worker||capture_worker[0]!='0')(void)m_autosave_capture_lane.start();
     LOG_INFO("Game initialized successfully");
     return true;
 }
@@ -500,6 +504,23 @@ void Game::run() {
             OC_ZONE("Frame tail: GPU present (swap)");
             if(!m_window_ptr->is_vulkan()){
                 double last_input=glfwGetTime();
+                // Separate opt-in correctness audit, never enabled in timing runs.
+                // Sample 4 full first gameplay backbuffers before actual swap.
+                static const bool pixel_audit=std::getenv("OPTICRAFT_MESH_FIRST_PIXEL_AUDIT")!=nullptr;
+                static unsigned audited_frames=0;
+                if(pixel_audit && Mesh_Trace::on() && m_application_ptr->is_playing() && audited_frames<4){
+                    const int w=m_window_ptr->get_width(),h=m_window_ptr->get_height();
+                    if(w>0 && h>0){
+                        std::vector<uint8_t> pixels(size_t(w)*size_t(h)*4);
+                        glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+                        int64_t dark=0;
+                        for(size_t i=0;i<pixels.size();i+=4)
+                            dark+=pixels[i]<4 && pixels[i+1]<4 && pixels[i+2]<4;
+                        Mesh_Trace::event("gl_pixels",Mesh_Trace::glFrame.load(std::memory_order_relaxed),
+                                          dark,int64_t(w)*h,glGetError());
+                        ++audited_frames;
+                    }
+                }
                 const bool presented=m_window_ptr->swap_buffers([&]{
                     // Only callbacks and the value-based input route may
                     // run without a GL context. Never render, transition,
@@ -524,6 +545,8 @@ void Game::run() {
                     }
                 });
                 m_frame_input_targets.finish(presented);
+                if(presented && Mesh_Trace::on() && m_application_ptr->is_playing())
+                    Mesh_Trace::event("gl_present",Mesh_Trace::glFrame.load(std::memory_order_relaxed));
             }
         }
         OC_FRAME_MARK;
@@ -611,6 +634,9 @@ void Game::shutdown() {
     if (m_is_shutdown) {
         return;
     }
+    // Autosave capture is synchronously acknowledged by its frontend caller.
+    // Join the idle/reusable lane before any simulation/world teardown.
+    m_autosave_capture_lane.stop();
     // Stop and join before audio, world, or graphics resources can disappear.
     // Keep the GPU executor available while the last simulation step drains.
     LOG_INFO("Shutdown: draining simulation");

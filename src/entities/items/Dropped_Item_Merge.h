@@ -15,10 +15,13 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
     using Cell = std::array<int,3>;
     // Сначала строим индекс; при нехватке памяти пропускаем необязательное слияние.
     // Names are borrowed from stable item slots; only counts change until erase_if.
+    using Rank_Key=std::array<int,Enchanting::rank_capacity>;
     auto identity=[](const Item_Stack& s){
-        return std::make_tuple(s.type,s.damage,std::string_view(s.custom_name),
-            s.enchant_durability,s.enchant_efficiency,s.enchant_fortune,
-            s.enchant_sharpness,s.enchant_protection,s.enchant_looting,s.enchant_feather_falling);
+        Rank_Key ranks{};
+        for(const auto& d:Enchanting::catalog)if(d.legacy)
+            ranks[static_cast<size_t>(d.id)]=Enchanting::read_rank(s,d);
+        std::copy(s.future_enchants.begin(),s.future_enchants.end(),ranks.begin()+Enchanting::legacy_rank_count);
+        return std::make_tuple(s.type,s.damage,std::string_view(s.custom_name),s.anvil_work,ranks);
     };
     using Identity=decltype(identity(std::declval<const Item_Stack&>()));
     struct Entry { size_t index, next; };
@@ -41,7 +44,16 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
     auto combine=[](size_t h,size_t v) noexcept {return h^(v+size_t(0x9e3779b9U)+(h<<6)+(h>>2));};
     auto identity_hash=[&](const Identity& key) noexcept {
         size_t h=0;
-        std::apply([&](const auto&... v){((h=combine(h,std::hash<std::decay_t<decltype(v)>>{}(v))),...);},key);
+        const auto hash_one=[&](const auto& v){
+            if constexpr(std::is_same_v<std::decay_t<decltype(v)>,Rank_Key>){
+                for(std::size_t i=0;i<Enchanting::legacy_rank_count;++i)h=combine(h,std::hash<int>{}(v[i]));
+                // Keep the old hash for every previously expressible item.
+                const auto added=v.begin()+Enchanting::legacy_rank_count;
+                if(std::any_of(added,v.end(),[](int rank){return rank!=0;}))
+                    for(auto it=added;it!=v.end();++it)h=combine(h,std::hash<int>{}(*it));
+            }else h=combine(h,std::hash<std::decay_t<decltype(v)>>{}(v));
+        };
+        std::apply([&](const auto&... v){(hash_one(v),...);},key);
         return h;
     };
     struct Key {

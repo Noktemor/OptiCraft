@@ -1,3 +1,5 @@
+#include "world/enchanting/Silk_Mining.h"
+#include "world/storage/Silk_Text.h"
 #include "entities/effects/Tipped_Arrow_Rules.h"
 #include "world/storage/Coffer_Payload.h"
 #include "mobs/Mob_Hit_Zone.h"
@@ -8,11 +10,14 @@
 #include "utils/configs/Config_Mobs.h"
 #include "utils/configs/Config_World.h"
 #include "entities/items/Dropped_Item.h"
+#include "physics/Liquid_Physics.h"
+#include "entities/player/Item_Stack_Transfer.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
 #include "world/blocks/Block_Shapes.h"
 #include "world/logic/Copper_Button.h"
 #include "world/crafting/Crop_Manager.h"
+#include "world/crafting/Cocoa_Pods.h"
 #include "math/Math_Helpers.h"
 
 #include <algorithm>
@@ -58,6 +63,7 @@ namespace {
 }
 
 Item_Stack roll_block_drop(Block_Types block, std::mt19937& rng) {
+        if(Cocoa_Pods::pod(block))return {Block_Types::Cocoa_Beans,Cocoa_Pods::beans(block)};
     const Block_Properties& props = get_block_props(block);
     if (props.drop_id == 0 || props.drop_count <= 0) return {};
 
@@ -140,7 +146,7 @@ void Dropped_Item_Manager::spawn_block_drops(const glm::ivec3& block_pos, Block_
 
 bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types block,
     bool harvested, int fortune, const std::vector<Item_Stack>& contents,
-    std::function<void()>& commit) {
+    std::function<void()>& commit,bool silk) {
     // The live RNG and item vector are not changed until a successful world edit.
     try {
         auto rng=m_rng;
@@ -160,11 +166,20 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
             staged.push_back(std::move(item));
         };
         using B=Block_Types;
-        if (Crop_Manager::is_crop_block(block)) {
+        if(silk&&harvested&&fortune==0&&contents.empty()&&Silk_Mining::tool_for(block)!=Tool_Type::None){
+            pop({block,1}); // no ordinary roll, Fortune increment or ore XP
+        } else if (Crop_Manager::is_crop_block(block)) {
             const bool mature=Crop_Manager::is_mature(block);
             const auto kind=Crop_Manager::kind_of(block);
             auto roll=[&](int lo,int hi){return std::uniform_int_distribution<int>(lo,hi)(rng);};
             if(const auto seed=Crop_Manager::stem_seed(kind);seed!=B::Air)pop({seed,mature?roll(1,3):1});
+            else if(kind==Crop_Kind::Cocoa)pop({B::Cocoa_Beans,Cocoa_Pods::beans(block)});
+            else if(kind==Crop_Kind::Nether_Wart)
+                pop({B::Nether_Wart,mature?roll(2,4)+roll(0,std::clamp(fortune,0,3)):1});
+            else if(kind==Crop_Kind::Beetroot){
+                if(mature)pop({B::Beetroot,1});
+                pop({B::Beetroot_Seeds,mature?roll(1,4):1});
+            }
             else if(kind==Crop_Kind::Carrot||kind==Crop_Kind::Potato)
                 pop({kind==Crop_Kind::Carrot?B::Carrot:B::Potato,mature?roll(2,4):1});
             else if(mature){pop({B::Wheat,1});pop({B::Wheat_Seeds,roll(1,3)});}
@@ -186,7 +201,26 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
                 if(chance(rng)<.02f)pop({B::Stick,1});
                 if(block==B::Oak_Leaf&&chance(rng)<.01f)pop({B::Apple,1});
             }
-            if(harvested)pop(roll_block_drop(block,rng));
+            if(harvested&&block==B::Melon){
+                const auto roll=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
+                pop({B::Melon_Slice,Gourd_Rules::melon_slices(roll,fortune)});
+            }else if(harvested&&block==B::Sea_Lantern){
+                const auto roll=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
+                const int crystals=roll(2,3)+roll(0,std::clamp(fortune,0,3));
+                pop({B::Prismarine_Crystals,std::min(5,crystals)});
+            }else if(harvested&&block==B::Glowstone){
+                const auto roll=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
+                const int base=roll(2,4);
+                const int bonus=roll(0,std::clamp(fortune,0,3));
+                pop({B::Glowstone_Dust,std::min(4,base+bonus)});
+            }else if(harvested&&block==B::Nether_Quartz){
+                // One crystal at base. Fortune gives the vanilla ore
+                // multiplier: 1 + max(0, uniform[0, level + 1] - 1).
+                const auto roll=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
+                const int bonus=std::max(0,roll(0,std::clamp(fortune,0,3)+1)-1);
+                pop({B::Quartz_Crystal,1+bonus});
+                pop({B::Experience_Orb,1},roll(2,5));
+            }else if(harvested)pop(roll_block_drop(block,rng));
             for(const auto& stack:contents)pop(stack);
             if(harvested&&(block==B::Lapis_Ore||block==B::Coal_Ore||block==B::Diamond_Ore)){
                 if(fortune>0){
@@ -381,7 +415,7 @@ void Dropped_Item_Manager::spawn_experience(const glm::vec3& pos, int amount) {
 
 namespace {
     bool persistent_drop(const Dropped_Item& item) noexcept {
-        return !item.thrown && !item.collecting && !item.shattered && !item.stack.is_empty();
+        return item.recovery==Arrow_Recovery::Normal&&!item.thrown&&!item.collecting&&!item.shattered&&!item.stack.is_empty();
     }
     bool valid_button_anchor(const Dropped_Item& item) {
         if(!item.button_anchor)return true;
@@ -398,9 +432,9 @@ namespace {
             return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&
                 std::abs(p.x)<1.e9f&&std::abs(p.y)<1.e9f&&std::abs(p.z)<1.e9f;
         };
-        return !s.is_empty() && valid_button_anchor(item) && valid_survey_ref(s) && Block_Registry::get_instance().is_known(static_cast<Block_ID>(s.type)) &&
-            s.damage>=0 && s.enchant_durability>=0 && s.enchant_efficiency>=0 && s.enchant_fortune>=0 &&
-            s.enchant_sharpness>=0 && s.enchant_protection>=0 && s.enchant_looting>=0 && s.enchant_feather_falling>=0 &&
+        return !s.is_empty() && valid_button_anchor(item) && valid_survey_ref(s) && valid_book_payload(s) && valid_anvil_work(s) &&
+            Enchanting::valid_registered_ranks(s) && Block_Registry::get_instance().is_known(static_cast<Block_ID>(s.type)) &&
+            s.damage>=0 &&
             s.custom_name.size()<=4096 && item.experience>=0 &&
             ((s.type==Block_Types::Experience_Orb)==(item.experience>0)) &&
             bounded(item.position)&&bounded(item.velocity)&&std::isfinite(item.age)&&item.age>=0.f&&
@@ -413,10 +447,7 @@ bool Dropped_Item_Codec::write(std::ostream& out,const Dropped_Item& item){
     out.imbue(std::locale::classic());
     out<<std::setprecision(std::numeric_limits<float>::max_digits10);
     const auto& s=item.stack;
-    out<<static_cast<unsigned>(s.type)<<' '<<s.count<<' '<<s.damage<<' '
-        <<s.enchant_durability<<' '<<s.enchant_efficiency<<' '<<s.enchant_fortune<<' '
-        <<s.enchant_sharpness<<' '<<s.enchant_protection<<' '<<s.enchant_looting<<' '
-        <<s.enchant_feather_falling<<' ';
+    out<<static_cast<unsigned>(s.type)<<' '<<s.count<<' '<<s.damage<<" 0 0 0 0 0 0 0 ";
     // Avoid std::quoted's temporary formatting buffer (silent OOM on some
     // standard libraries). The output grammar remains exactly the same.
     out.put('"');for(char c:s.custom_name){if(c=='"'||c=='\\')out.put('\\');out.put(c);}out.put('"');
@@ -428,6 +459,7 @@ bool Dropped_Item_Codec::write(std::ostream& out,const Dropped_Item& item){
     if(s.survey_id)out<<' '<<s.survey_id;
     if(const auto& a=item.button_anchor)
         out<<" pin "<<a->pos.x<<' '<<a->pos.y<<' '<<a->pos.z<<' '<<static_cast<unsigned>(a->type)<<' '<<unsigned(a->mount);
+    Silk_Text::write_suffix(out,s);
     out<<'\n';
     return bool(out);
 }
@@ -453,41 +485,50 @@ namespace {
 }
 
 bool Dropped_Item_Codec::read(std::istream& in,Dropped_Item& item){
-    in.imbue(std::locale::classic());
-    item.rest_instance = item.rest_blocks_version = 0;
-    auto& s=item.stack;unsigned id=0;int ground=0;
-    if(!(in>>id>>s.count>>s.damage>>s.enchant_durability>>s.enchant_efficiency>>s.enchant_fortune
+    // Isolate the complete row first: no formatted token or quoted name can
+    // silently continue into a following world drop.
+    std::string line;
+    if(!std::getline(in>>std::ws,line)||line.size()>Coffer_Payload::hex_limit+8192)return false;
+    std::istringstream row(line);row.imbue(std::locale::classic());
+    Dropped_Item next;
+    auto& s=next.stack;unsigned id=0;int ground=0;
+    if(!(row>>id>>s.count>>s.damage>>s.enchant_durability>>s.enchant_efficiency>>s.enchant_fortune
          >>s.enchant_sharpness>>s.enchant_protection>>s.enchant_looting>>s.enchant_feather_falling
-         )||!read_drop_name(in,s.custom_name)||
-         !(in>>item.experience>>item.position.x>>item.position.y>>item.position.z
-         >>item.velocity.x>>item.velocity.y>>item.velocity.z>>item.age>>item.pickup_delay>>item.phase>>ground))return false;
+         )||!read_drop_name(row,s.custom_name)||
+         !(row>>next.experience>>next.position.x>>next.position.y>>next.position.z
+         >>next.velocity.x>>next.velocity.y>>next.velocity.z>>next.age>>next.pickup_delay>>next.phase>>ground))return false;
     if(id>std::numeric_limits<Block_ID>::max()||(ground!=0&&ground!=1))return false;
-    s.type=static_cast<Block_Types>(id);item.on_ground=ground!=0;
-    if(s.type==Block_Types::Rift_Coffer&&!Coffer_Payload::read_token(in,s))return false;
-    if(s.type==k_filled_survey_map&&!(in>>s.survey_id))return false;
-    item.button_anchor.reset();
-    if(Arrow_Ammo::arrow(s.type)){
-        while(in.peek()==' '||in.peek()=='\t')in.get();
-        if(in.peek()=='p'){
-            std::string tag;Arrow_Button_Anchor a{};unsigned type=0,mount=0;
-            if(!(in>>std::setw(4)>>tag>>a.pos.x>>a.pos.y>>a.pos.z>>type>>mount)||tag!="pin"||
-               type>std::numeric_limits<Block_ID>::max()||mount>5)return false;
-            a.type=static_cast<Block_Types>(type);a.mount=static_cast<uint8_t>(mount);
-            item.button_anchor=a;
+    s.type=static_cast<Block_Types>(id);next.on_ground=ground!=0;
+    if(s.type==Block_Types::Rift_Coffer&&!Coffer_Payload::read_token(row,s))return false;
+    if(s.type==k_filled_survey_map&&!(row>>s.survey_id))return false;
+    if(Arrow_Ammo::arrow(s.type)&&!row.eof()){
+        while(Silk_Text::horizontal_space(row.peek()))row.get();
+        if(row.peek()=='p'){
+            const auto start=row.tellg();
+            std::string tag;
+            if(!(row>>std::setw(6)>>tag))return false;
+            if(tag=="pin"){
+                Arrow_Button_Anchor a{};unsigned type=0,mount=0;
+                if(!(row>>a.pos.x>>a.pos.y>>a.pos.z>>type>>mount)||
+                   type>std::numeric_limits<Block_ID>::max()||mount>5)return false;
+                a.type=static_cast<Block_Types>(type);a.mount=static_cast<uint8_t>(mount);
+                next.button_anchor=a;
+            }else{
+                row.clear();row.seekg(start); // not an arrow pin; common suffix parser owns it
+            }
         }
     }
-    return valid_drop(item);
+    if(!Silk_Text::read_suffix(row,s)||!valid_drop(next))return false;
+    item=std::move(next);return true;
 }
 
 bool Dropped_Item_Codec::equal(const Dropped_Item& a,const Dropped_Item& b) noexcept {
     const auto& x=a.stack;const auto& y=b.stack;
-    return x.type==y.type&&x.survey_id==y.survey_id&&x.count==y.count&&x.damage==y.damage&&
-        x.enchant_durability==y.enchant_durability&&x.enchant_efficiency==y.enchant_efficiency&&
-        x.enchant_fortune==y.enchant_fortune&&x.enchant_sharpness==y.enchant_sharpness&&
-        x.enchant_protection==y.enchant_protection&&x.enchant_looting==y.enchant_looting&&
-        x.enchant_feather_falling==y.enchant_feather_falling&&x.custom_name==y.custom_name&&Coffer_Payload::equal(x,y)&&
+    return x.type==y.type&&x.survey_id==y.survey_id&&x.count==y.count&&x.damage==y.damage&&x.anvil_work==y.anvil_work&&
+        Enchanting::same_ranks(x,y)&&same_book_payload(x,y)&&x.custom_name==y.custom_name&&Coffer_Payload::equal(x,y)&&
         a.experience==b.experience&&a.position==b.position&&a.velocity==b.velocity&&
-        a.age==b.age&&a.pickup_delay==b.pickup_delay&&a.phase==b.phase&&a.on_ground==b.on_ground&&a.button_anchor==b.button_anchor;
+        a.age==b.age&&a.pickup_delay==b.pickup_delay&&a.phase==b.phase&&a.on_ground==b.on_ground&&
+        a.button_anchor==b.button_anchor&&a.recovery==b.recovery;
 }
 
 void Dropped_Item_Manager::save(std::ostream& out) const {
@@ -679,7 +720,7 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
 
 void Dropped_Item_Manager::try_pickup(Dropped_Item& item, const glm::vec3& player_position,
                                       float player_height, Inventory& inventory) {
-    if (item.pickup_delay > 0.0f || item.collecting) return;
+    if (item.recovery!=Arrow_Recovery::Normal || item.pickup_delay > 0.0f || item.collecting) return;
 
     const float dx = item.position.x - player_position.x;
     const float dz = item.position.z - player_position.z;
@@ -693,7 +734,7 @@ void Dropped_Item_Manager::try_pickup(Dropped_Item& item, const glm::vec3& playe
     }
 
     if (item.experience>0) {
-        inventory.add_xp(item.experience);
+        inventory.collect_experience_orb(item.experience);
         m_xp_sound=true;
         item.collecting=true;
         item.collect_time=0.0f;
@@ -728,15 +769,25 @@ void Dropped_Item_Manager::reserve_publication(size_t additional) {
 }
 
 bool Dropped_Item_Manager::spawn_thrown(const Item_Stack& stack, const glm::vec3& position,
-                                        const glm::vec3& velocity,bool hostile,float damage,bool automated,bool guardian) {
-    if (stack.is_empty()||!std::isfinite(glm::length(velocity))) return false;
-    if (std::count_if(m_items.begin(),m_items.end(),[](const Dropped_Item& item){return item.thrown&&!item.shattered;})>=Config::dropped_projectile_max_count) return false;
+                                        const glm::vec3& velocity,bool hostile,float damage,bool automated,bool guardian,
+                                        Rime_Archer::Arrow_Mark mark,Arrow_Recovery recovery,Ember_Arrow::Shot ember) {
+    if (stack.is_empty()||!std::isfinite(glm::length(velocity))||
+        !Rime_Archer::valid_source(mark,hostile,automated,guardian,stack.type==Block_Types::Arrow,stack.count)) return false;
+    if(!Ember_Arrow::valid_source(ember,Arrow_Ammo::arrow(stack.type),hostile,automated,guardian,
+                                  mark!=Rime_Archer::Arrow_Mark::None,stack.count))return false;
+    if(recovery!=Arrow_Recovery::Normal&&
+       (recovery!=Arrow_Recovery::No_Item||hostile||automated||guardian||mark!=Rime_Archer::Arrow_Mark::None||
+        stack.count!=1||!Item_Stack_Transfer::same(stack,Item_Stack{Block_Types::Arrow,1})))return false;
+    if (std::count_if(m_items.begin(),m_items.end(),[](const Dropped_Item& item){
+        return item.thrown&&!item.button_anchor&&!item.shattered;
+    })>=Config::dropped_projectile_max_count)return false;
     Dropped_Item item;
     item.stack = stack;
     item.position = position;
     item.velocity = velocity;
     item.thrown = true;
     item.hostile_throw=hostile;item.automated_throw=automated;item.guardian_throw=guardian;item.projectile_damage=damage;
+    item.arrow_mark=mark;item.recovery=recovery;item.ember=ember;
     item.pickup_delay = std::numeric_limits<float>::max();
     m_items.push_back(item);
     return true;
@@ -825,16 +876,50 @@ void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chu
             if(mob>=0.f&&(hit<0.f||mob<hit)){hit=mob;player_hit=false;}
         }
     }
-    if(hit>=0.f&&hit<=reach){item.position=start+dir*hit;m_thrown_hits.push_back({item.position,item.stack.type,player_hit,true,start,dir,item.guardian_throw?hit:reach,item.projectile_damage,item.automated_throw,item.guardian_throw});item.shattered=true;return;}
+    if(item.ember!=Ember_Arrow::Shot::None){
+        // The nearest mob can be hit before the tentative end of the step.
+        // Sample only the actual path; water behind that mob cannot douse it.
+        const float distance=hit>=0.f&&hit<=reach?hit:reach;
+        const unsigned n=Hostile_Extras::segment_steps(dir*distance);
+        for(unsigned i=0;i<=n;++i)if(Liquid_Physics::eye_below_mining_waterline(chunks,
+            start+dir*(distance*float(i)/float(n))+glm::vec3(0,k_half,0))){
+            item.ember=Ember_Arrow::Shot::None;break;
+        }
+    }
+    if(hit>=0.f&&hit<=reach){
+        item.position=start+dir*hit;
+        Thrown_Hit result{item.position,item.stack.type,player_hit,true,start,dir,
+                          item.guardian_throw?hit:reach,item.projectile_damage,item.automated_throw,item.guardian_throw};
+        if(Rime_Archer::direct_player_arrow(item.arrow_mark,player_hit,true,item.automated_throw,
+                                          item.guardian_throw,item.stack.type==Block_Types::Arrow))
+            result.arrow_mark=item.arrow_mark;
+        result.recovery=item.recovery;
+        if(Ember_Arrow::valid_source(item.ember,Arrow_Ammo::arrow(item.stack.type),
+             player_hit,item.automated_throw,item.guardian_throw,
+             item.arrow_mark!=Rime_Archer::Arrow_Mark::None,item.stack.count))result.ember=item.ember;
+        m_thrown_hits.push_back(result);item.shattered=true;return;
+    }
     if(missing){item.shattered=true;return;}
     if(button){
-        m_thrown_hits.push_back({item.position,item.stack.type,false,false,start,dir,reach,
-            item.projectile_damage,item.automated_throw,false,button});
-        item.button_anchor=button;item.thrown=false;item.on_ground=false;
-        item.velocity=dir;item.age=0.f;item.pickup_delay=.5f;
+        Thrown_Hit event{item.position,item.stack.type,false,false,start,dir,reach,
+            item.projectile_damage,item.automated_throw,false,button};
+        event.recovery=item.recovery;
+        m_thrown_hits.push_back(event);
+        item.button_anchor=button;item.ember=Ember_Arrow::Shot::None;
+        // A retained template can press/hold a button, but its manifestation
+        // stays a transient projectile, never an inventory item or save row.
+        item.thrown=item.recovery==Arrow_Recovery::No_Item;item.on_ground=false;
+        item.velocity=dir;item.age=0.f;
+        if(!item.thrown)item.pickup_delay=.5f;
         return;
     }
-    if(block){m_thrown_hits.push_back({item.position,item.stack.type,item.hostile_throw,false,start,dir,reach,item.projectile_damage,item.automated_throw,item.guardian_throw,{},impact,impact_origin});item.shattered=true;}
+    if(block){
+        Thrown_Hit event{item.position,item.stack.type,item.hostile_throw,false,start,dir,reach,
+            item.projectile_damage,item.automated_throw,item.guardian_throw,{},impact,impact_origin};
+        event.recovery=item.recovery;
+        m_thrown_hits.push_back(event);
+        item.shattered=true;
+    }
 }
 
 #include "world/logic/Hopper.h"
@@ -909,8 +994,16 @@ void Dropped_Item_Manager::update(float delta_time,
         if(!is_chunk_loaded_at(item.position,chunk_manager)){if(item.thrown)item.shattered=true;continue;}
         if (item.thrown) {
             item.age += delta_time;
+            if(item.button_anchor){
+                const auto& a=*item.button_anchor;
+                const auto q=chunk_manager.get_chunk_coords_for_world(a.pos.x,a.pos.y,a.pos.z);
+                if(!chunk_manager.is_chunk_loaded(q.x,q.y,q.z)||
+                   chunk_manager.get_block_world(a.pos.x,a.pos.y,a.pos.z)!=a.type||
+                   (chunk_manager.get_block_meta_world(a.pos.x,a.pos.y,a.pos.z)&7u)!=a.mount)item.shattered=true;
+                continue;
+            }
             simulate_thrown(item, delta_time, chunk_manager, mob_hit,player_position,player_height);
-        } else if (pickup_inventory&&(pickup_inventory->get_mode()==Game_Mode::Survival||item.stack.coffer)) {
+        } else if (pickup_inventory&&(pickup_inventory->get_mode()==Game_Mode::Survival||item.stack.coffer||is_player_book(item.stack.type))) {
             try_pickup(item, player_position, player_height, *pickup_inventory);
         }
     }

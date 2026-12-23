@@ -1,0 +1,21 @@
+#version 450
+// Visual-only first draw. Both bounded fast slabs must fit before either
+// preview is allowed. No publication/slot ownership writes in this pass.
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer OpaqueCandidates { uvec4 opaque[]; };
+layout(std430,binding=1) readonly buffer MiscCounts { uint misc[]; };
+layout(std430,binding=2) writeonly buffer PreviewCommands { uvec4 commands[]; };
+layout(push_constant) uniform Params {
+    uint jobs,maxJobs,opaqueBase,opaqueEnd,miscBase,miscCapacity,opaqueCapacity;
+} pc;
+void main(){
+    uint i=gl_GlobalInvocationID.x;
+    if(i>=pc.jobs)return;
+    if(i==0u)commands[0]=uvec4(pc.jobs,0,0,0);
+    uvec4 o=opaque[i];uint m=misc[i];
+    bool valid=o.x==6u&&o.z==0u&&o.y<=pc.opaqueCapacity&&
+        o.w>=pc.opaqueBase&&o.w<=pc.opaqueEnd&&o.y<=pc.opaqueEnd-o.w&&
+        m<=pc.miscCapacity;
+    commands[1u+i]=valid?o:uvec4(0);
+    commands[1u+pc.maxJobs+i]=valid?uvec4(6u,m,0u,pc.miscBase+i*pc.miscCapacity):uvec4(0);
+}

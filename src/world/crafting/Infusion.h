@@ -1,18 +1,56 @@
 #pragma once
 #include "world/blocks/Block_Entity.h"
+#include <array>
 #include <cmath>
 #include "world/crafting/Processing_Output.h"
 #include "entities/effects/Status_Effects.h"
 namespace Infusion {
 using B=Block_Types;
 constexpr B glass=static_cast<B>(260);
+// Only the classic base and long rows. Keep project-specific higher ranks
+// and unrelated older fermented-eye recipes unchanged.
+inline B corrupt_sight_or_motion(B input,bool mist=false){
+    struct Pair{B from,to;};
+    constexpr std::array rows{Pair{B::Potion_Night,B::Potion_Veil},
+                              Pair{B::Potion_Speed,B::Potion_Slowness},
+                              Pair{B::Potion_Jump,B::Potion_Slowness}};
+    const auto form=[mist](B splash){return mist?lingering_variant(splash):splash;};
+    for(const auto [from,to]:rows){
+        if(input==form(from))return form(to);
+        if(input==form(extended_variant(from)))return form(extended_variant(to));
+    }
+    return B::Air;
+}
 inline B result(B base,B reagent){
     if(reagent==glass)return drink_variant(base);
+    if(base==B::Might_Splash&&reagent==B::Glowstone_Dust)return B::Might_Splash_II;
+    if(base==B::Might_Splash&&reagent==B::Glow_Shard)return B::Might_Splash_Extended;
+    if(base==B::Weakness_Splash&&reagent==B::Glow_Shard)return B::Weakness_Splash_Extended;
+    if(reagent==B::Glow_Shard||reagent==B::Glowstone_Dust){
+        if(base==B::Healing_Splash)return B::Healing_Splash_II;
+        if(base==B::Harming_Splash)return B::Harming_Splash_II;
+        if(reagent==B::Glowstone_Dust)switch(base){
+          case B::Potion_Regeneration:return B::Potion_Regeneration_II;
+          case B::Potion_Speed:return B::Potion_Speed_II;
+          case B::Potion_Jump:return B::Potion_Jump_II;
+          case B::Potion_Poison:return B::Potion_Poison_II;
+          default:return B::Air;
+        }
+    }
+    if(reagent==B::Fermented_Spider_Eye){
+        if(base==B::Alchemy_Base)return B::Weakness_Splash;
+        if(base==B::Healing_Splash_II||base==B::Potion_Poison_II)return B::Harming_Splash_II;
+        if(base==B::Healing_Splash||base==B::Potion_Poison||
+           base==extended_variant(B::Potion_Poison))return B::Harming_Splash;
+        return corrupt_sight_or_motion(base);
+    }
     if(base==B::Alchemy_Base){switch(reagent){
+      case B::Nether_Ember:return B::Might_Splash;
+      case B::Glistering_Melon:return B::Healing_Splash;
       case B::Apple:return B::Potion_Regeneration; case B::Sugar:return B::Potion_Speed;
-      case B::Feather:return B::Potion_Jump; case B::Slimeball:return B::Potion_Slowness;
-      case B::Mushroom:return B::Potion_Poison; case B::Iron_Ingot:return B::Potion_Resistance;
-      case B::Raw_Fish:return B::Potion_Breath;case B::Coal:return B::Potion_Fireward;case B::Rare_Mineral:return B::Potion_Veil;case B::Glow_Berry:return B::Potion_Night;
+      case B::Feather: case B::Rabbit_Foot:return B::Potion_Jump; case B::Slimeball:return B::Potion_Slowness;
+      case B::Mushroom: case B::Spider_Eye:return B::Potion_Poison; case B::Iron_Ingot:return B::Potion_Resistance;
+      case B::Raw_Fish:return B::Potion_Breath;case B::Coal:return B::Potion_Fireward;case B::Rare_Mineral:return B::Potion_Veil;case B::Golden_Carrot: case B::Glow_Berry:return B::Potion_Night;
       default:return B::Air;}}
     if(reagent==B::Rift_Crystal)switch(base){
       case B::Potion_Regeneration:return B::Potion_Regeneration_II;case B::Potion_Speed:return B::Potion_Speed_II;
@@ -22,9 +60,9 @@ inline B result(B base,B reagent){
       default:break;}
     return B::Air;
 }
-inline bool base(B b){return b==B::Alchemy_Base||drink_variant(b)!=B::Air;}
-inline bool reagent(B b){return b==glass||b==B::Rift_Crystal||b==B::Nether_Ember||
-    b==B::Gunpowder||b==B::Glow_Shard||b==B::Rift_Mist_Flask||result(B::Alchemy_Base,b)!=B::Air;}
+inline bool base(B b){return b==B::Alchemy_Base||(b!=B::Updraft_Draught&&drink_variant(b)!=B::Air);}
+inline bool reagent(B b){return b==glass||b==B::Rift_Crystal||b==B::Nether_Ember||b==B::Nether_Wart||
+    b==B::Gunpowder||b==B::Glow_Shard||b==B::Glowstone_Dust||b==B::Fermented_Spider_Eye||b==B::Rift_Mist_Flask||result(B::Alchemy_Base,b)!=B::Air;}
 constexpr float seconds=4.f;
 inline bool legacy_tick(Block_Entity& e,float dt){
     if(e.type!=Block_Entity_Type::Infusion_Station||e.slots.size()<3||!std::isfinite(dt)||dt<=0.f)return false;
@@ -52,14 +90,30 @@ inline bool accepts(size_t slot,B b){
     return std::find(vessels.begin(),vessels.end(),slot)!=vessels.end()&&vessel(b);
 }
 inline B batch_result(B input,B material){
-    if(input==B::Water_Flask)return material==B::Nether_Ember?B::Alchemy_Base:B::Air;
+    if(input==B::Water_Flask){
+        if(material==B::Fermented_Spider_Eye)return B::Weakness_Draught;
+        return material==B::Nether_Ember||material==B::Nether_Wart?B::Alchemy_Base:B::Air;
+    }
+    // Only the fueled vessel recipe: the earlier legacy slot does not
+    // yield this new drink and no splash/lingering or amplified form exists.
+    if(input==B::Alchemy_Base&&material==B::Rift_Crystal)return B::Updraft_Draught;
+    if(input==B::Updraft_Draught)return B::Air;
     if(input==B::Alchemy_Base)return drink_variant(result(input,material));
-    if(!is_potion(input)||is_lingering(input))return B::Air;
+    if(!is_potion(input))return B::Air;
+    if(is_lingering(input))return material==B::Fermented_Spider_Eye?corrupt_sight_or_motion(input,true):B::Air;
     const bool drink=is_drinkable(input);
     if(material==B::Gunpowder)return drink?splash_variant(input):B::Air;
+    if(material==B::Fermented_Spider_Eye){
+        const auto spoiled=result(splash_variant(input),material);
+        return drink?drink_variant(spoiled):spoiled;
+    }
     if(material==B::Rift_Mist_Flask)return lingering_variant(input);
     if(material==glass)return drink?B::Air:drink_variant(input);
-    if(material==B::Glow_Shard)return extended_variant(input);
+    if(material==B::Glow_Shard||material==B::Glowstone_Dust){
+        const auto strengthened=result(splash_variant(input),material);
+        if(strengthened!=B::Air)return drink?drink_variant(strengthened):strengthened;
+        return material==B::Glow_Shard?extended_variant(input):B::Air;
+    }
     if(material==B::Rift_Crystal){
         const auto strengthened=result(splash_variant(input),material);
         return drink?drink_variant(strengthened):strengthened;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "entities/player/Inventory.h"
+#include "world/enchanting/Enchant_Catalog.h"
 #include <algorithm>
 #include <type_traits>
 #include <utility>
@@ -9,11 +9,8 @@
 namespace Item_Stack_Transfer {
 // Совпадение всех данных предмета, а не только ID и прочности.
 inline bool same(const Item_Stack& a, const Item_Stack& b) noexcept {
-    return a.type == b.type && a.survey_id == b.survey_id && a.damage == b.damage && a.custom_name == b.custom_name &&
-        a.enchant_durability == b.enchant_durability && a.enchant_efficiency == b.enchant_efficiency &&
-        a.enchant_fortune == b.enchant_fortune && a.enchant_sharpness == b.enchant_sharpness &&
-        a.enchant_protection == b.enchant_protection && a.enchant_looting == b.enchant_looting &&
-        a.enchant_feather_falling == b.enchant_feather_falling &&
+    return a.type == b.type && same_book_payload(a,b) && a.survey_id == b.survey_id && a.damage == b.damage && a.anvil_work == b.anvil_work && a.custom_name == b.custom_name &&
+        Enchanting::same_ranks(a,b) &&
         (a.coffer==b.coffer||(a.coffer&&b.coffer&&*a.coffer==*b.coffer));
 }
 
@@ -22,9 +19,10 @@ inline Item_Stack& target(Item_Stack* s) noexcept { return *s; }
 
 // Копирование скалярных полей не выделяет память. Имя готовится отдельно.
 inline Item_Stack unnamed(const Item_Stack& s, int count) noexcept {
-    return {s.type, count, s.damage, s.enchant_durability, s.enchant_efficiency,
-        s.enchant_fortune, s.enchant_sharpness, s.enchant_protection, s.enchant_looting,
-        s.enchant_feather_falling, {}, s.coffer,s.survey_id};
+    Item_Stack out{s.type,count,s.damage};
+    out.coffer=s.coffer;out.survey_id=s.survey_id;out.book=s.book;out.anvil_work=s.anvil_work;
+    Enchanting::copy_rank_data(out,s);
+    return out;
 }
 
 // targets: уникальные слоты в порядке приоритета, без nullptr.
@@ -33,7 +31,7 @@ inline Item_Stack unnamed(const Item_Stack& s, int count) noexcept {
 template<class Range>
 int insert(Range&& targets, const Item_Stack& source, bool exact = false) {
     static_assert(std::is_nothrow_move_assignable_v<Item_Stack>);
-    if (source.is_empty()||!valid_survey_ref(source)) return 0;
+    if (source.is_empty()||!valid_survey_ref(source)||!valid_book_payload(source)||!valid_anvil_work(source)||!Enchanting::valid_attachment_ranks(source)) return 0;
     const int limit = max_stack_for(source.type);
     if (limit <= 0) return 0;
     int remaining = source.count;

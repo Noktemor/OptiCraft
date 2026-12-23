@@ -1,0 +1,16 @@
+setblock 40 95 104 minecraft:stone
+setblock 40 96 104 minecraft:repeater[facing=west,delay=1]
+setblock 40 95 105 minecraft:stone
+setblock 40 96 105 minecraft:repeater[facing=south,delay=1]
+setblock 40 107 104 minecraft:stone
+setblock 40 108 104 minecraft:repeater[facing=north,delay=1]
+setblock 39 107 104 minecraft:stone
+setblock 39 108 104 minecraft:repeater[facing=west,delay=1]
+setblock 40 119 104 minecraft:stone
+setblock 40 120 104 minecraft:repeater[facing=east,delay=1]
+setblock 40 119 103 minecraft:stone
+setblock 40 120 103 minecraft:repeater[facing=north,delay=1]
+setblock 40 131 104 minecraft:stone
+setblock 40 132 104 minecraft:repeater[facing=south,delay=1]
+setblock 41 131 104 minecraft:stone
+setblock 41 132 104 minecraft:repeater[facing=east,delay=1]

@@ -1,4 +1,5 @@
 #pragma once
+#include "world/lighting/Light_Local_Readiness.h"
 #include "world/lighting/Light_Optical_Mask.h"
 #include "world/lighting/Light_DOD_Kernels.h"
 #include "world/lighting/Light_Block_Wave.h"
@@ -48,6 +49,18 @@ public:
     void clear() {m_pending.clear();m_order.clear();m_work.reset();}
     bool empty() const noexcept {return m_pending.empty()&&!m_work;}
     size_t pending() const noexcept {return m_pending.size()+(m_work?1u:0u);}
+    Light_Local_Readiness::State readiness(Box target,size_t& budget)const noexcept{
+        using namespace Light_Local_Readiness;
+        // Unlike block light, a direct sky ray may extend down all layers.
+        const auto hits=[&](Box b){constexpr int64_t halo=16;
+            return int64_t(target.x0)<=int64_t(b.x1)+halo&&int64_t(target.x1)>=int64_t(b.x0)-halo&&
+                   int64_t(target.z0)<=int64_t(b.z1)+halo&&int64_t(target.z1)>=int64_t(b.z0)-halo;};
+        if(m_work){
+            if(!budget)return State::Unknown;
+            --budget;if(hits(m_work->box))return State::Pending;
+        }
+        return bounded(m_pending,budget,[&](const auto& item){return hits(item.second);});
+    }
     void enqueue(Key key,Box box) {
         if(box.x0>box.x1||box.y0>box.y1||box.z0>box.z1)return;
         if(box.x0==std::numeric_limits<int>::min()||box.y0==std::numeric_limits<int>::min()||box.z0==std::numeric_limits<int>::min()||

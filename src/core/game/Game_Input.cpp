@@ -149,6 +149,12 @@ bool Game::apply_gameplay_frame_commands(const Gameplay_Input_Inbox::Frame& fram
         m_audio.play(Audio::Sound::Equip,{},.55f,2,true);
     }
 
+    if(frame.pressed(K::Cargo)){
+        if(const auto cargo=m_mobs.ridden_pack_cargo();cargo&&open_pack_cargo(cargo)){
+            m_mobs.clear_ride_input();
+            return true;
+        }
+    }
     if(m_mobs.riding_slime() && frame.pressed(K::Cargo)){
         auto cargo=m_mobs.ridden_cargo();
         if(cargo&&!cargo->slots.empty()){
@@ -287,6 +293,11 @@ void Game::on_text_char(unsigned int codepoint) {
     // Принимаем только то, что умеет рисовать шрифт HUD (ASCII + кириллица): иначе в строке
     // были бы невидимые символы. Лимиты длины — в символах, а не в байтах.
     if (!Utf8::is_supported_by_font(codepoint)) return;
+    if(m_frame_input_targets.shown().panel.kind==Game_Panel_Frame::Kind::Book){
+        if(!m_input_ptr->is_key_held(GLFW_KEY_LEFT_CONTROL)&&!m_input_ptr->is_key_held(GLFW_KEY_RIGHT_CONTROL))
+            post_book_input(Simulation_Ui_Action_Inbox::Kind::Book_Character,codepoint);
+        return;
+    }
     if(m_frame_input_targets.shown().panel.kind==Game_Panel_Frame::Kind::Sign){
         post_sign_input(Simulation_Ui_Action_Inbox::Kind::Sign_Character,codepoint);
         return;

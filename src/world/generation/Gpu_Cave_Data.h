@@ -45,7 +45,14 @@ struct Gpu_Cave_Dispatch {
             return true;
         }
     };
-    struct RegionStamps { std::array<std::vector<Stamp>,64> bins; };
+    struct RegionStamps {
+        std::array<std::vector<Stamp>,64> bins;
+        size_t cache_payload_bytes()const noexcept {
+            size_t bytes=sizeof(*this);
+            for(const auto& v:bins)bytes+=v.capacity()*sizeof(Stamp);
+            return bytes;
+        }
+    };
     static constexpr uint32_t max_columns=8;
     struct Coord { int32_t x,z; };
     struct BatchColumn { int32_t origin_x,origin_z,sea; uint32_t count,first_stamp; };

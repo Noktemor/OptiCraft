@@ -32,10 +32,15 @@ std::optional<World_Session::Prepared_Open> World_Session::prepare_open(
         // открытие несовместимого старого мира не меняло структуру на диске.
         const auto preview_path=World_Checkpoint::metadata(root);
         World_Settings preview;
-        if (!preview_path.empty() && World_File(preview_path).load(preview) &&
-            preview.generation_algorithm!=generation) {
-            LOG_ERROR("Unsupported world generation version; create a new world: "+directory);
-            return std::nullopt;
+        std::optional<uint32_t> preview_hydrology;
+        if (!preview_path.empty()) {
+            if (!World_File(preview_path).load(preview) ||
+                (preview.generation_algorithm!=generation && !(generation>=7u && preview.generation_algorithm>=6u && preview.generation_algorithm<generation))) {
+                LOG_ERROR("Unsupported world generation version; create a new world: "+directory);
+                return std::nullopt;
+            }
+            generation=preview.generation_algorithm; // never combine two generation protocols
+            preview_hydrology=preview.hydrology_revision;
         }
         auto checkpoint=std::make_unique<World_Checkpoint>();
         // Сначала берём блокировку. Нельзя забывать открытые region-объекты
@@ -43,7 +48,7 @@ std::optional<World_Session::Prepared_Open> World_Session::prepare_open(
         if (!checkpoint->open(root)) return std::nullopt;
         Region_File::forget_under(checkpoint->working());
         auto metadata=read_metadata(*checkpoint,generation);
-        if (!metadata) return std::nullopt;
+        if (!metadata|| (preview_hydrology&&metadata->settings.hydrology_revision!=*preview_hydrology)) return std::nullopt;
         return Prepared_Open{std::move(*metadata),directory,std::move(checkpoint)};
     } catch (...) { return std::nullopt; }
 }

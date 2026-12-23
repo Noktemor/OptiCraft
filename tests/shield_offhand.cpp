@@ -1,4 +1,5 @@
 #include "world/combat/Shield_Guard.h"
+#include "entities/player/Bowl_Meals.h"
 #include "world/storage/Inventory_Codec.h"
 #include "world/crafting/Recipe.h"
 #include <cassert>
@@ -8,7 +9,10 @@ using B=Block_Types;
 using Codec=World_Transaction::Inventory_Codec;
 
 Block_Registry::Block_Registry(){
-    m_properties.resize(1024);
+    m_properties.resize(1060);
+    m_properties[1055].name="Wooden Bowl";
+    m_properties[1056].name="Forest Stew";
+    m_properties[1057].name="Fish Chowder";
     m_properties[812].name="Banded Shield";
     m_properties[812].max_durability=336;
     m_properties[77].name="Stick";
@@ -25,6 +29,24 @@ Recipe_Registry& Recipe_Registry::get_instance(){static Recipe_Registry r;return
 const Recipe* Recipe_Registry::match(const std::array<Item_Stack,9>&)const{return nullptr;}
 
 int main(){
+    {
+        Inventory full;full.set_mode(Game_Mode::Survival);
+        for(size_t i=0;i<full.get_panel_slot_count();++i)
+            *full.get_panel_slot_mutable(i)={B::Stick,64};
+        auto* chosen=full.get_panel_slot_mutable(Inventory::k_panel_hotbar_start);
+        *chosen={B::Forest_Stew,1};
+        assert(max_stack_for(B::Forest_Stew)==1&&max_stack_for(B::Fish_Chowder)==1);
+        assert(!Bowl_Meals::consume(full,B::Forest_Stew,[]{return false;}));
+        assert(chosen->type==B::Forest_Stew&&chosen->count==1);
+        unsigned eaten=0;assert(Bowl_Meals::consume(full,B::Forest_Stew,[&]{++eaten;return true;}));
+        assert(chosen->type==B::Wooden_Bowl&&chosen->count==1&&eaten==1);
+        assert(!Bowl_Meals::consume(full,B::Forest_Stew,[&]{++eaten;return true;})&&eaten==1);
+        *chosen={B::Fish_Chowder,1};
+        assert(Bowl_Meals::consume(full,B::Fish_Chowder,[&]{++eaten;return true;}));
+        assert(chosen->type==B::Wooden_Bowl&&chosen->count==1&&eaten==2);
+        const auto snap=Codec::capture(full);
+        Inventory restored;assert(snap&&Codec::restore(restored,*snap)&&restored.get_selected_stack().type==B::Wooden_Bowl);
+    }
     Shield_Guard guard;
     using Hand=Shield_Guard::Hand;
     const glm::vec3 north{0,0,-1},front{1,0,-2},back{-1,0,2};

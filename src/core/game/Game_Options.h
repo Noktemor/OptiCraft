@@ -1,6 +1,7 @@
 #ifndef OPTICRAFT_GAME_OPTIONS_H
 #define OPTICRAFT_GAME_OPTIONS_H
 
+#include "entities/animals/Pack_Caravan.h"
 #include "utils/configs/Config_Render.h"
 #include "utils/configs/Config_World.h"
 
@@ -13,6 +14,7 @@ namespace Audio { class WorldAudio; }
 // Значения с диска. Применение к окну, вводу и рендеру остаётся на фронтенде.
 struct Game_Options {
     int difficulty{1};
+    int pack_caravan_limit{Pack_Caravan::default_limit}; // Adult loaded pack animals per temporary caravan.
     int render_distance{Config::chunk_load_radius}; // single visible radius; Vulkan CPU ring is bounded automatically
     int flora_distance{Config::flora_render_distance_chunks};
     int vertical_distance_setting{0};

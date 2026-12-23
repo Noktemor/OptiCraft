@@ -15,8 +15,31 @@ inline constexpr uint8_t floor_arms(uint8_t actual,uint8_t meta){
     return actual;
 }
 inline bool full_conductor(Block_Types type) {
+    if(type==Block_Types::Slime_Block)return true;
     const auto& props = get_block_props(type);
     return props.is_solid && props.is_opaque && props.shape == Block_Shape::None;
+}
+
+// Glass and the sixteen stained variants have a full top face but do
+// not carry power back down. Geometry is symmetric, traversal is directed.
+inline constexpr bool glass(Block_Types t){
+    const unsigned id=unsigned(t);
+    return id==260u||(id>=784u&&id<=799u);
+}
+inline bool step_support(Block_Types t){return glass(t)||full_conductor(t);}
+inline bool floor_source(Block_Types t){
+    using B=Block_Types;
+    switch(t){
+        case B::Lever: case B::Lever_On: case B::Button: case B::Button_Pressed:
+        case B::Signal_Clamp: case B::Signal_Clamp_Off: case B::Copper_Cell:
+        case B::Detector_Rail: case B::Detector_Rail_On: case B::Copper_Daylight:
+        case B::Lightning_Rod: case B::Lectern: case B::Tension_Hook: case B::Record_Player: case B::Signal_Target:
+        case B::Signal_Chest: case B::Echo_Sensor: case B::Tuned_Echo:return true;
+        default:{
+            const auto shape=get_block_props(t).shape;
+            return shape==Block_Shape::Button||shape==Block_Shape::PressurePlate;
+        }
+    }
 }
 
 template<class Type>
@@ -32,7 +55,7 @@ bool connected(glm::ivec3 a, uint8_t am, glm::ivec3 b, uint8_t bm, const Type& t
             const glm::ivec3 high = d.y < 0 ? a : b;
             // Провода на ступени соединяются по боковой грани полного блока.
             // Полный блок прямо над нижним проводом перекрывает подъём.
-            return full_conductor(type(high - glm::ivec3(0,1,0))) &&
+            return step_support(type(high - glm::ivec3(0,1,0))) &&
                    !full_conductor(type(low + glm::ivec3(0,1,0)));
         }
         if (am == 1u || am == 2u) return d.x == 0 && std::abs(d.y) + std::abs(d.z) == 1;

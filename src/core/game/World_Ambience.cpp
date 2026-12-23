@@ -141,7 +141,7 @@ void World_Ambience::tick(float dt, Audio::WorldAudio& audio, const Frame& frame
         auto d=glm::vec3(pos)+glm::vec3(.5f)-eye;
         const auto* record=chunks.get_block_entity(pos.x,pos.y,pos.z);
         if(!audio.recordPlaying()||glm::dot(d,d)>32.f*32.f||!record||record->type!=Block_Entity_Type::Record_Player||
-           record->slots.size()!=1||!Record_Player::valid_disc(record->slots[0])||
+           !Record_Player::playing(*record)||
            chunks.get_block_world(pos.x,pos.y,pos.z)!=Block_Types::Record_Player){
             audio.stopRecord();m_active_record.reset();
         }

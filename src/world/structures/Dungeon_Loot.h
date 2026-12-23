@@ -1,6 +1,7 @@
 #ifndef OPTICRAFT_DUNGEON_LOOT_H
 #define OPTICRAFT_DUNGEON_LOOT_H
 #include "world/blocks/Block_Entity.h"
+#include "entities/animals/Horse_Barding.h"
 #include "world/structures/Dungeon_Regions.h"
 #include <array>
 #include <cstdint>
@@ -10,6 +11,8 @@
 namespace Dungeon_Loot {
 inline void fill(Block_Entity& e,uint32_t seed,int x,int y,int z){
     if(e.type!=Block_Entity_Type::Chest || e.slots.size()!=Block_Entity_Slots::chest)return;
+    // Never regenerate a chest whose contents already belong to the player.
+    for(const auto& slot:e.slots)if(!slot.is_empty())return;
     constexpr std::array<Block_Types,11> pool={
         Block_Types::Iron_Ingot,Block_Types::Gold_Ingot,Block_Types::Copper_Ingot,
         Block_Types::Bread,Block_Types::Arrow,Block_Types::Bone,Block_Types::Wheat_Seeds,
@@ -21,6 +24,7 @@ inline void fill(Block_Entity& e,uint32_t seed,int x,int y,int z){
     h=Dungeon_Regions::mix(h^uint32_t(z));
     // Roll separately: adding a disc never changes any ordinary loot slots.
     const uint64_t disc_roll=Dungeon_Regions::mix(h^0x646973635f6c6f6full);
+    const uint64_t barding_roll=Dungeon_Regions::mix(h^0x62617264696e675full);
     const int count=3+int(h%5);
     const int slot_start=int((h>>9)%Block_Entity_Slots::chest);
     for(int i=0;i<count;++i){
@@ -37,11 +41,32 @@ inline void fill(Block_Entity& e,uint32_t seed,int x,int y,int z){
         const auto slot=(slot_start+(count+1)*7)%int(Block_Entity_Slots::chest);
         e.slots[slot]=Item_Stack{Block_Types::Mob_Name_Tag,1};
     }
+    // Seed loot uses a separate spare slot, leaving existing rolls unchanged.
+    const uint64_t beet_roll=Dungeon_Regions::mix(h^0x6265657464736565ull);
+    if(beet_roll%5u==0u){
+        const auto slot=(slot_start+(count+2)*7)%int(Block_Entity_Slots::chest);
+        e.slots[slot]=Item_Stack{Block_Types::Beetroot_Seeds,2+int((beet_roll>>12u)%3u)};
+    }
     if((disc_roll&3u)==0u){
         constexpr std::array discs={Block_Types::Dawn_Disc,Block_Types::Rift_Disc,Block_Types::Cinder_Disc};
         // Use the next slot in the same coprime walk; all 3–7 preceding slots are distinct.
         const auto slot=(slot_start+count*7)%int(Block_Entity_Slots::chest);
         e.slots[slot]=Item_Stack{discs[(disc_roll>>8u)%discs.size()],1};
+    }
+
+    // 1 in 4 chests; an independent tier draw gives iron 60%, gilded 30% and diamond 10%.
+    // Insert only after all legacy rolls, and never overwrite an occupied slot.
+    if((barding_roll&3u)==0u){
+        const auto tier=(barding_roll>>8u)%10u;
+        const auto item=tier<6 ? Horse_Barding::iron : tier<9 ? Horse_Barding::gilded : Horse_Barding::diamond;
+        const size_t first=(barding_roll>>24u)%e.slots.size();
+        for(size_t i=0;i<e.slots.size();++i){
+            auto& slot=e.slots[(first+i)%e.slots.size()];
+            if(slot.is_empty()){
+                slot={item,1};
+                break;
+            }
+        }
     }
 }
 }

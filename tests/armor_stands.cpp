@@ -2,6 +2,7 @@
 #include "mobs/Wild_Mob_Save.h"
 #include <cassert>
 #include <sstream>
+#include <string_view>
 
 Block_Registry::Block_Registry(){
     m_properties.resize(1024);
@@ -44,6 +45,16 @@ int main(){
             assert(saved.type==B::Iron_Boots&&saved.damage==17&&saved.enchant_protection==2&&
                    saved.custom_name=="Дозор"&&row.custom_name=="Сторож"&&restored.recoverable_armor==8);
         });
+        // Special-only armor used to be omitted with no damage, name, or
+        // original scalar enchant. Registered ranks alone now persist.
+        Mob_Equipment rank_only;
+        Item_Stack frost{B::Iron_Boots,1};frost.enchant_frost_step=2;
+        assert(rank_only.equip_armor_from(frost));
+        auto enchant_only=r;
+        Wild_Mob_Save::capture_equipment(enchant_only,rank_only);
+        Mob_Equipment rank_restored;
+        assert(!enchant_only.equipment_extra.empty()&&Wild_Mob_Save::restore_equipment(enchant_only,rank_restored));
+        assert(rank_restored.get(Slot::Boots).enchant_frost_step==2);
         auto malformed=r;malformed.equipment_extra.pop_back();
         assert(!Wild_Mob_Save::valid_equipment(malformed));
         malformed=r;malformed.equip[std::size_t(Slot::Boots)]=unsigned(B::Iron_Helmet);
@@ -56,15 +67,61 @@ int main(){
         unsigned recovered_count=0;
         gear.for_each_recoverable_armor([&](const auto& item){assert(item.count==1&&item.damage==17);++recovered_count;});
         assert(recovered_count==1);
-        auto simple=r;simple.equipment_extra.clear();simple.custom_name.clear();simple.recoverable_armor=0;
-        std::ostringstream plain;Wild_Mob_Save::write(plain,simple);
-        auto legacy=plain.str();assert(legacy.ends_with(" 0 -\n"));legacy.resize(legacy.size()-5);
-        std::stringstream old;old<<Wild_Mob_Save::v6_magic<<'\n'<<legacy<<'\n';
-        records.load(old);assert(records.count()==1);
+        // Old saves are inputs in their original wire formats. Do not make
+        // them by trimming a row from the current writer: v7, v8, and v9
+        // introduced different suffix fields in addition to the optional name.
+        static_assert(unsigned(B::Iron_Boots)==105);
+        constexpr std::string_view v6_row=
+            "3 0 0 12 65 4 14 0 "       // group/kind/tier, position, hp/yaw
+            "0 0 0 0 0 0 1 0 360 "    // breeding, pet, wool, egg timer
+            "0 0 0 \"\" 0 "              // food/parents, effects, trusted
+            "0 0 0 0 0 105 "           // equipment IDs, boots last
+            "0 0 0 0 0";               // leash
+        struct Legacy {
+            const char* header;
+            const char* suffix;
+            const char* name;
+            unsigned recoverable;
+        };
+        constexpr Legacy legacy[]{
+            {"OC_WILD_6","",                      "",      0},
+            {"OC_WILD_6"," \"Старый\"",          "Старый",  0},
+            {"OC_WILD_7"," - \"Дозорный\"",       "Дозорный",0},
+            {"OC_WILD_8"," 8 - \"Часовой\"",      "Часовой", 8},
+        };
+        for(const auto& sample:legacy){
+            std::stringstream old;
+            old<<sample.header<<'\n'<<v6_row<<sample.suffix<<'\n';
+            records.load(old,Wild_Mob_Save::valid_equipment);
+            assert(records.count()==1);
+            records.each([&](const auto& row){
+                Mob_Equipment restored;
+                assert(Wild_Mob_Save::restore_equipment(row,restored));
+                const auto& saved=restored.get(Slot::Boots);
+                assert(saved.type==B::Iron_Boots&&saved.count==1&&saved.damage==0);
+                assert(row.custom_name==sample.name&&row.skeleton_rest==0);
+                assert(restored.recoverable_armor==sample.recoverable);
+            });
+        }
+        // The current format must keep the posture and the full gear intact.
+        auto skeleton=r;
+        skeleton.kind=Wild_Mob_Save::skeleton_kind_id;
+        skeleton.skeleton_rest=2;
+        std::stringstream current;current<<Wild_Mob_Save::magic<<'\n';
+        Wild_Mob_Save::write(current,skeleton);
+        records.load(current,Wild_Mob_Save::valid_equipment);
+        assert(records.count()==1);
         records.each([&](const auto& row){
-            Mob_Equipment restored;assert(Wild_Mob_Save::restore_equipment(row,restored));
-            assert(restored.get(Slot::Boots).type==B::Iron_Boots&&restored.get(Slot::Boots).damage==0);
+            Mob_Equipment restored;
+            assert(row.skeleton_rest==2&&row.custom_name==r.custom_name);
+            assert(Wild_Mob_Save::restore_equipment(row,restored));
+            assert(restored.get(Slot::Boots).damage==17&&restored.recoverable_armor==8);
         });
+        // A row labeled v9 but missing its posture is not a valid modern save.
+        std::stringstream wrong_version;
+        wrong_version<<"OC_WILD_9\n"<<v6_row<<" 8 - \"Часовой\"\n";
+        records.load(wrong_version,Wild_Mob_Save::valid_equipment);
+        assert(records.count()==0);
     }
     Armor_Stands s;
     assert(s.place({0,65,0},Armor_Stands::facing_for({0,0,-1})));

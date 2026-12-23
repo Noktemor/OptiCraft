@@ -1,5 +1,7 @@
 #include "utils/configs/Config_Farming.h"
 #include "world/crafting/Crop_Manager.h"
+#include "world/crafting/Cocoa_Pods.h"
+#include "world/crafting/Chorus_Cultivation.h"
 #include "world/crafting/Sapling_Manager.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "utils/logging/Logger.h"
@@ -25,36 +27,50 @@ Crop_Manager::Crop_Manager() : m_rng(std::random_device{}()) {}
 
 bool Crop_Manager::is_crop_block(Block_Types type) {
     const int id = static_cast<int>(type);
-    return (id >= int(Block_Types::Wheat_Crop_0) && id <= int(Block_Types::Carrot_Crop_3)) ||
+    return Cocoa_Pods::pod(type) || (id >= int(Block_Types::Wheat_Crop_0) && id <= int(Block_Types::Carrot_Crop_3)) ||
            (id >= int(Block_Types::Potato_Crop_0) && id <= int(Block_Types::Potato_Crop_3)) ||
-           (id >= int(Block_Types::Pumpkin_Stem_0) && id <= int(Block_Types::Melon_Stem_3));
+           (id >= int(Block_Types::Beetroot_Crop_0) && id <= int(Block_Types::Beetroot_Crop_3)) ||
+           (id >= int(Block_Types::Pumpkin_Stem_0) && id <= int(Block_Types::Melon_Stem_3)) ||
+           (id >= int(Block_Types::Nether_Wart_0) && id <= int(Block_Types::Nether_Wart_3));
 }
 
 Crop_Kind Crop_Manager::kind_of(Block_Types type) {
     const int id = static_cast<int>(type);
+    if(Cocoa_Pods::pod(type))return Crop_Kind::Cocoa;
+    if(type>=Block_Types::Nether_Wart_0&&type<=Block_Types::Nether_Wart_3)return Crop_Kind::Nether_Wart;
     if (id >= int(Block_Types::Pumpkin_Stem_0) && id <= int(Block_Types::Pumpkin_Stem_3)) return Crop_Kind::Pumpkin;
     if (id >= int(Block_Types::Melon_Stem_0) && id <= int(Block_Types::Melon_Stem_3)) return Crop_Kind::Melon;
     if (id >= int(Block_Types::Potato_Crop_0) && id <= int(Block_Types::Potato_Crop_3)) return Crop_Kind::Potato;
+    if (id >= int(Block_Types::Beetroot_Crop_0) && id <= int(Block_Types::Beetroot_Crop_3)) return Crop_Kind::Beetroot;
     return id >= int(Block_Types::Carrot_Crop_0) && id <= int(Block_Types::Carrot_Crop_3) ? Crop_Kind::Carrot : Crop_Kind::Wheat;
 }
 
 Block_Types Crop_Manager::crop_block(Crop_Kind kind, int stage) {
-    const auto base = kind == Crop_Kind::Melon ? Block_Types::Melon_Stem_0 :
+    if(kind==Crop_Kind::Cocoa)return Cocoa_Pods::block(std::clamp(stage,0,2),0);
+    const auto base = kind == Crop_Kind::Nether_Wart ? Block_Types::Nether_Wart_0 :
+                      kind == Crop_Kind::Melon ? Block_Types::Melon_Stem_0 :
                       kind == Crop_Kind::Pumpkin ? Block_Types::Pumpkin_Stem_0 :
                       kind == Crop_Kind::Potato ? Block_Types::Potato_Crop_0 :
+                      kind == Crop_Kind::Beetroot ? Block_Types::Beetroot_Crop_0 :
                       kind == Crop_Kind::Carrot ? Block_Types::Carrot_Crop_0 : Block_Types::Wheat_Crop_0;
     return static_cast<Block_Types>(static_cast<int>(base) + std::clamp(stage, 0, 3));
 }
 
 int Crop_Manager::stage_of(Block_Types type) {
+    if(Cocoa_Pods::pod(type))return Cocoa_Pods::age(type);
     return is_crop_block(type) ? static_cast<int>(type) - static_cast<int>(crop_block(kind_of(type),0)) : -1;
 }
 
+bool Crop_Manager::is_mature(Block_Types b) {
+    return stage_of(b)>=(Cocoa_Pods::pod(b)?2:3);
+}
 std::optional<Crop_Kind> Crop_Manager::seed_kind(Block_Types item) noexcept {
     switch(item){
     case Block_Types::Wheat_Seeds:return Crop_Kind::Wheat;
     case Block_Types::Carrot:return Crop_Kind::Carrot;
     case Block_Types::Potato:return Crop_Kind::Potato;
+    case Block_Types::Beetroot_Seeds:return Crop_Kind::Beetroot;
+    case Block_Types::Nether_Wart:return Crop_Kind::Nether_Wart;
     case Block_Types::Pumpkin_Seeds:return Crop_Kind::Pumpkin;
     case Block_Types::Melon_Seeds:return Crop_Kind::Melon;
     default:return {};
@@ -93,19 +109,19 @@ void Crop_Manager::plant(const glm::ivec3& pos, Crop_Kind kind) {
     Crop crop;
     crop.kind = kind;
     auto [it, inserted] = m_crops.try_emplace(pos);
-    try { register_farmland(pos - glm::ivec3(0,1,0), false); }
+    try { if(kind!=Crop_Kind::Nether_Wart&&kind!=Crop_Kind::Cocoa&&kind!=Crop_Kind::Chorus)register_farmland(pos-glm::ivec3(0,1,0),false); }
     catch (...) { if (inserted) m_crops.erase(pos); throw; }
     crop.total = dist(m_rng);
     it->second = crop;
 }
 
 bool Crop_Manager::plant_world(const glm::ivec3& pos, Crop_Kind kind, Chunk_Manager& world) {
-    if (!valid_position(pos) || pos.y <= Config::world_min_y) return false;
+    if (kind==Crop_Kind::Cocoa || kind==Crop_Kind::Chorus || !valid_position(pos) || pos.y <= Config::world_min_y) return false;
     const auto below=pos-glm::ivec3(0,1,0);
     if (!resident(world,pos) || !resident(world,below)) return false;
     const auto soil=world.get_block_world(below.x,below.y,below.z);
     const auto old=world.get_block_world(pos.x,pos.y,pos.z);
-    if ((soil!=Block_Types::Farmland && soil!=Block_Types::Farmland_Wet) ||
+    if (!accepts_player_soil(kind,soil) ||
         is_crop_block(old) || Sapling_Manager::is_sapling(old) || m_crops.contains(pos) ||
         (old!=Block_Types::Air && (get_block_props(old).is_solid || get_block_props(old).state==Block_State::Liquid))) return false;
     bool crop_added=false, soil_added=false;
@@ -113,7 +129,7 @@ bool Crop_Manager::plant_world(const glm::ivec3& pos, Crop_Kind kind, Chunk_Mana
         const std::vector<std::pair<glm::ivec3,Block_Types>> writes{{pos,crop_block(kind,0)}};
         std::vector<glm::ivec3> changed;
         crop_added=m_crops.try_emplace(pos).second;
-        soil_added=m_soils.try_emplace(below).second;
+        if(kind!=Crop_Kind::Nether_Wart)soil_added=m_soils.try_emplace(below).second;
         Crop crop; crop.kind=kind;
         auto rng=m_rng;
         crop.total=std::uniform_real_distribution<float>(Config::crop_grow_seconds_min,Config::crop_grow_seconds_max)(rng);
@@ -121,15 +137,66 @@ bool Crop_Manager::plant_world(const glm::ivec3& pos, Crop_Kind kind, Chunk_Mana
         // secondary failures are retained in the owner's edit journal.
         if (world.set_structure_blocks_world(writes,changed)) {
             m_crops.at(pos)=crop;
-            auto& state=m_soils.at(below);
-            if (soil_added && soil==Block_Types::Farmland_Wet) state.moisture=7;
-            state.check_left=0.f;
+            if(kind!=Crop_Kind::Nether_Wart){
+                auto& state=m_soils.at(below);
+                if (soil_added && soil==Block_Types::Farmland_Wet) state.moisture=7;
+                state.check_left=0.f;
+            }
             m_rng=rng;
             return true;
         }
     } catch (const std::bad_alloc&) {}
     if (crop_added) m_crops.erase(pos);
     if (soil_added) m_soils.erase(below);
+    return false;
+}
+
+bool Crop_Manager::plant_chorus_world(glm::ivec3 pos,Chunk_Manager& world) {
+    using B=Block_Types;
+    if(!valid_position(pos)||pos.y<=Config::world_min_y||pos.y>=Config::world_max_y)return false;
+    const auto soil=pos-glm::ivec3(0,1,0),top=pos+glm::ivec3(0,1,0);
+    if(!resident(world,soil)||!resident(world,pos)||!resident(world,top)||
+       world.get_block_world(soil.x,soil.y,soil.z)!=B::End_Stone||
+       world.get_block_world(pos.x,pos.y,pos.z)!=B::Air||
+       world.get_block_world(top.x,top.y,top.z)!=B::Air)return false;
+    bool reserved=false;
+    try {
+        auto [it,inserted]=m_crops.try_emplace(pos);
+        if(!inserted)return false;
+        reserved=true;
+        if(world.set_plant_block_world(pos,B::Chorus_Plant,Chorus_Cultivation::root)){
+            it->second=Crop{Crop_Kind::Chorus,0.f,Chorus_Cultivation::grow_seconds};
+            return true;
+        }
+    } catch(const std::bad_alloc&) {}
+    if(reserved)m_crops.erase(pos);
+    return false;
+}
+
+bool Crop_Manager::harvest_chorus_world(glm::ivec3 top,Chunk_Manager& world) {
+    if(!valid_position(top)||!resident(world,top)||
+       world.get_block_world(top.x,top.y,top.z)!=Block_Types::Chorus_Plant||
+       world.get_block_meta_world(top.x,top.y,top.z)!=Chorus_Cultivation::crown)return false;
+    return world.set_plant_block_world(top,Block_Types::Air,0);
+}
+
+bool Crop_Manager::plant_cocoa_world(glm::ivec3 pos,glm::ivec3 log,Chunk_Manager& world) {
+    const int side=Cocoa_Pods::direction(pos-log);
+    if(side<0||!valid_position(pos)||!resident(world,pos)||!resident(world,log)||
+       world.get_block_world(log.x,log.y,log.z)!=Block_Types::Jungle_Log||
+       world.get_block_world(pos.x,pos.y,pos.z)!=Block_Types::Air||m_crops.contains(pos))return false;
+    bool reserved=false;
+    try{
+        reserved=m_crops.try_emplace(pos).second;
+        if(!reserved)return false;
+        if(world.set_plant_block_world(pos,Cocoa_Pods::block(0,unsigned(side)),0)){
+            Crop crop;crop.kind=Crop_Kind::Cocoa;
+            crop.total=std::uniform_real_distribution<float>(Config::crop_grow_seconds_min,Config::crop_grow_seconds_max)(m_rng);
+            m_crops.at(pos)=crop;
+            return true;
+        }
+    }catch(const std::bad_alloc&){}
+    if(reserved)m_crops.erase(pos);
     return false;
 }
 
@@ -170,7 +237,8 @@ bool Crop_Manager::trample(const glm::ivec3& pos, Chunk_Manager& world, std::vec
     if (!valid_position(pos) || !resident(world,pos) || !is_farmland(world.get_block_world(pos.x,pos.y,pos.z))) return false;
     const glm::ivec3 above = pos + glm::ivec3(0,1,0);
     if (!valid_position(above) || !resident(world,above)) return false;
-    const bool has_crop=is_crop_block(world.get_block_world(above.x,above.y,above.z));
+    const auto plant=world.get_block_world(above.x,above.y,above.z);
+    const bool has_crop=is_crop_block(plant)&&!Cocoa_Pods::pod(plant);
     try {
         std::vector<std::pair<glm::ivec3,Block_Types>> writes{{pos,Block_Types::Dirt}};
         if (has_crop) writes.emplace_back(above,Block_Types::Air);
@@ -227,8 +295,30 @@ bool Crop_Manager::fertilize(const glm::ivec3& pos, Chunk_Manager& world) {
     const auto below = pos - glm::ivec3(0,1,0);
     if (!resident(world,pos) || !resident(world,below)) return false;
     const auto here = world.get_block_world(pos.x,pos.y,pos.z);
+    if(Cocoa_Pods::pod(here)){
+        const auto support=Cocoa_Pods::support(pos,here);
+        if(is_mature(here)||!resident(world,support)||
+           world.get_block_world(support.x,support.y,support.z)!=Block_Types::Jungle_Log)return false;
+        const int next=Cocoa_Pods::age(here)+1;
+        const bool keep=next<Cocoa_Pods::mature_age;
+        bool reserved=false;
+        try{
+            if(keep)reserved=m_crops.try_emplace(pos).second;
+            if(world.set_plant_block_world(pos,Cocoa_Pods::block(next,Cocoa_Pods::facing(here)),0)){
+                if(!keep)m_crops.erase(pos);
+                else{
+                    auto& crop=m_crops.at(pos);crop.kind=Crop_Kind::Cocoa;
+                    crop.progress=std::max(crop.progress,crop.total*float(next)/2.f);
+                }
+                return true;
+            }
+        }catch(const std::bad_alloc&){}
+        if(reserved)m_crops.erase(pos);
+        return false;
+    }
     const auto soil=world.get_block_world(below.x,below.y,below.z);
-    if (!is_crop_block(here) || is_mature(here) || !is_farmland(soil)) return false;
+    if (!is_crop_block(here) || is_mature(here) || !is_farmland(soil) ||
+        kind_of(here)==Crop_Kind::Nether_Wart) return false;
     const auto kind = kind_of(here);
     auto rng=m_rng;
     const int next = std::min(3,stage_of(here)+std::uniform_int_distribution<int>(1,2)(rng));
@@ -345,10 +435,50 @@ void Crop_Manager::update(float delta_time, Chunk_Manager& world, std::vector<gl
         if (it==m_crops.end()) continue;
         Crop& crop=it->second;
         const glm::ivec3 below=pos-glm::ivec3(0,1,0);
-        if (!resident(world,pos) || !resident(world,below)) {continue;}
+        if(!resident(world,pos))continue;
         const Block_Types here=world.get_block_world(pos.x,pos.y,pos.z);
+        if(crop.kind==Crop_Kind::Chorus){
+            using B=Block_Types;
+            if(here!=B::Chorus_Plant||world.get_block_meta_world(pos.x,pos.y,pos.z)!=Chorus_Cultivation::root){
+                m_crops.erase(pos);continue;
+            }
+            if(pos.y<=Config::world_min_y||pos.y>=Config::world_max_y){m_crops.erase(pos);continue;}
+            const auto top=pos+glm::ivec3(0,1,0);
+            if(!resident(world,below)||!resident(world,top))continue;
+            if(world.get_block_world(below.x,below.y,below.z)!=B::End_Stone){
+                if(apply(pos,B::Air))m_crops.erase(pos);
+                continue;
+            }
+            if(world.get_block_world(top.x,top.y,top.z)!=B::Air||(blocked&&blocked(top)))continue;
+            crop.progress=std::min(crop.total,crop.progress+simulation_time);
+            if(crop.progress>=crop.total&&apply(top,B::Chorus_Plant,Chorus_Cultivation::crown))
+                crop.progress=0.f;
+            continue;
+        }
+        if(crop.kind==Crop_Kind::Cocoa){
+            if(!Cocoa_Pods::pod(here)||is_mature(here)){m_crops.erase(pos);continue;}
+            const auto log=Cocoa_Pods::support(pos,here);
+            if(!resident(world,log)||world.get_block_world(log.x,log.y,log.z)!=Block_Types::Jungle_Log)continue;
+            crop.progress=std::min(crop.total,crop.progress+simulation_time);
+            const int stage=crop.progress>=crop.total?2:int(crop.progress/crop.total*2.f);
+            if(stage>Cocoa_Pods::age(here)&&apply(pos,Cocoa_Pods::block(stage,Cocoa_Pods::facing(here)))&&stage==2)
+                m_crops.erase(pos);
+            continue;
+        }
+        if(!resident(world,below))continue;
         const Block_Types support=world.get_block_world(below.x,below.y,below.z);
         if (!is_crop_block(here) || kind_of(here)!=crop.kind) {m_crops.erase(pos);continue;}
+        if(crop.kind==Crop_Kind::Nether_Wart){
+            if(support!=Block_Types::Soul_Sand){
+                if(apply(pos,Block_Types::Air))m_crops.erase(pos);
+                continue;
+            }
+            if(is_mature(here)){m_crops.erase(pos);continue;}
+            crop.progress=std::min(crop.total,crop.progress+simulation_time);
+            const int stage=crop.progress>=crop.total?3:std::clamp(int(crop.progress/crop.total*4.f),0,3);
+            if(stage>stage_of(here)&&apply(pos,crop_block(crop.kind,stage))&&stage==3)m_crops.erase(pos);
+            continue;
+        }
         if (!is_farmland(support)) {
             // Нельзя оставлять невидимый росток на воздухе. Удаление урожая здесь
             // проводится без дропа; обычный сбор игроком идёт через Game::handle_crop_harvest.
@@ -448,7 +578,7 @@ void Crop_Manager::deserialize(const std::string& text) {
             pos.x=x;
             int crop_kind=0;float progress=0.f,total=0.f;
             if (!(in>>pos.y>>pos.z>>crop_kind>>progress>>total) || !valid_position(pos) ||
-                crop_kind<0 || crop_kind>int(Crop_Kind::Melon) || !std::isfinite(progress) || !std::isfinite(total) ||
+                crop_kind<0 || crop_kind>int(Crop_Kind::Chorus) || !std::isfinite(progress) || !std::isfinite(total) ||
                 progress<0.f || progress>86400.f || total<1.f || total>86400.f) continue;
             Crop crop;
             crop.kind=static_cast<Crop_Kind>(crop_kind);

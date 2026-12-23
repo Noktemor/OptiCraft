@@ -290,6 +290,28 @@ uint dimensionNetherOre(int x,int y,int z,uint seed){
  if((h&63u)<4u && y>=35 && y<=230)return 13u; // quartz
  return 0u;
 }
+bool dimensionNetherBasalt(int x,int z){
+ precise float fx=float(x),fz=float(z);
+ return dimensionNoise2(1,fx*.011f,fz*.011f)>.45f;
+}
+uint dimensionNetherClassifyKnownBasalt(int x,int y,int z,uint seed,int biome,float density,int basalt,WG_DIM_IDS){
+ if(density<=.06f)return y<=31?ids[4]:0u;
+ // Low-probability ore pockets are embedded inside stone, never floating in air.
+ if(density>.20f){
+  uint ore=dimensionNetherOre(x,y,z,seed);
+  if(ore!=0u)return ids[ore];
+ }
+ if(y<=35 && biome==4)return ids[11];
+ if(y<=35 && (basalt<0?dimensionNetherBasalt(x,z):basalt!=0))return ids[3];
+ if(density<.21f && y>=32 && y<=440){
+  if(biome==1)return ids[7];     // red fungal forest soil
+  if(biome==2)return ids[8];     // blue fungal forest soil
+  if(biome==3)return ((x^z)&3)==0?ids[9]:ids[10]; // ash and soul silt
+  if(biome==4)return ((x^z)&7)==0?ids[12]:ids[11]; // basalt delta / scoria
+ }
+ if(biome==4 && density<.45f)return ids[11];
+ return ids[1];
+}
 uint dimensionNetherBlockWithBiome(int x,int y,int z,uint seed,int biome,WG_DIM_IDS){
  if(y<0||y>512)return 0u;
  if(y==0||y==512)return ids[0];
@@ -303,20 +325,7 @@ uint dimensionNetherBlockWithBiome(int x,int y,int z,uint seed,int biome,WG_DIM_
  precise float detail=dimensionNoise3(1,vec3(fx*.075f,fy*.075f,fz*.075f));
  precise float boundary=max(0.0f,(24.0f-fy)*.033333335f)+max(0.0f,(fy-485.0f)*.045454547f);
  precise float density=large*.78f+detail*.22f+boundary*.70f;
- if(density<=.06f)return y<=31?ids[4]:0u;
- // Low-probability ore pockets are embedded inside stone, never floating in air.
- uint ore=dimensionNetherOre(x,y,z,seed);
- if(ore!=0u && density>.20f)return ids[ore];
- if(y<=35 && biome==4)return ids[11];
- if(y<=35 && dimensionNoise2(1,fx*.011f,fz*.011f)>.45f)return ids[3];
- if(density<.21f && y>=32 && y<=440){
-  if(biome==1)return ids[7];     // red fungal forest soil
-  if(biome==2)return ids[8];     // blue fungal forest soil
-  if(biome==3)return ((x^z)&3)==0?ids[9]:ids[10]; // ash and soul silt
-  if(biome==4)return ((x^z)&7)==0?ids[12]:ids[11]; // basalt delta / scoria
- }
- if(biome==4 && density<.45f)return ids[11];
- return ids[1];
+ return dimensionNetherClassifyKnownBasalt(x,y,z,seed,biome,density,-1,ids);
 }
 
 // Convenience single-voxel API. Bulk column fills use WithBiome to avoid

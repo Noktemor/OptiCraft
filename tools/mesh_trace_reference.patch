@@ -1,0 +1,365 @@
+--- a/src/world/chunks/Chunk_Manager.cpp
++++ b/src/world/chunks/Chunk_Manager.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ #include "world/fluids/Waterlogged.h"
+ #include "world/storage/Coffer_Payload.h"
+ #include "utils/concurrency/Thread_Startup.h"
+@@ -773,6 +774,8 @@
+ }
+ 
+ void Chunk_Manager::publish_chunk_result(Chunk_Result result) {
++    if(Mesh_Trace::on() && result.chunk && result.chunk->has_blocks())
++        Mesh_Trace::point("voxel_ready",result.position);
+     for (;;) {
+         try {
+             // Admission and the world epoch share the lifecycle lock, even
+@@ -1789,6 +1792,7 @@
+         } else if (has_mesh_job) {
+             OC_ZONE("ChunkWorker::build mesh");
+             const Mesh_Job& mesh_job = *pending_mesh;
++            Mesh_Trace::point("gl_mesh_begin",mesh_job.position,mesh_job.seq);
+             if (!m_texture_atlas) throw std::runtime_error("Missing texture atlas");
+ 
+             // The initial mesh must reflect *resident* neighbours, not a procedural prediction.
+@@ -1934,6 +1938,7 @@
+                              mesh_job.priority, mesh_job.dirty_epoch, mesh_job.instance_id,
+                              mesh_job.seq, mesh_job.urgent};
+             done.meshes.urgent_update = mesh_job.urgent;
++            Mesh_Trace::point("gl_mesh_done",done.position,done.seq,done.meshes.gpu_words.size());
+             publish_mesh_result(std::move(done));
+         }
+         } catch (...) {
+@@ -2578,6 +2583,7 @@
+     job.priority = mesh_job_priority(position, first_mesh, lod_transition, urgent);
+ 
+     const int priority = job.priority;
++    Mesh_Trace::point("gl_mesh_queue",job.position,job.seq,priority);
+     { OC_ZONE("enqueue: push job + wake workers");
+     m_pending_mesh_rebuilds.insert(cx,cy,cz);
+     // Allocate the immutable job first; reserve its credit before publication.
+@@ -3144,6 +3150,7 @@
+     }
+ 
+     { OC_ZONE("Streaming::player chunk changed");
++    if(horizontal_changed && Mesh_Trace::on())Mesh_Trace::event("center",player_cx,player_cy,player_cz);
+     m_player_chunk = {player_cx, player_cz};
+     m_player_chunk_y = player_cy;
+     m_gpu_world_window_view.publish(gpu_world_window_owner());
+@@ -3213,6 +3220,8 @@
+     // render caches advance together. A neighbour may have been meshed while
+     // this arrival was hidden, so invalidate its border again after a retry.
+     ++m_chunk_set_epoch;
++    if(Mesh_Trace::on())if(const auto* c=m_chunks.find(position.x,position.y,position.z);c&&c->has_blocks())
++        Mesh_Trace::point("voxel_visible",position);
+     if (m_chunk_arrival_deferred && (!m_vulkan_primary || capture_active())) {
+         for (int dz=-1;dz<=1;++dz) for (int dy=-1;dy<=1;++dy) for (int dx=-1;dx<=1;++dx) {
+             if ((dx|dy|dz)==0) continue;
+@@ -4093,6 +4102,7 @@
+         const bool geometry_dirty_before_apply = chunk->is_geometry_dirty();
+         result.meshes.urgent_update = result.urgent;
+         if (!chunk->apply_mesh(std::move(result.meshes))) continue;
++        Mesh_Trace::point("gl_mesh_apply",result.position,result.seq,chunk->get_meshes().gpu_words.size());
+ 
+         // Если данные изменились во время обычного мешинга, не запускаем ещё один
+         // проход немедленно: оставляем чанк dirty, чтобы rebuild_dirty_chunks дождался
+--- a/src/rendering/Renderer.h
++++ b/src/rendering/Renderer.h
+@@ -465,7 +465,7 @@
+     size_t m_gpu_order_capacity = 0;        // записей
+     size_t m_gpu_cmd_capacity = 0;          // команд
+     size_t m_gpu_cmd_meta_capacity_bytes = 0;
+-    struct Gpu_Cull_Stats_Readback { unsigned int buffer = 0; GLsync fence = nullptr; bool pending = false; bool fence_failure_logged = false; };
++    struct Gpu_Cull_Stats_Readback { uint64_t trace_frame=0; unsigned int buffer = 0; GLsync fence = nullptr; bool pending = false; bool fence_failure_logged = false; };
+     std::array<Gpu_Cull_Stats_Readback, 3> m_gpu_cull_stats_readbacks{};
+     size_t m_gpu_cull_stats_write = 0;
+     uint64_t m_gpu_readback_serial = 0; // never reset on world/cache changes
+--- a/src/rendering/Renderer.cpp
++++ b/src/rendering/Renderer.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ //
+ // Created by noktemor on 11.02.2026.
+ //
+@@ -1673,6 +1674,7 @@
+                         if (cap != 0u) res.gpu_pending_capacity_observed[j] = true;
+                     }
+                     res.gpu_pending_regrow = regrow;
++                    if(regrow && Mesh_Trace::on())Mesh_Trace::point("gl_gpu_overflow",rb.positions[i],rb.versions[i]);
+                     if (!regrow) {
+                         if (res.mesh_version == rb.versions[i]) {
+                             // Commit is a CPU-side metadata swap only. GL commands already queued
+@@ -1693,6 +1695,11 @@
+                                 std::fill_n(m_gpu_stream_counts.begin() + static_cast<std::ptrdiff_t>(old_base),
+                                             kGpuStreams, 0u);
+                                 m_gpu_free_handles.push_back(res.gpu_handle);
++                            }
++                            if(Mesh_Trace::on()) {
++                                uint64_t count=0;
++                                for(size_t j=0;j<kGpuStreams;++j)count+=m_gpu_readback_staging[i*kGpuStreams+j];
++                                if(count)Mesh_Trace::point("gl_gpu_publish",rb.positions[i],rb.versions[i],count);
+                             }
+                             res.gpu_handle = res.gpu_pending_handle;
+                             res.gpu_pending_handle = -1;
+@@ -2447,6 +2454,7 @@
+             [] { return glUnmapBuffer(GL_COPY_READ_BUFFER) == GL_TRUE; });
+         // Telemetry is lossy; retain last confirmed sample, never publish corruption.
+         if (result == GL_Readback_Contract::Read::Valid) {
++            if(Mesh_Trace::on())Mesh_Trace::event("gl_cull",readback.trace_frame,values[0],values[1]);
+             m_last_rendered_chunk_count = values[0];
+             m_last_rendered_triangle_count = values[1];
+             m_last_rendered_section_count = values[2];
+@@ -2481,6 +2489,7 @@
+         glBindBuffer(GL_COPY_WRITE_BUFFER, readback.buffer);
+         glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, source_offset, 0,
+                             static_cast<GLsizeiptr>(5u * sizeof(uint32_t)));
++        if(Mesh_Trace::on())readback.trace_frame=Mesh_Trace::glFrame.load(std::memory_order_relaxed);
+         readback.pending = true; // also reserve the slot when initial fence creation fails
+         readback.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+         m_gpu_cull_stats_write = (slot + 1) % m_gpu_cull_stats_readbacks.size();
+@@ -2621,7 +2630,10 @@
+         }
+         m_gpu_stats.pending_chunks = static_cast<uint32_t>(pending.size());
+         m_gpu_stats.last_batch_chunks = static_cast<uint32_t>(batch.size());
+-        if (!batch.empty()) submit_gpu_batch(batch);
++        if (!batch.empty()) {
++            if(Mesh_Trace::on())for(const auto* entry:batch)Mesh_Trace::point("gl_gpu_submit",entry->position,entry->mesh_version,bytes,batch.size());
++            submit_gpu_batch(batch);
++        }
+     } else if (pending.empty()) {
+         m_gpu_stats.pending_chunks = 0;
+         m_gpu_stats.last_batch_chunks = 0;
+@@ -3127,6 +3139,10 @@
+                             glm::vec2 cloud_frame,
+                             const Wet_Surface::Frame& wet) {
+     OC_ZONE("Renderer::render_chunks");
++    if(Mesh_Trace::on()){
++        const auto n=1+Mesh_Trace::glFrame.fetch_add(1,std::memory_order_relaxed);
++        Mesh_Trace::event("gl_frame",n,chunks.size());
++    }
+     gl_frame_trace("chunks begin");
+     m_gpu_sync_residency_complete = false;
+     // A retained snapshot can outlive its world or an unloaded chunk. Do not
+--- a/src/core/game/Game.cpp
++++ b/src/core/game/Game.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ //
+ // Created by noktemor on 11.02.2026.
+ //
+@@ -524,6 +525,8 @@
+                     }
+                 });
+                 m_frame_input_targets.finish(presented);
++                if(presented && Mesh_Trace::on() && m_application_ptr->is_playing())
++                    Mesh_Trace::event("gl_present",Mesh_Trace::glFrame.load(std::memory_order_relaxed));
+             }
+         }
+         OC_FRAME_MARK;
+--- a/src/core/game/Game_Render.cpp
++++ b/src/core/game/Game_Render.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ #include "utils/profiling/Profiler.h"
+ #include "core/game/Game.h"
+ #include "world/blocks/Sign_Visual.h"
+@@ -179,7 +180,10 @@
+            chunk_source->worldGeneration==world_frame->world_generation &&
+            chunk_source->chunkSetEpoch==world_frame->chunk_set_epoch &&
+            chunk_source->worldGeneration==m_vulkan_feed_lifecycle.generation())
+-            m_vulkan_chunk_feed.acceptPreparedFrame(*chunk_source,env.dimension_id,packets);
++            {
++                if(Mesh_Trace::on())Mesh_Trace::event("vk_feed",chunk_source->chunks.size(),packets);
++                m_vulkan_chunk_feed.acceptPreparedFrame(*chunk_source,env.dimension_id,packets);
++            }
+     }
+     const auto heldBlock=static_cast<Block_Types>(player_frame.selected_block);
+     const auto emission=Block_Registry::get_instance().get_properties(heldBlock).light_emission;
+--- a/src/rendering/vulkan/meshing/VulkanChunkMeshing.cpp
++++ b/src/rendering/vulkan/meshing/VulkanChunkMeshing.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ #include "rendering/vulkan/meshing/VulkanChunkMeshing.h"
+ #include "rendering/vulkan/rendering/SurfaceLod.h"
+ #include <algorithm>
+@@ -284,8 +285,11 @@
+         batch.opaque.recordPublish(cmd,uint32_t(ids.size()));
+         for(const auto& change:changes){
+             if(!change.valid)continue;
+-            if(change.opaqueCount || change.miscCount)
++            if(change.opaqueCount || change.miscCount){
++                if(Mesh_Trace::on())if(const auto resident=stream_->plan().slotInfo(change.slot))
++                    Mesh_Trace::point("vk_gpu_publish",resident->key,change.opaqueCount,change.miscCount);
+                 stream_->recordFirstAppearance(cmd,change.slot,change.generation,sceneTime);
++            }
+             VkDrawIndirectCommand indirect{6,change.miscCount,0,change.miscBase};
+             vkCmdUpdateBuffer(cmd,miscDraws_.buffer(),VkDeviceSize(change.slot)*16,16,&indirect);
+         }
+@@ -314,6 +318,8 @@
+         if(!batch.emitReady || (readyInteractiveEmit && !jobs_->batchInteractive(i)) || bypassBackgroundEmit)continue;
+         jobs_->selectBatch(i);
+         const auto indices=batchIndices(true);
++        if(Mesh_Trace::on())for(auto id:indices)if(id!=UINT32_MAX)
++            if(const auto resident=stream_->plan().slotInfo(id))Mesh_Trace::point("vk_gpu_emit",resident->key);
+         uploadJobs(batch,cmd,indices);
+         auto kinds=batchKinds(indices);
+         if(opaqueCacheRects_)for(size_t job=0;job<kinds.size();++job){
+@@ -338,6 +344,8 @@
+         if(!jobs_->startCount())continue;
+         if(bypassBackgroundEmit)deferredBackgroundEmit_=true;
+         const auto indices=batchIndices(false);
++        if(Mesh_Trace::on())for(auto id:indices)if(id!=UINT32_MAX)
++            if(const auto resident=stream_->plan().slotInfo(id))Mesh_Trace::point("vk_gpu_start",resident->key);
+         uploadJobs(batch,cmd,indices);
+         const auto kinds=batchKinds(indices);
+         const bool pureOpaque=std::all_of(kinds.begin(),kinds.end(),[](uint8_t k){return (k&3u)==1u;});
+--- a/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.h
++++ b/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.h
+@@ -122,6 +122,8 @@
+     VulkanOpaqueMaterialPipeline opaquePipeline_;
+     VulkanSceneLights sceneLights_;
+     std::array<FrameIndirect,VulkanFrameRuntime::kFramesInFlight> indirect_{};
++    struct TraceReadback {VulkanDeviceBuffer buffer;uint64_t frame=0;};
++    std::array<TraceReadback,VulkanFrameRuntime::kFramesInFlight> traceReadback_{};
+     VulkanHiZ hiz_;
+     VulkanAlphaSort alphaSort_;
+     std::array<VulkanCullerBuffers,VulkanFrameRuntime::kFramesInFlight> hizBuffers_{};
+--- a/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp
++++ b/src/rendering/vulkan/rendering/VulkanLiveWorldRenderer.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ #include <cstdlib>
+ #include <string_view>
+ #include "rendering/vulkan/rendering/VulkanLiveWorldRenderer.h"
+@@ -115,7 +116,8 @@
+             const auto miscBytes=bytes*(stream_.plan().capacity()>2048u?2u:1u);
+             f.misc.create(runtime.physicalDevice(),device_,miscBytes,usage,
+                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+-            const auto counterUsage=usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++            const auto counterUsage=usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT|
++                (Mesh_Trace::on()?VK_BUFFER_USAGE_TRANSFER_SRC_BIT:0u);
+             f.opaqueCount.create(runtime.physicalDevice(),device_,4,counterUsage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+             f.miscCount.create(runtime.physicalDevice(),device_,4,counterUsage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+             VulkanCullerBuffers a{};a.compact=compactDraws_;
+@@ -135,6 +137,9 @@
+                 bytes,VkDeviceSize(stream_.plan().capacity())*4,miscBytes,4};
+             f.miscCuller.initialize(runtime.physicalDevice(),device_,b,miscCuller);
+         }
++        if(Mesh_Trace::on())for(auto& trace:traceReadback_)
++            trace.buffer.create(runtime.physicalDevice(),device_,8,VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+         std::array<VkBuffer,VulkanFrameRuntime::kFramesInFlight> alphaInputs{};
+         for(size_t i=0;i<alphaInputs.size();++i)alphaInputs[i]=indirect_[i].misc.buffer();
+         alphaSort_.initialize(runtime,alphaInputs,VkDeviceSize(stream_.plan().capacity())*sizeof(VkDrawIndirectCommand),meshing_.miscQuads(),meshing_.miscQuadBytes(),materials_.blockDescriptors(),materials_.blockDescriptorBytes(),shader("voxel_alpha_sort.comp"));
+@@ -256,6 +261,18 @@
+         vkCmdWriteTimestamp(frame.cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,meshQueries_,query+2);
+     }
+     auto stamp=[&](uint32_t offset){if(meshQueries_)vkCmdWriteTimestamp(frame.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,meshQueries_,query+offset);};
++    auto& meshTrace=traceReadback_[frame.frameSlot];
++    uint64_t tracedFrame=0;
++    if(Mesh_Trace::on()){
++        if(meshTrace.frame){
++            std::array<uint32_t,2> counts{};
++            meshTrace.buffer.read(0,counts.data(),sizeof(counts));
++            Mesh_Trace::event("vk_cull",meshTrace.frame,compactDraws_?int64_t(counts[0]):0,counts[1]);
++            meshTrace.frame=0;
++        }
++        tracedFrame=1+Mesh_Trace::vkFrame.fetch_add(1,std::memory_order_relaxed);
++        Mesh_Trace::event("vk_frame",tracedFrame,drawWorld);
++    }
+     // BeginFrame has waited this slot fence; no GPU/CPU stall for the light list.
+     sceneLights_.upload(frame.frameSlot,drawWorld?lights:std::span<const ScenePointLight>{},skyBodies.sunDirection[3],floraDistance,chunkFade,skyBodies.extra[3],wet);
+     meshing_.beginFrame(frame.frameSlot);
+@@ -284,6 +301,9 @@
+     streamUploadLimit_=workBudget_.transferLimit(stream_.uploadCapacity());
+     auto changed=stream_.record(frame.cmd,frame.frameSlot,allowUploads,&memoryBudget,
+                                 streamUploadLimit_,adaptiveStream);
++    if(Mesh_Trace::on())for(const auto& up:changed.uploads)
++        if(const auto resident=stream_.plan().slotInfo(up.slot))
++            Mesh_Trace::point("vk_gpu_voxels",resident->key,up.slot,up.newResident);
+     streamRecordCpuMs_=std::chrono::duration<double,std::milli>(
+         std::chrono::steady_clock::now()-uploadStart).count();
+     if(adaptiveStream && allowUploads && !changed.uploads.empty())
+@@ -300,6 +320,8 @@
+     const auto publishedBefore=meshing_.stats().published;
+     const uint32_t work=meshing_.record(frame.cmd,frame.frameSlot,changed,skyBodies.sunDirection[3]);
+     if(!changed.empty() || meshing_.stats().published!=publishedBefore)++drawRevision_;
++    if(Mesh_Trace::on() && drawWorld)Mesh_Trace::event("vk_work",tracedFrame,meshing_.pendingCount(),
++            meshing_.inFlightCount(),workBudget_.budget(),work,meshing_.stats().published);
+     if(measure){
+         vkCmdWriteTimestamp(frame.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,meshQueries_,query+1);
+         timestampWork_[frame.frameSlot]=work;
+@@ -407,6 +429,22 @@
+         runtime.endColorPass(frame);
+         if(!postLogged_){postLogged_=true;std::cout<<"[Vulkan] FXAA/film grain post effects active\n";}
+     }
++    if(tracedFrame && drawWorld && live){
++        // Observe precisely the count passed to compact opaque and the raw misc
++        // culler. Resolve after this slot's fence, not by stalling presentation.
++        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
++        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
++        b.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
++        vkCmdPipelineBarrier(frame.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             0,1,&b,0,nullptr,0,nullptr);
++        const VkBufferCopy a{0,0,4},m{0,4,4};
++        if(compactDraws_)vkCmdCopyBuffer(frame.cmd,f.opaqueCount.buffer(),meshTrace.buffer.buffer(),1,&a);
++        vkCmdCopyBuffer(frame.cmd,f.miscCount.buffer(),meshTrace.buffer.buffer(),1,&m);
++        b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
++        vkCmdPipelineBarrier(frame.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
++                             0,1,&b,0,nullptr,0,nullptr);
++        meshTrace.frame=tracedFrame;
++    }
+     stamp(3);
+ }
+ void VulkanLiveWorldRenderer::attachWorld(Chunk_Manager& /*manager*/){
+@@ -437,6 +475,7 @@
+     opaquePipeline_.shutdown();miscPipeline_.shutdown();alphaSort_.shutdown();
+     sceneLights_.shutdown();
+     skyPipeline_.shutdown();
++    for(auto& trace:traceReadback_){trace.buffer.destroy();trace.frame=0;}
+     for(auto& frame:indirect_){
+         frame.miscCuller.shutdown();frame.opaqueCuller.shutdown();
+         frame.misc.destroy();frame.opaque.destroy();
+--- a/src/rendering/vulkan/core/VulkanGameMirror.cpp
++++ b/src/rendering/vulkan/core/VulkanGameMirror.cpp
+@@ -1,3 +1,4 @@
++#include "utils/profiling/Mesh_Trace.h"
+ #include "rendering/vulkan/core/VulkanGameMirror.h"
+ 
+ #include <glm/gtc/type_ptr.hpp>
+@@ -146,7 +147,10 @@
+     const auto frustum = GpuFrustum::fromVulkanViewProjection(data);
+     std::copy_n(data,16,worldView_.vp.begin());
+     scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,vignetteStrength_,fxaa_,grain_,skyBodies_,clear_,ui_,items_,entities_,pointLights_,floraDistance_,chunkFade_,rain_,wet_);
++    const auto preceding=runtime_.framesPresented();
+     runtime_.endFrame(frame);
++    if(Mesh_Trace::on() && drawWorld_ && runtime_.framesPresented()!=preceding)
++        Mesh_Trace::event("vk_present",Mesh_Trace::vkFrame.load(std::memory_order_relaxed));
+ } catch (...) {
+     // recordFrame may already have changed the CPU stream/mesh tables, even
+     // when no queue submission happened. Never re-enter that scene; Game's
+--- /dev/null
++++ b/src/utils/profiling/Mesh_Trace.h
+@@ -0,0 +1,22 @@
++#pragma once
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdint>
++#include <cstdlib>
++
++namespace Mesh_Trace {
++inline bool on() noexcept {static const bool enabled=std::getenv("OPTICRAFT_MESH_TRACE")!=nullptr;return enabled;}
++inline std::atomic<uint64_t> glFrame{}, vkFrame{};
++inline void event(const char* label,int64_t a=0,int64_t b=0,int64_t c=0,int64_t d=0,int64_t e=0,int64_t f=0) noexcept {
++    if(!on())return;
++    using namespace std::chrono;
++    const auto t=duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
++    std::fprintf(stderr,"MESHTRACE %lld %s %lld %lld %lld %lld %lld %lld\n",
++        (long long)t,label,(long long)a,(long long)b,(long long)c,(long long)d,(long long)e,(long long)f);
++}
++template<class P>
++inline void point(const char* label,const P& p,int64_t a=0,int64_t b=0,int64_t c=0) noexcept{
++    event(label,p.x,p.y,p.z,a,b,c);
++}
++}

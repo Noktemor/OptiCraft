@@ -116,7 +116,7 @@ void VulkanMiscPipeline::recordDraws(VkCommandBuffer cmd, VkDescriptorSet meshSe
                                      VkDescriptorSet atlasSet,VkDescriptorSet alphaSet, const WorldViewParams& view,
                                      VkBuffer commands, VkDeviceSize offset, uint32_t count,
                                      bool alpha, bool multiDraw,
-                                     uint32_t maxIndirectCount,VkDescriptorSet sceneLights) const {
+                                     uint32_t maxIndirectCount,VkDescriptorSet sceneLights,VkBuffer countBuffer) const {
     if (!count) return;
     if (!device_ || !cmd || !meshSet || !atlasSet || !commands ||
         offset % alignof(VkDrawIndirectCommand))
@@ -127,6 +127,10 @@ void VulkanMiscPipeline::recordDraws(VkCommandBuffer cmd, VkDescriptorSet meshSe
     const VkDescriptorSet sets[4]{meshSet, atlasSet,alphaSet,sceneLights};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 4, sets, 0, nullptr);
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(view), &view);
+    if(countBuffer&&count<=maxIndirectCount){
+        vkCmdDrawIndirectCount(cmd,commands,offset,countBuffer,0,count,sizeof(VkDrawIndirectCommand));
+        return;
+    }
     if (multiDraw) {
         const uint32_t limit=std::max(1u,maxIndirectCount);
         for(uint32_t first=0;first<count;){

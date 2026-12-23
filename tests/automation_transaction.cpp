@@ -73,13 +73,15 @@ static bool check(bool ok,const char* name,int& total,int& passed){
 
 using B=Block_Types;using E=Block_Entity_Type;
 using Deadlines=std::map<K,uint64_t>;
-static void push(Deadlines& deadlines,Block_Entity& src,Block_Entity& dst,bool receiver_ticked){
+static void push(Deadlines& deadlines,Block_Entity& src,Block_Entity& dst,bool receiver_ticked,const Hopper_Schedule::Resident_Order& resident){
  const K sender{0,0,0}, receiver{1,0,0};
 #ifdef BASELINE
  if(Hopper::push(src,dst,false,Smelting_Registry::get_instance())){deadlines[receiver]=receiver_ticked?107:108;deadlines[sender]=108;}
 #else
  Hopper_Schedule::Deadline_Admission a(deadlines,sender),b(deadlines,receiver);
- if(Hopper::push(src,dst,false,Smelting_Registry::get_instance())){a.commit(108);b.commit(receiver_ticked?107:108);}
+ if(Hopper::push(src,dst,false,Smelting_Registry::get_instance())){
+  a.commit(108);b.commit(100+Hopper_Schedule::empty_receiver_delay(resident,receiver,100));
+ }
 #endif
 }
 static bool pending(Logic_Manager& logic){std::stringstream s;logic.save(s);return s.good()&&s.str().find("\nA ")!=std::string::npos;}
@@ -88,13 +90,21 @@ int main(){int total=0,passed=0;auto ck=[&](bool b,const char* n){check(b,n,tota
  // Instantiate fixture registry before arming allocation failure.
  (void)Smelting_Registry::get_instance();(void)get_block_props(B::Stone);
  for(int budget=0;budget<4;++budget){auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);src.slots[0]={B::Stone,2};src.slots[0].custom_name=std::string(100,'x');src.slots[0].enchant_fortune=2;Deadlines deadlines;
- bool failed=false;allocation_fail=budget;try{push(deadlines,src,dst,false);}catch(const std::bad_alloc&){failed=true;}allocation_fail=-1;
+ bool failed=false;Hopper_Schedule::Resident_Order resident;resident.insert({0,0,0});resident.insert({1,0,0});
+ resident.tick(100,[&](const K& at){if(at!=K{0,0,0})return;
+  allocation_fail=budget;try{push(deadlines,src,dst,false,resident);}catch(const std::bad_alloc&){failed=true;}allocation_fail=-1;
+ });
  ck(!failed||(src.slots[0].count==2&&dst.slots[0].is_empty()&&deadlines.empty()),"allocation failure preserves stacks and deadlines");
  ck(failed||(src.slots[0].count==1&&dst.slots[0].count==1&&Item_Stack_Transfer::same(src.slots[0],dst.slots[0])&&deadlines.size()==2),"metadata and deadlines committed");
  }
- for(bool ticked:{false,true}){auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);src.slots[0]={B::Stone,1};Deadlines deadlines;push(deadlines,src,dst,ticked);ck(src.slots[0].is_empty()&&dst.slots[0].count==1&&deadlines.at({0,0,0})==108&&deadlines.at({1,0,0})==(ticked?107:108),"7/8 tick deadlines");}
- {auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);Deadlines deadlines;push(deadlines,src,dst,false);ck(deadlines.empty(),"no idle deadline leak");}
- {auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);src.slots[0]={B::Stone,1};for(auto& x:dst.slots)x={B::Stone,64};Deadlines deadlines;push(deadlines,src,dst,false);ck(deadlines.empty()&&src.slots[0].count==1,"full destination no mutation");}
+ // Oracle: both real visit orders receive seven remaining absolute ticks,
+ // while sender's deadline remains eight.
+ for(bool ticked:{false,true}){auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);src.slots[0]={B::Stone,1};Deadlines deadlines;Hopper_Schedule::Resident_Order resident;
+ if(ticked)resident.insert({1,0,0});resident.insert({0,0,0});if(!ticked)resident.insert({1,0,0});
+ resident.tick(100,[&](const K& at){if(at==K{0,0,0})push(deadlines,src,dst,ticked,resident);});
+ ck(src.slots[0].is_empty()&&dst.slots[0].count==1&&deadlines.at({0,0,0})==108&&deadlines.at({1,0,0})==107,"absolute seven-tick receiver deadline");}
+ {auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);Deadlines deadlines;Hopper_Schedule::Resident_Order resident;push(deadlines,src,dst,false,resident);ck(deadlines.empty(),"no idle deadline leak");}
+ {auto src=Block_Entity::make(E::Hopper),dst=Block_Entity::make(E::Hopper);src.slots[0]={B::Stone,1};for(auto& x:dst.slots)x={B::Stone,64};Deadlines deadlines;Hopper_Schedule::Resident_Order resident;push(deadlines,src,dst,false,resident);ck(deadlines.empty()&&src.slots[0].count==1,"full destination no mutation");}
  // Exercise the REAL scheduler on fixture worlds. The callback models item publication.
  for(auto type:{B::Copper_Dropper,B::Copper_Dispenser})for(int mode=0;mode<3;++mode){
    World world;world.loaded_chunks.insert({0,0,0});Logic_Manager logic;

@@ -1,0 +1,12 @@
+setblock 23 96 40 minecraft:air
+setblock 16 96 88 minecraft:air
+setblock 55 96 104 minecraft:redstone_block
+setblock 24 108 39 minecraft:air
+setblock 24 108 80 minecraft:air
+setblock 56 108 103 minecraft:redstone_block
+setblock 25 120 40 minecraft:air
+setblock 32 120 88 minecraft:air
+setblock 57 120 104 minecraft:redstone_block
+setblock 24 132 41 minecraft:air
+setblock 24 132 96 minecraft:air
+setblock 56 132 105 minecraft:redstone_block

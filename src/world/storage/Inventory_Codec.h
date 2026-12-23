@@ -1,6 +1,7 @@
 #pragma once
 #include "world/storage/World_Transaction.h"
 #include "entities/player/Inventory.h"
+#include "world/enchanting/Enchant_Catalog.h"
 
 // Canonical resource state. UI palette/page and infinite cursor are not owned
 // resources. Strict validation: never clamp or silently discard malformed data.
@@ -11,49 +12,118 @@ inline std::array<int,7> enchantments(const Item_Stack& s) noexcept {
             s.enchant_protection,s.enchant_looting,s.enchant_feather_falling};
 }
 inline constexpr size_t coffer_slots=27;
-inline constexpr size_t max_coffer_bytes=coffer_slots*120+1;
+inline constexpr size_t max_coffer_bytes=coffer_slots*(Player_Book::max_bytes+18)+1;
+static_assert(max_coffer_bytes<=UINT16_MAX);
 inline bool coffer_bytes_valid(std::string_view bytes);
 inline bool valid(const Item_Stack& s) {
-    if(!valid_survey_ref(s))return false;
+    if(!valid_book_payload(s)||!valid_survey_ref(s)||!valid_anvil_work(s)||!Enchanting::valid_registered_ranks(s))return false;
     if(s.coffer&&(s.type!=Block_Types::Rift_Coffer||s.count!=1||!coffer_bytes_valid(*s.coffer)))return false;
     const auto e=enchantments(s);
-    if(s.type==Block_Types::Air) return s.count==0&&s.damage==0&&s.custom_name.empty()&&e==std::array<int,7>{};
+    if(s.type==Block_Types::Air) return s.count==0&&s.damage==0&&s.custom_name.empty()&&!Enchanting::has_rank_data(s);
     const auto id=static_cast<Block_ID>(s.type);
     const auto& registry=Block_Registry::get_instance();
     if(!registry.is_known(id)||registry.is_reserved(id)||s.count<1||s.count>max_stack_for(s.type)||s.damage<0) return false;
-    constexpr std::array<int,7> caps{3,5,3,5,5,3,4};
-    for(size_t i=0;i<e.size();++i) if(e[i]<0||e[i]>caps[i]) return false;
     const int64_t base=get_block_props(s.type).max_durability;
     if(base<=0 ? s.damage!=0 : s.damage>=base+base*e[0]/2) return false;
     return s.custom_name.size()<=96&&sanitize_item_name(s.custom_name)==s.custom_name;
 }
+inline constexpr uint8_t bow_force_tag=100;
+inline constexpr uint8_t water_call_tag=101;
+inline constexpr uint8_t wide_swing_tag=102;
+inline constexpr uint8_t rank_list_tag=103;
+inline constexpr uint8_t anvil_work_tag=104,anvil_work_version=1;
 inline bool put_stack(std::string& out,const Item_Stack& s) {
     if(!valid(s)) return false;
     if(s.type==Block_Types::Air) {detail::put(out,uint8_t{0});return true;}
-    detail::put(out,uint8_t(s.survey_id?3:s.coffer?2:1));detail::put(out,static_cast<uint16_t>(s.type));
+    const auto ranks=Enchanting::rank_rows(s);
+    if(!ranks) return false;
+    const uint8_t tag=s.book?11:s.survey_id?3:s.coffer?2:1;
+    if(s.anvil_work){
+        detail::put(out,anvil_work_tag);
+        detail::put(out,anvil_work_version);
+        detail::put(out,s.anvil_work);
+    }
+    // Ranked rows are generic: count + sorted (ID, rank) bytes, followed
+    // by an unextended base tag/body with no legacy fixed-rank bytes.
+    if(ranks->count){
+        detail::put(out,rank_list_tag);
+        detail::put(out,static_cast<uint8_t>(ranks->count));
+        for(std::size_t i=0;i<ranks->count;++i){
+            detail::put(out,ranks->rows[i].id);
+            detail::put(out,ranks->rows[i].rank);
+        }
+    }
+    detail::put(out,static_cast<uint8_t>(tag));detail::put(out,static_cast<uint16_t>(s.type));
     detail::put(out,static_cast<uint8_t>(s.count));detail::put(out,static_cast<uint32_t>(s.damage));
-    for(int e:enchantments(s)) detail::put(out,static_cast<uint8_t>(e));
+    if(!ranks->count)for(int e:enchantments(s))detail::put(out,static_cast<uint8_t>(e));
     detail::put(out,static_cast<uint8_t>(s.custom_name.size()));out.append(s.custom_name);
+    if(s.book){detail::put(out,static_cast<uint16_t>(s.book->size()));out.append(*s.book);}
     if(s.survey_id)detail::put(out,s.survey_id);
     if(s.coffer){detail::put(out,static_cast<uint16_t>(s.coffer->size()));out.append(*s.coffer);}
     return true;
 }
-inline bool get_stack(detail::Reader& r,Item_Stack& s,bool can_contain_coffer=true) {
-    uint8_t tag; if(!r.get(tag)||tag>3||(!can_contain_coffer&&tag==2)) return false;
-    if(!tag){s=Item_Stack{};return true;}
+inline bool get_stack(detail::Reader& r,Item_Stack& output,bool can_contain_coffer=true) {
+    uint8_t tag,bow_force=0,water_call=0,sweep=0;
+    if(!r.get(tag)||tag>anvil_work_tag)return false;
+    uint8_t work=0;
+    if(tag==anvil_work_tag){
+        uint8_t version=0;
+        if(!r.get(version)||version!=anvil_work_version||!r.get(work)||!work||work>max_anvil_work||
+           !r.get(tag)||!tag||tag>rank_list_tag)return false;
+    }
+    Enchanting::Rank_List ranks{};
+    if(tag==rank_list_tag){
+        uint8_t count;
+        if(!r.get(count)||count==0||count>Enchanting::rank_capacity)return false;
+        ranks.count=count;
+        for(std::size_t i=0;i<ranks.count;++i)
+            if(!r.get(ranks.rows[i].id)||!r.get(ranks.rows[i].rank))return false;
+        if(!r.get(tag)||(tag!=1&&tag!=2&&tag!=3&&tag!=11))return false;
+    }
+    // Read-only bridge for the positional tags used through Stage112.
+    if(tag==wide_swing_tag){
+        if(!r.get(sweep)||sweep<1||sweep>3||!r.get(tag)||tag>water_call_tag)return false;
+    }
+    if(tag==water_call_tag){
+        if(!r.get(water_call)||water_call<1||water_call>3||!r.get(tag)||tag>bow_force_tag)return false;
+    }
+    if(tag==bow_force_tag){
+        if(!r.get(bow_force)||bow_force<1||bow_force>5||!r.get(tag)||tag>=bow_force_tag)return false;
+    }
+    if((sweep||water_call||bow_force)&&(tag==0||tag==2||tag==3||tag==11))return false;
+    if(!can_contain_coffer&&tag==2)return false;
+    if(!tag){output=Item_Stack{};return true;}
     uint16_t id;uint8_t count,n;uint32_t damage;std::array<uint8_t,7> e{};
     if(!r.get(id)||!id||!r.get(count)||!r.get(damage)||damage>static_cast<uint32_t>(INT32_MAX)) return false;
-    for(auto& v:e) if(!r.get(v))return false;
+    if(!ranks.count)for(auto& v:e)if(!r.get(v))return false;
     std::string_view name;if(!r.get(n)||n>96||!r.take(n,name))return false;
-    s=Item_Stack{static_cast<Block_Types>(id),count,static_cast<int>(damage),e[0],e[1],e[2],e[3],e[4],e[5],e[6],std::string(name)};
-    if(!can_contain_coffer&&s.type==Block_Types::Rift_Coffer)return false;
+    Item_Stack s{static_cast<Block_Types>(id),count,static_cast<int>(damage),e[0],e[1],e[2],e[3],e[4],e[5],e[6],std::string(name)};
+    s.enchant_bow_force=bow_force;
+    s.enchant_water_call=water_call;
+    s.enchant_sweep=sweep;
+    if(!valid_bow_force(s)||!valid_water_call(s)||!valid_sweep(s)||(!can_contain_coffer&&s.type==Block_Types::Rift_Coffer))return false;
+    if(tag==4||(tag>=8&&tag<=10))s.enchant_silk_touch=1;
+    if(tag>=5&&tag<=10)s.enchant_deep_breath=tag-(tag>=8?7:4);
+    if(tag>=52){
+        const int bits=tag-52;s.enchant_depth_grip=1;s.enchant_mending=bits/24;s.enchant_frost_step=(bits%24)>>3;
+        s.enchant_deep_breath=(bits>>1)&3;s.enchant_silk_touch=bits&1;
+    }
+    else if(tag>=28){const int bits=tag-28;s.enchant_mending=1;s.enchant_frost_step=bits>>3;
+        s.enchant_deep_breath=(bits>>1)&3;s.enchant_silk_touch=bits&1;}
+    else if(tag>=12){const int bits=tag-12;s.enchant_frost_step=1+(bits>>3);
+        s.enchant_deep_breath=(bits>>1)&3;s.enchant_silk_touch=bits&1;}
+    if(tag==11){uint16_t n;std::string_view b;if(!is_player_book(s.type)||!r.get(n)||n>Player_Book::max_bytes||!r.take(n,b))return false;s.book=std::make_shared<const std::string>(b);}
     if(tag==3&&(!(s.type==k_filled_survey_map)||!r.get(s.survey_id)))return false;
     if(tag==2){
         uint16_t size;std::string_view bytes;
         if(s.type!=Block_Types::Rift_Coffer||!r.get(size)||size>max_coffer_bytes||!r.take(size,bytes)||!coffer_bytes_valid(bytes))return false;
         s.coffer=std::make_shared<const std::string>(bytes);
     }
-    return valid(s);
+    s.anvil_work=work;
+    if(ranks.count&&!Enchanting::restore_rank_rows(s,{ranks.rows.data(),ranks.count}))return false;
+    if(!valid(s))return false;
+    output=std::move(s);
+    return true;
 }
 inline bool coffer_bytes_valid(std::string_view bytes) {
     if(bytes.empty()||bytes.size()>max_coffer_bytes)return false;

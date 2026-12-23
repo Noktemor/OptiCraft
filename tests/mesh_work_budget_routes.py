@@ -31,9 +31,9 @@ checks={
  'urgent request suffix retained':ordered(flush,'m_mesh_work_budget.can_admit(true)','m_urgent_mesh_list.front()','enqueue_mesh_rebuild','m_urgent_mesh_set.erase','m_urgent_mesh_list.pop_front()'),
  'capture planning does not flood generation': 'enqueue_chunk_load(' not in planning and 'm_requested_chunks.size()<max_inflight_chunks()' in pump,
  'capture drains deferred urgent requests':ordered(pump,'if (phase == Capture_Phase::Meshing)','flush_urgent_mesh_rebuilds()','m_urgent_mesh_list.empty()'),
- 'emergency pauses backlog construction':ordered(c.split('void Chunk_Manager::load_around(',1)[1],'if (cap == 0) { m_load_backlog = true; return; }','columns.reserve'),
+ 'emergency pauses backlog construction':ordered(c.split('void Chunk_Manager::load_around(',1)[1],'if (cap == 0) { m_column_backlog_generation=0; m_load_backlog = true; return; }','columns.reserve'),
  'emergency pauses GPU-only offers':ordered(c.split('void Chunk_Manager::pump_gpu_visual_streaming()',1)[1],'m_mesh_work_budget.generation_capacity(1) == 0','offer_gpu_generation(p,gpu_budget)'),
- 'emergency releases unsubmitted coordinate storage':ordered(body('void Chunk_Manager::refresh_host_work_budget()','void Chunk_Manager::update_player_position('),'m_mesh_work_budget.emergency_memory() && !capture_active()','std::vector<Chunk_Column_Job>{}.swap(m_column_load_backlog)','std::vector<glm::ivec3>{}.swap(m_gpu_visual_backlog)','m_column_backlog_generation = m_gpu_visual_generation = 0','m_load_backlog = true'),
+ 'emergency releases unsubmitted coordinate storage':ordered(body('void Chunk_Manager::refresh_host_work_budget()','void Chunk_Manager::update_player_position('),'m_mesh_work_budget.emergency_memory() && !capture_active()','std::vector<Chunk_Residency::Column>{}.swap(m_column_load_backlog)','m_gpu_visual_backlog.release()','m_column_backlog_generation = m_gpu_visual_generation = 0','m_load_backlog = true'),
  'emergency preserves accepted CPU generation dependencies':ordered(body('void Chunk_Manager::refresh_host_work_budget()','void Chunk_Manager::update_player_position('),'if (m_world_generator && m_requested_chunks.empty())','release_unused_generation_regions()'),
  'stationary recovery rebuilds both worklists':ordered(c.split('void Chunk_Manager::load_around(',1)[1],'m_column_backlog_generation == m_generation_id','if (!backlog_matches)','m_gpu_visual_generation != m_generation_id','if(gpu_window_changed)'),
  'urgent lane finite':ordered(collector,'processed_urgent < Mesh_Work_Budget::urgent_drain_limit','m_completed_urgent_mesh_jobs.try_pop','if (is_urgent) ++processed_urgent','m_completed_mesh_jobs.try_pop'),
@@ -54,9 +54,10 @@ code=r'''
 constexpr size_t capture_max_finished_meshes_per_frame=128;
 struct Pos {int x=0,y=0,z=0;};
 namespace glm {using ivec3=Pos;}
-struct Meshes {bool urgent_update=false;};
+namespace Mesh_Trace { void point(const char*,Pos,uint64_t,size_t){} }
+struct Meshes {bool urgent_update=false;std::vector<int> gpu_words;};
 struct Mesh_Result {Pos position; uint64_t generation_id=1; Meshes meshes; uint64_t dirty_epoch=0,instance_id=1,seq=1; bool urgent=false,failed=false;};
-struct Chunk { uint64_t instance=1, seq=1, dirty=0; int applied=0,marked=0;
+struct Chunk { Meshes get_meshes(){return {};} uint64_t instance=1, seq=1, dirty=0; int applied=0,marked=0;
  uint64_t get_instance_id(){return instance;} uint64_t get_mesh_seq_issued(){return seq;} uint64_t get_dirty_epoch(){return dirty;}
  bool is_geometry_dirty(){return true;} bool apply_mesh(Meshes){++applied;return true;} void mark_mesh_dirty(){++marked;}void mark_light_dirty(){++marked;}
 };

@@ -47,6 +47,10 @@ struct EntityAnimationSample {
     float yaw=0.f,roll=0.f,pivot=0.f,scale=1.f,pitch=0.f;
     std::shared_ptr<const EntityRig> rig;
     std::vector<EntityJointSample> joints;
+    // Explicit quaternion root for a prop with its own independently captured
+    // placement and pose (e.g. a weapon moving from a floor to a hand socket).
+    bool quaternion_root=false;
+    std::array<float,4> root_rotation{1.f,0.f,0.f,0.f};
 };
 struct EntityDraw {
     std::shared_ptr<const EntityAsset> asset;EntityPose pose;std::string hiddenMaterial;Entity_Visual_Motion motion;

@@ -19,6 +19,7 @@ using Block_ID = uint16_t;
 // Ёмкость реестра (см. Block_Registry) больше не привязана к этому enum — id 11 и выше можно
 // добавлять чисто через assets/blocks.json без изменения C++ и без пересборки под новый Count.
 enum class Block_Types : Block_ID {
+    Scribe_Shelf = 1276, Trail_Saddle = 1277, Root_Guide = 1278, Beacon_Arrow = 1279, Updraft_Draught = 1280,
     Air = 0,
     Grass = 1,
     Dirt = 2,
@@ -83,6 +84,32 @@ enum class Block_Types : Block_ID {
 
     // Земледелие. Стадии роста — отдельные блоки (так проще рисовать флору и хранить в чанках).
     Tamped_Path = 1054,
+    Wooden_Bowl = 1055, Forest_Stew = 1056, Fish_Chowder = 1057,
+    Beetroot_Seeds = 1058, Beetroot = 1059,
+    Beetroot_Crop_0 = 1060, Beetroot_Crop_1 = 1061, Beetroot_Crop_2 = 1062, Beetroot_Crop_3 = 1063,
+    Beetroot_Soup = 1064, Pumpkin_Pie = 1065, Gold_Nugget = 1066, Golden_Carrot = 1067,
+    Cocoa_Beans = 1068, Cookie = 1069, Cocoa_Pod_First = 1070, Cocoa_Pod_Last = 1081,
+    Raw_Mutton = 1177, Cooked_Mutton = 1178, Wayfarer_Compass = 1179, Solar_Clock = 1180,
+    Soot_Ink = 1230, Quill_Draft = 1231, Sealed_Book = 1232, Frost_Sheet = 1233,
+    Raw_Rabbit = 1082, Cooked_Rabbit = 1083, Rabbit_Hide = 1084, Rabbit_Foot = 1085,
+    Rabbit_Stew = 1086, Brown_Mushroom = 1087, Mushroom_Stew = 1088, Dandelion = 1089,
+    Glistering_Melon = 1090, Healing_Draught = 1091, Healing_Draught_II = 1092,
+    Healing_Splash = 1093, Healing_Splash_II = 1094,
+    Nether_Wart = 1095, Soul_Sand = 1096,
+    Nether_Wart_0 = 1097, Nether_Wart_1 = 1098, Nether_Wart_2 = 1099, Nether_Wart_3 = 1100,
+    Nether_Wart_Block = 1101, Nether_Brick = 1102, Nether_Bricks = 1103, Red_Nether_Bricks = 1104,
+    Spider_Eye = 1105, Fermented_Spider_Eye = 1106,
+    Harming_Draught = 1107, Harming_Draught_II = 1108, Harming_Splash = 1109, Harming_Splash_II = 1110,
+    Quartz_Crystal = 1111, Quartz_Block = 1112, Chiseled_Quartz = 1113, Quartz_Pillar = 1114,
+    Quartz_Slab = 1115, Quartz_Stairs = 1116, Nether_Brick_Slab = 1117,
+    Nether_Brick_Stairs = 1118, Nether_Brick_Fence = 1119, Rotten_Flesh = 1120,
+    Glowstone = 1121, Glowstone_Dust = 1122,
+    Prismarine_Shard = 1123, Prismarine_Crystals = 1124, Prismarine = 1125,
+    Prismarine_Bricks = 1126, Dark_Prismarine = 1127, Sea_Lantern = 1128,
+    End_Stone_Bricks = 1129, Chorus_Fruit = 1130, Popped_Chorus_Fruit = 1131,
+    Purpur_Block = 1132, Purpur_Pillar = 1133, Purpur_Slab = 1134, Purpur_Stairs = 1135, Chorus_Plant = 1136,
+    Legacy_Purpur_Perch = 1137, Legacy_Shell_Fragment = 1138, Legacy_Bolt_Fragment = 1139,
+    Black_Dye = 462,
     Farmland = 59,          // грядка (сухая)
     Farmland_Wet = 60,      // грядка рядом с водой (только вид; рост считает Crop_Manager)
     Wild_Farmland = 61,     // дикая грядка из генерации мира — исчезает, когда урожай собран
@@ -126,7 +153,7 @@ enum class Block_Types : Block_ID {
     Sugar_Cane = 505, Paper = 506, Book = 507,
     // Registered enchanting tiers.
     Enchanting_Table_II = 508, Enchanting_Table_III = 509, Enchanting_Table_IV = 510,
-    Anvil = 678, Enchanted_Book = 679,
+    Anvil = 678, Enchanted_Book = 679, Chipped_Anvil = 1257, Damaged_Anvil = 1258,
     Shears = 439,
     Pig_Spawn_Egg = 491,
     Cow_Spawn_Egg = 492,
@@ -171,7 +198,7 @@ enum class Block_Types : Block_ID {
     Extended_Splash_First = 830, Extended_Splash_Last = 839,
     Crested_Whistler_Spawn_Egg = 840,
     Rift_Airfoil = 841, Wind_Capsule = 842,
-    Rift_Coffer = 843, Row_Boat = 924, Armor_Display = 925, Item_Frame = 926,
+    Rift_Coffer = 843, Row_Boat = 924, Armor_Display = 925, Item_Frame = 926, Wall_Art = 1176,
     Copper_Cell = 965, Detector_Rail = 966, Detector_Rail_On = 967,
     Powered_Rail = 968, Powered_Rail_On = 969, Copper_Resonator = 970, Activator_Rail = 971, Activator_Rail_On = 972, Tension_Hook = 973, Tension_Thread = 974, Memory_Lantern = 975, Memory_Lantern_On = 976, Amber_Resin = 977, Signal_Target = 978, Echo_Sensor = 979, Tuned_Echo = 980, Echo_Crystal = 981, Copper_Assembler = 982, Signal_Chest = 983,
     Record_Player = 927, Dawn_Disc = 928, Rift_Disc = 929, Cinder_Disc = 930, Mob_Name_Tag = 936, Golden_Apple = 937, Enchanted_Golden_Apple = 938, Iron_Bucket = 939, Milk_Bucket = 940, Water_Bucket = 941, Lava_Bucket = 942, Cake = 943,
@@ -231,6 +258,8 @@ enum class Block_Types : Block_ID {
     Copper_Meter = 680,
     Copper_Dispenser = 681, Copper_Dropper = 682, Copper_Daylight = 683,
     Dungeon_Spawner = 684, // Руническая клетка: активирует охранников подземелья.
+    Lightning_Rod = 1281,
+    Bell = 425, Lectern = 427,
     Mine_Rail = 415, Mine_Lantern = 416, // Рельсы и фонарь заброшенных шахт.
 
     // Мантийный камень: нижний слой мира, нельзя сломать и взорвать (аналог бедрока).
@@ -313,6 +342,24 @@ enum class Block_Types : Block_ID {
     Moon_Mantle = 1017,
     Moon_Amulet = 1018,
 
+    Anchor_Vault = 1237, Pack_Donkey_Spawn_Egg = 1238,
+    Weakness_Draught = 1239, Weakness_Splash = 1240,
+    Amber_Festival_Light = 1241, Azure_Festival_Light = 1242, Ruby_Festival_Light = 1243,
+    Might_Draught = 1244, Might_Draught_II = 1245, Might_Draught_Extended = 1246,
+    Might_Splash = 1247, Might_Splash_II = 1248, Might_Splash_Extended = 1249,
+    Might_Lingering = 1250, Might_Lingering_II = 1251, Might_Lingering_Extended = 1252,
+    Might_Arrow = 1253, Might_Arrow_II = 1254, Might_Arrow_Extended = 1255,
+    Infested_Stone = 1256,
+    Knight_Challenge_Seal = 1259, // retired; kept as an inert legacy inventory item
+    Rift_Watch_Sigil = 1260, Rift_Watch_Core = 1261,
+    Weakness_Draught_Extended = 1262, Weakness_Splash_Extended = 1263,
+    Weakness_Lingering = 1264, Weakness_Lingering_Extended = 1265,
+    Weakness_Arrow = 1266, Weakness_Arrow_Extended = 1267,
+    Healing_Lingering = 1268, Healing_Lingering_II = 1269,
+    Harming_Lingering = 1270, Harming_Lingering_II = 1271,
+    Healing_Arrow = 1272, Healing_Arrow_II = 1273,
+    Harming_Arrow = 1274, Harming_Arrow_II = 1275,
+
     Count = 257 // старый размер именованной части enum, НЕ предел реестра
 };
 
@@ -363,7 +410,8 @@ enum class Block_Shape : uint8_t {
     CopperTorchPost = 35,
     TensionHook = 36, TensionThread = 37,
     TampedPath = 38,
-    Count = 39
+    CocoaFirst = 39, CocoaLast = 50,
+    Count = 51
 };
 
 enum class Block_Mesh_Style : uint8_t {

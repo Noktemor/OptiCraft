@@ -113,6 +113,7 @@ struct Mob_Vertex {
 // CPU assets are prepared before publication. GL upload is lazy and owner-only.
 // Use create() for shared ownership: final release may occur on a reader thread.
 class Boss_Motion_Rig;
+namespace Skeleton_Wake {class Rise_Rig;}
 class Mob_Model {
 public:
     Mob_Model() = default;
@@ -143,6 +144,7 @@ public:
     const Animation_Clip* find_animation(const std::string& name) const;
     bool has_animation(const std::string& name) const { return find_animation(name) != nullptr; }
     Boss_Motion_Rig& boss_motion_rig() const;
+    const Skeleton_Wake::Rise_Rig& skeleton_rise_rig() const;
 
     Texture* get_texture(const std::string& role) const;
 
@@ -211,6 +213,7 @@ private:
     glm::vec3 m_bounds_max{0.0f};
 
     mutable std::shared_ptr<Boss_Motion_Rig> m_boss_motion_rig;
+    mutable std::shared_ptr<const Skeleton_Wake::Rise_Rig> m_skeleton_rise_rig;
     std::vector<Mob_Bone> m_bones;
     std::vector<int> m_bone_eval_order;
     std::unordered_map<std::string, int> m_bone_name_to_index;

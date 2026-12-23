@@ -1,4 +1,6 @@
+#include "world/structures/Stone_Borer_Nest.h"
 #include "hud/Minimap.h"
+#include "world/storage/Minimap_Tile_Bytes.h"
 #include "hud/Minimap_Palette.h"
 #include "world/chunks/Chunk_Manager.h"
 #include <algorithm>
@@ -12,7 +14,7 @@
 
 namespace {
 constexpr uint32_t unknown=0x202631, cave_wall=0x303039;
-constexpr int max_tiles=768, max_surface_tiles=4096;
+constexpr int max_tiles=768, max_surface_tiles=int(Minimap_Tile_Bytes::max_tiles);
 constexpr int16_t no_height=std::numeric_limits<int16_t>::min();
 constexpr uint8_t no_light=255;
 uint64_t mix(uint64_t h,uint64_t v){return (h^v)*1099511628211ull;}
@@ -79,6 +81,7 @@ void Minimap::remove_nearest(glm::vec3 p){
     if(dist(*it)<=float(cells*(2<<zoom)/2)){waypoints_.erase(it);save();}
 }
 uint32_t Minimap::color_for(uint16_t id,int y,bool accurate){
+    id=static_cast<uint16_t>(Stone_Borer_Nest::disguise(static_cast<Block_Types>(id)));
     using B=Block_Types;auto b=static_cast<B>(id);uint32_t c=0x89867e;
     switch(b){
     case B::Water:c=0x376fbd;break;case B::Lava:c=0xf17b28;break;
@@ -109,15 +112,15 @@ void Minimap::refresh(Cache& cache,const Chunk_Manager& world,Key key,bool cave,
     }
     if(!any||(cave&&!chunks[floor_div(cave_y_,32)-Config::world_min_chunk_y])){ // GPU-only columns: compact resident summaries, not procedural estimates
         if((!cave&&gpu)||(cave&&gpuCave)){std::array<uint32_t,64> samples{};if(cave?gpuCave(key.first,key.second,cave_y_,samples):gpu(key.first,key.second,samples)){
-            auto& t=cache[key];t.used=clock_;auto before=t.pixels;bool was_ready=t.ready;t.ready=true;t.signature=0;
+            auto& t=cache[key];t.used=clock_;auto before=t.pixels;auto before_accurate=t.accurate_pixels;auto before_heights=t.heights;bool was_ready=t.ready;t.ready=true;t.signature=0;
             for(size_t i=0;i<samples.size();++i){auto v=samples[i];t.heights[i]=v==0xffffffffu?cave_y_:v?int(v>>16)+Config::world_min_y-1:no_height;t.light[i]=no_light;t.pixels[i]=v==0xffffffffu?cave_wall:v?color_for(uint16_t(v),t.heights[i]):unknown;t.accurate_pixels[i]=v==0xffffffffu?cave_wall:v?color_for(uint16_t(v),t.heights[i],true):unknown;}
-            if(!cave&&(!was_ready||before!=t.pixels))tiles_dirty_=true;
+            if(!cave&&(!was_ready||before!=t.pixels||before_accurate!=t.accurate_pixels||before_heights!=t.heights))tiles_dirty_=true;
             if(cache.size()>(cave?max_tiles:max_surface_tiles)){auto oldest=std::min_element(cache.begin(),cache.end(),[](const auto&a,const auto&b){return a.second.used<b.second.used;});cache.erase(oldest);}
         }}
         return;
     }
     auto& t=cache[key];auto elapsed=clock_-t.used;t.used=clock_;if(t.ready&&t.signature==sig&&(!light_overlay||elapsed<20))return;
-    auto before=t.pixels;auto before_heights=t.heights;bool was_ready=t.ready;
+    auto before=t.pixels;auto before_heights=t.heights;auto before_accurate=t.accurate_pixels;bool was_ready=t.ready;
     auto at=[&](int x,int y,int z)->Block_Types{const auto* c=chunks[floor_div(y,32)-Config::world_min_chunk_y];return c?c->get_block(x,y-floor_div(y,32)*32,z):Block_Types::Air;};
     for(int iz=0;iz<8;++iz)for(int ix=0;ix<8;++ix){
         int x=ix*4+2,z=iz*4+2;uint32_t color=unknown;int height=no_height;uint16_t block_id=0;
@@ -139,7 +142,7 @@ void Minimap::refresh(Cache& cache,const Chunk_Manager& world,Key key,bool cave,
         if(height!=no_height&&color!=cave_wall&&height<Config::world_max_y){int yy=height+1,cy=floor_div(yy,32);if(const auto* c=world.get_chunk(key.first,cy,key.second))t.light[index]=c->get_light(x,yy-cy*32,z);}
     }
     t.signature=sig;t.ready=true;
-    if(!cave&&(!was_ready||before!=t.pixels||before_heights!=t.heights))tiles_dirty_=true;
+    if(!cave&&(!was_ready||before!=t.pixels||before_heights!=t.heights||before_accurate!=t.accurate_pixels))tiles_dirty_=true;
     if(cache.size()>(cave?max_tiles:max_surface_tiles)){auto oldest=std::min_element(cache.begin(),cache.end(),[](const auto&a,const auto&b){return a.second.used<b.second.used;});cache.erase(oldest);}
 }
 void Minimap::tick(const Chunk_Manager& world,glm::vec3 p,const GpuTile& gpu,const GpuCaveTile& gpuCave){
@@ -238,10 +241,14 @@ std::filesystem::path Minimap::tile_path() const {auto p=path_;p+=".tiles";retur
 void Minimap::load_tiles(){
     std::ifstream in(tile_path(),std::ios::binary);uint32_t magic=0,seed=0,count=0;
     auto read=[&](auto& v){return bool(in.read(reinterpret_cast<char*>(&v),sizeof(v)));};
-    if(!read(magic)||!read(seed)||!read(count)||magic!=0x334d434f||seed!=seed_||count>max_surface_tiles)return;
+    if(!read(magic)||!read(seed)||!read(count)||magic!=Minimap_Tile_Bytes::magic||seed!=seed_||count>max_surface_tiles)return;
     Cache loaded;for(uint32_t i=0;i<count;++i){int32_t x,z;Tile t;if(!read(x)||!read(z)||!read(t.pixels)||!read(t.accurate_pixels)||!read(t.heights))return;
         t.light.fill(no_light);t.ready=true;loaded[{x,z}]=t;}
     surface_=std::move(loaded);
+}
+std::optional<Minimap::Checkpoint_Tiles> Minimap::capture_checkpoint_tiles()const{
+    if(path_.empty()||(!tiles_dirty_&&!tile_save_.valid()))return {};
+    return Checkpoint_Tiles{tile_path(),Minimap_Tile_Bytes::encode(seed_,surface_)};
 }
 void Minimap::flush_tiles(bool wait){
     if(tile_save_.valid()){
@@ -249,15 +256,27 @@ void Minimap::flush_tiles(bool wait){
         try{tile_save_.get();}catch(...){tiles_dirty_=true;}
     }
     if(!tiles_dirty_||path_.empty())return;
-    auto path=tile_path();auto snapshot=surface_;uint32_t seed=seed_;
-    auto write=[path,snapshot=std::move(snapshot),seed]() {
-        auto tmp=path;tmp+=".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
-        auto put=[&](const auto& v){out.write(reinterpret_cast<const char*>(&v),sizeof(v));};
-        uint32_t magic=0x334d434f,count=uint32_t(snapshot.size());put(magic);put(seed);put(count);
-        for(const auto& [key,t]:snapshot){int32_t x=key.first,z=key.second;put(x);put(z);put(t.pixels);put(t.accurate_pixels);put(t.heights);}
-        out.close();if(!out)throw std::runtime_error("Minimap tile write failed");std::filesystem::rename(tmp,path);
-    };
-    try{if(wait)write();else tile_save_=std::async(std::launch::async,std::move(write));tiles_dirty_=false;}catch(...){tiles_dirty_=true;}
+    try{
+        const auto path=tile_path();
+        if(Minimap_Tile_Bytes::checkpoint_enabled()){
+            auto write=[path,bytes=Minimap_Tile_Bytes::encode(seed_,surface_)](){
+                auto tmp=path;tmp+=".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
+                out.write(bytes.data(),std::streamsize(bytes.size()));
+                out.close();if(!out)throw std::runtime_error("Minimap tile write failed");std::filesystem::rename(tmp,path);
+            };
+            if(wait)write();else tile_save_=std::async(std::launch::async,std::move(write));
+        }else{
+            auto write=[path,snapshot=surface_,seed=seed_]() {
+                auto tmp=path;tmp+=".tmp";std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
+                auto put=[&](const auto& v){out.write(reinterpret_cast<const char*>(&v),sizeof(v));};
+                uint32_t magic=Minimap_Tile_Bytes::magic,count=uint32_t(snapshot.size());put(magic);put(seed);put(count);
+                for(const auto& [key,t]:snapshot){int32_t x=key.first,z=key.second;put(x);put(z);put(t.pixels);put(t.accurate_pixels);put(t.heights);}
+                out.close();if(!out)throw std::runtime_error("Minimap tile write failed");std::filesystem::rename(tmp,path);
+            };
+            if(wait)write();else tile_save_=std::async(std::launch::async,std::move(write));
+        }
+        tiles_dirty_=false;
+    }catch(...){tiles_dirty_=true;}
 }
 bool Minimap::edit_named(const std::string& name,const std::function<void(Marker&)>& edit){
     for(auto& m:waypoints_)if(m.name==name){auto next=m;edit(next);if(next.name!=m.name||next.group.empty()||next.group.size()>40||next.symbol.size()>3||next.color>0xffffff||!std::isfinite(next.pos.x)||!std::isfinite(next.pos.y)||!std::isfinite(next.pos.z)||glm::any(glm::greaterThan(glm::abs(next.pos),glm::vec3(100000000.f))))return false;m=std::move(next);save();return true;}return false;

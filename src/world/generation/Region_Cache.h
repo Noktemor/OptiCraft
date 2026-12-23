@@ -11,6 +11,7 @@
 // Результат от порядка построения не зависит: регионы детерминированы по мировым координатам.
 
 #include <cstddef>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -24,9 +25,22 @@
 #include <thread>
 #include <stdexcept>
 
-template <typename T>
+template <typename T, bool TrackGlobal = false>
 class Region_Cache {
 public:
+    struct Usage { size_t ready=0, pending=0, payload_bytes=0; };
+    // Snapshot is O(1); contention is explicitly unknown, not zero.
+    std::optional<Usage> try_usage() const {
+        std::unique_lock lock(m_mutex,std::try_to_lock);
+        if(!lock)return std::nullopt;
+        return Usage{m_ready_count,m_entries.size()-m_ready_count,m_ready_bytes};
+    }
+    // Rolling sums for nested caches whose parent may no longer be resident.
+    static Usage global_usage() noexcept requires TrackGlobal {
+        return {s_global_ready.load(std::memory_order_relaxed),0,s_global_bytes.load(std::memory_order_relaxed)};
+    }
+    ~Region_Cache(){if constexpr(TrackGlobal)clear();}
+
     // build() вызывается без замка и возвращает std::unique_ptr<T> (или исключение).
     template <typename Build>
     std::shared_ptr<const T> get(int64_t key, size_t capacity, Build&& build) {
@@ -37,11 +51,15 @@ public:
             std::lock_guard<std::mutex> lock(m_mutex);
             const auto found = m_entries.find(key);
             if (found != m_entries.end()) {
-                if (found->second.builder == std::this_thread::get_id() &&
-                    found->second.future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                auto& entry=found->second;
+                if (entry.ready) {
+                    m_lru.splice(m_lru.begin(), m_lru, entry.lru);
+                    return entry.ready;
+                }
+                if (entry.builder == std::this_thread::get_id())
                     throw std::logic_error("Recursive build of the same generation region");
-                m_lru.splice(m_lru.begin(), m_lru, found->second.lru);
-                future = found->second.future;
+                m_lru.splice(m_lru.begin(), m_lru, entry.lru);
+                future = entry.future;
             } else {
                 promise.emplace();
                 future = promise->get_future().share();
@@ -64,6 +82,7 @@ public:
         try {
             std::shared_ptr<const T> value = build();
             if (!value) throw std::runtime_error("Region builder returned no data");
+            const size_t bytes=payload_size(*value);
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 promise->set_value(value);
@@ -71,7 +90,19 @@ public:
                 // A completed build from before clear() cannot evict the
                 // replacement generation's cached regions.
                 if (found != m_entries.end() && found->second.ticket == ticket) {
+                    // A completed entry needs a retained immutable value,
+                    // not a shared-state future. Waiters who copied the
+                    // pending future still own its state and result.
+                    found->second.ready=value;
+                    found->second.future=Future{};
+                    found->second.builder={};
+                    found->second.payload_bytes=bytes;
                     ++m_ready_count;
+                    m_ready_bytes+=bytes;
+                    if constexpr(TrackGlobal){
+                        s_global_ready.fetch_add(1,std::memory_order_relaxed);
+                        s_global_bytes.fetch_add(bytes,std::memory_order_relaxed);
+                    }
                     trim_ready_locked(capacity);
                 }
             }
@@ -92,30 +123,41 @@ public:
         }
     }
 
+    enum class Probe : uint8_t { Missing, Pending, Ready, Unknown };
+    // Forecast-only observation. Never waits on the cache lock or future,
+    // starts a builder, touches LRU or allocates. Unknown means skip optional
+    // work, not proof that terrain exists.
+    Probe probe(int64_t key)const{
+        std::unique_lock lock(m_mutex,std::try_to_lock);if(!lock)return Probe::Unknown;
+        const auto found=m_entries.find(key);if(found==m_entries.end())return Probe::Missing;
+        return found->second.ready?Probe::Ready:Probe::Pending;
+    }
+
     // Non-blocking readiness probe used by the chunk scheduler. A cold regional build
     // must never be started by a latency-sensitive chunk worker: the scheduler puts that
     // column behind a separate regional preparation task instead.
     bool is_ready(int64_t key) const {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto found = m_entries.find(key);
-        return found != m_entries.end() &&
-               found->second.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        return found != m_entries.end() && bool(found->second.ready);
     }
 
     // Return a retained ready value without starting or waiting for construction.
-    // Retaining the future under the lock also makes eviction after this check safe.
+    // Copying the immutable value under the lock makes later eviction safe.
     std::shared_ptr<const T> try_get(int64_t key) {
-        std::shared_future<std::shared_ptr<const T>> future;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            const auto found = m_entries.find(key);
-            if (found == m_entries.end() ||
-                found->second.future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-                return {};
-            m_lru.splice(m_lru.begin(), m_lru, found->second.lru);
-            future = found->second.future;
-        }
-        return future.get();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto found = m_entries.find(key);
+        if(found==m_entries.end()||!found->second.ready)return {};
+        m_lru.splice(m_lru.begin(), m_lru, found->second.lru);
+        return found->second.ready;
+    }
+
+    // Non-blocking immutable lease for advisory proof reuse. No LRU mutation.
+    std::shared_ptr<const T> peek_ready(int64_t key) const {
+        std::unique_lock lock(m_mutex,std::try_to_lock);
+        if(!lock)return {};
+        const auto found=m_entries.find(key);
+        return found==m_entries.end()?std::shared_ptr<const T>{}:found->second.ready;
     }
 
     // Emergency RAM reclamation. Keep unfinished builds and active reader leases.
@@ -126,15 +168,14 @@ public:
         size_t released = 0;
         for (auto cursor = m_lru.begin(); cursor != m_lru.end();) {
             const auto found = m_entries.find(*cursor);
-            const auto& future = found->second.future;
-            if (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready ||
-                future.get().use_count() != 1) {
+            const auto& ready = found->second.ready;
+            if (!ready || ready.use_count() != 1) {
                 ++cursor;
                 continue;
             }
+            forget_ready_locked(found->second);
             m_entries.erase(found);
             cursor = m_lru.erase(cursor);
-            --m_ready_count;
             ++released;
         }
         return released;
@@ -142,9 +183,13 @@ public:
 
     void clear() {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if constexpr(TrackGlobal){
+            s_global_ready.fetch_sub(m_ready_count,std::memory_order_relaxed);
+            s_global_bytes.fetch_sub(m_ready_bytes,std::memory_order_relaxed);
+        }
         m_lru.clear();
         m_entries.clear();
-        m_ready_count = 0;
+        m_ready_count = m_ready_bytes = 0;
     }
 
 private:
@@ -157,10 +202,26 @@ private:
         std::list<int64_t>::iterator lru;
         uint64_t ticket;
         std::thread::id builder;
+        size_t payload_bytes=0;
+        std::shared_ptr<const T> ready;
     };
     std::unordered_map<int64_t, Entry> m_entries;
     uint64_t m_next_ticket = 0;
-    size_t m_ready_count = 0;
+    size_t m_ready_count = 0, m_ready_bytes=0;
+    inline static std::atomic<size_t> s_global_ready{0},s_global_bytes{0};
+
+    static size_t payload_size(const T& value) noexcept {
+        if constexpr(requires{value.cache_payload_bytes();})return value.cache_payload_bytes();
+        else return sizeof(T);
+    }
+    void forget_ready_locked(const Entry& e) noexcept {
+        --m_ready_count;
+        m_ready_bytes-=e.payload_bytes;
+        if constexpr(TrackGlobal){
+            s_global_ready.fetch_sub(1,std::memory_order_relaxed);
+            s_global_bytes.fetch_sub(e.payload_bytes,std::memory_order_relaxed);
+        }
+    }
 
     // In-flight entries can temporarily exceed the LRU capacity by at most
     // the number of concurrent builders. Only completed entries are evictable.
@@ -170,10 +231,9 @@ private:
         while (m_ready_count > capacity && cursor != m_lru.begin()) {
             --cursor;
             const auto found = m_entries.find(*cursor);
-            if (found->second.future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-                continue;
+            if (!found->second.ready)continue;
+            forget_ready_locked(found->second);
             m_entries.erase(found);
-            --m_ready_count;
             cursor = m_lru.erase(cursor);
         }
     }

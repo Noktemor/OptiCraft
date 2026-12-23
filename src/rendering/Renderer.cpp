@@ -1,3 +1,4 @@
+#include "utils/profiling/Mesh_Trace.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -202,6 +203,7 @@ Renderer::~Renderer() {
     delete m_item_shader_ptr;
     if (m_item_vao) glDeleteVertexArrays(1, &m_item_vao);
     if (m_item_vbo) glDeleteBuffers(1, &m_item_vbo);
+    if (m_wall_map_texture) glDeleteTextures(1,&m_wall_map_texture);
     if (m_sky_quad_vao) glDeleteVertexArrays(1, &m_sky_quad_vao);
     if (m_sky_quad_vbo) glDeleteBuffers(1, &m_sky_quad_vbo);
     if (m_occlusion_cube_vao) glDeleteVertexArrays(1, &m_occlusion_cube_vao);
@@ -217,7 +219,7 @@ bool Renderer::initialize(const std::string& blocks_atlas_name) {
     }
     if (!m_sun_texture.load_from_file("assets/sky/sun_square.png", false, true) ||
         !m_moon_texture.load_from_file("assets/sky/moon_square.png", false, true) ||
-        !m_cloud_texture.load_from_file("assets/sky/clouds.png", false, false)) {
+        !m_cloud_texture.load_from_file("assets/sky/cloud_density.png", false, false)) {
         LOG_ERROR("Failed to load one or more sky textures");
         return false;
     }
@@ -422,7 +424,8 @@ void Renderer::render_dropped_items(const std::vector<Vertex>& vertices,
                                     const glm::mat4& view,
                                     const glm::mat4& projection,
                                     float ambient_intensity,
-                                    const glm::vec3& light_viewer,const glm::vec4& held_light) {
+                                    const glm::vec3& light_viewer,const glm::vec4& held_light,bool translucent,
+                                    std::span<const Wall_Map_Visual::Tile_Ptr> wall_maps) {
     if (vertices.empty() || !m_item_shader_ptr) return;
 
     if (m_item_vao == 0) {
@@ -456,16 +459,38 @@ void Renderer::render_dropped_items(const std::vector<Vertex>& vertices,
     m_item_shader_ptr->set_mat4("view", view);
     m_item_shader_ptr->set_mat4("projection", projection);
     m_item_shader_ptr->set_int("textureAtlas", 0);
+    m_item_shader_ptr->set_int("wallMaps",1);
+    if(!wall_maps.empty()){
+        using namespace Wall_Map_Visual;
+        glActiveTexture(GL_TEXTURE1);
+        if(!m_wall_map_texture){
+            constexpr GLsizei size=gl_tiles_per_axis*side;
+            glGenTextures(1,&m_wall_map_texture);
+            glBindTexture(GL_TEXTURE_2D,m_wall_map_texture);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_R32UI,size,size,0,GL_RED_INTEGER,GL_UNSIGNED_INT,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        }else glBindTexture(GL_TEXTURE_2D,m_wall_map_texture);
+        m_wall_map_upload.refresh(wall_maps,[](size_t at,const Pixels& rgb){
+            const unsigned slot=static_cast<unsigned>(at/tile_bytes);
+            glTexSubImage2D(GL_TEXTURE_2D,0,(slot%gl_tiles_per_axis)*side,
+                (slot/gl_tiles_per_axis)*side,side,side,GL_RED_INTEGER,GL_UNSIGNED_INT,rgb.data());
+        });
+        glActiveTexture(GL_TEXTURE0);
+    }
     m_item_shader_ptr->set_float("ambient", ambient_intensity);
     m_item_shader_ptr->set_vec3("light_viewer",light_viewer);
     m_item_shader_ptr->set_vec4("held_light",held_light);
+    m_item_shader_ptr->set_vec4("water_fog",m_water_fog);
     m_blocks_atlas_ptr->bind(0);
 
     glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
+    glDepthMask(translucent?GL_FALSE:GL_TRUE);
+    if(translucent){glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);}
     glDisable(GL_CULL_FACE); // спрайты двусторонние
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
     glEnable(GL_CULL_FACE);
+    if(translucent){glDepthMask(GL_TRUE);glDisable(GL_BLEND);}
     glBindVertexArray(0);
 }
 
@@ -1670,6 +1695,7 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
                         if (cap != 0u) res.gpu_pending_capacity_observed[j] = true;
                     }
                     res.gpu_pending_regrow = regrow;
+                    if(regrow && Mesh_Trace::on())Mesh_Trace::point("gl_gpu_overflow",rb.positions[i],rb.versions[i]);
                     if (!regrow) {
                         if (res.mesh_version == rb.versions[i]) {
                             // Commit is a CPU-side metadata swap only. GL commands already queued
@@ -1690,6 +1716,11 @@ void Renderer::poll_gpu_readbacks(bool wait_for_oldest) {
                                 std::fill_n(m_gpu_stream_counts.begin() + static_cast<std::ptrdiff_t>(old_base),
                                             kGpuStreams, 0u);
                                 m_gpu_free_handles.push_back(res.gpu_handle);
+                            }
+                            if(Mesh_Trace::on()) {
+                                uint64_t count=0;
+                                for(size_t j=0;j<kGpuStreams;++j)count+=m_gpu_readback_staging[i*kGpuStreams+j];
+                                if(count)Mesh_Trace::point("gl_gpu_publish",rb.positions[i],rb.versions[i],count);
                             }
                             res.gpu_handle = res.gpu_pending_handle;
                             res.gpu_pending_handle = -1;
@@ -1797,6 +1828,7 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
         uint8_t section_update_mask;
     };
     std::vector<Chunk_Upload> uploads;
+    uint32_t batch_kinds=0u;
     uploads.reserve(n);
 
     { OC_ZONE("submit: prep chunk headers (CPU)");
@@ -1948,6 +1980,7 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
         uint32_t gpu_kinds = static_cast<uint32_t>(meshes.gpu_kinds);
         if (chunk.flora_skip_render) gpu_kinds &= ~(1u << kKindFlora);
         if (geometry_kept) gpu_kinds = 0u;
+        batch_kinds|=gpu_kinds;
         header[1] = glm::uvec4(meshes.positive_faces_only ? 1u : 0u, gpu_kinds,
                                static_cast<uint32_t>(meshes.lod_stride), chunk.flora_skip_render ? 1u : 0u);
         for (int channel = 0; channel < kGpuMeshChannelCount; ++channel) {
@@ -2025,7 +2058,7 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
         }
     }
     {
-        std::vector<uint32_t> run_zero;
+        constexpr std::array<uint32_t,kGpuStreams> zero{};
         for (const Chunk_Upload& upload : uploads) {
             if (upload.geometry_kept) continue;
             if (upload.pending_geometry && upload.partial_geometry) {
@@ -2048,16 +2081,26 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
                     }
                 }
             }
-            for (int k = 0; k < kGpuKindCount; ++k) {
-                for (int section = 0; section < Config::chunk_section_count; ++section) {
-                    if (upload.partial_geometry && (upload.section_update_mask & (1u << section)) == 0u) continue;
-                    const size_t stream = upload.handle * kGpuStreams +
-                        static_cast<size_t>(k * Config::chunk_section_count + section);
-                    const uint32_t zero = 0u;
-                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_gpu_counts_ssbo);
-                    glBufferSubData(GL_SHADER_STORAGE_BUFFER,
-                        static_cast<GLintptr>(stream * sizeof(uint32_t)), sizeof(uint32_t), &zero);
-                }
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_gpu_counts_ssbo);
+            const auto zero_run=[&](size_t first,size_t count){
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                    static_cast<GLintptr>((upload.handle*kGpuStreams+first)*sizeof(uint32_t)),
+                    static_cast<GLsizeiptr>(count*sizeof(uint32_t)),zero.data());
+            };
+            if(!upload.partial_geometry){
+                zero_run(0,kGpuStreams);
+                continue;
+            }
+            // Preserve the untouched counts copied above. Coalesce only
+            // contiguous streams whose sections the previous loop cleared.
+            size_t first=0;
+            while(first<kGpuStreams){
+                const auto clear=[&](size_t i){return (upload.section_update_mask&
+                     (1u<<(i%Config::chunk_section_count)))!=0;};
+                if(!clear(first)){++first;continue;}
+                size_t last=first+1;
+                while(last<kGpuStreams&&clear(last))++last;
+                zero_run(first,last-first);first=last;
             }
         }
     }
@@ -2095,12 +2138,14 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
     if (rb.stamps[0] == 0) glGenQueries(2, rb.stamps);
     rb.timed_chunks = 0;
     if (rb.stamps[0] != 0) glQueryCounter(rb.stamps[0], GL_TIMESTAMP);
+    if((batch_kinds&1u)!=0){
     glUseProgram(m_gpu_greedy_program);
     glUniform1i(m_gpu_loc_greedy_chunk_count, static_cast<GLint>(n));
     glUniform1i(m_gpu_loc_greedy_bake_all, Config::use_gpu_light_volume() ? 0 : 1);
     gl_frame_trace("greedy dispatch begin");
     glDispatchCompute(static_cast<GLuint>(n) * 576u, 1, 1);
     gl_frame_trace("greedy dispatch end");
+    }
     // Формы, флора, жидкость: по строке клеток (слой y, ряд z) на инвокацию — 1024 работы на чанк, 16 групп.
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, m_gpu_shape_index_ssbo);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, m_gpu_shape_boxes_ssbo);
@@ -2108,13 +2153,14 @@ void Renderer::submit_gpu_batch(const std::vector<const Renderable_Chunk*>& requ
         constexpr std::array<GLuint,3> groups{512u,16u,16u};
         constexpr std::array<const char*,3> names{"shape dispatch", "flora dispatch", "liquid dispatch"};
         for (size_t i = 0; i < groups.size(); ++i) {
+            if((batch_kinds&(2u<<i))==0)continue;
             gl_frame_trace(names[i]);
             glUseProgram(m_gpu_misc_software_programs[i]);
             glUniform1i(m_gpu_misc_software_counts[i], static_cast<GLint>(n));
             glDispatchCompute(static_cast<GLuint>(n) * groups[i], 1, 1);
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
         }
-    } else {
+    } else if((batch_kinds&14u)!=0) {
         gl_frame_trace("misc dispatch begin");
         glUseProgram(m_gpu_misc_program);
         glUniform1i(m_gpu_loc_misc_chunk_count, static_cast<GLint>(n));
@@ -2444,6 +2490,7 @@ void Renderer::poll_gpu_cull_stats() {
             [] { return glUnmapBuffer(GL_COPY_READ_BUFFER) == GL_TRUE; });
         // Telemetry is lossy; retain last confirmed sample, never publish corruption.
         if (result == GL_Readback_Contract::Read::Valid) {
+            if(Mesh_Trace::on())Mesh_Trace::event("gl_cull",readback.trace_frame,values[0],values[1]);
             m_last_rendered_chunk_count = values[0];
             m_last_rendered_triangle_count = values[1];
             m_last_rendered_section_count = values[2];
@@ -2478,6 +2525,7 @@ void Renderer::queue_gpu_cull_stats_readback(bool after_hiz) {
         glBindBuffer(GL_COPY_WRITE_BUFFER, readback.buffer);
         glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, source_offset, 0,
                             static_cast<GLsizeiptr>(5u * sizeof(uint32_t)));
+        if(Mesh_Trace::on())readback.trace_frame=Mesh_Trace::glFrame.load(std::memory_order_relaxed);
         readback.pending = true; // also reserve the slot when initial fence creation fails
         readback.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         m_gpu_cull_stats_write = (slot + 1) % m_gpu_cull_stats_readbacks.size();
@@ -2489,12 +2537,9 @@ void Renderer::queue_gpu_cull_stats_readback(bool after_hiz) {
 // CPU uploads only chunk candidates and immutable section AABBs/reachability. The compute
 // shader performs section frustum culling, optional temporal Hi-Z, transparent-list reversal,
 // and writes every DrawArraysIndirect / DrawMeshTasksIndirect command into the GPU buffer.
-void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opaque_order,
-                                 bool spectator, const glm::vec3& camera_position,
-                                 const glm::mat4& view_projection) {
-    OC_ZONE("Renderer::prepare_gpu_frame");
-    (void)camera_position;
-    poll_gpu_cull_stats();
+void Renderer::prepare_gpu_residency(const std::vector<const Renderable_Chunk*>& opaque_order,bool loading) {
+    OC_ZONE("Renderer::prepare_gpu_residency");
+    if(!loading)poll_gpu_cull_stats();
     poll_gpu_readbacks(false);
 
     // Chunks with stale mesh data are uploaded in near-to-far order. This work still belongs
@@ -2606,6 +2651,7 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
         else if (m_last_gpu_frame_ms > 20.0f) { byte_budget = 1024u * 1024u; guard_chunks = 16u; }
         else if (m_last_gpu_frame_ms > 14.0f) { byte_budget = 2u * 1024u * 1024u; guard_chunks = 32u; }
         chunk_budget = std::min(chunk_budget, guard_chunks);
+        if(loading)chunk_budget=std::min(chunk_budget,size_t{2});
         std::vector<const Renderable_Chunk*> batch;
         batch.reserve(std::min(chunk_budget, pending.size()));
         size_t bytes = 0;
@@ -2618,11 +2664,85 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
         }
         m_gpu_stats.pending_chunks = static_cast<uint32_t>(pending.size());
         m_gpu_stats.last_batch_chunks = static_cast<uint32_t>(batch.size());
-        if (!batch.empty()) submit_gpu_batch(batch);
+        if (!batch.empty()) {
+            if(Mesh_Trace::on())for(const auto* entry:batch)Mesh_Trace::point("gl_gpu_submit",entry->position,entry->mesh_version,bytes,batch.size());
+            submit_gpu_batch(batch);
+            // A fence that already completed during a cheap new batch need
+            // not wait an extra rendered frame when nothing in view is resident.
+            // This is the same transaction/readback path and never waits.
+            static const bool early_mesh_poll=[]{
+                const char* value=std::getenv("OPTICRAFT_GL_FIRST_MESH_POLL");
+                return !value || value[0]!='0';
+            }();
+            if(early_mesh_poll && std::none_of(m_frame_res.begin(),m_frame_res.end(),
+                 [](const auto* res){return res->gpu_handle>=0;}))
+                poll_gpu_readbacks(false);
+        }
     } else if (pending.empty()) {
         m_gpu_stats.pending_chunks = 0;
         m_gpu_stats.last_batch_chunks = 0;
     }
+
+}
+
+bool Renderer::prebuild_loading_meshes(const std::vector<Renderable_Chunk>& chunks,
+                                       uint64_t cache_revision,glm::vec3 eye) {
+    if(!m_gpu_ready || m_gpu_sync_residency || !prepare_chunk_cache(cache_revision))return false;
+    OC_ZONE("GL::prebuild_loading_meshes");
+    m_frame_sort.clear();
+    for(size_t i=0;i<chunks.size();++i){
+        const auto& chunk=chunks[i];
+        if(!chunk.meshes || !chunk.meshes->gpu_upload_pending)continue;
+        const auto offset=(glm::vec3(chunk.position)+glm::vec3(.5f))*float(Config::chunk_size)-eye;
+        if(std::abs(offset.x)>80.f||std::abs(offset.z)>80.f||std::abs(offset.y)>64.f)continue;
+        m_frame_sort.push_back({glm::dot(offset,offset),&chunk,i});
+    }
+    std::sort(m_frame_sort.begin(),m_frame_sort.end(),[](const auto& a,const auto& b){
+        return a.distance_sq==b.distance_sq?a.original_order<b.original_order:a.distance_sq<b.distance_sq;
+    });
+    auto& order=m_frame_order;
+    order.clear();m_frame_res.clear();
+    for(const auto& item:m_frame_sort){
+        order.push_back(item.chunk);
+        auto& res=m_chunk_gl_cache[item.chunk->position];
+        res.mesh_version=item.chunk->mesh_version;
+        m_frame_res.push_back(&res);
+    }
+    if(!order.empty() || m_gpu_readback_count){
+        Mesh_Trace::event("gl_while_loading",order.size());
+        prepare_gpu_residency(order,true);
+    }
+    // Retained frustum candidates all use the current camera and world cache
+    // revision. A fence-confirmed nonempty exact geometry can satisfy the
+    // visual part of loading; pending draws or a stale geometry revision cannot.
+    for(size_t i=0;i<order.size();++i){
+        const auto& res=*m_frame_res[i];
+        const auto& mesh=*order[i]->meshes;
+        if(res.gpu_handle<0 || !res.gpu_sections_valid || !mesh.geometry_version ||
+           res.gpu_geometry_version!=mesh.geometry_version || res.gpu_lod_stride!=mesh.lod_stride ||
+           res.gpu_flora_skipped!=order[i]->flora_skip_render)continue;
+        const size_t first=size_t(res.gpu_handle)*kGpuStreams;
+        const auto at=m_gpu_stream_counts.begin()+first;
+        if(std::any_of(at,at+kGpuStreams,[](auto n){return n!=0u;}))return true;
+    }
+    return false;
+}
+
+void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opaque_order,
+                                 bool spectator, const glm::vec3& camera_position,
+                                 const glm::mat4& view_projection) {
+    OC_ZONE("Renderer::prepare_gpu_frame");
+    prepare_gpu_residency(opaque_order);
+    static const bool first_draw_in_flight=[] {
+        const char* value=std::getenv("OPTICRAFT_GL_EARLY_FIRST_DRAW");
+        return !(value && value[0]=='0' && !value[1]);
+    }();
+    const bool allow_first_draw=first_draw_in_flight && !spectator &&
+        !m_gpu_sync_residency && !m_meshlet_renderer_enabled && !use_task_mesh_shaders();
+    // Uses the existing submissions. No extra compute work, GL sync, or allocation.
+    // Cap the speculative candidate count, including previously submitted work
+    // still waiting for CPU readback, not the number of ordinary draw candidates.
+    size_t early_left=allow_first_draw?6u:0u;
 
     // Visibility is determined from this frame's opaque depth prepass below.
     // Previous-frame GL_ANY_SAMPLES_PASSED queries are deliberately not used: during
@@ -2636,7 +2756,23 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
     for (size_t index = 0; index < opaque_order.size(); ++index) {
         const Renderable_Chunk& chunk = *opaque_order[index];
         Chunk_GL_Resources& res = *m_frame_res[index];
-        if (res.gpu_handle < 0) continue; // Not resident yet; it will be considered next frame.
+        const auto* mesh=chunk.meshes.get();
+        bool first_in_flight=false;
+        if(res.gpu_handle<0 && early_left && mesh && mesh->gpu_upload_pending &&
+           res.gpu_pending_handle>=0 && res.gpu_pending_in_flight &&
+           res.gpu_pending_readback_ticket!=0 && !res.gpu_pending_regrow &&
+           res.gpu_pending_version==chunk.mesh_version && res.gpu_pending_geometry_version!=0 &&
+           res.gpu_pending_geometry_version==mesh->geometry_version &&
+           res.gpu_pending_lod_stride==mesh->lod_stride &&
+           res.gpu_pending_sections_valid &&
+           res.gpu_pending_flora_skipped==chunk.flora_skip_render) {
+            const glm::vec3 midpoint=glm::vec3(chunk.position)*float(Config::chunk_size)+
+                 glm::vec3(.5f*Config::chunk_size,.5f*Config::chunk_height,.5f*Config::chunk_size);
+            const glm::vec3 distance=glm::abs(midpoint-camera_position);
+            first_in_flight=distance.x<=80.f && distance.z<=80.f && distance.y<=64.f;
+        }
+        if(res.gpu_handle<0 && !first_in_flight)continue;
+        const uint32_t draw_handle=static_cast<uint32_t>(first_in_flight?res.gpu_pending_handle:res.gpu_handle);
 
         // Opaque reachability and liquid visibility are deliberately independent.
         // A water-only section (or a chunk whose opaque sections are all hidden behind
@@ -2651,8 +2787,8 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
         // Using chunk.meshes->sections here would combine new AABBs/kinds with old quads,
         // making old sections disappear for one or more frames during edits/LOD changes.
         for (size_t section_index = 0; section_index < Config::chunk_section_count; ++section_index) {
-            const auto& section = res.gpu_sections_valid
-                ? res.gpu_sections[section_index]
+            const auto& section = first_in_flight ? res.gpu_pending_sections[section_index]
+                : res.gpu_sections_valid ? res.gpu_sections[section_index]
                 : Gpu_Section_Snapshot{chunk.meshes->sections[section_index].min_y,
                                        chunk.meshes->sections[section_index].max_y,
                                        chunk.meshes->sections[section_index].kinds,
@@ -2671,14 +2807,15 @@ void Renderer::prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opa
             section_bounds.resize(section_bounds.size() - Config::chunk_section_count);
             continue;
         }
-        // flags: bit 0 = flora disabled, bits 16..19 = liquid section mask,
-        // bits 20..23 = LOD sections (skip coarse Hi-Z rejection).
-        uint32_t lod_section_mask = 0u;
-        if (res.gpu_lod_stride > 1u) lod_section_mask = reach_mask;
-        const uint32_t flags = (chunk.flora_skip_render ? 1u : 0u) |
-                               (liquid_reach_mask << 16u) |
-                               (lod_section_mask << 20u);
-        candidates.emplace_back(static_cast<uint32_t>(res.gpu_handle), reach_mask, packed_kinds, flags);
+        // Bit 1 asks the GPU culler to admit this first geometry only after it
+        // proves every stream fits. A rejected chunk still writes zero commands
+        // in the fixed draw lists; it cannot occlude any existing geometry.
+        const uint32_t stride=first_in_flight?res.gpu_pending_lod_stride:res.gpu_lod_stride;
+        const uint32_t lod_section_mask=stride>1u?reach_mask:0u;
+        const uint32_t flags=(chunk.flora_skip_render?1u:0u) | (first_in_flight?2u:0u) |
+                             (liquid_reach_mask<<16u) | (lod_section_mask<<20u);
+        if(first_in_flight)--early_left;
+        candidates.emplace_back(draw_handle,reach_mask,packed_kinds,flags);
     }
 
     // No GPU candidates this frame. Clear draw counts so stale indirect commands are never replayed.
@@ -3120,8 +3257,15 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
                             glm::vec3 fog_color,
                             glm::vec3 sun_direction,
                             bool enable_fog,
-                            glm::vec4 solar_light) {
+                            glm::vec4 solar_light,
+                            glm::vec2 cloud_frame,
+                            const Wet_Surface::Frame& wet,
+                            std::span<const glm::ivec4> chest_clip) {
     OC_ZONE("Renderer::render_chunks");
+    if(Mesh_Trace::on()){
+        const auto n=1+Mesh_Trace::glFrame.fetch_add(1,std::memory_order_relaxed);
+        Mesh_Trace::event("gl_frame",n,chunks.size());
+    }
     gl_frame_trace("chunks begin");
     m_gpu_sync_residency_complete = false;
     // A retained snapshot can outlive its world or an unloaded chunk. Do not
@@ -3193,9 +3337,18 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     // frame, even when simulation has not published since the camera turned.
     const Frustum frame_frustum(projection * view);
     for (size_t index = 0; index < chunks.size(); ++index) {
-        if (!chunks[index].meshes || !frame_frustum.intersects_chunk(
-            chunks[index].position, Config::chunk_size, Config::chunk_height)) continue;
-        m_frame_sort.push_back({0.0f, &chunks[index], index});
+        const auto& chunk = chunks[index];
+        if (!chunk.meshes) continue;
+        if (!frame_frustum.intersects_chunk(chunk.position, Config::chunk_size, Config::chunk_height)) {
+            if (chunk.flora_skip_render || !std::ranges::any_of(chunk.meshes->sections, [](const auto& section) {
+                return (section.kinds & (1u << kKindFlora)) != 0u;
+            })) continue;
+            const glm::vec3 size(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            const glm::vec3 origin = glm::vec3(chunk.position) * size;
+            const glm::vec3 wind_guard(.45f,.12f,.45f);
+            if (!frame_frustum.intersects_aabb(origin-wind_guard,origin+size+wind_guard)) continue;
+        }
+        m_frame_sort.push_back({0.0f, &chunk, index});
     }
 
     m_frame_workers.parallel_for(m_frame_sort.size(), 96, [&](size_t index) {
@@ -3264,15 +3417,32 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     const float fog_end = std::min(
         std::max(96.0f, static_cast<float>(m_render_distance_chunks * Config::chunk_size)),
         Config::camera_far * 0.90f);
-    const glm::vec2 fog_range = enable_fog
-        ? glm::vec2(fog_end * 0.70f, fog_end)
-        : glm::vec2(100000.0f, 100001.0f);
+    const bool submerged=m_water_fog.w>0.f;
+    // A negative start is reserved for absorption and scattering in water.
+    // Outdoor fog always has a positive start, even at minimum view distance.
+    const glm::vec2 fog_range=submerged ? glm::vec2(-1.f,m_water_fog.w)
+        : enable_fog ? glm::vec2(fog_end*.70f,fog_end) : glm::vec2(100000.f,100001.f);
+    if(submerged)fog_color=glm::vec3(m_water_fog);
     sun_direction = glm::length(sun_direction) > 0.001f
         ? glm::normalize(sun_direction) : glm::vec3(0.0f);
     m_blocks_atlas_ptr->bind(0);
 
     const glm::mat4 view_projection = projection * view;
+    const auto bind_wet = [&](GLuint program) {
+        glUniform4iv(glGetUniformLocation(program,"wetParams"),1,wet.params.data());
+        if(wet.params[2]>0)
+            glUniform4iv(glGetUniformLocation(program,"wetTops[0]"),Wet_Surface::depth/4,wet.tops.data());
+    };
+    const auto bind_chest_clip = [&](GLuint program) {
+        const auto count=std::min<size_t>(chest_clip.size(),4u);
+        glUniform1i(glGetUniformLocation(program,"chestClipCount"),static_cast<GLint>(count));
+        if(count)glUniform4iv(glGetUniformLocation(program,"chestClip[0]"),
+                             static_cast<GLsizei>(count),&chest_clip.front().x);
+    };
     const auto bind_solid_program = [&]() {
+        constexpr int cloud_unit=1;
+        m_cloud_texture.bind(cloud_unit);
+        glActiveTexture(GL_TEXTURE0);
         if (use_task_mesh_shaders()) {
             glUseProgram(m_gpu_mesh_solid_program);
             glUniformMatrix4fv(m_gpu_loc_mesh_view_projection_solid, 1, GL_FALSE, &view_projection[0][0]);
@@ -3286,6 +3456,10 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             glUniform2fv(m_gpu_loc_mesh_fog_range_solid, 1, &fog_range[0]);
             glUniform3fv(m_gpu_loc_mesh_sun_direction_solid, 1, &sun_direction[0]);
             glUniform4fv(glGetUniformLocation(m_gpu_mesh_solid_program,"solarLight"),1,&solar_light[0]);
+            glUniform1i(glGetUniformLocation(m_gpu_mesh_solid_program,"cloudMask"),cloud_unit);
+            glUniform2fv(glGetUniformLocation(m_gpu_mesh_solid_program,"cloudFrame"),1,&cloud_frame[0]);
+            bind_wet(m_gpu_mesh_solid_program);
+            bind_chest_clip(m_gpu_mesh_solid_program);
         } else {
             m_gpu_terrain_shader_ptr->use();
             m_gpu_terrain_shader_ptr->set_mat4("view_projection", view_projection);
@@ -3299,6 +3473,10 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             m_gpu_terrain_shader_ptr->set_vec2("fogRange", fog_range);
             m_gpu_terrain_shader_ptr->set_vec3("sunDirection", sun_direction);
             m_gpu_terrain_shader_ptr->set_vec4("solarLight", solar_light);
+            m_gpu_terrain_shader_ptr->set_int("cloudMask", cloud_unit);
+            m_gpu_terrain_shader_ptr->set_vec2("cloudFrame", cloud_frame);
+            bind_wet(m_gpu_terrain_shader_ptr->get_id());
+            bind_chest_clip(m_gpu_terrain_shader_ptr->get_id());
         }
     };
 
@@ -3317,6 +3495,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             glUniform2fv(m_gpu_loc_mesh_fog_range_misc, 1, &fog_range[0]);
             glUniform3fv(m_gpu_loc_mesh_sun_direction_misc, 1, &sun_direction[0]);
             glUniform4fv(glGetUniformLocation(m_gpu_mesh_misc_program,"solarLight"),1,&solar_light[0]);
+            glUniform2fv(glGetUniformLocation(m_gpu_mesh_misc_program,"cloudFrame"),1,&cloud_frame[0]);
         } else {
             misc.use();
             misc.set_mat4("view_projection", view_projection);
@@ -3330,6 +3509,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             misc.set_vec2("fogRange", fog_range);
             misc.set_vec3("sunDirection", sun_direction);
             misc.set_vec4("solarLight", solar_light);
+            misc.set_vec2("cloudFrame", cloud_frame);
         }
     };
 
@@ -3344,6 +3524,7 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
             m_gpu_depth_shader_ptr->set_mat4("view_projection", view_projection);
             m_gpu_depth_shader_ptr->set_float("time", time);
             m_gpu_depth_shader_ptr->set_float("appearDuration", m_chunk_fade_seconds);
+            bind_chest_clip(m_gpu_depth_shader_ptr->get_id());
         } else {
             bind_solid_program();
         }
@@ -3564,10 +3745,11 @@ void Renderer::render_chunks(const std::vector<Renderable_Chunk>& chunks,
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
+    if(submerged)glDisable(GL_CULL_FACE); // see the water surface from below, like Vulkan
     draw_gpu_kind(kKindLiquid);
     // Reuse the liquid draw list for a thin, local mist sheet at dawn. The
     // vertex shader clips non-water faces; no CPU meshing, no world scan.
-    if(enable_fog && sun_direction.x>0.f && sun_direction.y>-.12f && sun_direction.y<.40f){
+    if(enable_fog && !submerged && sun_direction.x>0.f && sun_direction.y>-.12f && sun_direction.y<.40f){
         const auto mist_uniform=[&](int value){
             if(use_task_mesh_shaders())glUniform1i(glGetUniformLocation(m_gpu_mesh_misc_program,"waterMistPass"),value);
             else misc.set_int("waterMistPass",value);
@@ -3600,7 +3782,8 @@ void Renderer::draw_sky(const glm::vec3& camera_position,
                        float moon_darkness,
                        float animation_time,
                        float sky_brightness,
-                       float cloudiness) {
+                       float cloudiness,
+                       float lightning_flash) {
     OC_ZONE("Renderer::draw_sky");
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
@@ -3619,20 +3802,18 @@ void Renderer::draw_sky(const glm::vec3& camera_position,
     m_sky_shader_ptr->set_float("animationTime", animation_time);
     m_sky_shader_ptr->set_float("nightBlend", glm::clamp(1.0f - sky_brightness, 0.0f, 1.0f));
     m_sky_shader_ptr->set_float("cloudiness", glm::clamp(cloudiness, 0.0f, 1.0f));
+    const float flash = std::isfinite(lightning_flash) ? .18f * glm::clamp(lightning_flash,0.f,1.f) : 0.f;
+    m_sky_shader_ptr->set_float("lightningFlashMix",flash);
     m_cloud_texture.bind(1);
 
     glBindVertexArray(m_sky_quad_vao);
-    if(sun_direction.y>-.28f && sun_direction.y<.34f){
+    if(sun_direction.y>-.28f || (1.0f-sky_brightness)>.02f || cloudiness>.02f || flash>0.f){
         m_sky_shader_ptr->set_int("atmospherePass",1);
         m_sky_shader_ptr->set_mat4("inverseViewProjection",glm::inverse(projection*view));
         m_sky_shader_ptr->set_vec3("eyePosition",camera_position);
         m_sky_shader_ptr->set_vec3("sunDirection",sun_direction);
-        glDrawArrays(GL_TRIANGLES,0,6);
-    } else if ((1.0f - sky_brightness) > 0.02f || cloudiness > 0.02f) {
-        m_sky_shader_ptr->set_int("atmospherePass",1);
-        m_sky_shader_ptr->set_mat4("inverseViewProjection",glm::inverse(projection*view));
-        m_sky_shader_ptr->set_vec3("eyePosition",camera_position);
-        m_sky_shader_ptr->set_vec3("sunDirection",sun_direction);
+        m_sky_shader_ptr->set_vec3("moonDirection",moon_direction);
+        m_sky_shader_ptr->set_float("moonIllumination",moon_illumination);
         glDrawArrays(GL_TRIANGLES,0,6);
     }
     m_sky_shader_ptr->set_int("atmospherePass",0);

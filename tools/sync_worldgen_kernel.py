@@ -5,6 +5,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 core = (root/'src/world/generation/shared/OpenSimplex_FP32.inl').read_text()
 core = '#define WG_CONST\n#define WG_IDS uint ids[10]\n' + core + '#undef WG_IDS\n#undef WG_CONST\n'
+core += (root/'src/world/generation/shared/Ridge_Material_V6.glsl').read_text()
 for name in ('assets/shaders/worldgen_material.comp', 'assets/vulkan_shaders/worldgen_material.comp'):
     path = root/name
     old = path.read_text()

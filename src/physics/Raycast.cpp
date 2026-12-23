@@ -61,10 +61,13 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
             if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z))break;
         }
         const Block_Types block=chunk_manager.get_block_world(x,y,z);
-        const bool bucket_fluid=mode!=Mode::Usual&&Liquid_Bucket::liquid(block);
-        const bool bucket_source=bucket_fluid&&mode==Mode::Bucket_Source&&
-            Liquid_Bucket::source(block,chunk_manager.get_block_meta_world(x,y,z));
+        const bool bucket_fluid=mode!=Mode::Usual&&(Liquid_Bucket::liquid(block)||
+            (mode==Mode::Bucket_Source&&Waterlogged::aquatic(block)));
         const auto& props = get_block_props(block);
+        const bool bucket_source=mode==Mode::Bucket_Source&&
+            ((bucket_fluid&&Liquid_Bucket::source(Waterlogged::medium(block),chunk_manager.get_block_meta_world(x,y,z)))||
+             (Waterlogged::supports(props.shape)&&Waterlogged::wet(props.shape,chunk_manager.get_block_meta_world(x,y,z))));
+
 
         // Луч останавливается на твёрдых блоках И на флоре (трава, цветы, посевы): она не
         // твёрдая для коллизий, но игрок должен мочь навести на неё и сломать.
@@ -77,7 +80,7 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
         float box_t = traveled;
         glm::vec3 hit_lo{0.0f}, hit_hi{1.0f};
         uint8_t shape_meta=0;
-        if (!bucket_fluid && block != Block_Types::Air && block != Block_Types::Water && targetable &&
+        if (!bucket_source && !bucket_fluid && block != Block_Types::Air && block != Block_Types::Water && targetable &&
             shape_has_precise_hitbox(props.shape)) {
             box_hit = false;
             Shape_Box boxes[16];

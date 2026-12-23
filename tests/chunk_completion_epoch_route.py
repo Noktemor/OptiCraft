@@ -14,7 +14,9 @@ code=r'''
 #include <memory>
 #include <mutex>
 #include <thread>
-struct Chunk_Result { uint64_t generation_id=0; std::unique_ptr<int> payload; };
+namespace Mesh_Trace { constexpr bool on(){return false;} void point(const char*,int){} }
+struct TraceChunk { bool has_blocks() const{return false;} };
+struct Chunk_Result { uint64_t generation_id=0; std::unique_ptr<int> payload; TraceChunk* chunk=nullptr; int position=0; };
 struct Mesh_Result { uint64_t generation_id=0; bool urgent=false,failed=false; int priority=0; std::unique_ptr<int> payload; };
 template<class T> struct Probe {
     Mpmc_Queue<T> queue{2};

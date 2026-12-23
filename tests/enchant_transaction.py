@@ -4,6 +4,9 @@ import argparse,pathlib,subprocess,tempfile,zipfile
 p=argparse.ArgumentParser();p.add_argument('--baseline-zip',required=True,type=pathlib.Path);p.add_argument('--before',action='store_true');p.add_argument('--sanitize',action='store_true');p.add_argument('--glm-include',default='/usr/include');a=p.parse_args();r=pathlib.Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as d:
  t=pathlib.Path(d);old=t/'old';files=['world/enchanting/Enchanting.h','entities/player/Inventory.h','entities/player/Inventory.cpp','world/storage/World_File.h','world/storage/World_File.cpp']
+ # Old Inventory.cpp and the test's identity helper must see their old
+ # stack layout and codecs together, not pick up later headers by fallback.
+ if a.before:files += ['entities/player/Item_Stack_Transfer.h','world/storage/Inventory_Codec.h','world/storage/Coffer_Payload.h']
  with zipfile.ZipFile(a.baseline_zip) as z:
   for f in files:
    n=next(n for n in z.namelist() if n.endswith('/src/'+f));dst=old/f;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_bytes(z.read(n))

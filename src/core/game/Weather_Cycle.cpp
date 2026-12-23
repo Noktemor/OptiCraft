@@ -1,6 +1,7 @@
 #include "utils/configs/Config_World.h"
 #include "core/game/Weather_Cycle.h"
 #include <algorithm>
+#include <cmath>
 #include <random>
 
 namespace {
@@ -19,19 +20,35 @@ Weather_Cycle::Weather_Cycle()
     m_time_left = duration(m_rng);
 }
 
-void Weather_Cycle::update(float delta_time) {
-    m_time_left -= delta_time;
-    if (m_time_left > 0.0f) return;
+void Weather_Cycle::bind_world(uint32_t seed) {
+    m_rng.seed(Thunderstorm::mix(seed^0x39a6bc19u));
+    m_thunder.reset(seed);
+    set_weather(Weather::Clear);
+}
 
-    m_weather = pick_next();
-    std::uniform_real_distribution<float> duration(Config::weather_min_duration, Config::weather_max_duration);
-    m_time_left = duration(m_rng);
+std::optional<Thunderstorm::Request> Weather_Cycle::update(float delta_time) {
+    if(!std::isfinite(delta_time)||delta_time<=0.f)return {};
+    m_time_left -= delta_time;
+    if(m_time_left<=0.f){
+        const auto previous=m_weather;
+        m_weather = pick_next();
+        std::uniform_real_distribution<float> duration(Config::weather_min_duration, Config::weather_max_duration);
+        m_time_left = duration(m_rng);
+        if(m_weather==Weather::Rain&&previous!=Weather::Rain)m_thunder.entered_rain();
+    }
+    return m_thunder.tick(m_weather==Weather::Rain);
 }
 
 void Weather_Cycle::set_weather(Weather weather) {
     m_weather = weather;
+    m_thunder.stop();
     std::uniform_real_distribution<float> duration(Config::weather_min_duration, Config::weather_max_duration);
     m_time_left = duration(m_rng);
+}
+
+void Weather_Cycle::set_thunder(){
+    set_weather(Weather::Rain);
+    m_thunder.command();
 }
 
 Weather Weather_Cycle::pick_next() {

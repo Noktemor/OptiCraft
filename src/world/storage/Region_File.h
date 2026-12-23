@@ -2,6 +2,7 @@
 #define OPTICRAFT_REGION_FILE_H
 
 #include "world/chunks/Chunk.h"
+#include "world/storage/Visual_Record.h"
 #include "world/storage/Checkpoint_Region_Source.h"
 #include "world/lighting/Block_Light_Dependency_Stamp.h"
 #include "world/lighting/Resolved_Block_Light_Cache.h"
@@ -13,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <atomic>
 #include <string>
@@ -29,7 +31,7 @@
 // система перестаёт нормально кэшировать. Одним файлом это одна ручка, один seek
 // и одна запись.
 //
-// Формат OPCR v4 (little-endian, совместимое чтение v1/v2/v3):
+// Формат OPCR v5 (little-endian, совместимое чтение v1/v2/v3/v4):
 //   Сектор 0: два слота заголовка по 64 байта, смещения 0 и 256.
 //   0 magic, 4 version, 8 sector_size, 12 index_offset (u64),
 //   20 index_count, 24/28/32 chunk dimensions, 36 generation (u64),
@@ -40,7 +42,8 @@
 //   Далее — сектора payload и локальные таблицы индексов (32 байта на запись).
 //   0/4/8 x/y/z, 12 first_sector, 16 sector_count, 20 payload_bytes,
 //   24 format (старший бит: наличие CRC), 28 CRC32 payload.
-//   v4: 56 bytes/entry: 32/40 optical XXH3-128, 48 optical registry tag (0 = unknown).
+//   v4/v5: 56 bytes/entry: 32/40 optical XXH3-128, 48 optical registry tag (0 = unknown).
+//   v5: бит 30 поля format отмечает точно воспроизводимый процедурный кэш.
 //   v1/v2 содержат плоский индекс; миграция COW при первой записи.
 //
 // Commit: COW payload/index -> flush + fsync -> альтернативный заголовок
@@ -74,12 +77,17 @@ public:
                                             const std::filesystem::path& legacy_path = {});
     static void flush_all();
     // Freeze region creation, read-side lazy creation, and writes while copying a world.
-    static bool checkpoint_under(const std::filesystem::path& directory, const std::function<bool()>& copy);
+    // With a busy output, the background caller cannot wait on a region
+    // writer or flush a dirty index. A false result with busy=true is
+    // a retryable admission miss, not a failed durable commit.
+    static bool checkpoint_under(const std::filesystem::path& directory, const std::function<bool()>& copy,
+        bool* busy=nullptr);
     // Захват файлов OPCR под тем же барьером, без чтения данных чанков.
     static bool capture_checkpoint_under(const std::filesystem::path& directory,
-        const std::function<bool(Checkpoint_Region_Sources)>& capture);
+        const std::function<bool(Checkpoint_Region_Sources)>& capture,bool* busy=nullptr);
     // Забыть открытые region-файлы внутри каталога (перед удалением мира с диска).
     static void forget_under(const std::filesystem::path& directory);
+    const std::filesystem::path& path() const noexcept { return m_path; }
 
     explicit Region_File(std::filesystem::path path);
     ~Region_File();
@@ -87,7 +95,8 @@ public:
     Region_File(const Region_File&) = delete;
     Region_File& operator=(const Region_File&) = delete;
 
-    bool read(const Key& key, Chunk_Block_Grid& blocks);
+    // Optional provenance is bound to successful, checksummed committed payload read.
+    bool read(const Key& key, Chunk_Block_Grid& blocks,bool* procedural_cache=nullptr);
     // Worker-only optional cache lookup; skip records without light, never create a file.
     bool read_light_cache_candidate(const Key& key,Chunk_Block_Grid& blocks);
     bool write(const Key& key, const Chunk_Block_Grid& blocks);
@@ -99,7 +108,8 @@ public:
     bool read_batch(const std::vector<Key>& keys, const std::vector<Chunk_Block_Grid*>& outs,
                     std::vector<uint8_t>& ok,
                     std::vector<Resolved_Block_Light_Cache::Snapshot>* resolved=nullptr,
-                    std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky=nullptr);
+                    std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky=nullptr,
+                    std::vector<uint8_t>* procedural_cache=nullptr);
     bool write_batch(const std::vector<Key>& keys, const std::vector<const Chunk_Block_Grid*>& blocks);
     // Insert-only procedural cache; a saved edit or GPU snapshot always wins.
     bool write_procedural_batch(const std::vector<Key>& keys, const std::vector<const Chunk_Block_Grid*>& blocks);
@@ -113,8 +123,15 @@ public:
         Resolved_Sky_Light_Cache::Snapshot sky, uint8_t* attached=nullptr);
     bool contains(const Key& key);
     enum class Presence { Unknown, Absent, Present };
+    enum class Admission { Unknown, Absent, Saved, Recovery };
+    // A gameplay owner may only consume a confirmed memory-index answer.
+    // Lock contention is unknown, never a proof of absence or recovery.
+    Admission try_admission(const Key& key) const;
     // Только индекс в памяти: не открывает файл и не ждёт запись/fsync.
     Presence cached_presence(const Key& key) const;
+    bool try_cached_column_absent(int x,int z,int min_y,int max_y) const;
+    // Visual-only: absence or explicitly reproducible OPCRv5 cache.
+    bool try_cached_column_reproducible(int x,int z,int min_y,int max_y) const;
     // One nonblocking sample of the committed, memory-only optical index.
     // Caller must discard the entire output on failure.
     bool try_light_optics(std::span<const Block_Light_Dependency::Position> positions,
@@ -151,6 +168,18 @@ public:
         Resolved_Sky_Light_Cache::Levels& out, bool has_sky, bool build_on_miss=false,
         Resolved_Light_Read_Stats* stats=nullptr,Resolved_Sky_Light_Cache::Stamp* proof=nullptr,
         const Resolved_Light_Input* input=nullptr);
+    // Read-only worker query of committed spatial index. Known procedural
+    // records are excluded; legacy/recovery/unknown entries are conservative
+    // candidates, not proof of a player edit. No payload read or blocking lock.
+    bool collect_visual_candidates(const Key& center,int radius,size_t limit,
+        std::vector<Key>& out,uint64_t& revision,int minRadius=-1,int belowExclusive=INT32_MIN);
+    bool try_visual_revision(uint64_t revision);
+    bool read_visual_batch(const std::vector<Key>& keys,const std::vector<Chunk_Block_Grid*>& grids,
+        uint64_t revision,std::vector<Chunk_Residency::Visual_Record>& records,std::vector<uint8_t>& ok);
+    // Bit i certifies the exact immutable identity of record i; nullopt is busy.
+    std::optional<uint64_t> try_visual_records_mask(std::span<const Chunk_Residency::Visual_Record> records)const;
+    Chunk_Residency::Visual_Validation try_visual_records(std::span<const Chunk_Residency::Visual_Record> records)const;
+
     bool prepare_index();
     // Promotion must not interpret unavailable storage as an empty index.
     // No opening/recovery or file creation on this conservative path.
@@ -169,6 +198,7 @@ private:
         uint32_t format = 0;
         uint32_t checksum = 0;
         bool checksummed = false;
+        bool procedural_cache = false;
         bool recovery_snapshot = false; // admission (revocable within a session)
         bool recovery_encoded = false;  // marker present in the staged payload
         Resolved_Block_Light_Cache::Digest optical_digest{};
@@ -184,7 +214,7 @@ private:
     static constexpr uint32_t k_header_size = 64;
     static constexpr uint32_t k_legacy_index_entry_size = 32;
     static constexpr uint32_t k_index_entry_size = 56;
-    static constexpr uint32_t k_version = 4;
+    static constexpr uint32_t k_version = 5;
     static constexpr uint32_t k_directory_entry_size = 24;
     static constexpr uint32_t k_page_limit = 512;
     struct Page { uint32_t first = 0, count = 0, crc = 0, stride = k_index_entry_size; };
@@ -260,8 +290,10 @@ private:
         Resolved_Block_Light_Cache::Snapshot* resolved = nullptr, bool strict_optics = false,
         Resolved_Sky_Light_Cache::Snapshot* resolved_sky = nullptr);
     bool probe_recovery_marker_locked(const Entry& entry);
+    enum class Write_Provenance { Potentially_Authored, Procedural, Preserve };
     bool write_locked(const Key& key, const Chunk_Block_Grid& blocks, bool compare_existing = false, bool recovery = false,
-        Resolved_Block_Light_Cache::Snapshot resolved = {}, Resolved_Sky_Light_Cache::Snapshot resolved_sky = {});
+        Resolved_Block_Light_Cache::Snapshot resolved = {}, Resolved_Sky_Light_Cache::Snapshot resolved_sky = {},
+        Write_Provenance provenance=Write_Provenance::Potentially_Authored);
     bool flush_locked();
     bool open_locked();
     bool create_empty_locked();

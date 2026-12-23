@@ -67,6 +67,10 @@ public:
     bool set_option(const std::string& key,const std::string& value);
     void write_options(std::ostream& out) const;
     void flush_tiles(bool wait=false);
+    struct Checkpoint_Tiles {std::filesystem::path path;std::vector<char> bytes;};
+    // Only visual cache bytes; capture on the parked/owner thread without
+    // waiting for the previous optional tile writer or changing dirty state.
+    std::optional<Checkpoint_Tiles> capture_checkpoint_tiles()const;
     int sort_order=0;
     int zoom=1; // 2,4,8 blocks per screen cell
     static int floor_div(int x,int divisor);

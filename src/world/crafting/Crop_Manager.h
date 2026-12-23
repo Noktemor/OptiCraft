@@ -29,7 +29,7 @@
 
 class Chunk_Manager;
 
-enum class Crop_Kind : uint8_t { Wheat = 0, Carrot = 1, Potato = 2, Pumpkin = 3, Melon = 4 };
+enum class Crop_Kind : uint8_t { Wheat = 0, Carrot = 1, Potato = 2, Pumpkin = 3, Melon = 4, Beetroot = 5, Cocoa = 6, Nether_Wart = 7, Chorus = 8 };
 
 class Crop_Manager {
 public:
@@ -47,7 +47,11 @@ public:
         return kind==Crop_Kind::Pumpkin?Block_Types::Pumpkin_Seeds:kind==Crop_Kind::Melon?Block_Types::Melon_Seeds:Block_Types::Air;
     }              // 0..3
     static Block_Types crop_block(Crop_Kind kind, int stage); // stage 0..3
-    static bool is_mature(Block_Types crop_block) { return stage_of(crop_block) >= 3; }
+    static bool is_mature(Block_Types crop_block);
+    static bool accepts_player_soil(Crop_Kind kind,Block_Types soil) noexcept {
+        if(kind==Crop_Kind::Nether_Wart)return soil==Block_Types::Soul_Sand;
+        return kind!=Crop_Kind::Cocoa&&(soil==Block_Types::Farmland||soil==Block_Types::Farmland_Wet);
+    }
     static bool is_farmland(Block_Types type);                // любая грядка (сухая/мокрая/дикая)
     // Есть ли блок воды в радиусе Config::farmland_water_radius от грядки (по горизонтали, ±1 по высоте).
     static bool has_water_nearby(const Chunk_Manager& chunk_manager, const glm::ivec3& farmland_pos);
@@ -56,6 +60,9 @@ public:
     void plant(const glm::ivec3& pos, Crop_Kind kind);
     // Owner-thread admission: false leaves the grid and plant indices unchanged.
     bool plant_world(const glm::ivec3& pos, Crop_Kind kind, Chunk_Manager& world);
+    bool plant_chorus_world(glm::ivec3 pos,Chunk_Manager& world);
+    bool harvest_chorus_world(glm::ivec3 crown,Chunk_Manager& world);
+    bool plant_cocoa_world(glm::ivec3 pos,glm::ivec3 log,Chunk_Manager& world);
     bool till_world(const glm::ivec3& pos, Block_Types farmland, Chunk_Manager& world, bool clear_above);
     // Грядки без ростков тоже гидратируются, высыхают и могут стать землёй.
     void register_farmland(const glm::ivec3& pos, bool initially_wet);

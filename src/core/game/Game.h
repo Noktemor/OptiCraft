@@ -4,6 +4,7 @@
 
 #ifndef OPTICRAFT_GAME_H
 #define OPTICRAFT_GAME_H
+#include <iosfwd>
 
 #define GLFW_INCLUDE_NONE
 
@@ -42,16 +43,20 @@
 #include "world/blocks/Block_Interaction.h"
 #include "world/blocks/Deferred_Break_Effects.h"
 #include "world/blocks/Container_Session.h"
+#include "core/game/Game_Book.h"
 #include "world/blocks/World_Container_Binding.h"
+#include "core/game/Chest_Lid_State.h"
 #include "entities/player/Player.h"
 #include "hud/Hud.h"
 #include "hud/Minimap_Gpu_Inbox.h"
 #include <memory>
+#include <future>
 #include <vector>
 #include <unordered_map>
 #include <optional>
 #include "world/generation/World_Generator.h"
 #include "core/game/World_Session.h"
+#include "world/storage/Checkpoint_Publication_Lane.h"
 #include "rendering/vulkan/streaming/Vulkan_Chunk_Capture.h"
 #include "world/storage/Diagnostic_Wal.h"
 #include "entities/player/Inventory.h"
@@ -64,6 +69,8 @@
 #include "core/game/Simulation_Worker.h"
 #include "core/game/Simulation_Backend_Policy.h"
 #include "core/game/Game_Frame_Exchange.h"
+#include "entities/effects/Player_Burn.h"
+#include "world/blocks/Bed_Respawn_Rules.h"
 #include "core/game/Game_Ui_Frame.h"
 #include "core/game/Frontend_Panel_State.h"
 #include "core/game/Game_Chat.h"
@@ -80,6 +87,8 @@
 #include "world/fishing/Fishing_Line.h"
 #include "entities/player/Player_Actions.h"
 #include "world/progression/Advancement_Ledger.h"
+#include "world/crafting/Recipe_Knowledge.h"
+#include "world/progression/Rift_Advancement.h"
 #include "world/transport/Rail_Carts.h"
 #include "world/transport/Row_Boats.h"
 #include "world/decoration/Armor_Stands.h"
@@ -176,7 +185,11 @@ private:
     std::unique_ptr<Dropped_Item_Manager> m_dropped_items_ptr;
     std::vector<Lingering_Potion::Cloud> m_potion_clouds;
     bool m_potion_clouds_dirty=false;
+    Festival_Light::State m_festival_lights; // simulation owner
     std::vector<Chunk_Vertex> m_dropped_items_mesh; // переиспользуемый буфер вершин, чтобы не аллоцировать каждый кадр
+    Rain_Visual::Capture m_rain_sampler; // simulation thread only
+    Wet_Surface::Capture m_wet_sampler;
+    std::vector<Chunk_Vertex> m_rain_mesh; // graphics thread only
     std::vector<Chunk_Vertex> m_copper_wire_visual;
     std::optional<uint64_t> m_copper_visual_tick;
     std::uint64_t m_copper_visual_generation = 0;
@@ -187,10 +200,24 @@ private:
     // Application-стейте: Application лишь опрашивает is_container_open() и не хранит
     // дублирующего состояния (см. комментарий у State_Playing::handle_input).
     Container_Session m_container_session;
+    // One owner's private inventory for this world, independent of dimension.
+    Block_Entity m_anchor_vault;
+    bool m_anchor_vault_ready=false, m_anchor_vault_dirty=false;
     std::shared_ptr<Block_Entity> m_carrier_cargo;
+    std::shared_ptr<Block_Entity> m_pack_cargo;
+    bool open_pack_cargo(const std::shared_ptr<Block_Entity>& cargo);
     Sign_Text::Store m_sign_text;
     std::optional<Sign_Text::Draft> m_sign_edit;
+    std::optional<Game_Book_Session> m_book_edit;
+    bool open_book();
+    void use_lectern(glm::ivec3 pos,Block_Entity& entity);
+    bool post_book_input(Simulation_Ui_Action_Inbox::Kind,char32_t cp=0,std::string text={});
+    void apply_book_input(const Simulation_Ui_Action_Inbox::Action&);
+    void capture_book_panel(Game_Panel_Frame&) const;
     bool use_sign(glm::vec3 eye,glm::vec3 look);
+    enum class Guardian_Assembly_Result { No_Match, Blocked, Retry, Assembled };
+    Guardian_Assembly_Result try_assemble_guardian(glm::ivec3 head,
+        std::optional<glm::ivec3> dispenser={});
     std::optional<bool> assemble_guardian(glm::ivec3 head);
     bool use_cauldron_at(glm::ivec3 position,Block_Types item);
     bool use_liquid_bucket(glm::vec3 eye,glm::vec3 look,Block_Types item,float entity_distance);
@@ -200,6 +227,8 @@ private:
     std::shared_ptr<Block_Entity> m_freight_cargo;
     bool freight_cargo_reachable() const;
     World_Container_Binding m_world_container;
+    Chest_Lid_State::Track m_chest_lids;
+    void capture_chest_lids(Game_Frame_View&);
     uint32_t m_enchant_seed = 0x5A19F37Bu;
     // Frontend hit targets are committed only after successful presentation.
     struct Frame_Input_Targets {
@@ -213,7 +242,7 @@ private:
         bool pause_menu=false;
         int pause_width=0,pause_height=0;
         std::array<Enchanting::Offer,3> enchant_offers{};
-        uint32_t enchant_seed = 0;
+        uint32_t enchant_seed = 0, enchant_shelf_mask = 0;
         int enchant_tier = 0;
         glm::vec2 enchant_size{};
         int enchant_width=0, enchant_height=0;
@@ -225,6 +254,7 @@ private:
     std::unique_ptr<Hud> m_hud_ptr;
     std::unique_ptr<Application> m_application_ptr;
     bool m_loading_world = false;
+    bool m_loading_handoff_pending = false; // frontend-only first render receipt
     // Separate saved positions; old saves without this file retain world.json coordinates.
     std::unordered_map<std::string, glm::vec3> m_dimension_positions;
     Portal_Link_Registry m_portal_links;
@@ -234,7 +264,11 @@ private:
     Deferred_Break_Effects m_deferred_break_effects;
     Portal_Transit m_portal_transit;
     float m_fire_damage_timer = 0.f;
+    Armor_Wards::Heat_Credit m_fire_ward_credit;
+    Bristle_Ward::Gate m_bristle_ward_gate;
+    Player_Burn::State m_player_burn;
     void load_dimension_positions();
+    void write_dimension_positions(std::ostream& out) const;
     bool save_dimension_positions() const;
     void remember_touched_nether_portal(const glm::ivec3& portal_cell);
     bool reuse_loaded_portal(const Portal_Transit::Arrival& arrival);
@@ -270,6 +304,7 @@ private:
         std::vector<Hud_Inventory_Slot> slots;   // параллельно layout.slots
         std::string title;
         std::array<Enchanting::Offer,3> enchant_offers{};
+        Shelf_Circle::Snapshot enchant_shelves{};
         Anvil::Offer anvil_offer{};
     };
     Panel_View build_inventory_panel() const;
@@ -279,13 +314,28 @@ private:
     std::string m_generation_folder;
     // Точка изначального спавна игрока (задаётся один раз в initialize()) — сюда игрок
     // возвращается при смерти в Survival (см. update_gameplay).
-    glm::vec3 m_spawn_position{8.0f, 0.0f, 8.0f};
+    glm::vec3 m_spawn_position{8.0f, 0.0f, 8.0f}; // world spawn, not a personal bed
+    struct Pending_Bed_Respawn {
+        Bed_Respawn::Anchor anchor;
+        unsigned remaining=Bed_Respawn::wait_ticks;
+        bool explicit_command=false;
+    };
+    std::optional<Pending_Bed_Respawn> m_pending_bed_respawn;
+    Bed_Respawn::Result probe_bed_respawn(Bed_Respawn::Anchor) const;
+    void start_player_respawn(bool explicit_command);
+    void tick_pending_bed_respawn();
+    void finish_player_respawn(glm::vec3 position,const char* result,bool explicit_command);
     Game_Mode m_game_mode = Game_Mode::Creative;
     bool m_spectator = false; // Creative без коллизий полёта (F1: третья ступень)
     // Реальное время (20 минут по умолчанию — см. Config), а не игровые тики: пользователь
     // явно попросил именно длительность в реальных минутах, не привязанную к TPS/FPS.
     Day_Night_Cycle m_day_night_cycle;
     Weather_Cycle m_weather;
+    std::optional<Thunderstorm::Strike> m_lightning;
+    void tick_thunder(float dt);
+    Shore_Fireflies::Sampler m_firefly_sampler;
+    Cave_Drips::Sampler m_drip_sampler;
+    Crown_Flecks::Sampler m_crown_flecks;
     Solar_Afterimage::State m_solar_afterimage;
     glm::vec2 solar_screen_position(glm::vec3 direction) const;
     void tick_solar_afterimage(float dt);
@@ -304,6 +354,8 @@ private:
     Tick_Scheduler m_tick;  // централизованные тики (см. Tick.h)
     // Время в воздухе для разрушения грядки только при приземлении, а не при ходьбе.
     float m_farming_air_seconds=0.f;
+    std::optional<glm::ivec3> m_frost_step_anchor;
+    int m_frost_step_level=0;
 
     // Текущая дальность прорисовки в чанках. Стартует с Config::chunk_load_radius
     // и меняется из меню настроек.
@@ -314,6 +366,21 @@ private:
 
     Minimap m_minimap;
     Survey_Map::Store m_survey_maps;
+    struct Heathwatch_Chart_Request {
+        std::shared_ptr<const World_Generator> world;
+        uint64_t generation=0,trader_id=0,panel_generation=0;
+        std::future<std::optional<glm::ivec3>> result;
+    };
+    Heathwatch_Chart_Request m_heathwatch_chart_request;
+    void poll_heathwatch_chart();
+    struct Rift_Lens_Request {
+        std::shared_ptr<const World_Generator> world;
+        uint64_t generation=0;
+        std::future<std::optional<glm::ivec3>> result;
+    };
+    Rift_Lens_Request m_rift_lens_request;
+    void request_rift_lens();
+    void poll_rift_lens();
     uint32_t m_survey_open=0;
     bool m_survey_dirty=false,m_survey_available=true;
     bool use_survey_map();
@@ -362,12 +429,21 @@ private:
     enum class Notebook_Tab { None, Recipes, Advancements };
     Notebook_Tab m_notebook_tab=Notebook_Tab::None;
     Advancements::Ledger m_advancements;
+    Recipe_Knowledge::Ledger m_recipe_knowledge;
+    bool m_workbench_recipe_book=false;
+    glm::ivec3 m_workbench_recipe_anchor{};
+    std::uint64_t m_workbench_recipe_chunk_instance=0;
+    std::optional<std::uint64_t> workbench_recipe_owner() const;
+    void learn_crafted_recipe(const Recipe* recipe) noexcept;
+    Recipe_Craft_Notice craft_notice() noexcept;
+    Rift_Advancement::Glide_Run m_advancement_glide;
     std::vector<std::size_t> m_recipe_matches;
     std::size_t m_recipe_page=0,m_advancement_page=0;
     std::string m_recipe_query;
     void refresh_recipe_matches();
     bool arrange_notebook_recipe();
     void edit_recipe_search(const Simulation_Ui_Action_Inbox::Action& action);
+    bool milestone_actor_active() const noexcept;
     void award_advancement(Advancements::Id id) noexcept;
     void close_crypt_menu();
     void apply_crypt_menu(const Simulation_Ui_Action_Inbox::Action& action);
@@ -462,10 +538,16 @@ private:
     bool flush_broken_block_effects() noexcept;
     Deferred_Break_Effects::Result check_broken_neighbor(glm::ivec3 origin,int index,bool allow_drops);
     void retry_deferred_break_effects() noexcept;
-    void apply_combat_damage(int damage,std::optional<glm::vec3> toward_attacker={},std::optional<Potion_Info> projectile_effect={});
+    void apply_combat_damage(int damage,std::optional<glm::vec3> toward_attacker={},
+                             std::optional<Potion_Info> projectile_effect={},
+                             Melee_Affliction affliction=Melee_Affliction::None,bool rime_slow=false,bool physical_arrow=false,
+                             std::uint64_t body_contact=0);
     Player_Actions m_player_actions;
     bool try_priority_world_action(const Player_Actions::Input&, const Player_Actions::Held&);
+    bool try_rift_watch(const Player_Actions::Input&,float entity_distance);
+    void sync_rift_watch_victory() noexcept;
     bool try_flask_or_rod(const Player_Actions::Input&, const Player_Actions::Held&);
+    bool try_festival_light(const Player_Actions::Input&,const Player_Actions::Held&);
     bool try_world_tool(const Player_Actions::Input&, const Player_Actions::Held&, float entity_distance);
     bool resolve_block_action(const Player_Actions::Input&, const Player_Actions::Held&, float entity_distance);
     bool apply_block_action_effects();
@@ -487,6 +569,7 @@ private:
     // --- Чат и команды ----------------------------------------------------------
     Game_Chat m_chat;
     Simulation_Worker m_simulation_worker; // must be stopped before world/graphics destruction
+    Checkpoint_Publication_Lane m_autosave_capture_lane; // parked CPU capture; separate from publication
 
 public:
     void set_audio_volume(float v) { m_audio.setVolume(v); m_ambience.invalidate_pose(); }
@@ -528,8 +611,10 @@ public:
     bool is_world_loaded() const { return m_chunk_manager_ptr != nullptr; }
     // 0..1: сколько чанков вокруг игрока уже готово — для экрана загрузки.
     float get_world_load_progress() const;
+    bool far_horizon_loading_ready() const;
+    bool publish_loading_handoff();
     // Пока экран загрузки: принимает готовые чанки и дозапрашивает новые вокруг игрока.
-    void pump_world_loading();
+    bool pump_world_loading();
     Minimap& minimap_for_commands();
     bool crypt_command(std::string_view sub,std::string& reply);
     bool expedition_command(std::string_view sub, std::size_t number, std::string& reply);
@@ -576,11 +661,12 @@ public:
     void on_inventory_opened();
     Frontend_Panel_State::Snapshot frontend_panels() const noexcept { return m_frontend_panels.read(); }
     bool inventory_panel_open() const noexcept {return m_inventory_panel_open.load(std::memory_order_acquire);}
-    bool is_container_open() const { return m_container_session.is_open() || m_villages.trade_open() || m_sign_edit.has_value(); }
+    bool is_container_open() const { return m_container_session.is_open() || m_villages.trade_open() || m_sign_edit.has_value() || m_book_edit.has_value(); }
     void draw_container_overlay(const Game_Frame_View& frame);
     void container_click(bool right);
     bool handle_anvil_name_input();
     bool handle_sign_input();
+    bool handle_book_input();
     void close_container();
     void validate_world_container();
     void detach_world_container();
@@ -693,7 +779,11 @@ public:
     // Ищет ближайший биом по имени (частичное совпадение, без учёта регистра, '_' = пробел).
     bool locate_biome(const std::string& name, glm::vec3& out_pos, std::string& out_biome_name);
     // Время суток в тиках Minecraft (0..23999): 0 рассвет, 6000 полдень, 12000 закат, 18000 полночь.
-    void set_weather(Weather weather){m_weather.set_weather(weather);}
+    void set_weather(Weather weather){m_lightning.reset();m_weather.set_weather(weather);}
+    bool set_thunderstorm(){
+        if(m_world_session.settings().dimension!="overworld")return false;
+        m_lightning.reset();m_weather.set_thunder();return true;
+    }
     int get_day_time_ticks() const;
     void set_day_time_ticks(int ticks);
     void add_day_time_ticks(int ticks);
@@ -707,8 +797,10 @@ public:
     // Возвращает, сколько предметов реально влезло в инвентарь (только Survival).
     int give_item(Block_Types type, int count);
     bool enchant_held_item(int level);
-    bool set_block_at(int x, int y, int z, Block_Types type);
+    bool set_block_at(int x, int y, int z, Block_Types type, uint8_t meta=0);
     std::optional<Block_Types> inspect_block_at(int x,int y,int z) const;
+    uint8_t inspect_block_meta_at(int x,int y,int z) const;
+    std::optional<uint8_t> inspect_wire_flat_arms_at(int x,int y,int z) const;
     // Команда /dungeon: ставит зачаток данжа (стены, пол, потолок, проём, сундук) от origin.
     bool build_dungeon(const glm::ivec3& origin, std::uint32_t seed);
     // Debug command: batch-place a two-level abandoned mineshaft.
@@ -727,7 +819,9 @@ public:
     bool activate_nether_frame(const glm::ivec3& start,bool along_z);
     bool insert_ender_eye(const glm::ivec3& frame);
     // Взрыв (динамит/кнопка): ломает блоки лучами и бьёт игрока и мобов рядом.
-    bool detonate(const glm::ivec3& center, float radius, float max_damage = 14.f);
+    enum class Blast_Source { Other, Stock_Queued };
+    bool detonate(const glm::ivec3& center, float radius, float max_damage = 14.f,
+                  Blast_Source source=Blast_Source::Other);
     const std::string& get_dimension_name() const { return m_world_session.settings().dimension; }
     bool is_portal_build_pending() const { return m_portal_transit.command().has_value(); }
     const std::string& pending_portal_build_type() const { return m_portal_transit.command_type(); }

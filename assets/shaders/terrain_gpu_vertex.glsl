@@ -106,7 +106,7 @@ void main() {
 
     // Fade/dither is evaluated per block in the fragment shader. Vertex positions
     // stay exact, so adjacent chunks never open temporary gaps at their shared edges.
-    float appear = chunk_origin.w < 0.0 ? 1.0
+    float appear = (chunk_origin.w < 0.0 || appearDuration <= 0.0) ? 1.0
         : clamp((time - chunk_origin.w) / max(appearDuration, 0.05), 0.0, 1.0);
     Appearance = appear * appear * (3.0 - 2.0 * appear);
 

@@ -23,7 +23,7 @@ checks={
 'CPU retention on failed insertion':order(collect,'m_chunk_arrival_waiting.chunk','register_arrived_chunk(result)','catch (const std::bad_alloc&)','m_chunk_arrival_waiting=std::move(result)'),
 'CPU backpressure while recovery active':'while (!m_chunk_arrival.pending()' in collect,
 'light processing waits for recovery':order(collect,'if (m_chunk_arrival.pending()) return;','m_light_system.advance('),
-'eviction protects unfinished position':'m_chunk_arrival.contains({cx,cy,cz})' in body('void Chunk_Manager::unload_chunk('),
+'eviction protects unfinished position':'m_chunk_arrival.contains({cx,cy,cz})' in body('Chunk_Residency::Retention Chunk_Manager::unload_chunk('),
 'world reset drops journal and retained result':order(clear,'m_chunk_arrival.clear()','m_chunk_arrival_waiting.chunk.reset()','m_chunks.clear()'),
 'capture waits for registration':order(capture,'collect_finished_chunks();','m_chunk_arrival.pending()','m_capture.lighting_columns_total'),
 'checkpoint flushes but rejects incomplete registration':order(save,'resume_chunk_arrival()','m_chunk_io->drain()','!registered','return false'),

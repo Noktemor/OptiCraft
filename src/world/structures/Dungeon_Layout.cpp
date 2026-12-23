@@ -97,6 +97,38 @@ Dungeon_Layout make_dungeon_layout(std::uint32_t seed) {
             out.blocks.push_back({x,y,z,t});
         }
     }
+    // Independent hash domain: do not consume layout RNG or touch existing room blocks.
+    // Keep the lowest-ranked 2 or 3 accessible stone wall cells in the first two rooms.
+    if(const uint32_t nest_seed=seed^0xf52efc1bu; block_hash(nest_seed,4,9)%3u==0u){
+        std::array<uint32_t,3> ranks{};
+        const unsigned limit=2u+block_hash(nest_seed,5,9)%2u;
+        for(std::size_t i=0;i<2;++i){
+            const auto& r=out.rooms[i];
+            for(int z=r.z-r.radius_z-1;z<=r.z+r.radius_z+1;++z)
+                for(int x=r.x-r.radius_x-1;x<=r.x+r.radius_x+1;++x){
+                    const uint32_t material=block_hash(seed,x,z);
+                    if(map.at(x,z)!=kWall||material%7u==0u||material%11u==0u) continue;
+                    bool accessible=false;
+                    for(auto [dx,dz]:{std::pair{1,0},std::pair{-1,0},std::pair{0,1},std::pair{0,-1}})
+                        if(std::abs(x+dx-r.x)<=r.radius_x&&std::abs(z+dz-r.z)<=r.radius_z&&
+                           map.at(x+dx,z+dz)==kOpen) accessible=true;
+                    if(!accessible) continue;
+                    const uint32_t rank=block_hash(nest_seed,x,z);
+                    unsigned pos=0;
+                    while(pos<out.stone_borer_nest_count&&ranks[pos]<=rank) ++pos;
+                    if(pos>=limit) continue;
+                    if(out.stone_borer_nest_count<limit) ++out.stone_borer_nest_count;
+                    for(unsigned slot=out.stone_borer_nest_count-1;slot>pos;--slot){
+                        ranks[slot]=ranks[slot-1];
+                        out.stone_borer_nests[slot]=out.stone_borer_nests[slot-1];
+                    }
+                    ranks[pos]=rank;
+                    out.stone_borer_nests[pos]={x,1,z,Block_Types::Infested_Stone};
+                }
+        }
+        if(out.stone_borer_nest_count<2) out.stone_borer_nest_count=0;
+    }
+
     // Сигнальные залы узнаются по мозаике. Само гнездо над центральной
     // плитой пустое; рисунок не занимает проход и не касается соседнего чанка
     // особым способом: он проходит через тот же overlay, что и весь пол.

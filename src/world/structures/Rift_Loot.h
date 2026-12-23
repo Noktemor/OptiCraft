@@ -2,6 +2,8 @@
 
 #include "world/blocks/Block_Entity.h"
 #include "world/structures/Dungeon_Regions.h"
+#include "world/structures/End_Ship.h"
+#include "world/structures/End_City_Loot.h"
 
 namespace Rift_Loot {
 inline void fill(Block_Entity& chest,uint32_t seed,int x,int z,unsigned kind=1) {
@@ -10,7 +12,21 @@ inline void fill(Block_Entity& chest,uint32_t seed,int x,int z,unsigned kind=1) 
     h=Dungeon_Regions::mix(h^uint32_t(x));
     h=Dungeon_Regions::mix(h^uint32_t(z));
     const auto slot=[&](unsigned offset){return (h%Block_Entity_Slots::chest+offset)%Block_Entity_Slots::chest;};
-    if(kind==2) {
+    if(kind==End_Ship::hold_kind){
+        // Guaranteed existing OptiCraft flight gear, plus the ordinary
+        // treasure rolls. Append in spare slots without replacing treasure.
+        End_City_Loot::fill(chest,seed,x,0,z);
+        unsigned n=0;
+        for(unsigned i=0;i<Block_Entity_Slots::chest&&n<2;++i){
+            auto& dst=chest.slots[slot(i)];
+            if(!dst.is_empty())continue;
+            dst=n++==0?Item_Stack{Block_Types::Rift_Airfoil,1}
+                      :Item_Stack{Block_Types::Wind_Capsule,4+int((h>>16u)%3u)};
+        }
+    } else if(kind==End_Ship::medicine_kind){
+        chest.slots[slot(0)]={Block_Types::Healing_Draught,1};
+        chest.slots[slot(7)]={Block_Types::Healing_Draught,1};
+    } else if(kind==2) {
         // Rain shelter supply cache.
         chest.slots[slot(0)]=Item_Stack{Block_Types::Bread,4+int((h>>8u)%5u)};
         chest.slots[slot(7)]=Item_Stack{Block_Types::Iron_Ingot,2+int((h>>16u)%4u)};

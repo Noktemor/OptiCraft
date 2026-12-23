@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as d:
     # Same temporary header for both translation units; no production test hook.
     h.write_text(h.read_text().replace('private:', 'public:'))
     cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-g','-pthread','-I'+str(d),'-I'+str(r/'src'),*['-I'+x for x in a.include]]
-    if not a.baseline:cmd+=['-DFRAME_WATCHDOG','-DFRAME_PRESENT_RETIREMENT']
+    if not a.baseline:cmd+=['-DFRAME_WATCHDOG','-DFRAME_PRESENT_RETIREMENT','-DFRAME_EARLY_READBACK']
     if a.sanitize:cmd+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     cmd += [str(r/'tests/vulkan_frame_submission_failure.cpp'),str(cpp),*['-L'+x for x in a.library],*['-Wl,-rpath,'+x for x in a.library],'-lglfw','-lvulkan','-o',str(d/'test')]
     subprocess.run(cmd,check=True);subprocess.run([str(d/'test')],check=True,timeout=10)

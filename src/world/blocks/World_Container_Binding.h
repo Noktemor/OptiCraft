@@ -1,6 +1,7 @@
 #pragma once
 #include <glm/vec3.hpp>
 #include <optional>
+#include <cstdint>
 
 class Chunk_Manager;
 struct Block_Entity;
@@ -18,6 +19,7 @@ public:
 
     static Selection resolve(Chunk_Manager& chunks, glm::ivec3 clicked, Block_Entity& primary);
     void bind(const Selection& selection) noexcept;
+    void bind_personal_anchor(glm::ivec3 anchor, std::uint64_t chunk_instance) noexcept;
     void clear() noexcept;
     bool active() const noexcept { return m_active; }
     bool touches(glm::ivec3 cell) const noexcept {
@@ -31,5 +33,6 @@ private:
     glm::ivec3 m_anchor{};
     std::optional<glm::ivec3> m_peer;
     Block_Entity* m_paired = nullptr; // не разыменовывается до проверки резидентности
+    std::optional<std::uint64_t> m_anchor_chunk_instance;
     bool m_active = false;
 };

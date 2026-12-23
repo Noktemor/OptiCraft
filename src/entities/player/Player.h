@@ -7,6 +7,7 @@
 
 
 #include "utils/configs/Config_Physics.h"
+#include "utils/profiling/Orgasm_Route.h"
 #include "utils/configs/Config_Player.h"
 #include <glm/glm.hpp>
 #include "input/Input_Manager.h"
@@ -17,6 +18,7 @@
 
 class Player {
 private:
+    Orgasm_Trace::Route m_test_route;
     glm::vec3 m_position;
     glm::vec3 m_velocity;
     glm::vec3 m_size; // Ширина, высота, глубина
@@ -86,6 +88,7 @@ private:
     // Импульс от инструментов (см. apply_impulse): горизонтальная скорость, которая затухает со временем.
     // Прибавляется к движению каждый кадр, останавливается о стену.
     glm::vec3 m_impulse{0.0f};
+    glm::vec2 m_blast_motion{0.0f}; // transient, apart from tool and water travel
 
     // Падение (см. take_damage от удара о землю после update_crouch/движения по Y ниже).
     // "Было ли на земле в начале кадра" + наивысшая точка с начала падения — чтобы посчитать
@@ -93,6 +96,8 @@ private:
     // (включается извне для Survival — см. set_fall_damage_enabled).
     bool m_fall_damage_enabled = false;
     int m_feather_falling_level = 0;
+    int m_tide_tread_level = 0;
+    int m_deep_breath_level = 0;
     float m_fall_start_height = 0.0f;
     bool m_amber_sliding = false;
     void apply_fall_damage(float scale);
@@ -126,7 +131,8 @@ public:
     // Полёт
     void toggle_flying() { set_flying(!m_is_flying); }
     // Выключение полёта снимает и noclip.
-    void set_flying(bool flying) { close_airfoil(); m_is_flying = flying; m_velocity = glm::vec3(0.0f); if (!flying) m_noclip = false; }
+    void set_flying(bool flying) { close_airfoil(); m_is_flying = flying; m_velocity = glm::vec3(0.0f);
+        m_blast_motion={}; if (!flying) m_noclip = false; }
     bool is_flying() const { return m_is_flying; }
     bool is_gliding() const {return m_airfoil_open;}
     void set_airfoil_equipped(bool equipped){m_airfoil_equipped=equipped;if(!equipped)close_airfoil();}
@@ -145,6 +151,7 @@ public:
     void set_riding(bool riding) {
         close_airfoil();
         m_is_riding = riding;
+        m_blast_motion={};
         m_velocity = glm::vec3(0.0f);
         m_fall_start_height = m_position.y; // падение с седла не считается
         m_on_ground = riding;
@@ -158,6 +165,9 @@ public:
     int get_health() const { return m_health; }
     int get_max_health() const { return m_max_health; }
     bool is_alive() const { return m_health > 0; }
+    // The explicit /kill path already bypasses rescue effects. Defer its
+    // usual respawn if the destination has not been streamed and checked yet.
+    void mark_explicit_death() noexcept { m_health=0; }
     void take_damage(int amount);
     void set_thorn_crown(bool equipped,bool pay_transition=true);
     bool wears_thorn_crown() const {return m_thorn_crown;}
@@ -196,16 +206,21 @@ public:
 
     // Урон от падения (Survival) — вкл/выкл извне в зависимости от текущего режима игры.
     void set_fall_damage_enabled(bool enabled) { m_fall_damage_enabled = enabled; }
+    void set_deep_breath_level(int level) { m_deep_breath_level = level; }
+    void set_tide_tread_level(int level) noexcept { m_tide_tread_level=level; }
     void set_feather_falling_level(int level) { m_feather_falling_level = level < 0 ? 0 : (level > 4 ? 4 : level); }
     // Сбрасывает отсчёт высоты падения к текущей позиции — вызывать при включении Survival,
     // чтобы не получить урон за падение, случившееся ещё в Creative/полёте.
     void reset_fall_tracking() { m_fall_start_height = m_position.y; }
     // Гасит текущую скорость — нужно после телепорта, чтобы игрок не "долетел" со старым импульсом.
-    void reset_velocity() { close_airfoil(); m_velocity = glm::vec3(0.0f); m_impulse = glm::vec3(0.0f); }
+    void reset_velocity() { close_airfoil(); m_velocity = glm::vec3(0.0f); m_impulse = glm::vec3(0.0f); m_blast_motion={}; }
 
     // Импульс от инструмента: direction — направление (нормализуется), speed — блоков/с.
     // Горизонталь уходит в m_impulse и затухает; вертикаль даётся сразу скоростью прыжка.
     void apply_impulse(const glm::vec3& direction, float speed);
+    // Bounded short game blast, using the same movement and collision owner.
+    // Returns the admitted velocity delta (zero when the player cannot receive it).
+    glm::vec3 apply_blast_motion(glm::vec3) noexcept;
     // Горизонтальная скорость тела (включая импульс и течение) — от неё зависит урон удара.
     const glm::vec3& get_velocity() const { return m_velocity; }
     float get_horizontal_speed() const { return glm::length(glm::vec2(m_velocity.x, m_velocity.z)); }

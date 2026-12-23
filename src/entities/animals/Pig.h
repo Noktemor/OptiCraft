@@ -17,7 +17,10 @@
 #include <glm/glm.hpp>
 #include "mobs/Death_Admission.h"
 #include "entities/effects/Status_Effects.h"
+#include <memory>
 #include <random>
+#include "entities/animals/Pig_Ride.h"
+#include "entities/animals/Pig_Boost.h"
 #include "entities/animals/ai/Pig_AI.h"
 #include "mobs/Mob.h"
 #include "mobs/navigation/Navigation_System.h"
@@ -35,7 +38,16 @@ public:
     // Грузит (или берёт из общего кэша Mob) модель по пути — см. Mob::load.
     bool load_model(const std::string& glb_path);
 
-    void update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav = nullptr);
+    void update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav = nullptr,
+                const Pig_Ride::Input& ride = {});
+    bool saddled() const noexcept { return m_saddled; }
+    void set_saddled(bool value) noexcept;
+    glm::vec3 get_seat_position() const noexcept { return Pig_Ride::seat_at(get_position()); }
+    bool rider_clear_at(glm::vec3 pig_feet,const Chunk_Manager& chunks) const;
+    bool ride_boost_active()const noexcept {return m_ride_boost.active();}
+    bool ready_ride_boost(const Chunk_Manager&) const;
+    bool start_ride_boost() noexcept {return m_ride_boost.start();}
+    void stop_ride_boost() noexcept {m_ride_boost.cancel();}
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
@@ -56,10 +68,11 @@ public:
     // Повторный удар в пределах Config::pig_invulnerable_seconds игнорируется.
     bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умер.
-    bool take_drowning_damage(float amount);
+    bool take_drowning_damage(float amount,Death_Admission admission={});
     void restore_wild(float hp,float yaw,const Breeding_State& b){m_health=std::clamp(hp,.01f,Config::pig_max_health);m_breeding=b;m_mob.set_scale(b.size_factor());m_mob.set_yaw_degrees(yaw);}
     float wild_yaw()const{return m_mob.get_yaw_degrees();}
     float get_health() const { return m_health; }
+    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(Config::pig_max_health),m_health+float(hp));}
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
     bool is_dying() const { return m_dying; }
@@ -68,13 +81,14 @@ public:
     bool kill() {
         if (m_dying) return false;
         m_health = 0.0f;
+        m_ride_boost.cancel();
         m_dying = true;
         m_death_timer = 0.0f;
         m_knockback = glm::vec3(0.0f);
         return true;
     }
     // --- Размножение -------------------------------------------------------------------
-    static bool accepts_food(Block_Types item) { return item == Block_Types::Carrot; }
+    static bool accepts_food(Block_Types item) { return item == Block_Types::Carrot || item == Block_Types::Potato || item == Block_Types::Beetroot; }
     Breeding_State& breeding() { return m_breeding; }
     const Breeding_State& breeding() const { return m_breeding; }
     bool is_baby() const { return m_breeding.is_baby(); }
@@ -92,9 +106,15 @@ public:
     // Анимация смерти доиграна — свинью можно удалять из мира.
     bool is_removable() const { return m_dying && m_death_timer >= Config::pig_death_seconds; }
 
+    const Mob& beacon_visual() const noexcept {return m_mob;}
+
 private:
     Pig_AI m_ai;
     Mob m_mob;
+    bool m_saddled=false,m_was_mounted=false;
+    Pig_Boost::Pulse m_ride_boost;
+    std::unique_ptr<Mob> m_saddle_visual;
+    int m_saddle_body_joint=-1;
     Mob_Nav::Agent m_navigation_agent;
     std::mt19937 m_rng;
 

@@ -31,7 +31,7 @@ public:
     void recordDraws(VkCommandBuffer cmd, VkDescriptorSet meshSet,
                      VkDescriptorSet atlasSet,VkDescriptorSet alphaSet, const WorldViewParams& view,
                      VkBuffer commands, VkDeviceSize byteOffset, uint32_t count,
-                     bool alpha, bool deviceMultiDrawIndirect, uint32_t maxIndirectCount,VkDescriptorSet sceneLights) const;
+                     bool alpha, bool deviceMultiDrawIndirect, uint32_t maxIndirectCount,VkDescriptorSet sceneLights,VkBuffer countBuffer=VK_NULL_HANDLE) const;
     void shutdown(); // device must be idle with respect to this pipeline
     VkDescriptorSetLayout atlasSetLayout() const noexcept { return atlasLayout_; }
 private:

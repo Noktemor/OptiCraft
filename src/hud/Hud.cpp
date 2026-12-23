@@ -1,3 +1,5 @@
+#include "rendering/Beacon_Arrow_Outline.h"
+#include "utils/text/Localization.h"
 #include "OptiCraft_Version.h"
 #include "hud/Hud.h"
 #include "hud/Hud_Ui_Clip.h"
@@ -702,16 +704,32 @@ void Hud::draw_boss_bar(int window_width, int window_height, const std::string& 
     end_ui();
 }
 
-void Hud::draw_effect_status(int w,int h,std::span<const Effect_Slot> effects){
-    if(effects.empty())return;
+void Hud::draw_effect_status(int w,int h,std::span<const Effect_Slot> effects,unsigned burn_ticks){
+    if(effects.empty()&&!burn_ticks)return;
     begin_ui(w,h);const float s=float(get_gui_scale(w,h));
-    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f},{.85f,.25f,.22f}};
-    float y=58.f*s;for(const auto& effect:effects){
+    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f},{.85f,.25f,.22f},{.65f,.66f,.30f},{.66f,.53f,.72f},{.20f,.70f,.74f},{.65f,.88f,.83f}};
+    static_assert(sizeof(colors)/sizeof(*colors)==status_effect_count);
+    float y=58.f*s;
+    if(burn_ticks){
+        const float x=4*s;
+        // UI rounded up to seconds; the exact timer is fixed-tick simulation state.
+        const auto label=tr("effect.player_burning")+"  0:0"+std::to_string((burn_ticks+19)/20);
+        draw_rect(x,y,get_text_width(label,s)+16*s,13*s,glm::vec4(.03f,.04f,.05f,.78f));
+        draw_rect(x+2*s,y+3*s,7*s,7*s,glm::vec4(1.f,.42f,.16f,1.f));
+        draw_text(label,x+12*s,y+3*s,s,glm::vec4(1.f,.85f,.65f,1.f));
+        y+=15*s;
+    }
+    for(const auto& effect:effects){
         const int sec=int(std::ceil(effect.remaining));
-        const auto label=std::string(effect_name(effect.effect))+" "+std::to_string(effect.amplifier+1)+(effect.remaining<0.f?"":("  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60)));
+        const auto index=timed_status_effect_index(effect.effect);
+        if(index>=status_effect_count)continue;
+        const bool hum=effect.effect==Status_Effect::Reef_Pressure;
+        const bool updraft=effect.effect==Status_Effect::Updraft;
+        const std::string name=hum?tr("effect.depth_hum"):updraft?tr("effect.updraft"):effect_name(effect.effect);
+        const auto label=name+((hum||updraft)?"":" "+std::to_string(effect.amplifier+1))+(effect.remaining<0.f?"":("  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60)));
         const float width=get_text_width(label,s)+16*s,x=4*s;
         draw_rect(x,y,width,13*s,glm::vec4(.03f,.04f,.05f,.72f));
-        draw_rect(x+2*s,y+3*s,7*s,7*s,glm::vec4(colors[static_cast<unsigned>(effect.effect)],1));
+        draw_rect(x+2*s,y+3*s,7*s,7*s,glm::vec4(colors[index],1));
         draw_text(label,x+12*s,y+3*s,s);y+=15*s;
     }end_ui();
 }
@@ -1009,11 +1027,11 @@ void Hud::draw_solar_afterimage(int w, int h, const Solar_Afterimage::Visual& ef
     end_ui();
 }
 
-void Hud::draw_underwater_overlay(int window_width, int window_height) {
+void Hud::draw_underwater_overlay(int window_width, int window_height, float opacity) {
     if (window_width <= 0 || window_height <= 0) return;
     begin_ui(window_width, window_height);
     draw_rect(0.0f, 0.0f, static_cast<float>(window_width), static_cast<float>(window_height),
-              glm::vec4(0.06f, 0.24f, 0.48f, 0.45f));
+              glm::vec4(0.06f, 0.24f, 0.48f, opacity));
     end_ui();
 }
 
@@ -1310,6 +1328,14 @@ void Hud::draw_panel_screen(int window_width, int window_height,
     if(layout.category_tabs) draw_nine_slice("panel",panel.x,panel.y+24.f*s,panel.w,panel.h-48.f*s,4.f,s);
     else draw_nine_slice("panel", panel.x, panel.y, panel.w, panel.h, 4.0f, s);
 
+    if(layout.book_paper){
+        const float x=panel.x,y=panel.y;
+        const auto border=layout.book_sealed?glm::vec4(.50f,.31f,.17f,1.f):glm::vec4(.19f,.39f,.38f,1.f);
+        draw_rect(x+4*s,y+18*s,panel.w-8*s,panel.h-23*s,border);
+        draw_rect(x+7*s,y+21*s,panel.w-14*s,panel.h-29*s,glm::vec4(.91f,.86f,.72f,1.f));
+        for(int row=0;row<8;++row)
+            draw_rect(x+12*s,y+(52+12*row)*s,panel.w-24*s,s,glm::vec4(.78f,.72f,.58f,1.f));
+    }
     const glm::vec4 label_color(0.22f, 0.22f, 0.21f, 1.0f);
     if (!title.empty()) {
         draw_text(title, panel.x + 8.0f * s, panel.y + 6.0f * s, s, label_color, false);
@@ -1508,6 +1534,17 @@ void Hud::draw_minimap(int w,int h,const Minimap::View& map) {
         for(int i=0;i<n;++i)draw_text(map.waypoint_lines[i],x+3,top+14+i*11,1.f);
     }
     end_ui();
+}
+
+bool Hud::draw_beacon_outline(int w,int h,const glm::mat4& vp,const Beacon_Arrow::Body& body,glm::vec3 offset){
+    bool began=false;
+    const float alpha=.88f*std::clamp(body.remaining/.55f,0.f,1.f);
+    const auto runs=Beacon_Arrow::raster(body,vp,offset,w,h,[&](int x,int y,int width,int height){
+        if(!began){begin_ui(w,h);began=true;}
+        draw_rect(float(x),float(y),float(width),float(height),glm::vec4(.98f,.76f,.32f,alpha));
+    });
+    if(began)end_ui();
+    return runs!=0;
 }
 
 void Hud::draw_mob_name(int w,int h,const glm::mat4& vp,glm::vec3 anchor,const std::string& name){

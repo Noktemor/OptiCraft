@@ -76,6 +76,21 @@ void VulkanDeviceBuffer::write(VkDeviceSize offset,const void* data,VkDeviceSize
         throw std::out_of_range("VulkanDeviceBuffer mapped write out of range");
     if (!bytes) return;
     std::memcpy(static_cast<std::byte*>(mapping_)+offset,data,size_t(bytes));
+    flushMappedWrite(offset,bytes);
+}
+void VulkanDeviceBuffer::writeSegments(VkDeviceSize offset,std::span<const std::span<const std::byte>> spans){
+    if(!mapping_||offset>size_)throw std::out_of_range("VulkanDeviceBuffer mapped segments out of range");
+    VkDeviceSize bytes=0;
+    for(auto s:spans){
+        if(s.size_bytes()>size_-offset-bytes)throw std::out_of_range("VulkanDeviceBuffer mapped segments out of range");
+        bytes+=s.size_bytes();
+    }
+    if(!bytes)return;
+    auto* out=static_cast<std::byte*>(mapping_)+offset;
+    for(auto s:spans){if(s.empty())continue;std::memcpy(out,s.data(),s.size_bytes());out+=s.size_bytes();}
+    flushMappedWrite(offset,bytes);
+}
+void VulkanDeviceBuffer::flushMappedWrite(VkDeviceSize offset,VkDeviceSize bytes){
     if ((memoryFlags_&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0) return;
     const VkDeviceSize start=(offset/atomSize_)*atomSize_;
     const VkDeviceSize end=offset+bytes;

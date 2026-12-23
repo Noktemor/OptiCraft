@@ -2,6 +2,7 @@
 #include "rendering/vulkan/lighting/FrameVoxelDescriptors.h"
 #include <vulkan/vulkan.h>
 #include <array>
+#include <memory>
 #include <cstdint>
 #include <span>
 #include "rendering/vulkan/streaming/GpuWorldCore.h"
@@ -38,7 +39,9 @@ public:
     VulkanMiscMesher& operator=(const VulkanMiscMesher&)=delete;
     VulkanMiscMesher()=default;
     void initialize(VkPhysicalDevice physical,VkDevice device,const GpuMiscBuffers& buffers,
-                    std::span<const uint32_t> countSpv,std::span<const uint32_t> emitSpv);
+                    std::span<const uint32_t> countSpv,std::span<const uint32_t> emitSpv,
+                    VkPipelineCache cache=VK_NULL_HANDLE,
+                    const VulkanMiscMesher* sharedProgramsFrom=nullptr);
     void recordCount(VkCommandBuffer command,uint32_t jobs, std::span<const uint8_t> kinds={}) const;
     void recordEmit(VkCommandBuffer command,uint32_t jobs, std::span<const uint8_t> kinds={}) const;
     void recordFastEmit(VkCommandBuffer command,uint32_t jobs,std::span<const uint8_t> kinds,
@@ -52,6 +55,22 @@ public:
         set_=frameDescriptors_.select(device_,frame,epoch,{0,1,10},buffers,sizes);
     }
 private:
+    // Immutable compute programs and their exact layout are device-owned but
+    // shared by batch instances. Storage buffers and descriptor sets remain
+    // independent; callers of the sharing path supply identical SPIR-V.
+    struct Programs {
+        VkDevice device=VK_NULL_HANDLE;
+        VkDescriptorSetLayout descriptors=VK_NULL_HANDLE;
+        VkPipelineLayout layout=VK_NULL_HANDLE;
+        std::array<VkPipeline,2> pipelines{};
+        ~Programs(){
+            if(!device)return;
+            for(auto p:pipelines)if(p)vkDestroyPipeline(device,p,nullptr);
+            if(layout)vkDestroyPipelineLayout(device,layout,nullptr);
+            if(descriptors)vkDestroyDescriptorSetLayout(device,descriptors,nullptr);
+        }
+    };
+    std::shared_ptr<Programs> programs_;
     void record(VkCommandBuffer command,uint32_t jobs,VkPipeline pipeline,std::span<const uint8_t> kinds,uint32_t fastBase=0,uint32_t fastCapacity=0) const;
     VkDevice device_=VK_NULL_HANDLE;
     VkDescriptorSetLayout layout_=VK_NULL_HANDLE;

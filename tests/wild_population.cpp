@@ -1,3 +1,4 @@
+#include "mobs/Skeleton_Wake.h"
 #include "mobs/Wild_Mob_Save.h"
 #include "mobs/Environmental_Death.h"
 #include <iostream>
@@ -27,7 +28,7 @@ struct Passive_Animal:Animal{Passive_Kind kind;bool wool=true;float wool_timer=0
 struct Horse:Animal{using Animal::Animal;Block_Types last{},a{},b{};void restore_wild(float h,float y,Breeding_State br,Block_Types l,Block_Types aa,Block_Types bb){Animal::restore_wild(h,y,br);last=l;a=aa;b=bb;}};
 enum class Hostile_Kind{Zombie,Slime=6}; namespace Hostile_Extras{unsigned child_count(unsigned n){return n?2:0;}} struct Hostile_Stats{const char* label="Zombie";float width=.6f,height=1.9f;};
 Hostile_Stats hostile_stats(Hostile_Kind,unsigned){return {};}
-struct Hostile_Mob:Animal{unsigned tier=0;bool split=false;Hostile_Mob(Hostile_Kind,std::string n,glm::vec3 p,unsigned t,bool=true):Animal(n,p),tier(t){}void equip(Mob_Equipment_Slot,Item_Stack){} void restore_equipment(Mob_Equipment&&){} bool splits_on_death()const{return split;} bool is_removable()const{return dying;} unsigned slime_tier()const{return tier;} bool fits_at(glm::vec3,const struct Chunk_Manager&)const{return true;} void alert(glm::vec3){}};
+struct Hostile_Mob:Animal{unsigned tier=0;bool split=false;Hostile_Mob(Hostile_Kind,std::string n,glm::vec3 p,unsigned t,bool=true):Animal(n,p),tier(t){}void equip(Mob_Equipment_Slot,Item_Stack){} void restore_equipment(Mob_Equipment&&){} bool splits_on_death()const{return split;} bool is_removable()const{return dying;} unsigned slime_tier()const{return tier;} bool fits_at(glm::vec3,const struct Chunk_Manager&)const{return true;} void alert(glm::vec3){} Skeleton_Wake::Rest rest=Skeleton_Wake::Rest::None; bool settle_skeleton(Skeleton_Wake::Rest pose,float,const struct Chunk_Manager&){rest=pose;return true;}};
 namespace Aquatic {enum class Kind{Fish};enum class Habitat{Water}; struct Stats{int cap=32,school=4;float radius=.1f,height=.3f,hp=10;Habitat habitat=Habitat::Water;};inline constexpr std::array<Stats,1> stats{};const Stats& get(Kind){return stats[0];}
 struct Creature:Animal{Kind kind=Kind::Fish;bool owned=false,trusted=false,cargo=false;Pets::State pet{};float health=10;struct Model{void set_yaw_degrees(float){}void set_scale(float){}}model;};}
 enum class Biome_Id{Plains};enum class Spawn_Group{Animal,Horse,Hostile};
@@ -114,5 +115,10 @@ int main(){constexpr int limit=96;Chunk_Manager c;
         lead={Animal_Lead::Mode::Held,false,{}};
         check("creative lead refund does not mint an item",Animal_Lead::release(lead,[&]{++drops;return true;})&&drops==1);
     }
+    {Mobs_Update m;Record r;r.group=Group::Hostile;r.kind=Wild_Mob_Save::skeleton_kind_id;
+      r.hp=9;r.position={3,1,3};r.skeleton_rest=2;m.m_sleeping_wild.add(r);
+      m.wake_wild({},c);
+      check("dormant skeleton posture reaches the restored hostile",m.m_hostiles.size()==1&&
+       m.m_hostiles[0]->rest==Skeleton_Wake::Rest::Lying&&m.m_hostiles[0]->hp==9.f);}
     std::cout<<passed<<"/"<<total<<" checks passed\n";return passed==total?0:1;
 }

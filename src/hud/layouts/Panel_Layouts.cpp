@@ -136,12 +136,14 @@ namespace Panel_Layouts {
         return layout;
     }
 
-    Hud_Panel_Layout chest(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start) {
+    Hud_Panel_Layout chest(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,size_t columns) {
         Hud_Panel_Layout layout;
-        const size_t rows = (slot_count + k_slots_per_row - 1) / k_slots_per_row;
-        for (size_t k = 0; k < slot_count; ++k) {
-            layout.slots.push_back({{k_panel_margin + k_slot_pitch * static_cast<float>(k % k_slots_per_row),
-                                     k_container_first_row_y + k_slot_pitch * static_cast<float>(k / k_slots_per_row)},
+        columns=std::clamp(columns,size_t(1),size_t(k_slots_per_row));
+        const float first_x=k_panel_margin+k_slot_pitch*float(k_slots_per_row-columns)*.5f;
+        const size_t rows=(slot_count+columns-1)/columns;
+        for(size_t k=0;k<slot_count;++k){
+            layout.slots.push_back({{first_x+k_slot_pitch*static_cast<float>(k%columns),
+                                     k_container_first_row_y+k_slot_pitch*static_cast<float>(k/columns)},
                                     static_cast<int>(k), false});
         }
         const float y_storage = static_cast<float>(rows) * k_slot_pitch + k_chest_storage_extra;

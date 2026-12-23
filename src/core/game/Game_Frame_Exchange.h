@@ -1,4 +1,12 @@
+#include "core/game/Thunderstorm.h"
 #include "world/blocks/Torch_Flame.h"
+#include "rendering/weather/Rain_Visual.h"
+#include "rendering/Cave_Dust.h"
+#include "rendering/Cave_Drips.h"
+#include "rendering/Crown_Flecks.h"
+#include "rendering/Shore_Fireflies.h"
+#include "rendering/weather/Wet_Surface.h"
+#include "world/chunks/Orgasm_Far_Saved.h"
 #ifndef OPTICRAFT_GAME_FRAME_EXCHANGE_H
 #define OPTICRAFT_GAME_FRAME_EXCHANGE_H
 
@@ -8,12 +16,15 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include "world/chunks/Orgasm_Visual_Surface.h"
+#include "world/chunks/Orgasm_Far_Horizon.h"
 #include <utility>
 #include <span>
 #include <algorithm>
 #include <optional>
 #include <glm/gtc/matrix_transform.hpp>
 #include "entities/player/Camera.h"
+#include "entities/effects/Festival_Light.h"
 #include "hud/Hud_Inventory_Slot.h"
 #include "hud/Crypt_Tracker.h"
 #include "hud/Crypt_Menu.h"
@@ -21,7 +32,10 @@
 #include "mobs/Animal_Lead.h"
 #include "world/blocks/Sign_Text.h"
 #include "world/decoration/Armor_Stand_Visual.h"
+#include "rendering/Chest_Lid_Visual.h"
+#include "rendering/Horse_Barding_Visual.h"
 #include "world/decoration/Item_Frame_Visual.h"
+#include "world/decoration/Wall_Map_Visual.h"
 #include "hud/Minimap.h"
 #include "physics/Raycast.h"
 #include "rendering/Solar_Afterimage.h"
@@ -35,7 +49,7 @@ struct Game_Player_Frame_Status {
     bool alive = false, invisible = false, flying = false, gliding = false;
     bool survival = false, spectator = false, pumpkin_mask = false;
     int health = 0, max_health = 0, food = 0, max_food = 0;
-    unsigned absorption=0;
+    unsigned absorption=0, burn_ticks=0;
     float air = 0, max_air = 0, night_vision_floor = 0;
     int xp_level = 0;
     float xp_progress = 0;
@@ -48,7 +62,10 @@ struct Game_Player_Frame_Status {
     void capture_effects(std::span<const Effect_Slot> source,bool strength=false,bool fire_resistant=false) noexcept {
         effect_count = std::min(source.size(), effect_slots.size());
         std::copy_n(source.begin(), effect_count, effect_slots.begin());
-        if (strength&&effect_count<effect_slots.size())
+        if (strength&&effect_count<effect_slots.size()&&
+            std::none_of(effect_slots.begin(),effect_slots.begin()+effect_count,[](const auto& slot){
+                return slot.effect==Status_Effect::Strength;
+            }))
             effect_slots[effect_count++]={Status_Effect::Strength,-1.f,0};
         if (fire_resistant) {
             const auto end=effect_slots.begin()+effect_count;
@@ -68,8 +85,10 @@ struct Game_Player_Frame_Status {
 
 // All values are owned by the frame; no mutable gameplay objects are retained.
 struct Game_Environment_Frame {
+    float lightning_flash=0.f;
     Solar_Afterimage::Visual solar_afterimage;
     glm::vec3 sky_color{0}, sun_direction{0}, moon_direction{0};
+    glm::vec4 water_fog{0}; // display RGB + visibility distance; 0 = air, negative = other liquid
     float ambient = 1, daylight = 1, moon_illumination = 0;
     float sun_darkness = 0, moon_darkness = 0, cloudiness = .18f, time = 0;
     bool overworld = true, nether = false, end = false;
@@ -83,8 +102,14 @@ struct Game_Target_Frame {
 struct Player_Model_Frame;
 struct Game_Ui_Frame;
 struct Game_Frame_View {
+    std::array<Chest_Lid_Visual::Pose,4> chest_lids{};
+    size_t chest_lid_count=0;
     std::shared_ptr<const Player_Model_Frame> player_model;
     std::shared_ptr<const Game_Ui_Frame> ui;
+    std::shared_ptr<const Chunk_Residency::SurfaceFrame> surface_preview;
+    std::shared_ptr<const Chunk_Residency::Far_Horizon_Frame> far_horizon;
+    std::shared_ptr<const Chunk_Residency::Far_Saved_Frame> far_saved;
+    Chunk_Residency::Far_Horizon_Window far_horizon_window;
     std::size_t chunks_loaded = 0;
     bool command_world_ready=false; // debug command-file hook
     std::array<float, 3> visual_feet{};
@@ -114,11 +139,21 @@ struct Game_Frame_View {
     float guard_progress=0.f;
     std::vector<Rail_Cart_Visual> rail_carts, row_boats;
     std::vector<Animal_Lead::Visual> leads;
+    std::vector<Horse_Barding_Visual::Pose> horse_barding;
     std::vector<Armor_Stand_Visual> armor_stands;
     std::vector<Item_Frame_Visual> item_frames;
+    std::vector<Wall_Map_Visual::Tile_Ptr> wall_map_tiles;
     std::vector<Sign_Text::Visual> sign_text;
     std::vector<glm::ivec3> active_beacons;
     std::vector<Torch_Flame::Emitter> torch_flames;
+    Festival_Light::Frame festival_lights;
+    std::optional<Thunderstorm::Visual> lightning;
+    Cave_Dust::Frame cave_dust;
+    Cave_Drips::Frame cave_drips;
+    Crown_Flecks::Frame crown_flecks;
+    Shore_Fireflies::Frame shore_fireflies;
+    std::vector<Rain_Visual::Column> rain_columns;
+    Wet_Surface::Frame wet_surface;
     bool guard_offhand=false;
     bool minimap_allowed = false;
     std::uint64_t minimap_panel_generation = 0;

@@ -91,7 +91,7 @@ public:
         float strafe;   // A/D: -1..1
         bool jump;
         bool crouch;
-        bool sprint = false;   // Ctrl, удержание — бег (игрок; лошадь читает Ctrl сама)
+        bool sprint = false;   // Ctrl: бег на земле, ускорение в полёте (лошадь читает Ctrl сама)
     };
     Move_Input get_movement_input() const;
     // Simulation-owned immutable movement state, captured at begin_tick_input.

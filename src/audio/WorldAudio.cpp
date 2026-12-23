@@ -17,16 +17,24 @@ float unit(float x){return std::clamp(x,0.f,1.f);}
 constexpr unsigned index(Sound s){return static_cast<unsigned>(s);}
 constexpr unsigned count=index(Sound::Count);
 constexpr unsigned loopStart=index(Sound::Wind);
+constexpr unsigned thunderIndex=index(Sound::Thunder);
+static_assert(thunderIndex==loopStart+loops&&count==thunderIndex+1);
+constexpr unsigned thunderBuffer=loopStart*variants+loops+recordTracks;
+constexpr unsigned extraResonatorVoices=loopStart-index(Sound::Resonator_Bell);
 bool finite(glm::vec3 p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);}
 }
 std::vector<int16_t> synthesize(Sound sound,unsigned variant){
     unsigned k=index(sound); if(k>=count)return {};
-    const bool loop=k>=loopStart;
-    constexpr float durations[]={.19f,.19f,.26f,.23f,.26f,.27f,.48f,.24f,.34f,1.35f,.65f,.75f,.5f,.85f,.65f,.5f,.8f,.65f,.09f,.16f,.32f,.24f,.22f,.33f,.55f,.55f,.27f,.30f,.25f,.48f,.38f,.85f,1.1f,.85f,.35f,.35f,.42f,.9f,.48f,.42f,1.05f,.95f,1.05f,1.1f,.26f,.48f,.55f,.42f,.22f,.12f,.24f,.85f,.38f,.31f,.22f,.19f,.23f,.20f,.34f,.44f,.24f,.18f,.40f,.30f,.29f,.42f,.45f,.85f,.52f,.34f,.85f,.78f,.46f,1.45f,.65f,.74f,.52f,.45f,.27f,.22f,.18f,4.f,4.f,4.f,4.f,32.f};
+    const bool loop=k>=loopStart&&k<thunderIndex;
+    constexpr float durations[]={.19f,.19f,.26f,.23f,.26f,.27f,.48f,.24f,.34f,1.35f,.65f,.75f,.5f,.85f,.65f,.5f,.8f,.65f,.09f,.16f,.32f,.24f,.22f,.33f,.55f,.55f,.27f,.30f,.25f,.48f,.38f,.85f,1.1f,.85f,.35f,.35f,.42f,.9f,.48f,.42f,1.05f,.95f,1.05f,1.1f,.26f,.48f,.55f,.42f,.22f,.12f,.24f,.85f,.38f,.31f,.22f,.19f,.23f,.20f,.34f,.44f,.24f,.18f,.40f,.30f,.29f,.42f,.45f,.85f,.52f,.34f,.85f,.78f,.46f,1.45f,.65f,.74f,.52f,.45f,.27f,.22f,.18f,.84f,.64f,.72f,.52f,.42f,4.f,4.f,4.f,4.f,32.f,1.72f};
     static_assert(sizeof(durations)/sizeof(float)==count);
     const float duration=durations[k]; const unsigned n=unsigned(duration*sampleRate);
-    std::vector<int16_t> pcm(n); uint32_t rng=0x32fe74u+7919u*k+107u*variant;
-    float low=0,slow=0,phase=0;const float shift=1.f+.09f*(float(variant%variants)-1.5f);
+    // Inserting instrument voices before the loop group must not change
+    // the existing wind, rain, underwater or surf noise.
+    const unsigned stableNoiseKey=loop?k-extraResonatorVoices:k;
+    std::vector<int16_t> pcm(n); uint32_t rng=0x32fe74u+7919u*stableNoiseKey+107u*variant;
+    if(sound==Sound::Thunder)rng=0xa6518c37u+0x24d53u*(variant%variants);
+    float low=0,slow=0,phase=0,body=0;const float shift=1.f+.09f*(float(variant%variants)-1.5f);
     for(unsigned i=0;i<n;++i){
         float t=float(i)/sampleRate,u=t/duration,w=noise(rng);low+=.12f*(w-low);slow+=.012f*(w-slow);float high=w-low;
         float envelope=std::min(1.f,t/.009f)*std::pow(1.f-u,2.f),v=0;
@@ -121,6 +129,66 @@ std::vector<int16_t> synthesize(Sound sound,unsigned variant){
             case Sound::Resonator_Drum:v=(.72f*std::sin(2*pi*(78.f*t+2.6f*(1.f-std::exp(-25.f*t))))+.16f*low)*envelope;break;
             case Sound::Resonator_Snare:v=(.70f*high+.23f*std::sin(2*pi*190.f*t))*envelope*std::exp(-6.f*t);break;
             case Sound::Resonator_Tick:v=(.33f*high+.35f*std::sin(2*pi*1160.f*t)+.14f*std::sin(2*pi*1810.f*t))*envelope*std::exp(-12.f*t);break;
+            // Original additive timbres. The nominal note matches the old
+            // resonator (or an octave of it); semitone pitch is set at playback.
+            // No recorded samples and no per-event synthesis.
+            case Sound::Resonator_Bell: {
+                const float a=2*pi*369.9944f*t;
+                v=(.55f*std::sin(a)*std::exp(-1.35f*t)
+                    +.24f*std::sin(2.61f*a)*std::exp(-5.8f*t)
+                    +.15f*std::sin(4.19f*a)*std::exp(-10.f*t)
+                    +.055f*std::sin(5.42f*a)*std::exp(-22.f*t))*envelope;
+                break;
+            }
+            case Sound::Resonator_Flute: {
+                const float a=2*pi*369.9944f*t+.075f*std::sin(2*pi*5.1f*t);
+                const float breath=std::min(1.f,t/.040f);
+                v=(.72f*std::sin(a)+.14f*std::sin(2.f*a)+.033f*std::sin(4.f*a))
+                    *breath*envelope;
+                break;
+            }
+            case Sound::Resonator_Chime: {
+                const float a=2*pi*739.9888f*t;
+                v=(.59f*std::sin(a)*std::exp(-2.1f*t)
+                    +.23f*std::sin(2.19f*a)*std::exp(-8.1f*t)
+                    +.069f*std::sin(3.42f*a)*std::exp(-19.f*t))*envelope;
+                break;
+            }
+            case Sound::Resonator_Guitar: {
+                const float a=2*pi*184.9972f*t;
+                v=(.62f*std::sin(a)*std::exp(-1.75f*t)
+                    +.21f*std::sin(2.f*a)*std::exp(-5.3f*t)
+                    +.12f*std::sin(3.f*a)*std::exp(-12.f*t)
+                    -.072f*std::sin(5.f*a)*std::exp(-20.f*t))*envelope;
+                break;
+            }
+            case Sound::Resonator_Xylophone: {
+                const float a=2*pi*369.9944f*t;
+                v=(.77f*std::sin(a)*std::exp(-5.f*t)
+                    +.23f*std::sin(3.83f*a)*std::exp(-18.f*t)
+                    +.085f*std::sin(5.92f*a)*std::exp(-41.f*t))*envelope;
+                break;
+            }
+            case Sound::Thunder: {
+                // Original filtered-noise crack and three overlapping rolls.
+                // Shape envelopes continuously; the tail returns gently to zero.
+                body+=.034f*(w-body);
+                const auto roll=[](float age,float attack,float decay){
+                    if(age<=0.f)return 0.f;
+                    const float ramp=unit(age/attack);
+                    return ramp*ramp*(3.f-2.f*ramp)*std::exp(-age*decay);
+                };
+                const float crack=roll(t,.014f,21.f);
+                const float main=roll(t,.10f,2.15f);
+                const float echo=roll(t-(.265f+.025f*float(variant%variants)),.19f,2.65f);
+                const float distant=roll(t-.72f,.15f,3.8f);
+                const float fade=unit((duration-t)/.29f);
+                const float grit=.23f*(low-body)+.065f*high;
+                const float air=.38f*std::sin(2*pi*(70.f*t+4.f*(1.f-std::exp(-4.f*t)))*shift)+1.55f*body+1.8f*slow;
+                v=(crack*(.10f*high+.85f*(low-slow))+
+                    (.83f*main+.49f*echo+.24f*distant)*(air+grit))*fade*fade;
+                break;
+            }
             case Sound::Wind:v=(1.6f*slow+.24f*low)*(.65f+.22f*std::sin(2*pi*u)+.13f*std::sin(6*pi*u));break;
             case Sound::Rain:v=.48f*high+.35f*low;break;
             case Sound::Underwater:v=1.8f*slow+.22f*low+.10f*std::sin(2*pi*43.f*t);break;
@@ -193,7 +261,7 @@ struct WorldAudio::Backend {
     FN(void,alGenBuffers,(I,U*)) FN(void,alDeleteBuffers,(I,const U*)) FN(void,alBufferData,(U,I,const void*,I,I))
     FN(void,alGenSources,(I,U*)) FN(void,alDeleteSources,(I,const U*)) FN(void,alSourcei,(U,I,I)) FN(void,alSourcef,(U,I,F)) FN(void,alSource3f,(U,I,F,F,F)) FN(void,alSourcePlay,(U)) FN(void,alSourceStop,(U)) FN(void,alGetSourcei,(U,I,I*)) FN(void,alListener3f,(I,F,F,F)) FN(void,alListenerfv,(I,const F*)) FN(void,alListenerf,(I,F)) FN(I,alGetError,()) FN(void,alDistanceModel,(I))
 #undef FN
-    std::array<U,loopStart*variants+loops+recordTracks> buffers{};
+    std::array<U,thunderBuffer+variants> buffers{};
     std::array<U,voices+loops+1> sources{};
     struct Slot {bool active=false;unsigned priority=0;uint64_t serial=0;glm::vec3 pos{};float gain=1.f,blocked=0.f;bool relative=false;};
     std::array<U,voices> filters{}; U effect=0,aux=0; bool efx=false;
@@ -217,10 +285,15 @@ struct WorldAudio::Backend {
 #undef LOAD
         device=alcOpenDevice(nullptr);if(!device)return false;context=alcCreateContext(device,nullptr);if(!context||!alcMakeContextCurrent(context))return false;
         alGenBuffers(I(buffers.size()),buffers.data());if(alGetError())return false;
-        for(unsigned k=0;k<count;++k)for(unsigned j=0;j<(k<loopStart?variants:1u);++j){auto pcm=synthesize(Sound(k),j);unsigned at=k<loopStart?k*variants+j:loopStart*variants+k-loopStart;alBufferData(buffers[at],0x1101,pcm.data(),I(pcm.size()*sizeof(int16_t)),sampleRate);if(alGetError())return false;}
+        for(unsigned k=0;k<thunderIndex;++k)for(unsigned j=0;j<(k<loopStart?variants:1u);++j){auto pcm=synthesize(Sound(k),j);unsigned at=k<loopStart?k*variants+j:loopStart*variants+k-loopStart;alBufferData(buffers[at],0x1101,pcm.data(),I(pcm.size()*sizeof(int16_t)),sampleRate);if(alGetError())return false;}
         for(unsigned track=0;track<recordTracks;++track){
             auto pcm=synthesizeRecord(track);
             alBufferData(buffers[loopStart*variants+loops+track],0x1101,pcm.data(),I(pcm.size()*sizeof(int16_t)),sampleRate);
+            if(alGetError())return false;
+        }
+        for(unsigned variant=0;variant<variants;++variant){
+            const auto pcm=synthesize(Sound::Thunder,variant);
+            alBufferData(buffers[thunderBuffer+variant],0x1101,pcm.data(),I(pcm.size()*sizeof(int16_t)),sampleRate);
             if(alGetError())return false;
         }
         alGenSources(I(sources.size()),sources.data());if(alGetError())return false;
@@ -238,10 +311,10 @@ void WorldAudio::shutdown(){b.reset();gains_.fill(0.f);underwater_=false;room_=0
 void WorldAudio::reset(){beginTick();underwater_=false;room_=0;refresh_=0;if(b&&b->efx)b->alAuxiliaryEffectSlotf(b->aux,2,0.f);gains_.fill(0.f);if(!b)return;stopRecord();for(auto s:b->sources)b->alSourceStop(s);for(auto& s:b->slots)s={};}
 void WorldAudio::setVolume(float v){if(!std::isfinite(v))return;volume_=unit(v);if(b){b->alListenerf(0x100A,volume_);if(volume_==0.f)reset();}}
 void WorldAudio::listener(glm::vec3 eye,glm::vec3 front,glm::vec3 up){if(!finite(eye)||!finite(front)||!finite(up))return;eye_=eye;if(!b)return;float orientation[]={front.x,front.y,front.z,up.x,up.y,up.z};b->alListener3f(0x1004,eye.x,eye.y,eye.z);b->alListenerfv(0x100F,orientation);}
-void WorldAudio::play(Sound sound,glm::vec3 pos,float gain,unsigned priority,bool relative,float precise_pitch){if(!b||volume_<=0.f||index(sound)>=loopStart||!finite(pos)||!std::isfinite(gain)||gain<=0)return;glm::vec3 d=pos-eye_;if(!relative&&glm::dot(d,d)>48.f*48.f)return;
+void WorldAudio::play(Sound sound,glm::vec3 pos,float gain,unsigned priority,bool relative,float precise_pitch){if(!b||volume_<=0.f||(index(sound)>=loopStart&&sound!=Sound::Thunder)||!finite(pos)||!std::isfinite(gain)||gain<=0)return;glm::vec3 d=pos-eye_;if(!relative&&glm::dot(d,d)>48.f*48.f)return;
     auto& budget=priority>=3?critical_:ordinary_;if(budget>=8){++dropped_;return;}++budget;
     unsigned chosen=voices;for(unsigned i=0;i<voices;++i){auto& slot=b->slots[i];if(slot.active){int state=0;b->alGetSourcei(b->sources[i],0x1010,&state);if(state!=0x1012)slot.active=false;}if(!slot.active){chosen=i;break;}if(slot.priority<priority&&(chosen==voices||slot.priority<b->slots[chosen].priority||(slot.priority==b->slots[chosen].priority&&slot.serial<b->slots[chosen].serial)))chosen=i;}
-    if(chosen==voices){++dropped_;return;}++played_;auto s=b->sources[chosen];b->alSourceStop(s);random_^=random_<<13;random_^=random_>>17;random_^=random_<<5;b->alSourcei(s,0x1009,int(b->buffers[index(sound)*variants+random_%variants]));b->alSourcei(s,0x202,relative?1:0);b->alSource3f(s,0x1004,pos.x,pos.y,pos.z);b->alSourcef(s,0x1003,std::isfinite(precise_pitch)&&precise_pitch>0.f?
+    if(chosen==voices){++dropped_;return;}++played_;auto s=b->sources[chosen];b->alSourceStop(s);random_^=random_<<13;random_^=random_>>17;random_^=random_<<5;b->alSourcei(s,0x1009,int(b->buffers[(sound==Sound::Thunder?thunderBuffer:index(sound)*variants)+random_%variants]));b->alSourcei(s,0x202,relative?1:0);b->alSource3f(s,0x1004,pos.x,pos.y,pos.z);b->alSourcef(s,0x1003,std::isfinite(precise_pitch)&&precise_pitch>0.f?
         std::clamp(precise_pitch,.25f,4.f):.94f+.12f*float((random_>>8)&255u)/255.f);b->slots[chosen]={true,priority,++b->serial,pos,unit(gain),relative?0.f:obstruction(pos),relative};applyAcoustics(chosen);b->alSourcePlay(s);
 }
 bool WorldAudio::effectsAvailable()const noexcept{return b&&b->efx;}

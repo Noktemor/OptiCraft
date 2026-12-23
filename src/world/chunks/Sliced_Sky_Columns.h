@@ -13,6 +13,7 @@
 class Sliced_Sky_Columns {
 public:
     bool active() const noexcept { return m_key.has_value(); }
+    std::optional<uint64_t> active_key()const noexcept{return m_key;}
     void clear() noexcept { m_key.reset(); m_next_y = Config::world_min_chunk_y; m_first = true; }
     void start(uint64_t key) noexcept { m_key = key; m_next_y = Config::world_min_chunk_y; m_first = true; }
 

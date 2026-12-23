@@ -1,13 +1,24 @@
+#include "rendering/Beacon_Arrow_Outline.h"
+#include "world/enchanting/Melee_Specialty.h"
 #include "entities/effects/Environment_Damage.h"
 #include "mobs/Effect_Perception.h"
 #include "mobs/Effect_Particles.h"
 #include "core/game/Tick.h"
 #include "mobs/village/Village_System.h"
+#include "entities/effects/Lingering_Potion_Cloud.h"
 #include "mobs/village/Golem_Assembly.h"
+#include "mobs/village/Snow_Guardian_Mask.h"
+#include "mobs/village/Snow_Guardian_Climate.h"
+#include "entities/items/Dropped_Item.h"
+#include "mobs/Mob_Voxel_Vision.h"
+#include "utils/text/Localization.h"
+#include "utils/logging/Logger.h"
+#include "world/decoration/Snow_Guardian_Trail_World.h"
 #include "entities/hostile/Hostile_Extras.h"
 #include "utils/configs/Config_Mobs.h"
 #include "mobs/village/Village_Farming.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "world/generation/World_Generator.h"
 #include "entities/player/Inventory.h"
 #include "world/blocks/Block_Types.h"
 #include <algorithm>
@@ -47,7 +58,7 @@ namespace {
     }
     bool mature_crop(Block_Types block) {
         return block==Block_Types::Wheat_Crop_3||block==Block_Types::Carrot_Crop_3||
-               block==Block_Types::Potato_Crop_3;
+               block==Block_Types::Potato_Crop_3||block==Block_Types::Beetroot_Crop_3;
     }
     glm::vec3 neighbor_of(const glm::vec3& pos,float radius) {
         const float angle=random_float(0.0f,6.2831853f);
@@ -61,11 +72,28 @@ namespace {
             case Village::Profession::Hunter:return "assets/mobs/villager_hunter.glb";
             case Village::Profession::Cook:return "assets/mobs/villager_cook.glb";
             case Village::Profession::Smith:return "assets/mobs/villager_smith.glb";
+            case Village::Profession::Surveyor:return "assets/mobs/villager_surveyor.glb";
             default:return "assets/mobs/villager_unemployed.glb";
         }
     }
     bool near(const glm::vec3& a,const glm::vec3& b,float distance) {
         return horizontal_distance(a,b)<distance && std::abs(a.y-b.y)<12.0f;
+    }
+    bool curse_visible(const Chunk_Manager& chunks,glm::vec3 a,glm::vec3 b){
+        return Mob_Vision::clear({a.x,a.y,a.z},{b.x,b.y,b.z},[&](int x,int y,int z){
+            if(!loaded(chunks,{x,y,z}))return true;
+            const auto p=chunks.get_block_world(x,y,z);
+            if(get_block_props(p).shape==Block_Shape::Door&&(chunks.get_block_meta_world(x,y,z)&4u)!=0)return false;
+            return get_block_props(p).is_solid;
+        });
+    }
+    // Visual failure does not introduce a second resident or roll back a cure.
+    void update_curse_model(Village_System::Resident& r) noexcept{
+        try {
+            const bool loaded_model=r.mob.load(r.cursed()?"assets/mobs/villager_duskbound.glb":model_path(r.profession));
+            if(!loaded_model)LOG_WARN("Could not load villager state model");
+            r.mob.set_scale(r.adult()?1.f:.55f);
+        }catch(...){}
     }
     // The room entrance is a two-block door. Toggle both halves atomically from
     // the gameplay thread; navigation sees the updated passage on its next snapshot.
@@ -89,9 +117,52 @@ namespace {
 
 void Village_System::clear() {
     m_open_trader=0;m_aim_id=0;m_aim_golem=false;
-    m_golems.clear();m_residents.clear();m_homes.clear();m_next_id=1;
+    m_golems.clear();m_residents.clear();m_homes.clear();m_snow_rescues.clear();m_next_id=1;
     m_scan_timer=1.0f;m_breed_timer=12.0f;m_spawn_timer=0.0f;m_golem_timer=2.0f;
     m_last_scan={100000,0,100000};
+}
+
+void Village_System::discover_snow_resident(const glm::vec3& player,Chunk_Manager& world) {
+    using namespace Snow_Refuge_Residents;
+    if(m_residents.size()>=256||m_next_id==std::numeric_limits<uint64_t>::max())return;
+    const auto* generator=world.world_generator();
+    if(!generator||!std::isfinite(player.x)||!std::isfinite(player.y)||!std::isfinite(player.z)||
+       std::abs(player.x)>world_limit||std::abs(player.z)>world_limit||
+       player.y<Config::world_min_y||player.y>Config::world_max_y)return;
+    const auto center=glm::ivec3(glm::floor(player));
+    for(const auto& p:generator->nearby_snow_refuge_residents(center.x,center.y,center.z,radius)){
+        const Key key{p.x,p.y,p.z};
+        if(!m_snow_rescues.available(key))continue;
+        const Cell at{p.x,p.y,p.z};
+        const auto pos=feet(at);
+        const auto delta=pos-player;
+        const float distance2=glm::dot(delta,delta);
+        if(distance2>radius*radius||distance2<1.44f)continue;
+        const Cell below{p.x,p.y-1,p.z},head{p.x,p.y+1,p.z};
+        if(!loaded(world,below)||!loaded(world,at)||!loaded(world,head))continue;
+        if(world.get_block_world(at.x,at.y,at.z)!=Block_Types::Air||
+           world.get_block_world(head.x,head.y,head.z)!=Block_Types::Air)continue;
+        if(world.get_block_world(below.x,below.y,below.z)!=Block_Types::Sun_Stone)continue;
+        const bool occupied=std::any_of(m_residents.begin(),m_residents.end(),[&](const auto& r){
+            const auto d=r->mob.get_position()-pos;
+            return r->alive()&&glm::dot(d,d)<1.f;
+        });
+        if(occupied)continue;
+
+        // Prepare the standard cursed actor first. Only commit the permanent
+        // claim when an actor can be published without any further allocation.
+        auto resident=std::make_unique<Resident>();
+        resident->id=m_next_id;
+        resident->mob.set_position(pos);resident->mob.set_anthropomorphic(true);
+        if(!resident->mob.load("assets/mobs/villager_duskbound.glb"))continue;
+        if(!Villager_Curse::turn(resident->curse))continue;
+        resident->health=14.f;resident->goal=pos;
+        m_residents.reserve(m_residents.size()+1);
+        if(!m_snow_rescues.remember(key))continue;
+        m_residents.push_back(std::move(resident));
+        ++m_next_id;
+        break; // One rare rescue can be admitted in a discovery tick.
+    }
 }
 
 Village_System::Resident* Village_System::spawn_villager(const glm::vec3& pos,Village::Profession p,bool adult) {
@@ -103,11 +174,15 @@ Village_System::Resident* Village_System::spawn_villager(const glm::vec3& pos,Vi
     v->goal=pos;
     Resident* raw=v.get();m_residents.push_back(std::move(v));return raw;
 }
-Village_System::Golem* Village_System::spawn_golem(const glm::vec3& pos,bool snow) {
+Village_System::Golem* Village_System::spawn_golem(const glm::vec3& pos,bool snow,bool unmasked) {
     auto g=std::make_unique<Golem>();
-    g->snow=g->player_built=snow;g->health=g->max_health();
+    g->snow=g->player_built=snow;g->unmasked=snow&&unmasked;g->health=g->max_health();
     g->mob.set_position(pos);
-    if(!g->mob.load(snow?"assets/mobs/snow_guardian.glb":"assets/mobs/iron_golem.glb"))return nullptr;
+    if(!g->mob.load(snow?(g->unmasked?"assets/mobs/snow_guardian_unmasked.glb":"assets/mobs/snow_guardian.glb"):"assets/mobs/iron_golem.glb")){
+        // A missing optional cosmetic may not erase an already saved actor
+        // or restore the ability to obtain its mask again.
+        if(!g->unmasked||!g->mob.load("assets/mobs/snow_guardian.glb"))return nullptr;
+    }
     if(snow)g->mob.play_animation("Idle");
     g->id=m_next_id++;
     g->home=pos;g->goal=pos;
@@ -169,14 +244,21 @@ void Village_System::discover_homes(const glm::vec3& player,Chunk_Manager& world
 void Village_System::assign_homes_and_jobs(const glm::vec3& player,Chunk_Manager& world) {
     std::unordered_set<Cell,Village::Cell_Hash> claimed_beds;
     std::unordered_set<Cell,Village::Cell_Hash> claimed_jobs;
+    // Keep a living transformed resident's old claims without assigning it
+    // new work, changing its profession, or producing a replacement identity.
+    for(const auto& r:m_residents)if(r->alive()&&r->cursed()){
+        if(r->has_home)claimed_beds.insert(r->home);
+        if(r->has_job)claimed_jobs.insert(r->job_site);
+    }
     for (auto& r:m_residents) {
+        if(r->cursed())continue;
         r->has_home=false;
         if (r->health<=0) continue;
         const auto it=std::find_if(m_homes.begin(),m_homes.end(),[&](const Village::Home& h){return h.bed==r->home;});
         if (it!=m_homes.end() && claimed_beds.insert(r->home).second) r->has_home=true;
     }
     for (auto& r:m_residents) {
-        if (!r->alive() || r->has_home) continue;
+        if (!r->alive() || r->cursed() || r->has_home) continue;
         const Village::Home* best=nullptr;float distance=k_claim_radius;
         for (const auto& h:m_homes) {
             if (claimed_beds.count(h.bed)) continue;
@@ -204,7 +286,7 @@ void Village_System::assign_homes_and_jobs(const glm::vec3& player,Chunk_Manager
     };
     // Avoid relabeling on every tick, but allow changing job after workstation broken.
     for (auto& r:m_residents) {
-        if (!r->alive() || !near(r->mob.get_position(),player,55.0f)) continue;
+        if (!r->alive() || r->cursed() || !near(r->mob.get_position(),player,55.0f)) continue;
         r->has_job=false;
         for (const Job& job:jobs) {
             if (job.pos==r->job_site && claimed_jobs.insert(job.pos).second) {
@@ -260,7 +342,7 @@ void Village_System::consider_birth(const glm::vec3& player,Chunk_Manager& world
         if (occupied) continue;
         Resident* parent_a=nullptr,*parent_b=nullptr;
         for (auto& r:m_residents) {
-            if (!r->alive() || !r->adult() || r->breeding_cooldown>0 ||
+            if (!r->alive() || r->cursed() || !r->adult() || r->breeding_cooldown>0 ||
                 !near(r->mob.get_position(),feet(house.inside),28.0f)) continue;
             if (!parent_a) parent_a=r.get();
             else if (!parent_b && r.get()!=parent_a) {parent_b=r.get();break;}
@@ -268,7 +350,7 @@ void Village_System::consider_birth(const glm::vec3& player,Chunk_Manager& world
         if (!parent_a || !parent_b) continue;
         bool farmer=false,crops=false;
         for (auto& r:m_residents)
-            farmer|=r->alive() && r->adult() && r->profession==Village::Profession::Farmer &&
+            farmer|=r->alive() && !r->cursed() && r->adult() && r->profession==Village::Profession::Farmer &&
                     near(r->mob.get_position(),feet(house.inside),30.0f);
         if (!farmer) continue;
         const int x=house.bed.x,y=house.bed.y,z=house.bed.z;
@@ -333,7 +415,7 @@ void Village_System::maintain_golems(const glm::vec3& player,Chunk_Manager& worl
     }
 }
 
-void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,Mob_Nav::System& nav,
+void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,Mob_Nav::System& nav,glm::vec3 player,bool player_targetable,
                                       const std::vector<glm::vec3>& enemies,Crop_Manager* crops,Tick_Result& result) {
     for (auto& r:m_residents) {
         if (!r->alive()) continue;
@@ -347,6 +429,34 @@ void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,M
         if(const int poison=r->effects.take_poison_ticks();poison>0&&r->health>1.f)r->health=std::max(1.f,r->health-float(poison));
         const float drown=Environment_Damage::drowning(world,r->breath,pos,1.88f*r->mob.get_scale(),dt,r->effects);
         if(drown>0.f){r->health=std::max(0.f,r->health-drown);r->mob.set_hurt_flash(.8f);if(!r->alive())continue;}
+        if(r->cursed()){
+            const bool paid=r->curse.paid;
+            if(Villager_Curse::step(r->curse,dt)){
+                r->health=20.f;
+                r->effects.clear();
+                r->damage_cooldown=4.f;
+                r->wander_timer=0.f;
+                r->navigation.reset();
+                update_curse_model(*r);
+                ++result.recovered;
+                if(paid)++result.paid_recovered;
+            }else{
+                const auto d=player-pos;
+                if(r->curse.phase==Villager_Curse::Phase::Cursed&&player_targetable&&glm::dot(d,d)<13.f*13.f&&
+                   curse_visible(world,pos+glm::vec3(0,1.3f*r->mob.get_scale(),0),player+glm::vec3(0,1.15f,0))){
+                    const auto distance2=d.x*d.x+d.z*d.z;
+                    if(distance2<=1.5f*1.5f&&std::abs(d.y)<=1.06f){
+                        if(r->damage_cooldown<=0.f){
+                            r->damage_cooldown=1.25f;
+                            result.player_damage+=static_cast<int>(r->effects.attack_damage(r->adult()?3.f:2.f));
+                            if(r->mob.has_animation("Attack"))r->mob.play_animation("Attack",false);
+                        }
+                    }else walk(r->mob,r->navigation,dt,player,1.65f*r->effects.speed_factor(),.58f,1.88f,world,nav);
+                }
+                r->mob.update(dt);
+                continue; // no trade, work, family or door AI during the curse
+            }
+        }
         for (const auto& danger:enemies)
             if (near(pos,danger,5.0f)) {r->danger=danger;r->panic_timer=5.0f;break;}
         r->wander_timer-=dt;
@@ -360,7 +470,8 @@ void Village_System::update_residents(float dt,bool night,Chunk_Manager& world,M
             if (plot && !plot->planted) {
                 const auto p=glm::vec3(plot->position)+glm::vec3(.5f,.2f,.5f);
                 const Block_Types item=plot->kind==Crop_Kind::Wheat?Block_Types::Wheat:
-                    plot->kind==Crop_Kind::Carrot?Block_Types::Carrot:Block_Types::Potato;
+                    plot->kind==Crop_Kind::Carrot?Block_Types::Carrot:
+                    plot->kind==Crop_Kind::Beetroot?Block_Types::Beetroot:Block_Types::Potato;
                 result.farm_drops.emplace_back(p,Item_Stack{item,plot->surplus});
             }
             r->farmer_timer=7.f+float(r->id%4);
@@ -435,8 +546,10 @@ int Village_System::update_golems(float dt,const glm::vec3& player,Chunk_Manager
             }
             if(g->attack_timer<=.55f){
                 walk(g->mob,g->navigation,dt,g->goal,1.65f*g->effects.speed_factor(),g->width(),g->height(),world,nav);
-                const auto moved=g->mob.get_position()-pos;
+                const auto next=g->mob.get_position();
+                const auto moved=next-pos;
                 g->mob.play_animation(glm::dot(moved,moved)>1e-6f?"Walk":"Idle");
+                Snow_Guardian_Trail::leave(world,pos,next);
             }
             g->mob.update(dt);
             continue;
@@ -476,7 +589,7 @@ int Village_System::update_golems(float dt,const glm::vec3& player,Chunk_Manager
 Village_System::Tick_Result Village_System::tick(float dt,const glm::vec3& player,bool night,Chunk_Manager& world,
                           Mob_Nav::System& nav,const std::vector<glm::vec3>& enemies,
                           const std::function<bool(const glm::vec3&,float,float)>& damage_enemy,float player_visibility,
-                          Crop_Manager* crops) {
+                          Crop_Manager* crops,bool player_targetable) {
     if(dt<=0.0f)return {};
     dt=std::min(dt,0.10f);m_scan_timer-=dt;m_breed_timer-=dt;m_golem_timer-=dt;
     if (m_attack_cooldown > 0) --m_attack_cooldown;
@@ -505,26 +618,60 @@ Village_System::Tick_Result Village_System::tick(float dt,const glm::vec3& playe
         maintain_golems(player,world);
         m_golem_timer=5.0f;
     }
+    m_spawn_timer-=dt;
+    if(m_spawn_timer<=0.f){discover_snow_resident(player,world);m_spawn_timer=1.5f;}
     Tick_Result result;
-    update_residents(dt,night,world,nav,enemies,crops,result);
+    update_residents(dt,night,world,nav,player,player_targetable,enemies,crops,result);
     const int golem_damage=update_golems(dt,player,world,nav,enemies,damage_enemy,player_visibility,result);
     // Close doors once the house is occupied at night. A resident approaching its
     // entrance reopens it; daytime doors are left under player/AI control.
     if(night) for(const auto& h:m_homes) {
         bool approaching=false,home=false;
-        for(const auto& r:m_residents) if(r->alive() && r->has_home && r->home==h.bed) {
+        for(const auto& r:m_residents) if(r->alive() && !r->cursed() && r->has_home && r->home==h.bed) {
             home=true;
             if(horizontal_distance(r->mob.get_position(),feet(h.inside))>0.85f) approaching=true;
         }
         if(home && !approaching)close_door(world,h.door);
     }
-    result.player_damage=golem_damage;
+    result.player_damage+=golem_damage;
     return result;
 }
 
+bool Village_System::night_watch_occupied(glm::vec3 street,glm::ivec2 centre,int radius,const Chunk_Manager& world) const {
+    std::optional<Cell> first;
+    for(const auto& resident:m_residents){
+        if(!resident->alive()||!resident->adult()||resident->cursed()||!resident->has_home)continue;
+        const auto bed=resident->home;
+        const auto p=feet(bed);
+        const auto x=p.x-centre.x,z=p.z-centre.y;
+        if(x*x+z*z>float(radius*radius)||!near(p,street,39.f)||
+           !near(resident->mob.get_position(),street,43.f)||!loaded(world,bed)||
+           (first&&*first==bed)||!describe(world,bed).bed)continue;
+        if(std::ranges::none_of(m_homes,[&](const Village::Home& h){return h.bed==bed;}))continue;
+        if(first)return true;
+        first=bed;
+    }
+    return false;
+}
+
 void Village_System::render(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient,Effect_Particles* particles, std::vector<Mob_Effect_Source>* sources) const {
-    for(const auto& v:m_residents)if(v->alive()&&!v->effects.has(Status_Effect::Invisibility)){if(particles)particles->append(v->effects,v->mob.get_position(),v->adult()?1.88f:1.05f,v->adult()?.42f:.26f);if(sources&&!v->effects.empty())sources->push_back({v->effects,v->mob.get_position(),v->adult()?1.88f:1.05f,v->adult()?.42f:.26f});v->mob.render(shader,view,projection,ambient);}
-    for(const auto& g:m_golems)if(g->health>0&&!g->effects.has(Status_Effect::Invisibility)){if(particles)particles->append(g->effects,g->mob.get_position(),g->height(),g->width()*.60f);if(sources&&!g->effects.empty())sources->push_back({g->effects,g->mob.get_position(),g->height(),g->width()*.60f});g->mob.render(shader,view,projection,ambient);}
+    unsigned marks=0;
+    const auto draw=[&](const Mob& mob,const Status_Effects& effects,float height,float radius){
+        const bool invisible=effects.has(Status_Effect::Invisibility);
+        if(!invisible&&particles)particles->append(effects,mob.get_position(),height,radius);
+        if(sources&&((!invisible&&!effects.empty())||effects.beacon_mark_remaining()>0.f)){
+            Mob_Effect_Source e{invisible?Status_Effects{}:effects,mob.get_position(),height,radius,false,
+                                !invisible&&effects.ember_burning()};
+            const auto p=glm::vec3(view*glm::vec4(mob.get_position(),1.f));
+            if(effects.beacon_mark_remaining()>0.f&&marks<Beacon_Arrow::max_markers_per_view&&
+               glm::dot(p,p)<=Beacon_Arrow::view_limit*Beacon_Arrow::view_limit)
+                if((e.beacon_body=mob.capture_beacon_body(effects.beacon_mark_remaining())))++marks;
+            if(!invisible||e.beacon_body)sources->push_back(std::move(e));
+        }
+        if(!invisible)mob.render(shader,view,projection,ambient);
+    };
+    for(const auto& v:m_residents)if(v->alive())draw(v->mob,v->effects,v->adult()?1.88f:1.05f,v->adult()?.42f:.26f);
+    for(const auto& g:m_golems)if(g->health>0)draw(g->mob,g->effects,g->height(),g->width()*.60f);
 }
 float Village_System::aim(const glm::vec3& eye,const glm::vec3& direction,float reach) {
     m_aim_id=0;m_aim_golem=false;float best=-1.0f;
@@ -541,16 +688,137 @@ float Village_System::aim(const glm::vec3& eye,const glm::vec3& direction,float 
     return best;
 }
 const Village_System::Resident* Village_System::trader() const {
-    for(const auto& r:m_residents)if(r->id==m_open_trader && r->alive() && r->adult() &&
+    for(const auto& r:m_residents)if(r->id==m_open_trader && r->alive() && !r->cursed() && r->adult() &&
         r->profession==m_trade_profession && r->profession!=Village::Profession::Unemployed)return r.get();
     return nullptr;
 }
+bool Village_System::aim_is_cursed()const{
+    if(!m_aim_id||m_aim_golem)return false;
+    return std::any_of(m_residents.begin(),m_residents.end(),[&](const auto& r){
+        return r->id==m_aim_id&&r->alive()&&r->cursed();
+    });
+}
+
+bool Village_System::use_cure_apple(Inventory& inventory,bool survival,std::string& feedback){
+    if(m_aim_golem||!m_aim_id||inventory.get_selected_block()!=Block_Types::Golden_Apple)return false;
+    for(auto& r:m_residents){
+        if(r->id!=m_aim_id||!r->alive()||!r->cursed())continue;
+        const char* message="villager.curse.needs_weakness";
+        if(r->curse.phase==Villager_Curse::Phase::Curing){
+            message="villager.curse.curing";
+        }else if(r->effects.has(Status_Effect::Weakness)){
+            const auto start=[&]{return Villager_Curse::start(r->curse,r->effects.has(Status_Effect::Weakness),survival);};
+            const bool accepted=survival?inventory.use_selected_after_commit(Block_Types::Golden_Apple,start):start();
+            if(accepted){
+                r->navigation.reset();
+                r->effects.clear();
+                message="villager.curse.started";
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{LOG_INFO("[Villager Curse] Cure started");}catch(...){}
+            }else message="villager.curse.needs_apple";
+        }
+        try{feedback=tr(message);}catch(...){}
+        return true;
+    }
+    return false;
+}
+
+Village_System::Mask_Result Village_System::use_snow_guardian_shears(
+        Inventory& inventory,bool survival,Dropped_Item_Manager& drops,std::string& feedback){
+    using R=Mask_Result;
+    using B=Block_Types;
+    if(!m_aim_golem||!m_aim_id||inventory.get_selected_block()!=B::Shears)return R::No_Target;
+    for(auto& g:m_golems){
+        if(g->id!=m_aim_id||g->health<=0||!g->snow)continue;
+        if(g->unmasked)return R::Handled;
+        try{
+            if(survival){
+                const auto tool=inventory.get_selected_stack();
+                const int limit=effective_max_durability(tool);
+                if(tool.type!=B::Shears||tool.is_empty()||limit<=0||tool.damage>=limit)return R::Handled;
+            }
+            Mob replacement;
+            std::function<void()> publish;
+            const bool removed=Snow_Guardian_Mask::remove(g->snow,g->unmasked,[&]{
+                // Same skeleton and animation clips; stage the asset and the
+                // single mask drop before touching the live guardian.
+                return replacement.load("assets/mobs/snow_guardian_unmasked.glb")&&
+                    replacement.model_asset()&&
+                    drops.prepare_mob_drop(g->mob.get_position(),Item_Stack{B::Carved_Pumpkin,1},publish)&&bool(publish);
+            },[&]{
+                g->mob.use_model_asset(replacement.model_asset());
+                publish();
+            });
+            if(!removed)return R::Handled;
+            const bool broken=survival&&inventory.damage_selected_tool(1);
+            try{
+                feedback=tr("snow_guardian.unmasked");
+                if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Snow Guardian] Mask removed");
+            }catch(...){}
+            return broken?R::Broke_Tool:R::Removed;
+        }catch(const std::bad_alloc&){return R::Handled;}
+    }
+    return R::No_Target;
+}
+
+Village_System::Zombie_Contact Village_System::zombie_contact(const Chunk_Manager& chunks,glm::vec3 position,
+                                                              glm::vec3 eye,float reach,float damage){
+    const auto resident_cell=[&](glm::vec3 p){
+        if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
+           std::abs(p.x)>1.e7f||std::abs(p.z)>1.e7f||p.y<Config::world_min_y||p.y>Config::world_max_y)return false;
+        const auto pos=glm::ivec3(glm::floor(p));
+        return loaded(chunks,{pos.x,pos.y,pos.z});
+    };
+    if(!std::isfinite(damage)||damage<=0.f||!std::isfinite(reach)||reach<=0.f||
+       !resident_cell(position)||!resident_cell(eye))return Zombie_Contact::None;
+    Resident* nearest=nullptr;
+    float best=std::min(reach,1.45f);
+    best*=best;
+    for(auto& r:m_residents){
+        if(!r->alive()||r->cursed()||r->damage_cooldown>0.f)continue;
+        const auto p=r->mob.get_position(),d=p-position;
+        const float distance2=d.x*d.x+d.z*d.z;
+        const auto target=p+glm::vec3(0,.95f*r->mob.get_scale(),0);
+        if(std::abs(d.y)>1.10f||distance2>best||!resident_cell(p)||!resident_cell(target)||
+           !curse_visible(chunks,eye,target))continue;
+        if(nearest&&distance2==best&&nearest->id<r->id)continue;
+        best=distance2;nearest=r.get();
+    }
+    if(!nearest)return Zombie_Contact::None;
+    auto& r=*nearest;
+    r.damage_cooldown=1.f;
+    r.danger=position;r.panic_timer=5.f;
+    r.health-=damage*r.effects.damage_factor();
+    r.mob.set_hurt_flash(.8f);
+    if(r.health>0.f)return Zombie_Contact::Hit;
+    // Same resident, same ID, profession, claimed bed and work site.
+    if(!Villager_Curse::turn(r.curse))return Zombie_Contact::Hit;
+    r.health=14.f;r.effects.clear();r.navigation.reset();
+    if(m_open_trader==r.id)close_trade();
+    update_curse_model(r);
+    return Zombie_Contact::Turned;
+}
+
+namespace {
+void resident_instant_hp(Village_System::Resident& resident,int delta){
+    if(delta>0)resident.health=std::min(20.f,resident.health+float(delta));
+    else if(delta<0){
+        resident.health=std::max(0.f,resident.health+float(delta)*resident.effects.damage_factor());
+        resident.mob.set_hurt_flash(.8f);
+    }
+}
+}
 bool Village_System::interact(bool right,bool left,const glm::vec3& player,const Item_Stack& held,
-                              bool survival,std::string& feedback,float projectile_damage,std::optional<Potion_Info> projectile_effect) {
+                              bool survival,std::string& feedback,float projectile_damage,std::optional<Potion_Info> projectile_effect,
+                              const Status_Effects* attacker_effects,Ember_Arrow::Ignition ignition,bool beacon_mark) {
     if(m_aim_id==0)return false;
     if(right) {
         if(m_aim_golem)return false;
         for(const auto& r:m_residents) if(r->id==m_aim_id && r->alive()){
+            if(r->cursed()){
+                feedback=tr(r->curse.phase==Villager_Curse::Phase::Curing?"villager.curse.curing":
+                    r->effects.has(Status_Effect::Weakness)?"villager.curse.needs_apple":"villager.curse.needs_weakness");
+                return true;
+            }
             if(!r->adult()){feedback="Villager is too young to trade";return true;}
             if(r->profession==Village::Profession::Unemployed){feedback="Villager needs a workstation";return true;}
             m_trade_profession=r->profession;m_open_trader=r->id;return true;
@@ -559,26 +827,67 @@ bool Village_System::interact(bool right,bool left,const glm::vec3& player,const
     if(left && (projectile_damage>0.f||m_attack_cooldown<=0.0f)) {
         const auto apply_tip=[&](float hp,Status_Effects& effects){
             if(hp>0&&projectile_effect)try{
-                const auto& p=*projectile_effect;effects.apply(p.effect,p.duration,p.amplifier);
+                const auto& p=*projectile_effect;
+                if(!p.instant())effects.apply(p.effect,p.duration,p.amplifier);
             }catch(const std::bad_alloc&){}
         };
         float damage=survival?std::max(1.0f,get_block_props(held.type).attack_damage):1000.0f;
-        if(projectile_damage>0.f)damage=projectile_damage;else m_attack_cooldown=Tick::cooldown_ticks(0.55);
+        if(projectile_damage>0.f)damage=projectile_damage;
+        else {
+            m_attack_cooldown=Tick::cooldown_ticks(.55);
+            if(survival&&attacker_effects)damage=attacker_effects->attack_damage(damage);
+        }
+        if(damage<=0.f)return true;
+        const auto mark=[&](Status_Effects& effects,float before,float after){
+            if(!beacon_mark||!survival||projectile_damage<=0.f||after<=0.f||after>=before)return;
+            effects.set_beacon_mark();
+            if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                LOG_INFO("[Beacon Arrow] Marked seconds=10 before="+std::to_string(before)+
+                         " after="+std::to_string(after));
+            }catch(const std::bad_alloc&){}
+        };
+        const auto ignite=[&](Status_Effects& effects,glm::vec3 feet,float height){
+            // The caller supplies ignition only for a credited arrow or an
+            // ordinary, focused Survival sword action. Both living/HP gates
+            // above are kept in this village owner's actual damage transaction.
+            if(survival&&ignition.apply(effects,feet,height)&&std::getenv("OPTICRAFT_CMDFILE"))try{
+                if(projectile_damage>0.f)LOG_INFO("[Ember Trail] Target lit");
+                else LOG_INFO("[Blade Ember] Target lit pulses="+std::to_string(effects.ember_pulses_remaining()));
+            }catch(...){}
+        };
         if(m_aim_golem) {
             for(auto& g:m_golems)if(g->id==m_aim_id && g->health>0){
+                const float before=g->health;
                 g->health-=damage*g->effects.damage_factor();
                 apply_tip(g->health,g->effects);
+                if(g->health>0.f&&g->health<before)ignite(g->effects,g->mob.get_position(),g->height());
+                mark(g->effects,before,g->health);
                 if(Golem_Assembly::can_target_builder(g->player_built)){g->player_aggro_timer=20.0f;g->player_hostile=true;}
                 g->mob.set_hurt_flash(0.8f);
                 return true;
             }
         } else {
             for(auto& r:m_residents)if(r->id==m_aim_id && r->alive()) {
-                r->health-=damage*r->effects.damage_factor();r->mob.set_hurt_flash(0.8f);
-                apply_tip(r->health,r->effects);
-                alert_at(r->mob.get_position(),player,r->health<=0);
+                const auto specialty=Melee_Specialty::for_swing(Melee_Specialty::resident_family(r->cursed()),held,
+                    survival&&attacker_effects&&projectile_damage<=0.f&&!projectile_effect);
+                const float raw=damage+specialty.extra_damage();
+                const float before=r->health;
+                r->health-=raw*r->effects.damage_factor();r->mob.set_hurt_flash(0.8f);
+                if(specialty&&r->health<before&&std::getenv("OPTICRAFT_CMDFILE"))try{
+                    LOG_INFO("[Melee Specialty] kind=dawn rank="+std::to_string(specialty.rank)+
+                        " mob=resident before="+std::to_string(before)+" after="+std::to_string(r->health)+" slow=0");
+                }catch(const std::bad_alloc&){}
+                const bool landed=r->health<before;
+                if(r->alive()&&landed&&projectile_effect&&projectile_effect->instant())
+                    resident_instant_hp(*r,instant_health_delta(*projectile_effect,r->cursed()));
+                else apply_tip(r->health,r->effects);
+                if(r->alive()&&landed)ignite(r->effects,r->mob.get_position(),r->adult()?1.88f:1.05f);
+                if(r->alive())mark(r->effects,before,r->health);
+                if(!r->cursed()){
+                    alert_at(r->mob.get_position(),player,r->health<=0);
                 for(auto& g:m_golems)if(Golem_Assembly::can_target_builder(g->player_built)&&near(g->home,r->mob.get_position(),38.0f)){
                     g->player_hostile=true;g->player_aggro_timer=25.0f;
+                }
                 }
                 if(r->health<=0 && m_open_trader==r->id)m_open_trader=0;
                 return true;
@@ -623,15 +932,18 @@ std::string Village_System::serialize() const {
         out<<"R "<<r->id<<' '<<p.x<<' '<<p.y<<' '<<p.z<<' '<<static_cast<int>(r->profession)<<' '
            <<r->home.x<<' '<<r->home.y<<' '<<r->home.z<<' '<<r->has_home<<' '
            <<r->job_site.x<<' '<<r->job_site.y<<' '<<r->job_site.z<<' '<<r->has_job<<' '
-           <<r->age<<' '<<r->health<<' '<<r->breeding_cooldown<<' '<<std::quoted(r->effects.serialize())<<'\n';
+           <<r->age<<' '<<r->health<<' '<<r->breeding_cooldown<<' '<<std::quoted(r->effects.serialize());
+        Villager_Curse::write_suffix(out,r->curse);
+        out<<'\n';
     }
     for(const auto& g:m_golems)if(g->health>0){
         const glm::vec3 p=g->mob.get_position();
         out<<"G "<<g->id<<' '<<p.x<<' '<<p.y<<' '<<p.z<<' '
            <<g->home.x<<' '<<g->home.y<<' '<<g->home.z<<' '<<g->health<<' '<<std::quoted(g->effects.serialize());
-        if(g->player_built)out<<(g->snow?" 2":" 1");
+        if(g->player_built)out<<' '<<Snow_Guardian_Mask::encode({g->player_built,g->snow,g->unmasked});
         out<<'\n';
     }
+    m_snow_rescues.write(out);
     return out.str();
 }
 void Village_System::deserialize(const std::string& data) {
@@ -640,16 +952,28 @@ void Village_System::deserialize(const std::string& data) {
     std::string line;std::getline(in,line);
     while(std::getline(in,line)) {
         std::istringstream row(line);std::string type;if(!(row>>type))continue;
-        if(type=="R"){
+        if(type=="S"){
+            m_snow_rescues.read_row(row);
+        } else if(type=="R"){
             uint64_t id;glm::vec3 pos;int profession,has_home,has_job;
             Cell home,job;float age,hp,cooldown;
             if(!(row>>id>>pos.x>>pos.y>>pos.z>>profession>>home.x>>home.y>>home.z>>has_home>>
                  job.x>>job.y>>job.z>>has_job>>age>>hp>>cooldown))continue;
             if(!std::isfinite(pos.x)||!std::isfinite(pos.y)||!std::isfinite(pos.z)||hp<=0 || m_residents.size()>=256)continue;
-            auto* v=spawn_villager(pos,static_cast<Village::Profession>(std::clamp(profession,0,6)),age>=180.0f);
+            auto* v=spawn_villager(pos,static_cast<Village::Profession>(std::clamp(profession,0,int(Village::Profession::Surveyor))),age>=180.0f);
             v->id=id;v->home=home;v->job_site=job;v->has_home=has_home!=0;v->has_job=has_job!=0;
             v->age=age;v->health=std::min(hp,20.0f);v->breeding_cooldown=std::max(0.0f,cooldown);
-            std::string snapshot;if(row>>std::quoted(snapshot))v->effects.deserialize(snapshot);
+            row>>std::ws;
+            if(!row.eof()){
+                std::string snapshot;
+                if(row>>std::quoted(snapshot)){
+                    v->effects.deserialize(snapshot);
+                    // Malformed optional data cannot erase the base resident
+                    // or consume the following line of the old save format.
+                    if(!Villager_Curse::read_suffix(row,v->curse))LOG_WARN("Invalid optional villager curse suffix");
+                }
+            }
+            if(v->cursed())update_curse_model(*v);
             m_next_id=std::max(m_next_id,id+1);
         } else if(type=="G"){
             uint64_t id;glm::vec3 pos,home;float hp;
@@ -665,13 +989,14 @@ void Village_System::deserialize(const std::string& data) {
                 if(!(row>>std::quoted(snapshot)))continue;
                 row>>std::ws;
                 if(!row.eof()){
-                    if(!(row>>built)||built>2)continue;
+                    if(!(row>>built)||!Snow_Guardian_Mask::decode(built))continue;
                     row>>std::ws;if(!row.eof())continue;
                 }
             }
-            if(!built&&natural_golem_count()>=96)continue;
-            auto* g=spawn_golem(pos,built==2);if(!g)continue;
-            g->id=id;g->home=home;g->health=std::min(hp,g->max_health());g->player_built=built!=0;
+            const auto construction=Snow_Guardian_Mask::decode(built);
+            if(!construction||(!construction->player_built&&natural_golem_count()>=96))continue;
+            auto* g=spawn_golem(pos,construction->snow,construction->unmasked);if(!g)continue;
+            g->id=id;g->home=home;g->health=std::min(hp,g->max_health());g->player_built=construction->player_built;
             if(!snapshot.empty())g->effects.deserialize(snapshot);
             m_next_id=std::max(m_next_id,id+1);
         } else continue;
@@ -684,20 +1009,68 @@ void Village_System::visit_cloud_targets(const std::function<void(glm::vec3,floa
     for(auto& g:m_golems)if(g->health>0.f)visit(g->mob.get_position(),g->height(),g->effects);
 }
 
-int Village_System::splash_potion(glm::vec3 center,float radius,const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible){
+int Village_System::apply_instant_cloud(Lingering_Potion::Cloud& cloud,
+        const std::function<bool(glm::vec3,glm::vec3)>& visible){
+    int count=0;
+    for(auto& r:m_residents)if(r->alive()){
+        count+=cloud.apply_instant(r->mob.get_position(),r->adult()?1.88f:1.04f,r->effects,false,r->cursed(),visible,
+            [&](int hp){resident_instant_hp(*r,hp);})?1:0;
+        if(!r->alive()&&m_open_trader==r->id)m_open_trader=0;
+    }
+    return count;
+}
+
+int Village_System::splash_potion(glm::vec3 center,float radius,const Potion_Info& potion,const std::function<bool(glm::vec3,glm::vec3)>& visible,int contact_damage){
+    if(!(radius>0.f)||!std::isfinite(radius))return 0;
     int count=0;
     auto apply=[&](auto& m,float width,float height){
         const auto p=m.mob.get_position();if(m.health<=0||glm::distance(p,center)>radius+height+width)return;
         auto nearest=glm::clamp(center,p-glm::vec3(width*.5f,0,width*.5f),p+glm::vec3(width*.5f,height,width*.5f));
         const float d=glm::distance(nearest,center);if(d>radius||(visible&&!visible(center,nearest)))return;
-        m.effects.apply(potion.effect,potion.duration*std::clamp(1.f-d/radius,.25f,1.f),potion.amplifier);++count;
+        if(potion.instant()){
+            if constexpr(std::is_same_v<std::remove_cvref_t<decltype(m)>,Golem>)return;
+            const int hp=contact_damage>0?-contact_damage:instant_health_delta(potion,false,1.f-d/radius);
+            if(!hp)return;
+            if(hp>0)m.health=std::min(20.f,m.health+float(hp));
+            else{
+                m.health=std::max(0.f,m.health+float(hp)*m.effects.damage_factor());
+                m.mob.set_hurt_flash(.8f);
+            }
+        }else m.effects.apply(potion.effect,potion.duration*std::clamp(1.f-d/radius,.25f,1.f),potion.amplifier);
+        ++count;
     };
     for(auto& r:m_residents)apply(*r,r->adult()?.58f:.32f,r->adult()?1.88f:1.04f);
     for(auto& g:m_golems)apply(*g,g->width(),g->height());return count;
 }
 
-void Village_System::damage_environment(const glm::vec3& center,const Chunk_Manager& chunks){
-    auto apply=[&](auto&& list,float width,float height){for(auto& m:list){const auto p=m->mob.get_position(),d=p-center;if(m->health<=0||glm::dot(d,d)>144.f*144.f)continue;const int n=Environment_Damage::contact_body(chunks,p,width*.5f*m->mob.get_scale(),height*m->mob.get_scale(),m->effects);if(n){m->health=std::max(0.f,m->health-n*m->effects.damage_factor());m->mob.set_hurt_flash(.8f);}}};
+void Village_System::damage_environment(const glm::vec3& center,Chunk_Manager& chunks,bool rainy){
+    auto apply=[&](auto&& list,float width,float height){
+        for(auto& m:list){
+            const auto p=m->mob.get_position(),d=p-center;
+            if(m->health<=0||glm::dot(d,d)>144.f*144.f)continue;
+            const float scale=m->mob.get_scale();
+            const int burn=Ember_Arrow::pulse(chunks,m->effects,p,height*scale,rainy);
+            int n=std::max(burn,Environment_Damage::contact_body(chunks,p,width*.5f*scale,height*scale,m->effects));
+            // Only the snow guardian uses melting. The ordinary contact pulse
+            // already handles fire/lava; do not add concurrent damage twice.
+            if constexpr(std::is_same_v<std::remove_cvref_t<decltype(*m)>,Golem>){
+                if(m->snow&&!n)try{
+                    const auto* generator=chunks.world_generator();
+                    if(generator&&Snow_Guardian_Climate::allowed_dimension(generator->get_dimension_id())){
+                        n=Snow_Guardian_Climate::pulse(p,height*scale,m->effects.has(Status_Effect::Fire_Resistance),
+                            [&](glm::ivec3 at){return Environment_Damage::resident_block(chunks,at.x,at.y,at.z).has_value();},
+                            [&]{return Snow_Guardian_Climate::hot_biome(generator->surface_biome_id(
+                                    int(std::floor(p.x)),int(std::floor(p.z))));},
+                            [&]{return Environment_Damage::doused(chunks,p,height*scale,rainy);});
+                    }
+                }catch(const std::bad_alloc&){} // incomplete inspection is not damage
+            }
+            if(n){
+                m->health=std::max(0.f,m->health-n*m->effects.damage_factor());m->mob.set_hurt_flash(.8f);
+                if(burn&&m->health<=0&&m_open_trader==m->id)m_open_trader=0;
+            }
+        }
+    };
     apply(m_residents,.58f,1.88f);
     for(auto& g:m_golems)apply(std::span(&g,1),g->width(),g->height());
 }

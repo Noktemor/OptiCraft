@@ -1,5 +1,6 @@
 #include "utils/configs/Config_World.h"
 #include "commands/Command_System.h"
+#include "commands/Copper_Block_State.h"
 
 #include "core/game/Game.h"
 #include "world/blocks/Block_Types.h"
@@ -131,7 +132,7 @@ const Command_Info k_commands[] = {
     {"tpbiome",     "/tpbiome <biome>",                             "Teleport to nearest biome"},
     {"locatebiome", "/locatebiome <biome>",                         "Print coords of nearest biome"},
     {"time",        "/time set <day|noon|night|midnight|ticks>",    "Set time of day (also: add, query)"},
-    {"weather",     "/weather <clear|cloudy|rain>", "Change the current weather"},
+    {"weather",     "/weather <clear|cloudy|rain|thunder>", "Change the current weather"},
     {"tick",        "/tick speed <multiplier>",                    "Change simulation speed"},
     {"killall",     "/killall",                                     "Kill all mobs"},
     {"kill",        "/kill",                                        "Kill yourself (respawn)"},
@@ -141,7 +142,7 @@ const Command_Info k_commands[] = {
     {"give",        "/give <block> [count]",                        "Give item (Survival)"},
     {"testforblock", "/testforblock <x> <y> <z> <block>", "Check a loaded block (~ ok)"},
     {"setblock",    "/setblock <x> <y> <z> <block>",                "Place a block (~ ok)"},
-    {"summon",      "/summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler> [count]", "Spawn mobs near you"},
+    {"summon",      "/summon <pig|horse|cow|sheep|chicken|zombie|dune_worn|skeleton|rime_archer|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler|sporeback> [count]", "Spawn mobs near you"},
     {"breed",       "/breed <pig|cow|sheep|horse|chicken>",                 "Make all adult animals of a kind ready to breed"},
     {"clear",       "/clear",                                       "Remove dropped items"},
     {"enchant",     "/enchant durability <1-3>",                    "Enchant held tool/armor (durability)"},
@@ -345,7 +346,12 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         if(value=="clear")game.set_weather(Weather::Clear);
         else if(value=="cloudy")game.set_weather(Weather::Cloudy);
         else if(value=="rain")game.set_weather(Weather::Rain);
-        else{reply="Usage: /weather <clear|cloudy|rain>";return false;}
+        else if(value=="thunder"){
+            if(!game.set_thunderstorm()){
+                reply="Thunder is only available in the Overworld.";return false;
+            }
+        }
+        else{reply="Usage: /weather <clear|cloudy|rain|thunder>";return false;}
         reply="Weather: "+value;return true;
     }
 
@@ -419,6 +425,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         if (args.size() < 2 || args.size() > 3) { reply = "Usage: /give <block> [count]"; return false; }
         Block_Types type;
         if (!find_block(args[1], false, type)) { reply = "Unknown block: " + args[1]; return false; }
+        if(type==Block_Types::Knight_Challenge_Seal){reply="The Challenge Seal is retired.";return false;}
 
         int count = 1;
         if (args.size() == 3 && !parse_int(args[2], count)) { reply = "Invalid count: " + args[2]; return false; }
@@ -600,8 +607,13 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
             reply = "Invalid coordinates";
             return false;
         }
-        Block_Types type;
-        if (!find_block(args[4], true, type)) { reply = "Unknown block: " + args[4]; return false; }
+        const auto state=Copper_Block_State::parse(to_lower(args[4]),[](std::string_view name)->std::optional<Block_Types>{
+            Block_Types t;
+            if(find_block(std::string(name),true,t))return t;
+            return {};
+        });
+        if(!state){reply="Unknown block or unsupported state: "+args[4];return false;}
+        const auto type=state->type;
 
         if(!std::isfinite(pos.x)||!std::isfinite(pos.y)||!std::isfinite(pos.z)||
            glm::any(glm::greaterThan(glm::abs(pos),glm::vec3(16000000.f)))){
@@ -614,10 +626,18 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
             const auto actual=game.inspect_block_at(x,y,z);
             if(!actual){reply="Block is outside the loaded world.";return false;}
             const auto name=*actual==Block_Types::Air?"Air":get_block_props(*actual).name;
-            reply=(*actual==type?"Matched ":"Found ")+name;
-            return *actual==type;
+            const bool same=*actual==type||(*actual==Block_Types::Repeater_On&&type==Block_Types::Repeater)||
+                (*actual==Block_Types::Copper_Lamp_On&&type==Block_Types::Copper_Lamp)||
+                (*actual==Block_Types::Memory_Lantern_On&&type==Block_Types::Memory_Lantern)||
+                (*actual==Block_Types::Signal_Clamp_Off&&type==Block_Types::Signal_Clamp);
+            const bool matched=same&&(!state->mask||!((game.inspect_block_meta_at(x,y,z)^state->meta)&state->mask))&&
+                (!state->wire_arms||game.inspect_wire_flat_arms_at(x,y,z)==state->wire_arms)&&
+                (!state->repeater_powered||((*actual==Block_Types::Repeater_On)==*state->repeater_powered));
+            reply=(matched?"Matched ":"Found ")+name;
+            return matched;
         }
-        if (!game.set_block_at(x, y, z, type)) {
+        if(type==Block_Types::Knight_Challenge_Seal){reply="The Challenge Seal is retired.";return false;}
+        if (!game.set_block_at(x, y, z, type,state->meta)) {
             reply = "Can't place there (chunk not loaded or Y outside the world)";
             return false;
         }
@@ -630,8 +650,8 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     if (cmd == "summon") {
         std::string what = args.size() >= 2 ? to_lower(args[1]) : "pig";
         if (what.size() > 1 && what.back() == 's') what.pop_back(); // pigs -> pig, skeletons -> skeleton
-        const char* usage = "Usage: /summon <pig|horse|cow|sheep|chicken|zombie|skeleton|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler> [count]";
-        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "skeleton" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" && what != "ashen_wolf" && what != "dappled_ocelot" && what != "crested_whistler") {
+        const char* usage = "Usage: /summon <pig|horse|cow|sheep|chicken|zombie|dune_worn|skeleton|rime_archer|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler|sporeback> [count]";
+        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "dune_worn" && what != "skeleton" && what != "rime_archer" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" && what != "ashen_wolf" && what != "dappled_ocelot" && what != "crested_whistler" && what != "sporeback") {
             reply = usage;
             return false;
         }
@@ -645,6 +665,8 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (what == "sheep") spawned = game.summon_sheep(count);
         else if (what == "chicken") spawned = game.summon_chickens(count);
         else if (what == "zombie") spawned = game.summon_zombies(count);
+        else if (what == "dune_worn") spawned = game.summon_enemy(Hostile_Kind::DuneWorn,count);
+        else if (what == "rime_archer") spawned = game.summon_enemy(Hostile_Kind::RimeArcher,count);
         else if (what == "spider") spawned = game.summon_spiders(count);
         else if (what == "spore_crawler") spawned = game.summon_enemy(Hostile_Kind::SporeCrawler,count);
         else if (what == "rift_scarab") spawned = game.summon_enemy(Hostile_Kind::RiftScarab,count);
@@ -659,6 +681,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (what == "ashen_wolf") spawned = game.summon_aquatic(Aquatic::Kind::Wolf,count);
         else if (what == "dappled_ocelot") spawned = game.summon_aquatic(Aquatic::Kind::Ocelot,count);
         else if (what == "crested_whistler") spawned = game.summon_aquatic(Aquatic::Kind::CrestedWhistler,count);
+        else if (what == "sporeback") spawned = game.summon_aquatic(Aquatic::Kind::Sporeback,count);
         else if (what == "fish") spawned = game.summon_aquatic(Aquatic::Kind::Fish,count);
         else if (what == "jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::Jellyfish,count);
         else if (what == "dolphin") spawned = game.summon_aquatic(Aquatic::Kind::Dolphin,count);
@@ -726,14 +749,15 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
             for (size_t raw_id = 1; raw_id < Block_Registry::get_instance().id_capacity(); ++raw_id) {
                 const Block_ID id = static_cast<Block_ID>(raw_id);
                 const std::string& name = registry.get_properties(id).name;
-                if (!name.empty()) candidates.push_back(block_key(name));
+                if (!name.empty()&&id!=Block_ID(Block_Types::Knight_Challenge_Seal)) candidates.push_back(block_key(name));
             }
         } else if ((cmd == "setblock" || cmd == "testforblock") && word_index == 4) {
             const Block_Registry& registry = Block_Registry::get_instance();
             for (size_t raw_id = 0; raw_id < Block_Registry::get_instance().id_capacity(); ++raw_id) {
                 const Block_ID id = static_cast<Block_ID>(raw_id);
                 const std::string& name = registry.get_properties(id).name;
-                if (!name.empty()) candidates.push_back(block_key(name));
+                if (!name.empty()&&(cmd=="testforblock"||id!=Block_ID(Block_Types::Knight_Challenge_Seal)))
+                    candidates.push_back(block_key(name));
             }
         } else if ((cmd == "tpbiome" || cmd == "locatebiome") && word_index == 1) {
             for (const char* biome : k_biome_hints) candidates.push_back(biome);
@@ -746,7 +770,7 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
         } else if (cmd == "time" && word_index == 2 && to_lower(tokens[1]) == "set") {
             candidates = {"day", "noon", "sunset", "night", "midnight", "sunrise"};
         } else if (cmd == "summon" && word_index == 1) {
-            candidates = {"pig", "horse", "cow", "sheep", "chicken", "zombie", "skeleton", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish", "ashen_wolf", "dappled_ocelot", "crested_whistler"};
+            candidates = {"pig", "horse", "cow", "sheep", "chicken", "zombie", "dune_worn", "skeleton", "rime_archer", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish", "ashen_wolf", "dappled_ocelot", "crested_whistler", "sporeback"};
         } else if (cmd == "breed" && word_index == 1) {
             candidates = {"pig", "horse", "cow", "sheep", "chicken"};
         } else if (cmd == "portal" && word_index == 1) {

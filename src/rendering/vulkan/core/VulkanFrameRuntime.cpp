@@ -366,6 +366,7 @@ void VulkanFrameRuntime::selectDevice(GpuPreference preference) {
     create.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     create.ppEnabledExtensionNames = extensions.data();
     check(vkCreateDevice(physical_, &create, nullptr, &device_), "vkCreateDevice");
+    pipelineCache_.open(physical_,device_);
     vkGetDeviceQueue(device_, graphicsFamily_, 0, &graphicsQueue_);
     if (!graphicsQueue_) throw std::runtime_error("No Vulkan graphics queue returned");
     if(separateCompute)vkGetDeviceQueue(device_,graphicsFamily_,1,&worldgenQueue_);
@@ -669,6 +670,19 @@ bool VulkanFrameRuntime::frameSlotReady() const try {
     frameFailed_ = true;
     throw;
 }
+uint32_t VulkanFrameRuntime::completedFrameSlots(const Frame& frame,uint32_t requested)const {
+    requireFrameAvailable();
+    if(!device_||!frameOpen_||frame.frameSlot!=frameSlot_||frame.frameSlot>=kFramesInFlight)
+        throw std::logic_error("completedFrameSlots requires current open frame");
+    uint32_t mask=uint32_t(1)<<frame.frameSlot;
+    for(uint32_t i=0;i<kFramesInFlight;++i){
+        if(!(requested&(uint32_t(1)<<i))||i==frame.frameSlot)continue;
+        const auto status=pollFrameFence(frames_[i].completed);
+        if(status==VK_SUCCESS)mask|=uint32_t(1)<<i;
+        else if(status!=VK_NOT_READY)check(status,"vkGetFenceStatus(mesh readback)");
+    }
+    return mask;
+}
 bool VulkanFrameRuntime::beginFrame(Frame& frame) try {
     requireFrameAvailable();
     if (!device_ || frameOpen_) throw std::logic_error("beginFrame invalid state");
@@ -966,6 +980,7 @@ void VulkanFrameRuntime::destroyIdle() noexcept {
             if (f.commandPool) vkDestroyCommandPool(device_, f.commandPool, nullptr);
             f = {};
         }
+        pipelineCache_.close(!deviceLost());
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
     }

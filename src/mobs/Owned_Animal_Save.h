@@ -8,10 +8,11 @@ namespace Owned_Animal_Save {
 template<class Pet, class Horse> bool read_all(std::istream& in, Pet&& pet, Horse&& horse){
     std::string magic,line;if(!(in>>magic)||magic!=Pet_Save::magic)return false;
     std::getline(in,line);
-    while(std::getline(in,line)){
-        std::istringstream row(line);
-        if(!line.empty()&&line.front()=='H'){Horse_Save::Record h;if(Horse_Save::read(row,h))horse(h);}
-        else {Pet_Save::Record p;if(Pet_Save::read(row,p))pet(p);}
+    bool oversized=false;
+    while(Horse_Save::read_line(in,line,oversized)){
+        if(oversized)continue;
+        if(!line.empty()&&line.front()=='H'){Horse_Save::Record h;if(Horse_Save::read_row(line,in.getloc(),h))horse(h);}
+        else {std::istringstream row(line);Pet_Save::Record p;if(Pet_Save::read(row,p))pet(p);}
     }
     return !in.bad();
 }

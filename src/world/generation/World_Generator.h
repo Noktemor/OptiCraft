@@ -1,5 +1,6 @@
 #ifndef OPTICRAFT_WORLD_GENERATOR_H
 #define OPTICRAFT_WORLD_GENERATOR_H
+#include "mobs/Village_Watch.h"
 #include "world/generation/OpenSimplex_FP32.h"
 #include "world/generation/Gpu_Dimension_Data.h"
 namespace Worldgen_FP32 {class Dimensions;}
@@ -13,14 +14,18 @@ namespace Worldgen_FP32 {class Dimensions;}
 #include "world/generation/Cave_Network.h"
 #include "world/generation/River_Network.h"
 #include "world/generation/Structure_Placement.h"
+#include "world/generation/Structure_Silhouette.h"
 #include "world/generation/Gpu_Worldgen_Data.h"
 #include "world/generation/Gpu_Climate_Data.h"
+#include "world/generation/Ridge_Height_Prefetch.h"
 #include "world/generation/Gpu_Layer_Data.h"
 #include "world/generation/Gpu_Material_Result.h"
 
 #include <array>
 #include <memory>
 #include <optional>
+#include <stop_token>
+namespace Chunk_Residency {struct Far_Sky_Frame;struct Far_Settlement_Frame;struct Far_Entrance_Tile;}
 
 #include <cstdint>
 #include <random>
@@ -134,9 +139,42 @@ public:
         return export_gpu_climate_tables(*climate)&&data.build(m_noise_environment.get(),m_terrain.gradients.get(),m_caves.gradients.get(),*climate,*m_dimension);
     }
     uint32_t get_generation_algorithm() const noexcept {return m_generation_algorithm;}
-    bool uses_ridge_noise() const noexcept {return m_generation_algorithm==5 || m_generation_algorithm==6;}
+    uint32_t ridge_ore_seed() const noexcept {return m_fp32_material.ridgeOreSeed();}
+    bool uses_ridge_noise() const noexcept {return m_generation_algorithm==5 || uses_layered_ridge();}
     // Configure before chunk workers start; Game restores this from world.json.
+    bool uses_layered_ridge() const noexcept {return m_generation_algorithm>=6;}
     void set_generation_algorithm(uint32_t version);
+    void set_hydrology_revision(uint32_t revision);
+    uint32_t get_hydrology_revision() const noexcept {return m_hydrology_revision;}
+    void set_classic_landmarks(bool enabled);
+    void set_jungle_shrine_puzzles(bool enabled) noexcept {m_jungle_shrine_puzzles=enabled;}
+    bool jungle_shrine_puzzles_enabled() const noexcept;
+    void set_ocean_salvage_halls(bool enabled) noexcept {m_ocean_salvage_halls=enabled;}
+    bool ocean_salvage_halls_enabled() const noexcept;
+    void set_bastion_foundry(bool enabled) noexcept {m_bastion_foundry=enabled;}
+    bool bastion_foundry_enabled() const noexcept;
+    std::shared_ptr<const Bastion_Foundry::Plan> bastion_foundry_in_cell(int cell_x,int cell_z) const;
+    bool jungle_shrine_clue_at(int x,int y,int z) const;
+    void set_stone_borer_nests(bool enabled) noexcept { m_stone_borer_nests=enabled; }
+    bool stone_borer_nests_enabled() const noexcept;
+    void set_rift_shrines(bool enabled) noexcept { m_rift_shrines=enabled; }
+    bool rift_shrines_enabled() const noexcept;
+    void set_rift_well_rooms(bool enabled) noexcept {m_rift_well_rooms=enabled;}
+    bool rift_well_rooms_enabled() const noexcept {return m_rift_well_rooms&&rift_shrines_enabled();}
+    bool rift_well_chest_at(int x,int y,int z) const;
+    std::optional<glm::ivec3> locate_rift_shrine(int x,int z) const;
+    void set_heathwatch_landmarks(bool enabled);
+    bool heathwatch_landmarks_enabled() const noexcept;
+    void set_snow_refuges(bool enabled);
+    bool snow_refuges_enabled() const noexcept;
+    void set_desert_cisterns(bool enabled);
+    bool desert_cisterns_enabled() const noexcept;
+    void set_mine_broods(bool enabled) noexcept { m_mine_broods=enabled; }
+    bool mine_broods_enabled() const noexcept;
+    // Candidate anchors only. The gameplay owner checks loaded, unchanged web and approach.
+    std::vector<glm::ivec3> nearby_mine_broods(int x,int y,int z,int radius) const;
+    std::optional<glm::ivec3> dry_cistern_entrance_in_region(int cx,int cz) const;
+    std::vector<glm::ivec3> nearby_snow_refuge_residents(int x,int y,int z,int radius) const;
     // Измерение (а значит и режим рельефа: Noise / Flat / Void, см. Dimension.h).
     Dimension_Id get_dimension_id() const { return m_dimension->id; }
     const Dimension_Info& get_dimension() const { return *m_dimension; }
@@ -159,20 +197,43 @@ public:
     // Existing finalization stage: apply immutable settlement plans clipped to this chunk.
     void place_villages_in_chunk(Generation_Overlay& chunk) const;
     void place_dungeons_in_chunk(Generation_Overlay& chunk) const;
+    void place_rift_shrines_in_chunk(Generation_Overlay& chunk) const;
     void place_mines_in_chunk(Generation_Overlay& chunk) const;
     void place_temples_in_chunk(Generation_Overlay& chunk) const;
     void place_oceans_in_chunk(Generation_Overlay& chunk) const;
     void place_fortresses_in_chunk(Generation_Overlay& chunk) const;
     void place_nether_features_in_chunk(Generation_Overlay& chunk) const;
+    void place_clay_beds_in_chunk(Generation_Overlay& chunk) const;
+    void place_sandstone_beds_in_chunk(Generation_Overlay& chunk) const;
+    void place_end_chorus_in_chunk(Generation_Overlay& chunk) const;
+    void place_end_city_in_chunk(Generation_Overlay& chunk) const;
+    bool end_city_chest_at(int x,int y,int z) const;
+    void set_village_night_watch(bool enabled) noexcept {m_village_night_watch=enabled;}
+    bool village_night_watch_enabled() const noexcept;
+    std::optional<Village_Watch::Site> village_watch_street(glm::ivec3 position) const;
+    void set_marsh_hut_residents(bool enabled) noexcept {m_marsh_hut_residents=enabled;}
+    bool marsh_hut_residents_enabled() const noexcept;
+    std::optional<glm::ivec3> nearby_marsh_hut_home(glm::ivec3 position) const;
+    void set_rift_pass_routes(bool enabled) noexcept {m_rift_pass_routes=enabled;}
+    bool rift_pass_routes_enabled() const noexcept;
+    std::shared_ptr<const Rift_Pass_Route::Plan> rift_pass_in_tile(int tx,int tz) const;
+    bool rift_pass_cache_at(int x,int y,int z) const;
+    void place_rift_pass_routes_in_chunk(Generation_Overlay& overlay) const;
     void place_nether_structures_in_chunk(Generation_Overlay& chunk) const;
     uint32_t rift_chest_kind(int x,int y,int z) const;
-    bool nether_chest_at(int x,int y,int z) const;
+    bool nether_chest_at(int x,int y,int z,bool* waystation=nullptr) const;
+    std::optional<std::pair<glm::ivec3,bool>> nether_watch_origin(int x,int y,int z) const;
     // Эти запросы не создают чанков и не читают данные GPU/CPU мира.
     [[nodiscard]] std::shared_ptr<const Dungeon_Plan> expedition_dungeon(int cell_x,int cell_z) const;
     bool dungeon_chest_at(int x,int y,int z) const;
     bool mine_chest_at(int x,int y,int z) const;
-    bool temple_chest_at(int x,int y,int z) const;
-    bool ocean_chest_at(int x,int y,int z) const;
+    std::optional<Temple_Chest_Info> temple_chest_info(int x,int y,int z) const;
+    bool temple_chest_at(int x,int y,int z) const { return temple_chest_info(x,y,z).has_value(); }
+    bool ocean_chest_at(int x,int y,int z,bool* survey=nullptr,bool* salvage=nullptr) const;
+    std::optional<glm::ivec3> ocean_jelly_origin(int x,int y,int z) const;
+    std::optional<glm::ivec3> locate_ocean_landmark(int x,int z) const;
+    std::optional<glm::ivec3> locate_heathwatch_landmark(int x,int z) const;
+    std::vector<glm::ivec3> nearby_heathwatch_spawners(int x,int y,int z,int radius) const;
     bool fortress_chest_at(int x,int y,int z) const;
     std::vector<glm::ivec3> nearby_dungeon_spawners(int x,int z,int radius) const;
     Block_Types get_block(int world_x, int world_y, int world_z) const;
@@ -197,6 +258,8 @@ public:
     // Reuse it for the first skylight pass instead of recalculating OpenSimplex2S for every Y chunk.
     const uint32_t* resolved_gpu_base(const std::shared_ptr<Prepared_Column>& prepared, size_t index) const;
     const int* prepared_terrain_heights(const std::shared_ptr<Prepared_Column>& prepared) const;
+    std::optional<std::array<uint32_t,32>> prepared_overlay_cave_mask(
+        const std::shared_ptr<Prepared_Column>& prepared,size_t index) const;
     void generate_prepared_chunk(const std::shared_ptr<Prepared_Column>& prepared,
                                  size_t index, Chunk_Block_Grid& output) const;
     // Variant used by the streaming manager: also initialize per-Y metadata while the
@@ -236,6 +299,11 @@ public:
     bool export_gpu_cave_batch(std::span<const Gpu_Cave_Dispatch::Coord> coords,Gpu_Cave_Dispatch::Batch& out) const;
     bool export_gpu_cave_packet(int chunk_x,int chunk_z,Gpu_Cave_Dispatch::Packet& out) const;
     bool export_gpu_climate_tables(Gpu_Climate_Tables& out) const;
+    std::shared_ptr<Worldgen_Ridge::Height_Prefetch> ridge_height_prefetch()const noexcept{return m_ridge_height_prefetch;}
+    void offer_ridge_height_region(int rx,int rz)const;
+    bool ridge_height_region_needed(int rx,int rz)const;
+    bool river_region_ready_for_forecast(int rx,int rz)const;
+    void verify_ridge_height_candidate()const;
     // Diagnostic CPU reference, not an authoritative publication certificate.
     bool export_gpu_climate_reference(int chunk_x,int chunk_z,
         std::array<Gpu_Climate_Dispatch::Terrain,Gpu_Climate_Dispatch::columns>& out) const;
@@ -264,10 +332,16 @@ public:
     // preparation queue before they enter the latency-sensitive chunk workers.
     static constexpr uint8_t kRegionPartCaves = 1u;
     static constexpr uint8_t kRegionPartRivers = 2u;
-    uint8_t generation_region_missing_parts_for_chunk(int chunk_x, int chunk_z) const;
+    uint8_t generation_region_parts_for_layer(int chunk_y)const noexcept;
+    uint8_t generation_region_missing_parts_at(int chunk_x,int chunk_z,uint8_t requested=3)const;
+    uint8_t generation_region_missing_parts_for_chunk(int chunk_x, int chunk_z,uint8_t requested=3) const;
     bool generation_region_ready_for_chunk(int chunk_x, int chunk_z) const;
-    void prewarm_generation_region_parts_for_chunk(int chunk_x, int chunk_z, uint8_t parts) const;
+    void prewarm_generation_region_parts_for_chunk(int chunk_x, int chunk_z, uint8_t parts,bool region_required=false) const;
     void prewarm_generation_region_for_chunk(int chunk_x, int chunk_z) const;
+    void trace_generation_cache_usage() const {
+        if(m_river_network)m_river_network->trace_cache_usage();
+        if(m_cave_network)m_cave_network->trace_cache_usage();
+    }
     // Only deterministic, unleased cache data; never modifies world state.
     size_t release_unused_generation_regions() const {
         size_t released = 0;
@@ -285,6 +359,21 @@ public:
 
     // Биом в точке — тот же, что показывает F3 и что используют спавн мобов.
     Biome_Id biome_id(int world_x, int world_y, int world_z) const;
+    // Plant palettes use the surface climate, not cave-region residency.
+    Biome_Id surface_biome_id(int world_x, int world_z) const;
+    // Uncarved natural surface for render-only distant LOD, no cave/structure generation.
+    std::pair<int,Block_Types> surface_visual_sample(int world_x,int world_z,int footprint=1) const;
+    // Bounded regional worker query, not an authoritative chunk or cave build.
+    // Water returns its surface block Y, rather than the underlying terrain.
+    std::pair<int,Block_Types> surface_visual_hydro_sample(int world_x,int world_z,int footprint=1) const;
+    std::shared_ptr<const Chunk_Residency::Far_Sky_Frame> surface_visual_sky(int center_x,int center_z,int half_columns,std::stop_token stop={},std::shared_ptr<const Chunk_Residency::Far_Sky_Frame> previous={}) const;
+    std::shared_ptr<const Chunk_Residency::Far_Settlement_Frame> surface_visual_settlements(int center_x,int center_z,int half_columns,std::stop_token stop={}) const;
+    std::shared_ptr<const Chunk_Residency::Far_Settlement_Frame> surface_visual_landmarks(int center_x,int center_z,int half_columns,
+        const std::shared_ptr<const Chunk_Residency::Far_Settlement_Frame>& base,std::stop_token stop={}) const;
+    std::optional<std::array<int,5>> surface_visual_tree(int x,int z,int span) const;
+    std::shared_ptr<const Chunk_Residency::Far_Entrance_Tile> surface_visual_entrances(int cx,int cz,std::stop_token stop={}) const;
+    // Optional approximate distant above-ground structure visual, not a generated block or persistence record.
+    Structure_Silhouette::Column structure_silhouette(int cx,int cz) const;
     // Non-blocking variant: empty while required regional cave data is unavailable.
     std::optional<Biome_Id> try_biome_id(int world_x, int world_y, int world_z) const;
     // Ready-only hydrology probe; no synchronous region generation.
@@ -360,6 +449,7 @@ private:
     };
     End_Column_Shape end_column_shape(int x, int z) const;
     Block_Types end_column_block(const End_Column_Shape& shape, int y) const;
+    int end_city_surface(int x,int z) const;
     Block_Types dimension_block(int world_x, int world_y, int world_z) const;
 
     // Внутренний путь генерации: outputs и chunk_ys имеют count элементов и относятся к одной X/Z-колонке.
@@ -381,6 +471,8 @@ private:
     Worldgen_FP32::Kernel m_fp32_material;
     std::unique_ptr<Worldgen_FP32::Dimensions> m_fp32_dimensions;
     std::unique_ptr<Worldgen_FP32::Climate> m_fp32_climate;
+    Worldgen_Ridge::Seeds m_ridge_height_seeds{};
+    std::shared_ptr<Worldgen_Ridge::Height_Prefetch> m_ridge_height_prefetch;
     Noise_Field m_caves;                       // шум руды (пещеры теперь в Cave_Network)
     std::unique_ptr<Cave_Network> m_cave_network;
     std::unique_ptr<River_Network> m_river_network;
@@ -389,7 +481,22 @@ private:
     std::string m_generation_folder;
     const Dimension_Info* m_dimension;
     uint32_t m_seed;
+    bool m_classic_landmarks=false;
+    bool m_stone_borer_nests=false;
+    bool m_rift_shrines=false;
+    bool m_rift_well_rooms=false;
+    bool m_jungle_shrine_puzzles=false;
+    bool m_ocean_salvage_halls=false;
+    bool m_bastion_foundry=false;
+    bool m_village_night_watch=false;
+    bool m_marsh_hut_residents=false;
+    bool m_rift_pass_routes=false;
+    bool m_heathwatch_landmarks=false;
+    bool m_snow_refuges=false;
+    bool m_desert_cisterns=false;
+    bool m_mine_broods=false;
     uint32_t m_generation_algorithm=1;
+    uint32_t m_hydrology_revision=1;
     bool uses_fp32_generation() const noexcept {return m_generation_algorithm==4 || uses_ridge_noise();}
     int m_water_level;
     Biome_Id m_biome = Biome_Id::Plains;
@@ -423,6 +530,8 @@ private:
                               double continentalness, double erosion, double mountain_signal) const;
     // Рельеф колонки через потоковый кэш (без климата, наклона и биома).
     Terrain_Point terrain_point(int world_x, int world_z) const;
+    Terrain_Point ridge_anchor_point(int world_x, int world_z) const;
+    bool chunk_can_have_river(int chunk_x,int chunk_z) const;
 
     Column build_column(int world_x, int world_z) const;
     Column column_at(int world_x, int world_z) const;
@@ -434,7 +543,7 @@ private:
     Biome_Id biome_at(int world_x, int world_y, int world_z, const Column& column, Cave_Kind cave) const;
 
     Fast_Rng make_rng(int world_x, int world_z, int salt = 0) const;
-    Block_Types surface_block_for(int world_x, int world_z, const Column& column) const;
+    Block_Types surface_block_for(int world_x, int world_z, const Column& column,bool representative=false) const;
     template<class Material_Column>
     Block_Types subsurface_block_for(int world_x, int world_y, int world_z,
                                      const Material_Column& column,

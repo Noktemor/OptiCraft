@@ -1,3 +1,4 @@
+#include "world/generation/Gpu_Ridge_Levels.h"
 #include "rendering/vulkan/worldgen/WorldgenParityAudit.h"
 #include "rendering/vulkan/worldgen/VulkanMaterialWorldgen.h"
 #include "rendering/vulkan/core/VulkanFrameRuntime.h"
@@ -311,6 +312,7 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
     if(runtime_.deviceLost()||disabled_||submitted_||villagePreviewSubmitted_||ys.empty()||ys.size()>9)return false;
     overlayCount_=0;
     const bool base = !region.data.empty();
+    if(gen.uses_layered_ridge() && (base || certify))return false; // only material pass has V6 parity
     if(base && region.data.size()!=Gpu_Base_Region::words(ys.size()))return false;
     for(const auto& c:columns) if(bool(c.padding & Gpu_Base_Region::enabled)!=base)return false;
     // No overlay submission may be active here (submitted_ guard above).
@@ -334,9 +336,13 @@ bool VulkanMaterialWorldgen::start_impl(const World_Generator& gen,int x,int z,c
                !Gpu_Fp32_Material::encode(columns,compact))return false;
             buffers_[4].write(0,compact.data(),sizeof(compact));
         }
-        buffers_[5].write(0,ys.data(),ys.size()*sizeof(int));
+        if(gen.uses_layered_ridge()){
+            Gpu_Ridge_Levels::Packet packet;
+            if(!packet.pack(ys,gen.ridge_ore_seed(),uint32_t(Biome_Id::Forest),uint32_t(Biome_Id::Badlands)))return false;
+            buffers_[5].write(0,packet.words.data(),packet.count*sizeof(int32_t));
+        }else buffers_[5].write(0,ys.data(),ys.size()*sizeof(int));
         if(base)buffers_[5].write(Gpu_Base_Region::levels_reserved*sizeof(uint32_t),region.data.data(),region.data.size()*sizeof(uint32_t));
-        Push push{x,z,static_cast<int32_t>(ys.size()),Config::world_min_y,Config::world_max_y,{uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),uint32_t(Block_Types::Rare_Mineral),uint32_t(Block_Types::Diamond_Ore),uint32_t(Block_Types::Gold_Ore),uint32_t(Block_Types::Copper_Ore),uint32_t(Block_Types::Lapis_Ore),uint32_t(Block_Types::Coal_Ore),uint32_t(Block_Types::Iron_Ore),uint32_t(Block_Types::Mossy_Stone)},uint32_t(certify),gen.get_seed(),gen.get_generation_algorithm()};
+        Push push{x,z,static_cast<int32_t>(ys.size()),Config::world_min_y,Config::world_max_y,{uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),uint32_t(Block_Types::Rare_Mineral),uint32_t(Block_Types::Diamond_Ore),uint32_t(Block_Types::Gold_Ore),uint32_t(Block_Types::Copper_Ore),uint32_t(Block_Types::Lapis_Ore),uint32_t(Block_Types::Coal_Ore),uint32_t(Block_Types::Iron_Ore),uint32_t(Block_Types::Mossy_Stone)},uint32_t(certify),gen.get_seed(),Gpu_Ridge_Levels::shader_contract_version(gen.get_generation_algorithm())};
         if(certify){
             for(size_t i=0;i<ys.size();++i)certifiedLevels_[i]={0,uint32_t(i),x,ys[i],z};
         }

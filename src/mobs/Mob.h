@@ -18,6 +18,8 @@
 #ifndef OPTICRAFT_MOB_H
 #define OPTICRAFT_MOB_H
 
+namespace Beacon_Arrow {struct Body;}
+
 #include <glm/glm.hpp>
 #include <algorithm>
 #include <array>
@@ -27,6 +29,7 @@
 #include <span>
 #include <vector>
 #include "mobs/Mob_Model.h"
+#include "mobs/Skeleton_Wake.h"
 #include "mobs/Mob_Hit_Zone.h"
 #include "mobs/Mob_Equipment.h"
 #include "mobs/navigation/Navigation_System.h"
@@ -92,8 +95,15 @@ public:
     std::shared_ptr<Mob_Model> model_asset() const { return m_model; }
     void use_model_asset(const std::shared_ptr<Mob_Model>& skin) noexcept { if(skin)m_model=skin; }
     int bone_index(const char* name) const;
+    // Separate from generic additive motion slots. Only the canonical archer's legs change.
+    bool set_spider_riding_pose(bool mounted) noexcept;
+    bool set_bird_riding_pose(bool mounted) noexcept;
     void set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept;
     void enable_boss_motion(Boss_Motion_Profile profile);
+    bool set_skeleton_rest(Skeleton_Wake::Rest pose);
+    void set_skeleton_rise(float progress,const std::array<float,2>& ground,const std::array<float,3>& pickup);
+    void clear_skeleton_pose() noexcept;
+    bool has_skeleton_override() const noexcept { return m_skeleton_rest!=Skeleton_Wake::Rest::None; }
     void disable_boss_motion() noexcept;
     void set_knight_jump_pose(float compression, float tuck) noexcept;
     std::array<glm::vec3, 2> knight_foot_probes(float width, bool walking = false) const;
@@ -130,6 +140,8 @@ public:
     bool has_animation(const std::string& name) const { return m_model && m_model->has_animation(name); }
 
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
+    void render_at(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient,
+                   const glm::mat4& world,const std::string& clip,float time) const;
 
     void set_position(const glm::vec3& position) { m_position = position; }
     const glm::vec3& get_position() const { return m_position; }
@@ -179,6 +191,7 @@ public:
     // false, если модель не загружена или геометрия пустая. Нужно для хитбоксов: размеры из
     // Config (pig_width/pig_height) описывают коллизию, а не то, во что игрок целится глазами.
     bool get_local_bounds(glm::vec3& out_min, glm::vec3& out_max) const;
+    std::shared_ptr<const Beacon_Arrow::Body> capture_beacon_body(float remaining) const;
 
     // Detailed attack raycast. Separate from fixed gameplay/physics collision box.
     // Returns the closest animated limb/head/torso volume (+0.10 block tolerance).
@@ -203,6 +216,7 @@ public:
     void set_hidden_bones_matching(const std::string& token) { m_hidden_bone_token = token; }
     // Hide one named material on this instance only (the shared GLB remains intact).
     void set_hidden_material_matching(const std::string& token) { m_hidden_material_token = token; }
+    void clear_hidden_material() noexcept { m_hidden_material_token.clear(); }
 
 private:
     Entity_Visual_Id m_visual_identity;
@@ -211,6 +225,10 @@ private:
     std::shared_ptr<Mob_Model> m_model;
     struct Pose_Offset { int bone=-1; glm::quat rotation{1.f,0.f,0.f,0.f}; };
     std::array<Pose_Offset,5> m_pose_offsets{};
+    bool m_bird_riding_pose=false;
+    std::array<int,2> m_bird_riding_joints{-1,-1};
+    bool m_spider_riding_pose=false;
+    std::array<int,4> m_spider_riding_joints{-1,-1,-1,-1};
     size_t m_pose_offset_count=0;
 
     glm::vec3 m_position{0.0f};
@@ -226,7 +244,12 @@ private:
     Mob_Equipment m_equipment;
 
     std::shared_ptr<Boss_Motion_State> m_boss_motion;
+    Skeleton_Wake::Rest m_skeleton_rest=Skeleton_Wake::Rest::None;
+    std::shared_ptr<oa::Pose> m_skeleton_pose;
+    glm::vec3 m_skeleton_lo{},m_skeleton_hi{};
     void sample_boss_motion(const Animation_Clip& clip, float time, oa::Pose& pose) const;
+    void render_pose(const Shader&,const glm::mat4&,const glm::mat4&,float,
+                     const glm::mat4* world,const Animation_Clip* clip,float time) const;
 
     std::string m_current_animation;
     float m_animation_time = 0.0f;

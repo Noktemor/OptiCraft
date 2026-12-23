@@ -5,10 +5,10 @@
 // координатах внутри клетки [0,1]^3. Для большинства форм используется мешером
 // и коллизией игрока; у двери мешер использует сплошную плоскость с вырезной текстурой.
 //
-//  * Slab: нижняя половина клетки.
+//  * Slab: нижняя или верхняя половина клетки (Half_Block::upper_bit).
 //  * Stairs: нижняя половина на всю клетку и верхняя половина со стороны, куда направлен meta
 //    (Block_Meta::facing_*: -Z, +X, +Z, -X). Ступенька: со стороны "высокой" половины спуск на
-//    полблока, дальше ещё полблока — за шаг из двух половин поднимается ровно один блок.
+//    полблока, дальше ещё полблока. Верхняя установка зеркалит боксы по высоте.
 
 #include <cstdint>
 #include <functional>
@@ -34,6 +34,20 @@ inline bool shape_has_precise_hitbox(Block_Shape shape) {
     return shape != Block_Shape::None;
 }
 
+// Shape-specific persisted bit. Corner bits 2..4 are derived; water uses bit 7.
+namespace Half_Block {
+inline constexpr uint8_t upper_bit = 0x20u;
+constexpr bool supported(Block_Shape shape) noexcept {
+    return shape == Block_Shape::Slab || shape == Block_Shape::Stairs;
+}
+constexpr bool upper(uint8_t meta) noexcept { return (meta & upper_bit) != 0; }
+// Clicking a floor puts the full half at the bottom; clicking a ceiling
+// puts it at the top. A side face uses the actual hit height.
+constexpr uint8_t placement(int face_y, float local_y) noexcept {
+    return (face_y < 0 || (face_y == 0 && local_y > .5f)) ? upper_bit : 0u;
+}
+}
+
 // Направление "высокой" стороны ступенек для meta: 0..3 (как Block_Meta::facing_*).
 uint8_t stairs_high_side(uint8_t meta);
 
@@ -53,7 +67,7 @@ uint8_t wire_shape_meta(uint8_t mount, const glm::ivec3& pos,
 uint8_t opposite_facing(uint8_t meta);
 
 // Вычисляет угол ступеньки по соседним ступенькам перед/за ней. Параметры содержат только
-// наличие лестницы и её направление (bits 0..1); возвращает метаданные для shape_boxes().
+// наличие лестницы, её направление и половину; возвращает метаданные для shape_boxes().
 uint8_t stairs_effective_meta(uint8_t meta, bool front_is_stairs, uint8_t front_meta,
                               bool back_is_stairs, uint8_t back_meta);
 

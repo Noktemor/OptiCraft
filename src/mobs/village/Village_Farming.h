@@ -31,11 +31,11 @@ inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops
         const Block_Types above=world.get_block_world(plant.x,plant.y,plant.z);
         if (Crop_Manager::is_crop_block(above) && Crop_Manager::is_mature(above)) {
             const Crop_Kind kind=Crop_Manager::kind_of(above);
-            if(Crop_Manager::fruit_of(kind)!=Block_Types::Air)continue;
+            if(kind==Crop_Kind::Cocoa||Crop_Manager::fruit_of(kind)!=Block_Types::Air)continue;
             if (!world.set_block_world(plant.x,plant.y,plant.z,Crop_Manager::crop_block(kind,0)))
                 return std::nullopt;
             crops.plant(plant,kind);
-            return Harvest{plant,kind,kind==Crop_Kind::Wheat?1:2,false};
+            return Harvest{plant,kind,(kind==Crop_Kind::Wheat||kind==Crop_Kind::Beetroot)?1:2,false};
         }
         if (!empty_plot && above==Block_Types::Air &&
             Farming_Rules::can_plant(world.get_packed_light_world(plant.x,plant.y,plant.z)))
@@ -44,7 +44,9 @@ inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops
     if (!empty_plot) return std::nullopt;
     const glm::ivec3 pos=*empty_plot;
     const int row=(pos.x%3+pos.z%3+6)%3;
-    const Crop_Kind kind=row==0?Crop_Kind::Wheat:row==1?Crop_Kind::Carrot:Crop_Kind::Potato;
+    const bool beets=(uint32_t(pos.x)*31u+uint32_t(pos.z)*17u)%12u==0u;
+    const Crop_Kind kind=beets?Crop_Kind::Beetroot:
+        row==0?Crop_Kind::Wheat:row==1?Crop_Kind::Carrot:Crop_Kind::Potato;
     if (!world.set_block_world(pos.x,pos.y,pos.z,Crop_Manager::crop_block(kind,0)))
         return std::nullopt;
     crops.plant(pos,kind);

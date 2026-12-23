@@ -24,6 +24,9 @@ private:
     }
 public:
     bool empty() const noexcept { return m_columns.empty(); }
+    bool active_empty() const noexcept { return m_active.empty(); }
+    bool active_contains(int cx,int cz)const noexcept{return m_active.contains(key(cx,cz));}
+    bool has_dormant() const noexcept { return m_columns.size()>m_active.size(); }
     void clear() { m_columns.clear(); m_active.clear(); }
     // Вызывается после успешного изменения блока в резидентном чанке.
     void enqueue(int x,int y,int z) {

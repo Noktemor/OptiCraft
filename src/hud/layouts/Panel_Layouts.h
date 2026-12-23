@@ -50,7 +50,7 @@ namespace Panel_Layouts {
     Hud_Panel_Layout inventory_survival(int hotbar_start);
 
     // Контейнеры. player_id_offset — число слотов самого контейнера (и парной половины сундука).
-    Hud_Panel_Layout chest(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start);
+    Hud_Panel_Layout chest(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,size_t columns=9);
     Hud_Panel_Layout crafting_table(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,bool show_output=true);
     // flame/arrow — заполненность индикаторов 0..1.
     Hud_Panel_Layout anvil(int player_offset, int hotbar_start);

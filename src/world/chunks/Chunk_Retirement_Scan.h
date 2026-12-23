@@ -8,7 +8,7 @@
 class Chunk_Retirement_Scan final {
 public:
     struct Window {
-        std::array<int,7> bounds{};
+        std::array<int,8> bounds{};
         const void* producer=nullptr; // equality only, never dereferenced
         bool operator==(const Window&) const = default;
     };

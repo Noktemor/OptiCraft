@@ -145,8 +145,7 @@ uint classify(Terrain column) {
     if (wet < 0.51f) return B_Plains;
     return B_Plains;
 }
-uint surfaceBlock(Terrain column,uint biome,int world_x,int world_z) {
-    int chance = surfaceRoll(world_x, world_z, seed);
+uint surfaceBlockForRoll(Terrain column,uint biome,int chance) {
     float h = column.height;
     if (h < kSeaLevel - 1.0f) {
         if (h >= kSeaLevel - 5.0f) return M_Sand;
@@ -199,6 +198,9 @@ uint surfaceBlock(Terrain column,uint biome,int world_x,int world_z) {
             if (column.slope > 6.0f) return M_Stone;
             return M_Grass;
     }
+}
+uint surfaceBlock(Terrain column,uint biome,int world_x,int world_z) {
+    return surfaceBlockForRoll(column,biome,surfaceRoll(world_x, world_z, seed));
 }
 uint mantleBlock(Terrain column,uint biome) {
     switch (biome) {

@@ -57,6 +57,8 @@ public:
 
     // Тип вокселя в мировых координатах. Для Air/Water поверхность не нужна: вход уже вырезан.
     Cave_Kind kind_at(int world_x, int world_y, int world_z) const;
+    // The caller has already resolved this column's exact terrain-top Y.
+    Cave_Kind kind_at_terrain_top(int world_x,int terrain_y,int world_z) const;
 
     // Батч-запрос для вертикального столбца: регион ищется один раз, а не на каждый воксель.
     // Результат i записывается в out[i * y_stride]; это позволяет сразу писать в layout y,z,x.
@@ -66,13 +68,16 @@ public:
     // закрытые пещеры остаются в региональном хранилище без изменений.
     struct Material_Row { uint32_t carved=0, wet=0; };
     void stamp_material_rows(int chunk_x,int chunk_z,int first_y,Material_Row* rows) const;
+    void stamp_material_rows_slice(int chunk_x,int chunk_z,int first_y,Material_Row* rows) const;
     void fill_column_kinds(int world_x, int world_z, int first_y, int count,
                            Cave_Kind* out, size_t y_stride = 1) const;
 
     // Для тестов и инструментов: сбросить кэш регионов (результат не меняется).
     void clear_cache() const;
-    size_t release_unused_regions() const { return m_regions.release_unused_ready() + m_gpu_stamps.release_unused_ready(); }
-    void use_fp32_contract(bool enabled,bool ridge=false);
+    void trace_cache_usage() const;
+    size_t release_unused_regions() const { return m_regions.release_unused_ready() + m_gpu_stamps.release_unused_ready() +
+               m_fp32_tiles.release_unused_ready() + m_fp32_stamps.release_unused_ready() + m_fp32_halo.release_unused_ready(); }
+    void use_fp32_contract(bool enabled,bool ridge=false,uint32_t terrain_revision=0);
     bool export_gpu_noise_tables(Gpu_Noise_Tables&) const;
     bool export_gpu_tables(Gpu_Cave_Dispatch::Tables& out) const;
     // Async chunk scheduling API: probe without waiting, then warm on a preparation worker.
@@ -90,9 +95,21 @@ public:
     struct Region;
 
 private:
+    struct Fp32_Tile;
+    struct Fp32_Bins;
+    struct Fp32_Halo;
+    bool lazy_tiles() const noexcept {return m_fp32 && m_terrain_revision>=7;}
+    std::shared_ptr<const Fp32_Bins> fp32_bins(int rx,int rz) const;
+    std::shared_ptr<const Fp32_Tile> fp32_tile(int chunk_x,int chunk_z,bool ready_only=false,bool point_query=false) const;
+    uint32_t m_terrain_revision=0;
     bool m_fp32=false;
     bool m_ridge=false;
     void build_fp32_region(Region&) const;
+    std::vector<Gpu_Cave_Dispatch::Stamp> addressed_stamps(int chunk_x,int chunk_z) const;
+    std::shared_ptr<const Fp32_Halo> addressed_plan(int chunk_x,int chunk_z) const;
+    void fill_addressed_column(int x,int z,Cave_Kind* out) const;
+    Cave_Kind addressed_kind_at(int x,int y,int z) const;
+    void raster_fp32_rows(std::span<const Gpu_Cave_Dispatch::Stamp>,int x0,int z0,int lower,int upper,Material_Row*) const;
     std::shared_ptr<const Region> fetch_region(int rx, int rz) const;
 
     uint64_t m_id;                 // уникальный id экземпляра для thread_local кэша
@@ -108,6 +125,10 @@ private:
 
     mutable Region_Cache<Gpu_Cave_Dispatch::RegionStamps> m_gpu_stamps;
     mutable Region_Cache<Region> m_regions;   // LRU без замка на построение
+    mutable Region_Cache<Fp32_Tile> m_fp32_tiles;
+    mutable Region_Cache<Fp32_Bins> m_fp32_stamps;
+    mutable Region_Cache<Fp32_Halo> m_fp32_halo;
+
 };
 
 #endif // OPTICRAFT_CAVE_NETWORK_H

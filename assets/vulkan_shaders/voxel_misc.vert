@@ -32,7 +32,29 @@ layout(location=8) flat out float alphaScale;
 layout(location=9) out vec2 liquidLocal;
 layout(location=10) flat out vec4 liquidRect;
 layout(location=11) flat out vec2 appearance; // progress and stable voxel hash
+layout(location=12) flat out uint liquidFalls;
 layout(constant_id=0) const int ALPHA_PASS=0;
+// MEADOW_GUST_BEGIN
+// One world-cell anchor for both crossed plant cards. Bend only their tips;
+// roots, texture UVs and the light-sampling position stay fixed.
+vec2 meadowGust(vec3 plantBase,vec3 eye,float seconds){
+    vec3 d=plantBase+vec3(.5)-eye;
+    float distance2=dot(d,d);
+    if(distance2>=5184.0)return vec2(0.0);
+    const vec2 wind=vec2(.94,.342);
+    const vec2 side=vec2(-.342,.94);
+    vec2 anchor=plantBase.xz;
+    // A slow crosswind bows the front and changes its timing along the slope.
+    float eddy=sin(dot(anchor,side)*.10+seconds*.37);
+    float front=sin(dot(anchor,wind)*.105-seconds*.91+.76*eddy);
+    float swell=smoothstep(.22,.91,front);
+    float plant=.80+.30*fract(dot(anchor,vec2(.75488,.56984)));
+    float fade=1.0-smoothstep(2304.0,5184.0,distance2);
+    return fade*plant*(wind*(.025+.32*swell)
+                         +side*eddy*(.018+.024*swell));
+}
+// MEADOW_GUST_END
+
 void main(){
     // Draw-list partition ABI: firstVertex=0 for direct depth/alpha,
     // firstVertex=6 for indexed depth; Vulkan gl_VertexIndex includes it.
@@ -59,12 +81,14 @@ void main(){
     if (distantFlora || ((isBlended != 0u) != (ALPHA_PASS != 0))) {
         gl_Position=vec4(2.0,0.0,0.0,1.0);
         texCoord=vec2(0);liquidLocal=vec2(0);liquidRect=vec4(0);normal=vec3(0);kind=0u;packedLight=0u;worldPosition=vec3(0);localPosition=vec3(0);chunkSlot=0u;
-        appearance=vec2(0);
+        appearance=vec2(0);liquidFalls=0u;
         return;
     }
     uvec4 b=quads[quadIndex*2u+1u];
     uint meta=(a.w>>8u)&255u;
     kind=(a.w>>16u)&31u;
+    liquidFalls=uint(a.y==7u&&(kind&8u)!=0u&&(meta&8u)!=0u&&
+        (a.w&(1u<<27u))==0u&&(face<2u||face>=4u));
     uint idx=a.z;
     MiscSlot cellSlot=slots[a.x];
     uint lightBase=voxelIndirect(cellSlot.origin.w)?uint(cellSlot.neighborB.z):a.x*8192u;
@@ -96,7 +120,7 @@ void main(){
         // Fluid height indices are defined in PHYSICAL X/Z corner order,
         // not in rotated UV order: 00,10,01,11. This is what makes one
         // water surface continuous across all four cardinal orientations.
-        if((kind&8u)!=0u){
+        if((kind&8u)!=0u && (a.w&(1u<<27u))==0u){
             if(face==2u || (axis!=1u && p.y>=high.y-0.00001)){
                 uint c=uint(p.x>=0.5)+2u*uint(p.z>=0.5);
                 uint packedValue=(c<2u)?b.z:b.w;
@@ -154,19 +178,7 @@ void main(){
     appearance=vec2(coverage,coverage<1.0?chunkAppearanceHash(origin+cell):0.0);
     worldPosition=origin+localPosition;
     if(face>=6u && !potted && uv.y>0.5){
-        // Fade expensive/visually tiny subpixel sway in the far field. Use
-        // the cell center so both diagonals fade together.
-        vec3 delta=origin+cell+vec3(0.5)-projection.eyeAmbient.xyz;
-        float dist2=dot(delta,delta);
-        if(dist2<5184.0){
-            // Same corner phase and amplitude as the OpenGL vegetation pass.
-            vec2 anchor=floor(worldPosition.xz);
-            float phase=dot(anchor,vec2(1.7,1.3));
-            float windTime=uintBitsToFloat(sceneHeader.y);
-            float fade=1.0-smoothstep(2304.0,5184.0,dist2);
-            float sway=sin(windTime*1.8+phase)*0.09*fade;
-            worldPosition.xz+=vec2(sway,sway*0.6);
-        }
+        worldPosition.xz+=meadowGust(origin+cell,projection.eyeAmbient.xyz,uintBitsToFloat(sceneHeader.y));
     }
     // localPosition stays in the stationary voxel for light/AO sampling.
     // Negative held-light radius is reserved for the morning mist draw only.

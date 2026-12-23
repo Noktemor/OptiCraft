@@ -87,6 +87,7 @@ void Game::set_vertical_distance_setting(int value) {
 
 void Game::set_chunk_fade_seconds(float seconds) {
     m_options.chunk_fade_seconds = std::clamp(seconds, Config::chunk_fade_seconds_min, Config::chunk_fade_seconds_max);
+    if(m_chunk_manager_ptr)m_chunk_manager_ptr->set_surface_proxy_fade_allowed(m_options.chunk_fade_seconds<=0.f);
     if (m_renderer_ptr) m_renderer_ptr->set_chunk_fade_seconds(m_options.chunk_fade_seconds);
 }
 
@@ -136,7 +137,7 @@ void Game::set_meshlet_renderer_enabled(bool enabled) {
 }
 
 int Game::get_effective_visual_distance() const {
-    return m_options.render_distance;
+    return Visual_Render_Distance::clamp(m_options.render_distance);
 }
 
 int Game::get_cpu_interaction_radius() const {

@@ -1,7 +1,9 @@
 #include "world/generation/Cave_Stamps_FP32.h"
+#include "world/generation/Addressable_Caves.h"
 #include "world/generation/Climate_FP32.h"
 #include "world/generation/Gpu_Noise_Export.h"
 #include "world/generation/Cave_Network.h"
+#include "utils/profiling/Mesh_Trace.h"
 
 #include "OpenSimplex2S.h"
 
@@ -10,6 +12,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -21,6 +24,12 @@ constexpr int kMargin = 320;          // запас спавна червей: �
 constexpr int kCell = 64;             // сторона ячейки спавна червей
 constexpr int kCacheRegions = 24;
 constexpr int kGpuStampCacheRegions = 8;     // сколько регионов держим в памяти
+constexpr int kFp32Tile=32;
+constexpr size_t kFp32CachedTiles=384;
+constexpr int64_t xy_key(int x,int z) {
+    return std::bit_cast<int64_t>((uint64_t(uint32_t(x))<<32)|uint32_t(z));
+}
+
 
 constexpr int kNetNY = Cave_Network::kNetworkMaxY - Cave_Network::kNetworkMinY + 1;
 constexpr int kSealedNY = Cave_Network::kSealedMaxY - Cave_Network::kSealedMinY + 1;
@@ -48,7 +57,7 @@ uint64_t splitmix(uint64_t v) {
 }
 
 int floordiv(int a, int b) {
-    return a >= 0 ? a / b : -((-a + b - 1) / b);
+    return a / b - (a<0 && a%b!=0);
 }
 
 struct Rng {
@@ -70,6 +79,25 @@ inline bool get_bit(const std::vector<uint64_t>& v, size_t i) { return (v[i >> 6
 
 std::atomic<uint64_t> g_next_id{1};
 
+bool v9_point_queries() {
+    static const bool on=[]{
+        const char* value=std::getenv("OPTICRAFT_WORLDGEN_V9_POINT_CAVES");
+        return !value||value[0]!='0';
+    }();
+    return on;
+}
+struct Last_Addressed_Column {
+    uint64_t owner=0;
+    int x=0,z=0;
+    std::array<Cave_Kind,Cave_Network::kNetworkMaxY-Cave_Network::kSealedMinY+1> kinds{};
+};
+thread_local Last_Addressed_Column t_addressed_column;
+
+bool horizontal_bounds(const Gpu_Cave_Dispatch::Stamp& st,int x,int z,float margin){
+    return x>=int(std::floor(st.x-margin)) && x<=int(std::ceil(st.x+margin)) &&
+           z>=int(std::floor(st.z-margin)) && z<=int(std::ceil(st.z+margin));
+}
+
 }  // namespace
 
 // Регион хранит только биты. Поля совпадают по индексу: net/water — сеть, sealed/flood — закрытые.
@@ -80,8 +108,44 @@ struct Cave_Network::Region {
     std::vector<uint64_t> water;            // вода сети (воздух, касающийся воды)
     std::vector<uint64_t> sealed;           // закрытая пещера
     std::vector<uint64_t> flood;            // закрытая пещера, затопленная
+    size_t cache_payload_bytes()const noexcept {
+        return sizeof(*this)+(net.capacity()+water.capacity()+sealed.capacity()+flood.capacity())*sizeof(uint64_t);
+    }
 };
 
+struct Cave_Network::Fp32_Bins {
+    std::array<std::vector<Gpu_Cave_Dispatch::Stamp>,64> tiles;
+    size_t cache_payload_bytes()const noexcept {
+        size_t bytes=sizeof(*this);
+        for(const auto& v:tiles)bytes+=v.capacity()*sizeof(Gpu_Cave_Dispatch::Stamp);
+        return bytes;
+    }
+};
+
+struct Cave_Network::Fp32_Halo {
+    int bx=0,bz=0;
+    std::array<std::vector<Gpu_Cave_Dispatch::Stamp>,4> tiles;
+    size_t cache_payload_bytes()const noexcept {
+        size_t bytes=sizeof(*this);
+        for(const auto& v:tiles)bytes+=v.capacity()*sizeof(Gpu_Cave_Dispatch::Stamp);
+        return bytes;
+    }
+};
+
+struct Cave_Network::Fp32_Tile {
+    // Both contracts have disjoint Y ranges, so only two planes are needed:
+    // one says there is a cavity, the other says that it contains water.
+    std::vector<Material_Row> rows;
+    size_t cache_payload_bytes()const noexcept {return sizeof(*this)+rows.capacity()*sizeof(Material_Row);}
+    Cave_Kind get(int lx,int y,int lz) const {
+        if(rows.empty()||y<kSealedMinY||y>kNetworkMaxY)return Cave_Kind::None;
+        const auto r=rows[size_t(y-kSealedMinY)*kFp32Tile+lz];
+        const uint32_t bit=uint32_t(1)<<unsigned(lx);
+        if(!(r.carved&bit))return Cave_Kind::None;
+        return y>=kNetworkMinY ? ((r.wet&bit)?Cave_Kind::Water:Cave_Kind::Air)
+                               : ((r.wet&bit)?Cave_Kind::Sealed_Flooded:Cave_Kind::Sealed_Dry);
+    }
+};
 namespace {
 
 // Строитель региона. Все координаты, которые видит червь, мировые; в регион пишутся только
@@ -507,9 +571,9 @@ Cave_Network::~Cave_Network() {
     freeOpenSimplexEnv(static_cast<OpenSimplexEnv*>(m_env));
 }
 
-void Cave_Network::use_fp32_contract(bool enabled,bool ridge){
-    if(m_fp32==enabled && m_ridge==ridge)return;
-    clear_cache();m_id=g_next_id.fetch_add(1);m_fp32=enabled;m_ridge=ridge;
+void Cave_Network::use_fp32_contract(bool enabled,bool ridge,uint32_t terrain_revision){
+    if(m_fp32==enabled && m_ridge==ridge && m_terrain_revision==terrain_revision)return;
+    clear_cache();m_id=g_next_id.fetch_add(1);m_fp32=enabled;m_ridge=ridge;m_terrain_revision=terrain_revision;
 }
 bool Cave_Network::export_gpu_noise_tables(Gpu_Noise_Tables& out) const {
     return export_noise_tables(static_cast<OpenSimplexEnv*>(m_env),static_cast<OpenSimplexGradients*>(m_grad),out);
@@ -568,25 +632,353 @@ void Cave_Network::build_fp32_region(Region& region) const {
         }
     }
 }
+std::shared_ptr<const Cave_Network::Fp32_Bins> Cave_Network::fp32_bins(int rx,int rz) const {
+    return m_fp32_stamps.get(xy_key(rx,rz),kCacheRegions,[&]{
+        auto bins=std::make_shared<Fp32_Bins>();
+        const int x0=rx*kRegion,z0=rz*kRegion;
+        Gpu_Noise_Tables tables;
+        if(!export_gpu_noise_tables(tables))throw std::runtime_error("Cave tables unavailable");
+        // World_Generator caches exact terrain points per thread: do not allocate
+        // and initialise a second 896x896 height atlas for every cold cave region.
+        Worldgen_FP32::CaveStamps producer(tables,m_height,x0,z0,kRegion);
+        producer.useRidgeNoise(m_ridge);
+        producer.clipUnusedRadiusField(m_ridge && m_terrain_revision==8);
+        producer.generate(m_seed);
+        for(const auto& st:producer.stamps){
+            const float radius=st.rxz*(st.type>=2?1.10f:1.f);
+            const int xa=std::max(0,int(std::floor(st.x-radius))-x0),xb=std::min(kRegion-1,int(std::ceil(st.x+radius))-x0);
+            const int za=std::max(0,int(std::floor(st.z-radius))-z0),zb=std::min(kRegion-1,int(std::ceil(st.z+radius))-z0);
+            for(int tz=za/kFp32Tile;za<=zb && tz<=zb/kFp32Tile;++tz)
+                for(int tx=xa/kFp32Tile;xa<=xb && tx<=xb/kFp32Tile;++tx)bins->tiles[size_t(tz*8+tx)].push_back(st);
+        }
+        return bins;
+    });
+}
+
+std::vector<Gpu_Cave_Dispatch::Stamp> Cave_Network::addressed_stamps(int tx,int tz) const {
+    const int x0=tx*kFp32Tile,z0=tz*kFp32Tile;
+    const int rx0=floordiv(tx,8)*kRegion,rz0=floordiv(tz,8)*kRegion;
+    static const bool sealed_only=[]{
+        const char* value=std::getenv("OPTICRAFT_WORLDGEN_V9_SEALED_ONLY");
+        return !value||value[0]!='0';
+    }();
+    auto finish=[&](Worldgen_FP32::CaveStamps& producer){
+        producer.clipDemandTile(x0,z0,kFp32Tile);
+        producer.stamps.reserve(128);
+        producer.appendSealed(m_seed);
+        Addressable_Caves::append(producer.stamps,{x0,z0,kFp32Tile},m_seed,m_height);
+        return std::move(producer.stamps);
+    };
+    if(sealed_only){
+        Worldgen_FP32::CaveStamps producer(Worldgen_FP32::CaveStamps::SealedOnly{},rx0,rz0,kRegion);
+        return finish(producer);
+    }
+    Gpu_Noise_Tables tables;
+    if(!export_gpu_noise_tables(tables))throw std::runtime_error("Cave tables unavailable");
+    Worldgen_FP32::CaveStamps producer(tables,m_height,rx0,rz0,kRegion);
+    producer.useRidgeNoise(true);
+    return finish(producer);
+}
+
+std::shared_ptr<const Cave_Network::Fp32_Halo> Cave_Network::addressed_plan(int tx,int tz) const {
+    const auto key=xy_key(tx,tz);
+    struct Last {uint64_t owner=0;int64_t key=0;std::weak_ptr<const Fp32_Halo> plan;};
+    static thread_local Last last;
+    if(last.owner==m_id&&last.key==key)if(auto plan=last.plan.lock())return plan;
+    // V8 uses the halo cache for regional stamps; the version change
+    // clears it. V9 uses independent tile plans. Neither plan is a mask.
+    auto plan=m_fp32_halo.get(key,192,[&]{
+        auto result=std::make_shared<Fp32_Halo>();
+        result->tiles[0]=addressed_stamps(tx,tz);
+        return result;
+    });
+    last={m_id,key,plan};
+    return plan;
+}
+
+void Cave_Network::fill_addressed_column(int x,int z,Cave_Kind* out) const {
+    const auto plan=addressed_plan(floordiv(x,kFp32Tile),floordiv(z,kFp32Tile));
+    const auto* grad=static_cast<const OpenSimplexGradients*>(m_grad);
+    const oc::noise::RidgeNoise roughness{uint32_t(grad->perm[0])|(uint32_t(grad->perm[1])<<11u)};
+    std::fill_n(out,kNetworkMaxY-kSealedMinY+1,Cave_Kind::None);
+    int center=INT32_MIN,edge=INT32_MIN;
+    for(const auto& st:plan->tiles[0]){
+        const bool sealed=st.type>=2;
+        if(!horizontal_bounds(st,x,z,st.rxz*(sealed?1.10f:1.f)))continue;
+        const int ya=std::max(sealed?kSealedMinY:kNetworkMinY,int(std::floor(st.y-st.ry)));
+        const int yb=std::min(sealed?kSealedMaxY:kNetworkMaxY,int(std::ceil(st.y+st.ry)));
+        if(ya>yb)continue;
+        const float dx=(float(x)+.5f-st.x)/st.rxz,dz=(float(z)+.5f-st.z)/st.rxz;
+        const float dx2=dx*dx,dz2=dz*dz,horizontal=dx2+dz2;
+        if(horizontal>(sealed?1.21f:1.f))continue;
+        float rough=1.f,vertical=1.f;
+        int top=yb;
+        if(sealed){
+            const float nx=float(x)*.037f+st.x*.001f,nz=float(z)*.037f+st.z*.001f;
+            const float n=roughness.noise2(nx,nz);
+            rough=.91f+.22f*n;vertical=1.f+.16f*n;
+        }else{
+            if(center==INT32_MIN)center=m_height(x,z);
+            top=std::min(top,center-(st.type==1?0:5));
+        }
+        for(int y=ya;y<=top;++y){
+            const float dy=(float(y)+.5f-st.y)/st.ry,dy2=dy*dy;
+            if((sealed?horizontal+dy2/(vertical*vertical):dx2+dy2+dz2)>rough)continue;
+            bool wet=sealed&&st.type==3;
+            if(!sealed && y<=m_sea_level){
+                if(edge==INT32_MIN)edge=std::min({m_height(x+1,z),m_height(x-1,z),m_height(x,z+1),m_height(x,z-1)});
+                wet=y>edge||(y==center&&y<m_sea_level);
+            }
+            auto& dst=out[y-kSealedMinY];
+            // The row raster ORs carved and wet; no dry stamp erases water.
+            if(wet || dst==Cave_Kind::None)
+                dst=sealed?(wet?Cave_Kind::Sealed_Flooded:Cave_Kind::Sealed_Dry)
+                          :(wet?Cave_Kind::Water:Cave_Kind::Air);
+        }
+    }
+}
+
+// Exact single-voxel classifier for a cold addressed tile. Avoid building
+// 32x32x281 bitmap for a sparse vegetation or structure point query. Both
+// halves have disjoint Y ranges; wet is the OR of all covering stamps.
+Cave_Kind Cave_Network::addressed_kind_at(int x,int y,int z) const {
+    if(y<kSealedMinY||y>kNetworkMaxY)return Cave_Kind::None;
+    const bool sealed_y=y<kNetworkMinY;
+    const auto plan=addressed_plan(floordiv(x,kFp32Tile),floordiv(z,kFp32Tile));
+    const auto* grad=static_cast<const OpenSimplexGradients*>(m_grad);
+    const oc::noise::RidgeNoise roughness{uint32_t(grad->perm[0])|(uint32_t(grad->perm[1])<<11u)};
+    int center=INT32_MIN,edge=INT32_MIN;
+    bool carved=false;
+    for(const auto& st:plan->tiles[0]){
+        const bool sealed=st.type>=2;
+        if(sealed!=sealed_y||!horizontal_bounds(st,x,z,st.rxz*(sealed?1.10f:1.f)))continue;
+        if(y<int(std::floor(st.y-st.ry))||y>int(std::ceil(st.y+st.ry)))continue;
+        const float dx=(float(x)+.5f-st.x)/st.rxz,dz=(float(z)+.5f-st.z)/st.rxz;
+        const float dx2=dx*dx,dz2=dz*dz,horizontal=dx2+dz2;
+        if(horizontal>(sealed?1.21f:1.f))continue;
+        float rough=1.f,vertical=1.f;
+        if(sealed){
+            const float nx=float(x)*.037f+st.x*.001f,nz=float(z)*.037f+st.z*.001f;
+            const float n=roughness.noise2(nx,nz);
+            rough=.91f+.22f*n;vertical=1.f+.16f*n;
+        }else{
+            if(center==INT32_MIN)center=m_height(x,z);
+            if(y>center-(st.type==1?0:5))continue;
+        }
+        const float dy=(float(y)+.5f-st.y)/st.ry,dy2=dy*dy;
+        if((sealed?horizontal+dy2/(vertical*vertical):dx2+dy2+dz2)>rough)continue;
+        carved=true;
+        bool wet=sealed&&st.type==3;
+        if(!sealed&&y<=m_sea_level){
+            if(edge==INT32_MIN)edge=std::min({m_height(x+1,z),m_height(x-1,z),m_height(x,z+1),m_height(x,z-1)});
+            wet=y>edge||(y==center&&y<m_sea_level);
+        }
+        if(wet)return sealed?Cave_Kind::Sealed_Flooded:Cave_Kind::Water;
+    }
+    return carved?(sealed_y?Cave_Kind::Sealed_Dry:Cave_Kind::Air):Cave_Kind::None;
+}
+
+Cave_Kind Cave_Network::kind_at_terrain_top(int x,int y,int z) const {
+    if(m_terrain_revision!=9 || !v9_point_queries() || y<kNetworkMinY)
+        return kind_at(x,y,z);
+    if(y>kNetworkMaxY)return Cave_Kind::None;
+    const int tx=floordiv(x,kFp32Tile),tz=floordiv(z,kFp32Tile);
+    if(const auto tile=fp32_tile(tx,tz,true))return tile->get(uint32_t(x)&31u,y,uint32_t(z)&31u);
+    // No underground tube reaches the terrain's top voxel; only entrance
+    // (shaft) stamps can touch it. Never rasterize a cold neighbouring tile.
+    const auto plan=addressed_plan(tx,tz);
+    for(const auto& st:plan->tiles[0]){
+        if(st.type!=Gpu_Cave_Dispatch::Shaft || !horizontal_bounds(st,x,z,st.rxz))continue;
+        if(y<int(std::floor(st.y-st.ry))||y>int(std::ceil(st.y+st.ry)))continue;
+        const float dx=(float(x)+.5f-st.x)/st.rxz,dz=(float(z)+.5f-st.z)/st.rxz;
+        const float dx2=dx*dx,dz2=dz*dz;
+        if(dx2+dz2>1.f)continue;
+        const float dy=(float(y)+.5f-st.y)/st.ry,dy2=dy*dy;
+        if(dx2+dy2+dz2>1.f)continue;
+        if(y>m_sea_level)return Cave_Kind::Air;
+        const int edge=std::min({m_height(x+1,z),m_height(x-1,z),m_height(x,z+1),m_height(x,z-1)});
+        return y>edge||y<m_sea_level?Cave_Kind::Water:Cave_Kind::Air;
+    }
+    return Cave_Kind::None;
+}
+
+std::shared_ptr<const Cave_Network::Fp32_Tile> Cave_Network::fp32_tile(int tx,int tz,bool ready_only,bool point_query) const {
+    const int64_t key=xy_key(tx,tz);
+    struct Last {uint64_t owner=0;int64_t key=0;std::weak_ptr<const Fp32_Tile> tile;};
+    static thread_local Last last;
+    if(last.owner==m_id&&last.key==key)if(auto hit=last.tile.lock())return hit;
+    if(ready_only)return m_fp32_tiles.try_get(key);
+    auto item=m_fp32_tiles.get(key,kFp32CachedTiles,[&]{
+        auto tile=std::make_shared<Fp32_Tile>();
+        const int rx=floordiv(tx,8),rz=floordiv(tz,8);
+        const int x0=tx*kFp32Tile,z0=tz*kFp32Tile;
+        const int rx0=rx*kRegion,rz0=rz*kRegion;
+        static const int demandMode=[]{
+            const char* value=std::getenv("OPTICRAFT_WORLDGEN_CAVE_DEMAND");
+            return !value?2:(value[0]=='0'?0:(value[0]=='1'?1:2));
+        }();
+        const bool demand=m_ridge && m_terrain_revision==8 && (demandMode==2 || (demandMode==1&&point_query)) &&
+            rx0>=-999200 && rx0<=999200 && rz0>=-999200 && rz0<=999200;
+        // One 2x2-section halo plan covers overlapping decoration queries.
+        // It is not marked as an already-complete 256² scheduler region.
+        // A ready full-region source remains the normal streaming bulk path.
+        const int bx=floordiv(tx,2),bz=floordiv(tz,2);
+        std::shared_ptr<const Fp32_Bins> box;
+        std::shared_ptr<const Fp32_Halo> local;
+        std::vector<Gpu_Cave_Dispatch::Stamp> addressed;
+        if(m_terrain_revision==9){
+            if(v9_point_queries())local=addressed_plan(tx,tz);
+            else addressed=addressed_stamps(tx,tz);
+        }else if(demand && !(box=m_fp32_stamps.try_get(xy_key(rx,rz)))) {
+            // Allow one predictive halo per region. Wider access promotes
+            // to the old bulk plan so a streaming route never walks the
+            // same worms once for each of the sixteen 2x2 groups.
+            local=m_fp32_halo.get(xy_key(rx,rz),64,[&]{
+                auto result=std::make_shared<Fp32_Halo>();
+                result->bx=bx;result->bz=bz;
+                Gpu_Noise_Tables tables;
+                if(!export_gpu_noise_tables(tables))throw std::runtime_error("Cave tables unavailable");
+                const int gx=bx*2*kFp32Tile,gz=bz*2*kFp32Tile;
+                Worldgen_FP32::CaveStamps producer(tables,m_height,rx0,rz0,kRegion);
+                producer.useRidgeNoise(true);
+                producer.clipUnusedRadiusField(true);
+                producer.clipDemandTile(gx,gz,2*kFp32Tile);
+                producer.generate(m_seed);
+                for(const auto& st:producer.stamps){
+                    const float radius=st.rxz*(st.type>=2?1.10f:1.f);
+                    const int xa=std::max(0,int(std::floor(st.x-radius))-gx);
+                    const int xb=std::min(2*kFp32Tile-1,int(std::ceil(st.x+radius))-gx);
+                    const int za=std::max(0,int(std::floor(st.z-radius))-gz);
+                    const int zb=std::min(2*kFp32Tile-1,int(std::ceil(st.z+radius))-gz);
+                    for(int z=za/kFp32Tile;za<=zb&&z<=zb/kFp32Tile;++z)
+                        for(int x=xa/kFp32Tile;xa<=xb&&x<=xb/kFp32Tile;++x)
+                            result->tiles[size_t(z*2+x)].push_back(st);
+                }
+                return result;
+            });
+            if(local->bx!=bx||local->bz!=bz)box=fp32_bins(rx,rz);
+        }else if(!box)box=fp32_bins(rx,rz);
+        const auto& stamps=m_terrain_revision==9?(local?local->tiles[0]:addressed):
+            (box?box->tiles[size_t((tz-rz*8)*8+tx-rx*8)]:local->tiles[size_t((tz-bz*2)*2+tx-bx*2)]);
+        if(stamps.empty())return tile;
+        tile->rows.resize(size_t(kNetworkMaxY-kSealedMinY+1)*kFp32Tile);
+        raster_fp32_rows(stamps,x0,z0,kSealedMinY,kNetworkMaxY,tile->rows.data());
+        return tile;
+    });
+    last.owner=m_id;last.key=key;last.tile=item;
+    return item;
+}
+void Cave_Network::raster_fp32_rows(std::span<const Gpu_Cave_Dispatch::Stamp> stamps,
+                                    int x0,int z0,int lower,int upper,Material_Row* rows) const {
+    // Height and 2D roughness are local to this tile. No neighbouring tile
+    // or bitmap is needed: the water test reads analytic height with a 1-block halo.
+    std::array<int,(kFp32Tile+2)*(kFp32Tile+2)> heights;
+    std::array<int,kFp32Tile*kFp32Tile> edges;
+    heights.fill(INT32_MIN);edges.fill(INT32_MIN);
+    const auto height=[&](int x,int z){
+        int& h=heights[size_t(z-z0+1)*(kFp32Tile+2)+x-x0+1];
+        if(h==INT32_MIN) h=m_height(x,z);
+        return h;
+    };
+    // A Ridge cave/noise field needs only the same first two permutation
+    // words used by Climate::noise2d(); building all 16K gradient entries at
+    // every tile would cost more than traversing the sparse stamps.
+    const auto* grad=static_cast<const OpenSimplexGradients*>(m_grad);
+    const oc::noise::RidgeNoise roughness{uint32_t(grad->perm[0])|(uint32_t(grad->perm[1])<<11u)};
+    static const bool spans=[]{
+        const char* value=std::getenv("OPTICRAFT_WORLDGEN_SEALED_SPANS");
+        return !value || value[0]!='0';
+    }();
+    for(const auto& st:stamps){
+        const bool sealed=st.type>=2;
+        const float margin=st.rxz*(sealed?1.10f:1.f);
+        const int xa=std::max(x0,int(std::floor(st.x-margin))),xb=std::min(x0+kFp32Tile-1,int(std::ceil(st.x+margin)));
+        const int za=std::max(z0,int(std::floor(st.z-margin))),zb=std::min(z0+kFp32Tile-1,int(std::ceil(st.z+margin)));
+        const int ya=std::max({lower,sealed?kSealedMinY:kNetworkMinY,int(std::floor(st.y-st.ry))});
+        const int yb=std::min({upper,sealed?kSealedMaxY:kNetworkMaxY,int(std::ceil(st.y+st.ry))});
+        if(xa>xb||za>zb||ya>yb)continue;
+        for(int z=za;z<=zb;++z)for(int x=xa;x<=xb;++x){
+            const float dx=(float(x)+.5f-st.x)/st.rxz,dz=(float(z)+.5f-st.z)/st.rxz;
+            const float dx2=dx*dx,dz2=dz*dz,horizontal=dx2+dz2;
+            if(horizontal>(sealed?1.21f:1.f))continue;
+            float rough=1.f,vertical=1.f;
+            int top=yb,center=0;
+            if(sealed){
+                const float nx=float(x)*.037f+st.x*.001f,nz=float(z)*.037f+st.z*.001f;
+                const float n=roughness.noise2(nx,nz);
+                rough=.91f+.22f*n;vertical=1.f+.16f*n;
+            }else {
+                center=height(x,z);
+                top=std::min(top,center-(st.type==1?0:5));
+            }
+            const size_t row=size_t(z-z0);
+            const uint32_t bit=uint32_t(1)<<(x-x0);
+            if(sealed && spans){
+                const float v2=vertical*vertical;
+                const auto inside=[&](int y){
+                    const float dy=(float(y)+.5f-st.y)/st.ry;
+                    return !(horizontal+dy*dy/v2>rough);
+                };
+                const int pivot=std::clamp(int(std::floor(st.y)),ya,top);
+                if(!inside(pivot))continue;
+                // Approximate endpoints; classify exact boundary voxels
+                // with the original FP32 expression. Its value is monotone
+                // moving away from the closest half-integer sample.
+                const float radius=st.ry*std::sqrt(std::max(0.f,(rough-horizontal)*v2));
+                int lo=std::clamp(int(std::ceil(st.y-.5f-radius)),ya,pivot);
+                int hi=std::clamp(int(std::floor(st.y-.5f+radius)),pivot,top);
+                while(lo>ya && inside(lo-1))--lo;
+                while(!inside(lo))++lo;
+                while(hi<top && inside(hi+1))++hi;
+                while(!inside(hi))--hi;
+                auto* dst_rows=rows+size_t(lo-lower)*kFp32Tile+row;
+                for(int y=lo;y<=hi;++y,dst_rows+=kFp32Tile){
+                    dst_rows->carved|=bit;
+                    if(st.type==3)dst_rows->wet|=bit;
+                }
+                continue;
+            }
+            for(int y=ya;y<=top;++y){
+                const float dy=(float(y)+.5f-st.y)/st.ry,dy2=dy*dy;
+                const float d=sealed?horizontal+dy2/(vertical*vertical):dx2+dy2+dz2;
+                if(d>rough)continue;
+                auto& dst=rows[size_t(y-lower)*kFp32Tile+row];
+                dst.carved|=bit;
+                if(sealed){if(st.type==3)dst.wet|=bit;}
+                else if(y<=m_sea_level){
+                    int& edge=edges[row*kFp32Tile+x-x0];
+                    if(edge==INT32_MIN)edge=std::min({height(x+1,z),height(x-1,z),height(x,z+1),height(x,z-1)});
+                    if(y>edge || (y==center && y<m_sea_level))dst.wet|=bit;
+                }
+            }
+        }
+    }
+}
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
 
 void Cave_Network::clear_cache() const {
+    if(t_addressed_column.owner==m_id)t_addressed_column.owner=0;
     m_regions.clear();
     m_gpu_stamps.clear();
+    m_fp32_stamps.clear();m_fp32_tiles.clear();m_fp32_halo.clear();
 }
 
 bool Cave_Network::region_ready_at(int world_x, int world_z) const {
+    if(m_terrain_revision==9)return true; // bounded worker-local preparation
     const int rx = floordiv(world_x, kRegion);
     const int rz = floordiv(world_z, kRegion);
+    if(lazy_tiles())return m_fp32_stamps.is_ready(xy_key(rx,rz));
     const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(rx)) << 32) |
                             static_cast<uint32_t>(rz);
     return m_regions.is_ready(static_cast<int64_t>(packed));
 }
 
 void Cave_Network::prewarm_region_at(int world_x, int world_z) const {
-    (void)fetch_region(floordiv(world_x, kRegion), floordiv(world_z, kRegion));
+    if(m_terrain_revision==9)return;
+    if(lazy_tiles())(void)fp32_bins(floordiv(world_x,kRegion),floordiv(world_z,kRegion));
+    else (void)fetch_region(floordiv(world_x,kRegion),floordiv(world_z,kRegion));
 }
 
 std::shared_ptr<const Cave_Network::Region> Cave_Network::fetch_region(int rx, int rz) const {
@@ -611,6 +1003,11 @@ std::optional<Cave_Kind> Cave_Network::try_kind_at(int world_x, int world_y, int
     const bool in_network = world_y >= kNetworkMinY && world_y <= kNetworkMaxY;
     const bool in_sealed = world_y >= kSealedMinY && world_y <= kSealedMaxY;
     if (!in_network && !in_sealed) return Cave_Kind::None;
+    if(lazy_tiles()){
+        const auto t=fp32_tile(floordiv(world_x,kFp32Tile),floordiv(world_z,kFp32Tile),true);
+        if(!t)return std::nullopt;
+        return t->get(uint32_t(world_x)&31u,world_y,uint32_t(world_z)&31u);
+    }
     const int rx = floordiv(world_x, kRegion);
     const int rz = floordiv(world_z, kRegion);
     const uint64_t packed = (static_cast<uint64_t>(static_cast<uint32_t>(rx)) << 32) |
@@ -634,6 +1031,28 @@ Cave_Kind Cave_Network::kind_at(int world_x, int world_y, int world_z) const {
     const bool in_network = world_y >= kNetworkMinY && world_y <= kNetworkMaxY;
     const bool in_sealed = world_y >= kSealedMinY && world_y <= kSealedMaxY;
     if (!in_network && !in_sealed) return Cave_Kind::None;
+    if(m_terrain_revision==9 && v9_point_queries() && t_addressed_column.owner==m_id &&
+       t_addressed_column.x==world_x && t_addressed_column.z==world_z)
+        return t_addressed_column.kinds[size_t(world_y-kSealedMinY)];
+    if(lazy_tiles()){
+        const int tx=floordiv(world_x,kFp32Tile),tz=floordiv(world_z,kFp32Tile);
+        static const bool adaptive_points=[]{
+            const char* value=std::getenv("OPTICRAFT_WORLDGEN_V9_DIRECT_POINTS");
+            return !value||value[0]!='0';
+        }();
+        if(m_terrain_revision==9&&v9_point_queries()&&adaptive_points){
+            if(const auto tile=fp32_tile(tx,tz,true))
+                return tile->get(uint32_t(world_x)&31u,world_y,uint32_t(world_z)&31u);
+            struct Demand {uint64_t owner=0;int x=0,z=0;unsigned count=0;};
+            static thread_local Demand demand;
+            if(demand.owner!=m_id||demand.x!=tx||demand.z!=tz)demand={m_id,tx,tz,0};
+            // Repeated point demand promotes to the existing complete bitmap.
+            // Sparse cross-tile queries do not force full-height rasterization.
+            if(++demand.count<256)return addressed_kind_at(world_x,world_y,world_z);
+        }
+        const auto t=fp32_tile(tx,tz,false,true);
+        return t->get(uint32_t(world_x)&31u,world_y,uint32_t(world_z)&31u);
+    }
 
     const int rx = floordiv(world_x, kRegion);
     const int rz = floordiv(world_z, kRegion);
@@ -675,6 +1094,21 @@ void Cave_Network::stamp_chunk_kinds(int chunk_x,int chunk_z,int first_y,Cave_Ki
     const int lo=std::max(first_y,kSealedMinY);
     const int hi=std::min(first_y+side-1,kNetworkMaxY);
     if(lo>hi)return;
+    if(lazy_tiles()){
+        const auto tile=fp32_tile(chunk_x,chunk_z);
+        if(tile->rows.empty())return;
+        for(int y=lo;y<=hi;++y)for(int z=0;z<side;++z){
+            const auto r=tile->rows[size_t(y-kSealedMinY)*side+z];
+            auto* row=out+(y-first_y)*layer+z*side;
+            for(uint32_t mask=r.carved;mask;mask&=mask-1){
+                const auto x=std::countr_zero(mask);
+                const bool wet=(r.wet>>x)&1u;
+                row[x]=y>=kNetworkMinY?(wet?Cave_Kind::Water:Cave_Kind::Air)
+                                     :(wet?Cave_Kind::Sealed_Flooded:Cave_Kind::Sealed_Dry);
+            }
+        }
+        return;
+    }
     const int wx=chunk_x*side,wz=chunk_z*side;
     const auto region=fetch_region(floordiv(wx,kRegion),floordiv(wz,kRegion));
     const int lx=wx-region->x0,lz=wz-region->z0;
@@ -708,6 +1142,13 @@ void Cave_Network::stamp_material_rows(int chunk_x,int chunk_z,int first_y,Mater
     const int lo=std::max(first_y,kSealedMinY);
     const int hi=std::min(first_y+side-1,kNetworkMaxY);
     if(lo>hi)return;
+    if(lazy_tiles()){
+        const auto tile=fp32_tile(chunk_x,chunk_z);
+        if(tile->rows.empty())return;
+        const size_t n=size_t(hi-lo+1)*side;
+        std::copy_n(tile->rows.data()+size_t(lo-kSealedMinY)*side,n,rows+size_t(lo-first_y)*side);
+        return;
+    }
     const int wx=chunk_x*side,wz=chunk_z*side;
     const auto region=fetch_region(floordiv(wx,kRegion),floordiv(wz,kRegion));
     const int lx=wx-region->x0,lz=wz-region->z0;
@@ -728,6 +1169,29 @@ void Cave_Network::stamp_material_rows(int chunk_x,int chunk_z,int first_y,Mater
     }
 }
 
+void Cave_Network::stamp_material_rows_slice(int tx,int tz,int first_y,Material_Row* rows) const {
+    static const bool slice=[]{
+        const char* value=std::getenv("OPTICRAFT_WORLDGEN_V9_CAVE_SLICE");
+        return !value||value[0]!='0';
+    }();
+    if(m_terrain_revision!=9 || !slice){
+        stamp_material_rows(tx,tz,first_y,rows);
+        return;
+    }
+    constexpr int side=kFp32Tile;
+    const int lo=std::max(first_y,kSealedMinY),hi=std::min(first_y+side-1,kNetworkMaxY);
+    if(lo>hi)return;
+    auto* output=rows+size_t(lo-first_y)*side;
+    if(const auto tile=fp32_tile(tx,tz,true)){
+        if(!tile->rows.empty())std::copy_n(tile->rows.data()+size_t(lo-kSealedMinY)*side,size_t(hi-lo+1)*side,output);
+        return;
+    }
+    // Leave the full-tile cache untouched. A single-section request must
+    // not pre-carve unused Y bands or publish a partial bitmap as complete.
+    const auto plan=addressed_plan(tx,tz);
+    raster_fp32_rows(plan->tiles[0],tx*side,tz*side,lo,hi,output);
+}
+
 void Cave_Network::fill_column_kinds(int world_x, int world_z, int first_y, int count,
                                      Cave_Kind* out, size_t y_stride) const {
     if (!out || count <= 0 || y_stride == 0) return;
@@ -735,6 +1199,31 @@ void Cave_Network::fill_column_kinds(int world_x, int world_z, int first_y, int 
     const int last_y = first_y + count - 1;
     if (last_y < kSealedMinY || first_y > kNetworkMaxY) {
         for (int i = 0; i < count; ++i) out[static_cast<size_t>(i) * y_stride] = Cave_Kind::None;
+        return;
+    }
+
+    if(lazy_tiles()){
+        const int tx=floordiv(world_x,kFp32Tile),tz=floordiv(world_z,kFp32Tile);
+        std::shared_ptr<const Fp32_Tile> tile;
+        if(m_terrain_revision==9 && v9_point_queries()){
+            tile=fp32_tile(tx,tz,true);
+            if(!tile){
+                auto& last=t_addressed_column;
+                if(last.owner!=m_id||last.x!=world_x||last.z!=world_z){
+                    last.owner=0;
+                    fill_addressed_column(world_x,world_z,last.kinds.data());
+                    last.x=world_x;last.z=world_z;last.owner=m_id;
+                }
+                for(int i=0;i<count;++i){
+                    const int y=first_y+i;
+                    out[size_t(i)*y_stride]=(y>=kSealedMinY&&y<=kNetworkMaxY)
+                        ?last.kinds[size_t(y-kSealedMinY)]:Cave_Kind::None;
+                }
+                return;
+            }
+        }else tile=fp32_tile(tx,tz,false,true);
+        const int lx=uint32_t(world_x)&31u,lz=uint32_t(world_z)&31u;
+        for(int i=0;i<count;++i)out[size_t(i)*y_stride]=tile->get(lx,first_y+i,lz);
         return;
     }
 
@@ -826,6 +1315,7 @@ bool Cave_Network::export_gpu_tables(Gpu_Cave_Dispatch::Tables& out) const {
     return true;
 }
 bool Cave_Network::export_gpu_cave_batch(std::span<const Gpu_Cave_Dispatch::Coord> coords,Gpu_Cave_Dispatch::Batch& out) const {
+    if(m_terrain_revision==9)return false; // V9 authoritative CPU masks, like the material hybrid contract.
     using D=Gpu_Cave_Dispatch;
     if(coords.empty() || coords.size()>D::max_columns) return false;
     D::Batch b;
@@ -859,4 +1349,13 @@ bool Cave_Network::export_gpu_cave_packet(int chunk_x,int chunk_z,Gpu_Cave_Dispa
     p.push={col.origin_x,col.origin_z,col.sea,col.count};p.tables=batch.tables;
     std::copy(batch.heights.begin(),batch.heights.end(),p.heights.begin());
     p.stamps=std::move(batch.stamps);out=std::move(p);return true;
+}
+
+void Cave_Network::trace_cache_usage() const {
+    if(!Mesh_Trace::on())return;
+    const auto trace=[](int kind,const auto& cache){
+        const auto u=cache.try_usage();
+        Mesh_Trace::event("org_generation_cache",kind,u?u->ready:0,u?u->pending:0,u?u->payload_bytes:0,bool(u),0);
+    };
+    trace(3,m_regions);trace(4,m_gpu_stamps);trace(5,m_fp32_tiles);trace(6,m_fp32_stamps);trace(7,m_fp32_halo);
 }

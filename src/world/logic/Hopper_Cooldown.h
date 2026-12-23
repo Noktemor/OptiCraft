@@ -6,10 +6,11 @@
 #include <cstdint>
 namespace Hopper_Cooldown {
     inline constexpr std::uint8_t transfer_ticks = 8;
-    // Java Edition: when an empty hopper receives an item from another hopper,
-    // its cooldown depends on whether it ticked already in the current tick.
-    // Seven ticks if it already ticked, eight if it has not. The receiving
-    // hopper's actual tick-visit order is tracked by Resident_Order.
+    // Java sets seven relative ticks for an already-visited receiver or
+    // eight before its same-tick visit (which then decrements to seven).
+    // On the absolute game clock these both expire in seven ticks.
+    // A receiver not admitted to the current pass retains the eight-tick
+    // fallback. Resident_Order tracks the distinction without save changes.
     inline constexpr std::uint8_t incoming_empty_ticks = 7;
     // When a chunk is unloaded, the timer must not continue to count down.
     // Shift the original deadline by precisely the number of unloaded ticks.

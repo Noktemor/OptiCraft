@@ -1,3 +1,5 @@
+#include "world/structures/Nether_Watch.h"
+#include "world/structures/Marsh_Hut.h"
 #include "core/game/Tick.h"
 #include "entities/hostile/Hostile_Extras.h"
 //
@@ -7,19 +9,26 @@
 #include "utils/configs/Config_Physics.h"
 #include "utils/configs/Config_Player.h"
 #include "entities/hostile/Hostile_Mob.h"
+#include "mobs/Skeleton_Riding_Pose.h"
+#include "mobs/Bird_Raid_Rules.h"
+#include "entities/hostile/Mine_Spinner.h"
+#include "mobs/Skeleton_Bow.h"
+#include "entities/effects/Environment_Damage.h"
 #include "world/chunks/Chunk_Manager.h"
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace {
     constexpr float k_hitbox_margin = 0.1f;
+    std::atomic_uint64_t next_contact_identity{1};
 }
 
 const Hostile_Stats& hostile_stats(Hostile_Kind kind,unsigned tier) {
     static const Hostile_Stats zombie{
-        "Zombie", "assets/mobs/zombie.glb",
+        "Zombie", "assets/mobs/zombie_voxel.glb",
         Config::min_zombie_count, Config::zombie_spawn_radius_min, Config::zombie_spawn_radius_max,
         Config::zombie_walk_speed, Config::zombie_run_speed, Config::zombie_detect_range,
         Config::zombie_width, Config::zombie_height, Config::zombie_max_health,
@@ -27,8 +36,15 @@ const Hostile_Stats& hostile_stats(Hostile_Kind kind,unsigned tier) {
         Config::zombie_invulnerable_seconds, Config::zombie_death_seconds,
         false,   // зомби не плавает — тонет
     };
+    static const auto dune_worn=[]{
+        auto s=zombie;
+        s.label="Dune Worn";
+        s.model_path="assets/mobs/dune_worn.glb";
+        s.min_count=0; // shares the natural zombie pool instead of a separate quota
+        return s;
+    }();
     static const Hostile_Stats skeleton{
-        "Skeleton", "assets/mobs/skeleton.glb",
+        "Skeleton", "assets/mobs/skeleton_archer.glb",
         Config::min_skeleton_count, Config::skeleton_spawn_radius_min, Config::skeleton_spawn_radius_max,
         Config::skeleton_walk_speed, Config::skeleton_run_speed, Config::skeleton_detect_range,
         Config::skeleton_width, Config::skeleton_height, Config::skeleton_max_health,
@@ -36,6 +52,19 @@ const Hostile_Stats& hostile_stats(Hostile_Kind kind,unsigned tier) {
         Config::skeleton_invulnerable_seconds, Config::skeleton_death_seconds,
         false,   // скелет не плавает — тонет
     };
+    static const Hostile_Stats scrapper{"Ember Scrapper", "assets/mobs/ember_scrapper.glb",
+        0,0,0,1.25f,3.65f,16.0f,.43f,1.10f,12.f,3.f,1.40f,.95f,.35f,.72f,false};
+    static const Hostile_Stats storm_rider{"Storm Rider","assets/mobs/storm_rider.glb",
+        0,0,0,1.02f,3.11f,18.0f,.95f,2.66f,26.f,4.f,1.83f,1.45f,.4f,.95f,false};
+    static const Hostile_Stats storm_omen{"Storm Omen","assets/mobs/storm_omen.glb",
+        0,0,0,0,0,0,.92f,1.90f,1.f,0,0,0,.4f,.9f,false};
+    static const auto rime_archer=[]{
+        auto s=skeleton;
+        s.label="Rime Archer";
+        s.model_path="assets/mobs/rime_archer.glb";
+        s.min_count=0; // shares the ordinary natural skeleton quota
+        return s;
+    }();
     static const Hostile_Stats spider{
         "Spider", "assets/mobs/spider.glb",
         Config::min_spider_count, Config::spider_spawn_radius_min, Config::spider_spawn_radius_max,
@@ -45,6 +74,16 @@ const Hostile_Stats& hostile_stats(Hostile_Kind kind,unsigned tier) {
         Config::spider_invulnerable_seconds, Config::spider_death_seconds,
         false,   // паук не плавает — тонет
     };
+    static const auto mine_spinner=[]{
+        auto s=spider;
+        s.label="Mine Spinner";
+        s.model_path="assets/mobs/mine_spinner.glb";
+        s.min_count=0; // only authored natural mine-web positions may spawn it
+        s.walk_speed=1.f;s.run_speed=2.65f;s.detect_range=12.f;
+        s.width*=Mine_Spinner::visual_scale;s.height*=Mine_Spinner::visual_scale;
+        s.max_health=8.f;s.attack_damage=2.f;s.attack_reach=1.15f;s.attack_cooldown=1.08f;
+        return s;
+    }();
     static const Hostile_Stats spore_crawler{"Spore Crawler","assets/mobs/spore_crawler.glb",2,16,50,.9f,2.15f,18,1.8f,1.30f,20,0,2.5f,1,.4f,.8f,false};
     static const Hostile_Stats rift_scarab{"Rift Scarab","assets/mobs/rift_scarab.glb",1,16,50,1.25f,3.2f,24,1.7f,1.15f,32,6,2.2f,1,.4f,.8f,false};
     static const Hostile_Stats witch{"Witch","assets/mobs/witch.glb",1,16,50,1.0f,2.0f,18,.65f,1.95f,26,3,8.f,2.5f,.4f,.8f,false};
@@ -56,6 +95,8 @@ const Hostile_Stats& hostile_stats(Hostile_Kind kind,unsigned tier) {
     static const Hostile_Stats azure_phantom{"Azure Phantom","assets/mobs/nether_azure_phantom.glb",1,18,54,1.45f,3.0f,21,.95f,1.85f,24,4,1.65f,.9f,.40f,.8f,false};
     static const Hostile_Stats echo_wailer{"Echo Wailer","assets/mobs/nether_echo_wailer.glb",2,18,55,1.0f,2.3f,25,.72f,1.92f,22,3,15.5f,2.35f,.40f,.8f,false};
     static const Hostile_Stats basalt_hopper{"Basalt Hopper","assets/mobs/nether_basalt_hopper.glb",2,18,52,.9f,3.4f,19,1.25f,1.25f,30,6,1.7f,1.1f,.40f,.85f,false};
+    static const Hostile_Stats heathwatch_weaver{"Heathwatch Weaver","assets/mobs/heathwatch_weaver.glb",0,0,0,.64f,2.05f,14.f,.72f,1.72f,24.f,4.f,Heathwatch_Weaver::cast_range,3.5f,.4f,.8f,false};
+    static const Hostile_Stats borer{"Stone Borer","assets/mobs/stone_borer.glb",0,0,0,1.65f,2.8f,10.f,.58f,.33f,6.f,2.f,.95f,.95f,.35f,.55f,false};
     static const auto medium=[] {auto s=slime;s.width*=.68f;s.height*=.68f;s.max_health=6;s.attack_damage=2;s.attack_reach=.95f;return s;}();
     static const auto small=[] {auto s=slime;s.width*=.42f;s.height*=.42f;s.max_health=3;s.attack_damage=1;s.attack_reach=.65f;return s;}();
     switch (kind) {
@@ -68,15 +109,23 @@ const Hostile_Stats& hostile_stats(Hostile_Kind kind,unsigned tier) {
         case Hostile_Kind::AzurePhantom:return azure_phantom;
         case Hostile_Kind::EchoWailer:return echo_wailer;
         case Hostile_Kind::BasaltHopper:return basalt_hopper;
+        case Hostile_Kind::HeathwatchWeaver:return heathwatch_weaver;
+        case Hostile_Kind::StoneBorer:return borer;
         case Hostile_Kind::Slime:return tier==0?small:tier==1?medium:slime;
+        case Hostile_Kind::DuneWorn: return dune_worn;
+        case Hostile_Kind::RimeArcher: return rime_archer;
         case Hostile_Kind::Skeleton: return skeleton;
+        case Hostile_Kind::MineSpinner:return mine_spinner;
+        case Hostile_Kind::EmberScrapper:return scrapper;
+        case Hostile_Kind::StormRider:return storm_rider;
+        case Hostile_Kind::StormOmen:return storm_omen;
         case Hostile_Kind::Spider: return spider;
         default: return zombie;
     }
 }
 
 Hostile_Mob::Hostile_Mob(Hostile_Kind kind, std::string name, const glm::vec3& spawn_position,unsigned tier, bool roll_equipment)
-    : m_kind(kind), m_slime_tier(std::min(tier,2u)), m_name(std::move(name)), m_rng(std::random_device{}()) {
+    : m_kind(kind), m_contact_identity(next_contact_identity.fetch_add(1,std::memory_order_relaxed)), m_slime_tier(std::min(tier,2u)), m_name(std::move(name)), m_rng(std::random_device{}()) {
     m_health = stats().max_health;
     m_mob.set_position(spawn_position);
     std::uniform_real_distribution<float> t(0.5f, 4.0f);
@@ -84,13 +133,31 @@ Hostile_Mob::Hostile_Mob(Hostile_Kind kind, std::string name, const glm::vec3& s
     std::uniform_real_distribution<float> a(0.0f, 6.2831853f);
     const float angle = a(m_rng);
     m_walk_direction = glm::vec3(std::cos(angle), 0.0f, std::sin(angle));
-    m_mob.set_anthropomorphic(m_kind==Hostile_Kind::Zombie||m_kind==Hostile_Kind::Skeleton||m_kind==Hostile_Kind::Witch);
+    m_mob.set_anthropomorphic(m_kind==Hostile_Kind::Zombie||m_kind==Hostile_Kind::DuneWorn||
+        skeleton_archer(m_kind)||m_kind==Hostile_Kind::Witch||m_kind==Hostile_Kind::EmberScrapper);
     if (roll_equipment) roll_spawn_equipment();
+}
+
+bool Hostile_Mob::can_strike_villager()const noexcept{
+    return m_kind==Hostile_Kind::Zombie&&!m_dying&&m_attack_cooldown==0&&!m_windup.remaining;
+}
+
+void Hostile_Mob::record_villager_strike(){
+    m_attack_cooldown=std::max(1u,Tick::cooldown_ticks(stats().attack_cooldown));
+    if(m_mob.has_animation("Attack"))m_mob.play_animation("Attack",false);
 }
 
 bool Hostile_Mob::load_model() {
     const bool ok = m_mob.load(stats().model_path);
     if(m_kind==Hostile_Kind::Slime)m_mob.set_scale(Hostile_Extras::slime_scale(m_slime_tier));
+    if(m_kind==Hostile_Kind::MineSpinner)m_mob.set_scale(Mine_Spinner::visual_scale);
+    if(m_kind==Hostile_Kind::EmberScrapper)m_mob.set_scale(Bird_Riding_Pose::scale);
+    if(ok&&skeleton_archer(m_kind)){
+        m_bow_joints={m_mob.bone_index("Bow"),m_mob.bone_index("Bowstring_Pull")};
+        if(m_bow_joints[0]<0||m_bow_joints[1]<0)return false;
+        m_archer_bow=std::make_unique<Mob>();
+        if(!m_archer_bow->load("assets/items/recurve_bow.glb")||!m_archer_bow->has_animation("Draw"))return false;
+    }
     if (ok && m_mob.has_animation("Idle")) m_mob.play_animation("Idle");
     return ok;
 }
@@ -129,8 +196,17 @@ Block_Types hostile_armor_choice(std::mt19937& rng, Mob_Equipment_Slot slot) {
 }
 }
 
+bool Hostile_Mob::set_bird_riding(bool mounted) noexcept {
+    if(m_bird_riding==mounted)return true;
+    if(m_kind!=Hostile_Kind::EmberScrapper||!m_mob.set_bird_riding_pose(mounted))return false;
+    m_bird_riding=mounted;
+    m_navigation_agent.reset();m_vertical_velocity=0.f;m_on_ground=false;
+    if(!mounted)m_windup.cancel();
+    return true;
+}
+
 bool Hostile_Mob::burns_in_daylight() const {
-    return m_kind == Hostile_Kind::Zombie || m_kind == Hostile_Kind::Skeleton;
+    return m_kind == Hostile_Kind::Zombie || skeleton_archer(m_kind)||m_kind==Hostile_Kind::EmberScrapper;
 }
 
 bool Hostile_Mob::has_sun_protection() const {
@@ -186,7 +262,7 @@ void Hostile_Mob::set_walking(bool walking) {
 }
 
 void Hostile_Mob::alert(const glm::vec3& player_position) {
-    if (m_dying) return;
+    if (m_dying||m_skeleton_wake.active()) return;
     m_memory_timer = Config::hostile_memory_seconds;
     m_target_position = player_position;
 }
@@ -194,19 +270,96 @@ void Hostile_Mob::alert(const glm::vec3& player_position) {
 bool Hostile_Mob::collides_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const {
     constexpr float epsilon = 0.001f;
     const Hostile_Stats& s = stats();
-    const float half_width = s.width * 0.5f;
-    const int min_x = static_cast<int>(std::floor(position.x - half_width + epsilon));
-    const int max_x = static_cast<int>(std::floor(position.x + half_width - epsilon));
+    float half_x=s.width*.5f,half_z=half_x;
+    if(m_kind==Hostile_Kind::StormRider){
+        // Match the forward length of the one spectral mount/rider model.
+        const float yaw=glm::radians(m_mob.get_yaw_degrees());
+        const float x=std::abs(std::cos(yaw)),z=std::abs(std::sin(yaw));
+        half_x=.49f*x+1.055f*z;half_z=.49f*z+1.055f*x;
+    }
+    const int min_x = static_cast<int>(std::floor(position.x - half_x + epsilon));
+    const int max_x = static_cast<int>(std::floor(position.x + half_x - epsilon));
     const int min_y = static_cast<int>(std::floor(position.y + epsilon));
     const int max_y = static_cast<int>(std::floor(position.y + s.height - epsilon));
-    const int min_z = static_cast<int>(std::floor(position.z - half_width + epsilon));
-    const int max_z = static_cast<int>(std::floor(position.z + half_width - epsilon));
+    const int min_z = static_cast<int>(std::floor(position.z - half_z + epsilon));
+    const int max_z = static_cast<int>(std::floor(position.z + half_z - epsilon));
     for (int y = min_y; y <= max_y; ++y)
         for (int z = min_z; z <= max_z; ++z)
             for (int x = min_x; x <= max_x; ++x)
                 {const auto c=chunk_manager.get_chunk_coords_for_world(x,y,z);
                  if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z)||get_block_props(chunk_manager.get_block_world(x,y,z)).is_solid)return true;}
+    if(m_bird_riding){
+        const auto lo=glm::ivec3(glm::floor(position+glm::vec3(-Bird_Raid::carrier_radius,-Bird_Riding_Pose::seat_lift+epsilon,-Bird_Raid::carrier_radius)));
+        const auto hi=glm::ivec3(glm::floor(position+glm::vec3(Bird_Raid::carrier_radius,Bird_Raid::top_from_seat-epsilon,Bird_Raid::carrier_radius)));
+        for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
+            const auto c=chunk_manager.get_chunk_coords_for_world(x,y,z);
+            if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z)||get_block_props(chunk_manager.get_block_world(x,y,z)).is_solid)
+                return true;
+        }
+    }
+    if(m_web_mount){
+        // A conservative yaw-independent envelope for the seat. The spider
+        // keeps its ordinary lower collision; unloaded space is never traversed.
+        constexpr float side=1.06f;
+        const auto lo=glm::ivec3(glm::floor(position+glm::vec3(-side,Skeleton_Riding_Pose::seat_lift+epsilon,-side)));
+        const auto hi=glm::ivec3(glm::floor(position+glm::vec3(side,Skeleton_Riding_Pose::seat_lift+
+            hostile_stats(Hostile_Kind::Skeleton).height+.04f-epsilon,side)));
+        for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
+            const auto c=chunk_manager.get_chunk_coords_for_world(x,y,z);
+            if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z)||get_block_props(chunk_manager.get_block_world(x,y,z)).is_solid)
+                return true;
+        }
+    }
     return false;
+}
+
+bool Hostile_Mob::settle_skeleton(Skeleton_Wake::Rest pose,float yaw,const Chunk_Manager& chunks){
+    if(m_kind!=Hostile_Kind::Skeleton||m_dying||pose==Skeleton_Wake::Rest::None||
+       !fits_at(get_position(),chunks)||!m_mob.set_skeleton_rest(pose))return false;
+    const float previous=m_mob.get_yaw_degrees();
+    m_mob.set_yaw_degrees(yaw);
+    const auto at=get_position();
+    glm::vec3 lo,hi;compute_hitbox(lo,hi);
+    const auto low=glm::ivec3(glm::floor(lo+glm::vec3(.067f,.085f,.067f)));
+    const auto high=glm::ivec3(glm::floor(hi-glm::vec3(.067f,.04f,.067f)));
+    const int base=int(std::floor(at.y-.08f));
+    bool suitable=low.y>base;
+    const auto read=[&](int x,int y,int z)->std::optional<Block_Types>{
+        const auto key=chunks.get_chunk_coords_for_world(x,y,z);
+        if(y<Config::world_min_y||y>Config::world_max_y||!chunks.is_chunk_loaded(key.x,key.y,key.z))return {};
+        return chunks.get_block_world(x,y,z);
+    };
+    for(int x=low.x;x<=high.x&&suitable;++x)for(int z=low.z;z<=high.z&&suitable;++z){
+        const auto floor=read(x,base,z);
+        if(!floor||!get_block_props(*floor).is_solid){suitable=false;break;}
+        for(int y=low.y;y<=high.y;++y){
+            const auto cell=read(x,y,z);
+            if(!cell||get_block_props(*cell).is_solid||*cell==Block_Types::Water||*cell==Block_Types::Lava){
+                suitable=false;break;
+            }
+        }
+    }
+    bool stowed=false;
+    const float facing=glm::radians(yaw);
+    const bool lying=pose==Skeleton_Wake::Rest::Lying;
+    const std::array<glm::vec2,3> offsets=lying
+        ?std::array{glm::vec2(.51f,-.31f),glm::vec2(.52f,-.15f),glm::vec2(.61f,-.33f)}
+        :std::array{glm::vec2(.53f,.27f),glm::vec2(.57f,.08f),glm::vec2(.47f,.44f)};
+    if(suitable)for(const auto offset:offsets){
+        const auto floor_pose=Skeleton_Bow::floor_pose(at,facing,offset,lying);
+        bool clear=true;
+        for(float y:{-.45f,0.f,.45f})for(float z:{-.18f,.045f}){
+            const auto spot=glm::ivec3(glm::floor(glm::vec3(floor_pose*glm::vec4(0.f,y,z,1.f))));
+            const auto flat=read(spot.x,base,spot.z),space=read(spot.x,spot.y,spot.z);
+            clear&=flat&&space&&get_block_props(*flat).is_solid&&*space==Block_Types::Air;
+        }
+        if(clear){m_bow_floor=floor_pose;m_bow_pickup={offset.x,offset.y,Skeleton_Bow::floor_height(lying)};stowed=true;break;}
+    }
+    if(!suitable||!stowed){m_mob.clear_skeleton_pose();m_mob.set_yaw_degrees(previous);return false;}
+    m_skeleton_wake.arm(pose);
+    m_windup.cancel();m_navigation_agent.reset();m_memory_timer=0.f;
+    m_on_ground=true;m_vertical_velocity=0.f;m_knockback=glm::vec3(0.f);
+    return true;
 }
 
 void Hostile_Mob::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const {
@@ -282,6 +435,11 @@ bool Hostile_Mob::take_damage(float amount, const glm::vec3& attacker_position, 
         m_knockback = glm::vec3(0.0f);
         return true;
     }
+    if(m_skeleton_wake.active()){
+        m_skeleton_wake.request();
+        m_target_position=attacker_position;
+        m_memory_timer=Config::hostile_memory_seconds;
+    }
     // Ударили — враг злится и бежит за обидчиком.
     m_windup.cancel();
     alert(attacker_position);
@@ -297,6 +455,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
     if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     if (m_dying) {
         m_death_timer += dt;
+        if(m_skeleton_wake.active())return {};
         const float fall_t = std::clamp(m_death_timer / (s.death_seconds * 0.75f), 0.0f, 1.0f);
         m_mob.set_roll_pivot_height(s.width * 0.5f);
         m_mob.set_roll_degrees(90.0f * fall_t * fall_t);
@@ -312,7 +471,8 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
 
     // --- Память о преследовании --------------------------------------------------------
     // Игрок — цель, только если жив и враг может его трогать (паук — только ночью).
-    const bool player_ok = context.player_alive && context.player_targetable;
+    const bool player_ok = context.player_alive && context.player_targetable&&
+        (!m_watch_post||Nether_Watch::in_bounds(*m_watch_post,context.player_position));
     if (!player_ok) {
         m_memory_timer = 0.0f;
     } else if (context.player_seen) {
@@ -342,6 +502,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         const float sky_light = static_cast<float>((packed_light >> 4) & 0x0F);
         const bool sun_exposed = context.allow_daylight_burning && !has_sun_protection() &&
             !wet.body_in_liquid && !wet.head_in_liquid && sky_light * std::clamp(context.daylight_strength, 0.0f, 1.0f) >= 12.0f;
+        m_daylight_fire=sun_exposed;
         if (sun_exposed) {
             m_daylight_burn_progress += dt;
             while (m_daylight_burn_progress >= 1.0f) {
@@ -358,10 +519,45 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         take_drowning_damage(static_cast<float>(events) * Config::drown_damage,environmental_admission);
         if(m_dying) {m_windup.cancel();return {}; }
     }
+    if(m_skeleton_wake.active()){
+        const auto support=glm::ivec3(glm::floor(position-glm::vec3(0.f,.08f,0.f)));
+        const auto ck=chunk_manager.get_chunk_coords_for_world(support.x,support.y,support.z);
+        if(!chunk_manager.is_chunk_loaded(ck.x,ck.y,ck.z))return {};
+        const bool steady=get_block_props(chunk_manager.get_block_world(support.x,support.y,support.z)).is_solid;
+        if(!steady||wet.body_in_liquid){
+            // A changing floor belongs to physics; do not suspend a body in midair.
+            m_skeleton_wake.arm(Skeleton_Wake::Rest::None);
+            m_mob.clear_skeleton_pose();
+        }else{
+            if(context.wake_requested)m_skeleton_wake.request();
+            if(m_skeleton_wake.dormant())return {};
+            // If a player added a ceiling, hold the pose before continuing.
+            if(collides_at(position,chunk_manager))return {};
+            m_skeleton_wake.tick(dt);
+            if(m_skeleton_wake.active()){
+                std::array<float,2> feet{};
+                const float yaw=glm::radians(m_mob.get_yaw_degrees());
+                const glm::vec3 right{std::cos(yaw),0.f,-std::sin(yaw)};
+                const glm::vec3 forward{std::sin(yaw),0.f,std::cos(yaw)};
+                for(int i=0;i<2;++i){
+                    const auto q=glm::ivec3(glm::floor(position+(i==0?.145f:-.145f)*right+.16f*forward-
+                        glm::vec3(0.f,.08f,0.f)));
+                    const auto ck2=chunk_manager.get_chunk_coords_for_world(q.x,q.y,q.z);
+                    if(chunk_manager.is_chunk_loaded(ck2.x,ck2.y,ck2.z)&&
+                       get_block_props(chunk_manager.get_block_world(q.x,q.y,q.z)).is_solid)
+                        feet[i]=float(q.y+1)-position.y;
+                }
+                m_mob.set_skeleton_rise(m_skeleton_wake.progress(),feet,m_bow_pickup);
+            }else m_mob.clear_skeleton_pose();
+            // The first combat tick is the next one, never the lifting tick.
+            return {};
+        }
+    }
     if (wet.body_in_liquid) {
         m_vertical_velocity = Liquid_Physics::swim_vertical_velocity(wet, s.can_swim, false, m_vertical_velocity, dt);
     } else {
-        m_vertical_velocity = std::max(Config::mob_max_fall_speed, m_vertical_velocity + Config::mob_gravity * dt);
+        m_vertical_velocity=Bird_Raid::fall_speed(std::max(Config::mob_max_fall_speed,m_vertical_velocity+Config::mob_gravity*dt),
+                                                   m_bird_riding,false);
     }
     m_knockback *= std::exp(-6.0f * dt);
     if (glm::length(m_knockback) < 0.05f) m_knockback = glm::vec3(0.0f);
@@ -376,11 +572,42 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         charging=step!=Hostile_Rules::Fuse::Step::Idle;out.spore_charge=step==Hostile_Rules::Fuse::Step::Started;out.explode=step==Hostile_Rules::Fuse::Step::Detonate;
         if(charging)m_mob.set_hurt_flash(float(m_fuse.ticks%8)/8.f);
     }
+    bool hold_weaver=false;
+    if(m_kind==Hostile_Kind::HeathwatchWeaver){
+        using namespace Heathwatch_Weaver;
+        const auto supported=[&](glm::vec3 p){
+            const auto floor=glm::ivec3(glm::floor(p-glm::vec3(0,.08f,0)));
+            const auto below=Environment_Damage::resident_block(chunk_manager,floor.x,floor.y,floor.z);
+            const auto open=Environment_Damage::resident_block(chunk_manager,floor.x,floor.y+1,floor.z);
+            if(!below||!open)return false;
+            const auto& props=get_block_props(*below);
+            return props.is_solid&&props.shape==Block_Shape::None&&*open==Block_Types::Air;
+        };
+        const bool enabled=player_ok&&context.allow_daylight_burning&&!wet.body_in_liquid;
+        const bool in_range=cast_distance(position,context.player_position);
+        std::optional<glm::vec3> candidate;
+        if(enabled&&context.player_seen&&in_range&&m_on_ground&&
+           !m_heathwatch_cast.remaining&&m_heathwatch_cast.recovery<=1){
+            const float y=std::floor(context.player_position.y-.08f)+1.f;
+            const glm::vec3 mark{context.player_position.x,y,context.player_position.z};
+            if(std::abs(y-context.player_position.y)<=.36f&&supported(mark))candidate=mark;
+        }
+        const bool still_supported=m_heathwatch_cast.remaining!=1||supported(m_heathwatch_cast.center);
+        out.rune=m_heathwatch_cast.tick(enabled,candidate,still_supported,context.player_seen&&in_range,context.player_position);
+        hold_weaver=m_heathwatch_cast.remaining||m_heathwatch_cast.impact||(enabled&&context.player_seen&&in_range);
+        if(out.rune==Event::Marked){
+            const auto d=*candidate-position;
+            m_mob.set_yaw_degrees(glm::degrees(std::atan2(d.x,d.z)));
+            play_clip("Attack",false);
+        }else if(out.rune==Event::Hit){
+            damage=static_cast<int>(std::ceil(m_effects.attack_damage(s.attack_damage)));
+        }else if(hold_weaver&&!m_heathwatch_cast.remaining)play_clip("Idle");
+    }
     bool nav_jump = false;
     // A readable tell, followed by a fresh range/visibility check. No damage from memory.
     const auto ready_to_hit=[&](bool prey, bool valid) {
         const auto step=m_windup.advance(prey?context.prey_token:1u,valid,m_attack_cooldown,
-            Tick::cooldown_ticks(m_kind==Hostile_Kind::Spider?.20f:.35f));
+            Tick::cooldown_ticks((m_kind==Hostile_Kind::Spider||m_kind==Hostile_Kind::MineSpinner)?.20f:.35f));
         if(step==Mob_Combat::Windup::Step::Started) play_clip("Attack",false);
         if(step==Mob_Combat::Windup::Step::Hit) {
             m_attack_cooldown=std::max(1u,Tick::cooldown_ticks(s.attack_cooldown));
@@ -389,7 +616,8 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         return false;
     };
 
-    if(charging){m_windup.cancel();play_clip("Idle");}
+    if(hold_weaver){m_windup.cancel();}
+    else if(charging){m_windup.cancel();play_clip("Idle");}
     else if (context.prey_valid) {
         // --- Охота на лошадь (пауки): идут за ней круглые сутки, игрока при этом не трогают -
         glm::vec3 to_prey = context.prey_position - position;
@@ -406,7 +634,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         if (prey_reachable) {
             if (ready_to_hit(true,true)) {
                 out.hit_horse = true;
-                out.horse_damage = s.attack_damage;
+                out.horse_damage = m_effects.attack_damage(s.attack_damage);
             } else if (!m_windup.remaining && !(m_mob.has_animation("Attack") && !m_mob.is_animation_finished())) {
                 play_clip("Idle");
             }
@@ -431,14 +659,15 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
         }
 
         const bool vertical_ok = std::abs(m_target_position.y - position.y) <= Config::hostile_attack_height_tolerance;
-        if (m_kind!=Hostile_Kind::SporeCrawler && dist <= s.attack_reach && (vertical_ok||((m_kind==Hostile_Kind::Witch||m_kind==Hostile_Kind::Skeleton||m_kind==Hostile_Kind::EchoWailer)&&std::abs(m_target_position.y-position.y)<4.f)) && context.player_seen && player_ok) {
+        if (m_kind!=Hostile_Kind::SporeCrawler && m_kind!=Hostile_Kind::HeathwatchWeaver && dist <= s.attack_reach && (vertical_ok||((m_kind==Hostile_Kind::Witch||skeleton_archer(m_kind)||m_kind==Hostile_Kind::EchoWailer)&&std::abs(m_target_position.y-position.y)<4.f)) && context.player_seen && player_ok) {
             // В упор: стоим и бьём по кулдауну.
             if (ready_to_hit(false,true)) {
                 // Быстрый игрок получает больший удар: бонус от скорости сверх ходьбы, без потолка.
                 const float over_walk = std::max(0.0f, context.player_speed - Config::player_move_speed);
-                damage = static_cast<int>(std::ceil(s.attack_damage *
+                damage = static_cast<int>(std::ceil(m_effects.attack_damage(s.attack_damage) *
                     (1.0f + over_walk * Config::mob_speed_bonus_per_speed)));
-                if(m_kind==Hostile_Kind::Witch||m_kind==Hostile_Kind::Skeleton||m_kind==Hostile_Kind::EchoWailer){damage=0;out.throw_potion=true;}
+                if(m_kind==Hostile_Kind::Witch||skeleton_archer(m_kind)||m_kind==Hostile_Kind::EchoWailer){damage=0;out.throw_potion=true;}
+                else out.body_melee=damage>0;
             } else if (!m_windup.remaining && !(m_mob.has_animation("Attack") && !m_mob.is_animation_finished())) {
                 // Замах доигран (или клипа Attack нет) — стоим на месте.
                 play_clip("Idle");
@@ -464,6 +693,30 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
                 }
                 play_clip("Walk");
             }
+        }
+    } else if(m_watch_post||m_marsh_home||m_village_rally) {
+        // Fall back to the garrison post instead of wandering out of the
+        // structure or holding aggro after a player has left the watch.
+        m_windup.cancel();
+        const auto post=m_village_rally?Marsh_Hut::feet(*m_village_rally):
+                        m_marsh_home?Marsh_Hut::feet(*m_marsh_home):*m_watch_post;
+        const auto d=post-position;
+        const float radius=m_marsh_home?.65f:1.55f;
+        if(glm::dot(glm::vec2(d.x,d.z),glm::vec2(d.x,d.z))>radius*radius||
+           ((m_marsh_home||m_village_rally)&&std::abs(d.y)>.6f)){
+            if(nav){
+                const auto steer=m_navigation_agent.steer(*nav,chunk_manager,dt,position,
+                    post,s.width,s.height,Mob_Nav::Travel::Ground,0);
+                horizontal=steer.direction*s.run_speed;
+                nav_jump=steer.jump;
+            }else if(std::abs(d.x)+std::abs(d.z)>.001f)horizontal=glm::normalize(glm::vec3(d.x,0,d.z))*s.run_speed;
+            if(glm::dot(horizontal,horizontal)>.01f){
+                m_mob.set_yaw_degrees(glm::degrees(std::atan2(horizontal.x,horizontal.z)));
+                play_clip("Walk");
+            }
+        }else{
+            m_navigation_agent.reset();
+            play_clip("Idle");
         }
     } else {
         m_windup.cancel();
@@ -499,6 +752,15 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
     }
     if(m_kind==Hostile_Kind::Slime){if(m_hop_cooldown)--m_hop_cooldown;
         if(m_on_ground&&glm::dot(horizontal,horizontal)>.01f){if(!m_hop_cooldown){m_vertical_velocity=5.2f*m_effects.jump_factor();m_on_ground=false;m_hop_cooldown=16;out.hop=true;}else horizontal=glm::vec3(0);}}
+    if(context.web_carried){
+        // Allow animation, daylight/drowning, status and the normal archer's
+        // aim/cooldown above, but an actual mount owns seat translation.
+        m_navigation_agent.reset();m_knockback=glm::vec3(0.f);
+        m_vertical_velocity=0.f;m_on_ground=false;
+        m_mob.update(dt);
+        out.player_damage=damage;
+        return out;
+    }
     // Soft crowd steering from immutable pre-update positions, not pairwise physics.
     if(!m_windup.remaining && damage==0 && !out.hit_horse && glm::dot(horizontal,horizontal)>.01f)
         horizontal+=context.separation*(s.run_speed*.38f);
@@ -507,6 +769,13 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
     horizontal = horizontal * Liquid_Physics::horizontal_drag(wet) * m_effects.speed_factor() + wet.flow;
 
     // --- Физика: как у пассивных животных, с перепрыгиванием уступа при погоне -----------
+    // Home movement must not cross a streaming hole. Do not create chunks to
+    // keep a resident walking while the player is retreating.
+    if(m_marsh_home||m_village_rally){
+        const auto p=glm::ivec3(glm::floor(position+horizontal*dt));
+        const auto c=chunk_manager.get_chunk_coords_for_world(p.x,p.y,p.z);
+        if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z))horizontal=glm::vec3(0.f);
+    }
     bool blocked = false;
     glm::vec3 target = position;
     target.x += horizontal.x * dt;
@@ -517,7 +786,7 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
     if (!collides_at(target, chunk_manager)) position.z = target.z;
     else if (std::abs(horizontal.z) > 0.01f) blocked = true;
 
-    if ((blocked || nav_jump) && m_on_ground && (m_memory_timer > 0.0f || context.prey_valid)) {
+    if ((blocked || nav_jump) && m_on_ground && (m_memory_timer > 0.0f || context.prey_valid || m_watch_post || m_marsh_home || m_village_rally)) {
         m_vertical_velocity = 7.0f*m_effects.jump_factor();
         m_on_ground = false;
     }
@@ -540,4 +809,13 @@ Hostile_Result Hostile_Mob::update(float dt, const Chunk_Manager& chunk_manager,
 
 void Hostile_Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const {
     m_mob.render(shader, view, projection, ambient_intensity);
+    if(!m_archer_bow)return;
+    std::array<glm::mat4,2> sockets{};
+    if(!m_mob.sample_joint_transforms(m_bow_joints,m_mob.animation_time(),m_mob.get_position(),
+                                      m_mob.get_yaw_degrees(),sockets))return;
+    const auto string=glm::inverse(sockets[0])*sockets[1][3];
+    const float lift=m_skeleton_wake.active()?Skeleton_Bow::pickup(m_skeleton_wake.progress(),m_skeleton_wake.pose==Skeleton_Wake::Rest::Lying):1.f;
+    const auto held=lift>=1.f?sockets[0]:Skeleton_Bow::blend(m_bow_floor,sockets[0],lift);
+    m_archer_bow->render_at(shader,view,projection,ambient_intensity,held,"Draw",
+                          lift>=1.f?Skeleton_Bow::pose_time(string.z):0.f);
 }

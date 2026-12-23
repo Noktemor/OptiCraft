@@ -403,6 +403,12 @@ std::vector<uint32_t> VulkanChunkStreamPlan::liveSlotsSnapshot() const {
     for(uint32_t i=0;i<slots_.size();++i)if(slots_[i].active)live.push_back(i);
     return live;
 }
+std::vector<StreamResident> VulkanChunkStreamPlan::residentSnapshot() const {
+    std::lock_guard lock(mutex_);
+    std::vector<StreamResident> result;result.reserve(locations_.size());
+    for(const auto& slot:slots_)if(slot.active)result.push_back(slot.data);
+    return result;
+}
 std::optional<StreamResident> VulkanChunkStreamPlan::lookup(ChunkKey key) const {
     std::lock_guard lock(mutex_);
     auto it=locations_.find(key);

@@ -18,7 +18,9 @@ const Boss_Stats& boss_stats(Boss_Kind kind) {
     static const Boss_Stats knight{"Knight", "assets/mobs/knight.glb", 1200.0f, 1.0f};
     static const Boss_Stats moon{"Принцесса Луны", "assets/mobs/moon_princess.glb", Celestial_Boss_Rules::MoonHealth, 1.0f};
     static const Boss_Stats sun{"Принцесса Солнца", "assets/mobs/sun_princess.glb", Celestial_Boss_Rules::SunHealth, 1.0f};
+    static const Boss_Stats watch{"Rift Watch", "assets/mobs/rift_watch.glb", Rift_Watch::max_health, 1.f};
     switch (kind) {
+        case Boss_Kind::Rift_Watch: return watch;
         case Boss_Kind::Shadow_Stalker: return stalker;
         case Boss_Kind::Knight: return knight;
         case Boss_Kind::Moon_Princess: return moon;
@@ -100,6 +102,8 @@ bool Boss::load_model() {
     const bool solar = m_kind == Boss_Kind::Sun_Princess;
     const char* scene = lunar ? "Princess" : solar ? "Normal" : nullptr;
     if (!(scene ? m_mob.load(model_path, scene) : m_mob.load(model_path))) return false;
+    if(m_kind==Boss_Kind::Rift_Watch&&(!m_mob.has_animation("Idle")||
+       !m_mob.has_animation("Telegraph")||!m_mob.has_animation("Attack")))return false;
     if (lunar || solar) m_mob.enable_boss_motion(
         lunar ? Boss_Motion_Profile::Moon : Boss_Motion_Profile::Sun);
     if (lunar && m_mob.has_animation("Moon_Idle"))
@@ -227,7 +231,9 @@ Boss_Tick_Result Boss::update(float dt, const Boss_Player_View& player,
     if (m_kind==Boss_Kind::Moon_Princess&&m_visible_armor&&!m_moon_prior_sun)
         m_moon_prior_sun=player.prior_sun_defeated;
     const bool rising=m_kind==Boss_Kind::Sun_Princess && update_sun_mode(dt,player,chunks);
-    if(m_kind==Boss_Kind::Moon_Princess) {
+    if(m_kind==Boss_Kind::Rift_Watch) {
+        result=update_rift_watch(player,chunks);
+    } else if(m_kind==Boss_Kind::Moon_Princess) {
         result=update_moon(dt,player,chunks,navigation);
     } else if (player.alive&&!concealed_outside) {
         switch (m_kind) {
@@ -262,6 +268,61 @@ Boss_Tick_Result Boss::update(float dt, const Boss_Player_View& player,
         update_satellites(dt);
         m_previous_target_feet=player.position;
         m_previous_target_valid=player.alive;
+    }
+    return result;
+}
+
+std::optional<Rift_Watch::Tell> Boss::rift_watch_tell() const noexcept {
+    if(m_kind!=Boss_Kind::Rift_Watch||m_dying||(m_phase!=1&&m_phase!=2))return {};
+    const bool active=m_phase==2;
+    return Rift_Watch::Tell{m_rift_focus,active?m_timer/Rift_Watch::impact:m_timer/Rift_Watch::windup,
+        m_generic_combo==0?Rift_Watch::local_radius:Rift_Watch::aimed_radius,active};
+}
+
+Boss_Tick_Result Boss::update_rift_watch(const Boss_Player_View& p,Chunk_Manager* chunks) {
+    namespace R=Rift_Watch;
+    Boss_Tick_Result result;
+    const auto transition=[&](int phase){m_phase=phase;m_phase_ticks=0;m_timer=0.f;};
+    const auto eye=m_position+glm::vec3(0.f,1.65f,0.f);
+    const auto see=[&](glm::vec3 at){return chunks&&!blocked_segment(*chunks,eye,at);};
+    const auto valid_ground=[&](glm::vec3 ft){
+        const glm::ivec3 g(glm::floor(ft-glm::vec3(0.f,.08f,0.f)));
+        const auto b=chunks?Environment_Damage::resident_block(*chunks,g.x,g.y,g.z):std::nullopt;
+        return b&&R::ground(*b);
+    };
+    const auto d=p.position-m_position;
+    if(!p.alive||!chunks||glm::dot(d,d)>R::threat_range*R::threat_range||!valid_ground(m_position)){
+        if(m_phase!=0||m_phase_ticks!=0){transition(0);m_mob.play_animation("Idle",true);}
+        return result;
+    }
+    const auto elapsed=[&](float seconds){return m_phase_ticks>=Tick::cooldown_ticks(seconds);};
+    m_timer=float(++m_phase_ticks)*Tick::STEP;
+    switch(m_phase){
+        case 0:
+            face_towards(p.position);
+            if(!elapsed(.70f))break;
+            m_phase_ticks=Tick::cooldown_ticks(.70f);
+            if(!see(p.position+glm::vec3(0.f,p.eye_height,0.f)))break;
+            m_generic_combo=glm::dot(d,d)<=R::local_radius*R::local_radius&&
+                (m_generic_combo_sequence%2u==0u)?0u:1u;
+            m_rift_focus=m_generic_combo==0u?m_position:p.position;
+            if(!valid_ground(m_rift_focus))break;
+            m_generic_combo_sequence^=1u;transition(1);m_mob.play_animation("Telegraph",false);
+            break;
+        case 1:
+            if(!elapsed(R::windup))break;
+            if(const auto tell=rift_watch_tell();tell&&valid_ground(tell->center)&&
+               R::in_zone(p.position,tell->center,tell->radius)&&see(p.position+glm::vec3(0.f,p.eye_height,0.f))){
+                result.player_damage=m_health<=R::max_health*.5f?7:5;
+                result.contact_source=m_position;
+            }
+            transition(2);m_mob.play_animation("Attack",false);
+            break;
+        case 2:if(elapsed(R::impact))transition(3);break;
+        case 3:
+            if(elapsed(m_health<=R::max_health*.5f?.70f:1.12f)){transition(0);m_mob.play_animation("Idle",true);}
+            break;
+        default:transition(0);m_mob.play_animation("Idle",true);break;
     }
     return result;
 }
@@ -954,9 +1015,10 @@ bool Boss::kill() {
 
 void Boss::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) const {
     const float s = boss_stats(m_kind).scale;
-    const float half = 0.6f * s;
+    const float half = m_kind==Boss_Kind::Rift_Watch ? Rift_Watch::half_width : 0.6f*s;
     const float height = m_kind == Boss_Kind::Sun_Princess ? 4.0f :
-                         m_kind == Boss_Kind::Moon_Princess ? 3.25f : 2.0f*s;
+                         m_kind == Boss_Kind::Moon_Princess ? 3.25f :
+                         m_kind == Boss_Kind::Rift_Watch ? Rift_Watch::height : 2.0f*s;
     out_min = glm::vec3(m_position.x-half,m_position.y,m_position.z-half);
     out_max = glm::vec3(m_position.x+half,m_position.y+height,m_position.z+half);
 }
@@ -1015,6 +1077,11 @@ bool Boss::restore_state(const Boss_State_Save::Boss_Record& r) {
     m_phase_ticks=r.phase_ticks;m_timer=r.timer;m_attack_timer=r.attack_timer;
     m_attack_ticks=r.attack_ticks;m_orbit_time=r.orbit;m_generic_combo=r.combo;
     m_generic_combo_sequence=r.combo_sequence;m_generic_hit_mask=r.hit_mask;
+    if(m_kind==Boss_Kind::Rift_Watch){
+        // No resuming a warned hit when the reconstructed scene never showed its mark.
+        m_phase=0;m_phase_ticks=0;m_timer=0.f;m_rift_focus={};
+        m_generic_combo_sequence=r.combo_sequence%2u;
+    }
     m_moon_attack_sequence=r.moon_sequence;
     m_sun_relic_enrage=(r.fight_flags&1u)!=0;
     m_sun_night=(r.fight_flags&2u)!=0;

@@ -38,7 +38,8 @@ public:
         const glm::vec3 origin(float(key.x) * float(size),
                                float(key.y) * float(height),
                                float(key.z) * float(size));
-        return intersects_aabb(origin - glm::vec3(padding),
+        // A liquid spill face can reach one voxel into the chunk below.
+        return intersects_aabb(origin - glm::vec3(padding, 1.0f + padding, padding),
             origin + glm::vec3(float(size), float(height), float(size)) + glm::vec3(padding));
     }
 

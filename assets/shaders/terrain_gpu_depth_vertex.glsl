@@ -64,7 +64,7 @@ void main() {
 
     // Та же формула появления чанка, что в terrain_gpu_vertex.glsl: растворяющиеся фрагменты
     // не должны писать глубину, иначе Hi-Z скроет геометрию, видимую сквозь них.
-    const float appear = chunk_origin.w < 0.0 ? 1.0
+    const float appear = (chunk_origin.w < 0.0 || appearDuration <= 0.0) ? 1.0
         : clamp((time - chunk_origin.w) / max(appearDuration, 0.05), 0.0, 1.0);
     Appearance = appear * appear * (3.0 - 2.0 * appear);
     WorldPos = p;

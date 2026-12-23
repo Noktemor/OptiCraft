@@ -72,7 +72,9 @@ int main(){
   World w; Logic_Manager logic;
   const glm::ivec3 a{8,cross?31:12,8},b=a+glm::ivec3(0,1,0),lever=(upper_source?b:a)+glm::ivec3(1,0,0);
   w.loaded_chunks.insert(ck(a));w.loaded_chunks.insert(ck(b));w.loaded_chunks.insert(ck(lever));
-  w.set(a,door,0x21);w.set(b,door,0x1a);w.set(lever,Block_Types::Lever_On,0);logic.track(lever);
+  // Bits 0..1 must match. Bit 4 records power on both halves.
+  // Use unrelated bits 5 and 6 to check preservation on each half.
+  w.set(a,door,0x21);w.set(b,door,0x49);w.set(lever,Block_Types::Lever_On,0);logic.track(lever);
   auto access=w.access();int pair_calls=0, singles=0,notifications=0;bool reject=true,throw_failure=false,coherent=true;
   auto is_open=[&](glm::ivec3 p){return (w.blocks.at(key(p)).second&4)!=0;};
   auto both=[&](bool state){return is_open(a)==state&&is_open(b)==state;};
@@ -91,14 +93,15 @@ int main(){
   auto edits=step();test(both(false),"rejected opening leaves both closed");test(!latched(),"rejected opening does not latch");test(edits.empty(),"rejected opening not reported");
   reject=false;throw_failure=true;edits=step();test(both(false)&&!latched()&&edits.empty(),"allocation failure leaves door and latch intact");
   throw_failure=false;edits=step();test(both(true)&&latched(),"opening retried on next tick");test(edits.size()==2,"both changed cells reported");
-  test(w.blocks.at(key(a)).second==0x25&&w.blocks.at(key(b)).second==0x1e,"unrelated metadata preserved");
+  test(w.blocks.at(key(a)).second==0x35&&w.blocks.at(key(b)).second==0x5d,"unrelated metadata preserved");
   const int calls=pair_calls;edits=step();test(pair_calls==calls&&edits.empty(),"stable power does not rewrite door");
   power(false);reject=true;edits=step();test(both(true)&&latched(),"rejected closing retains latch");test(edits.empty(),"rejected closing not reported");
   // Remove the source completely. Only the latch can discover the door now.
   w.set(lever,Block_Types::Air);logic.notify_block_changed(lever,Block_Types::Air,0);
   reject=false;edits=step();test(both(false)&&!latched(),"closing retries without a source");
-  test(edits.size()==2,"both closing edits reported");test(singles==0&&notifications==4&&coherent,"pair-only coherent notifications");
-  w.set(a,door,0x25);w.set(b,door,0x1e);edits=step();test(both(true)&&!latched()&&edits.empty(),"manual open remains unchanged");
+  test(edits.size()==2,"both closing edits reported");
+  test(w.blocks.at(key(a)).second==0x21&&w.blocks.at(key(b)).second==0x49,"power bits cleared and other flags intact");test(singles==0&&notifications==4&&coherent,"pair-only coherent notifications");
+  w.set(a,door,0x25);w.set(b,door,0x4d);edits=step();test(both(true)&&!latched()&&edits.empty(),"manual open remains unchanged");
   // Reload latch state while a powered door is open, then lose the source.
   power(true);logic.track(lever);step();test(latched(),"already open powered door latches");
   std::ostringstream saved;logic.save(saved);Logic_Manager restored;std::istringstream in(saved.str());test(restored.load(in),"latch reloads");

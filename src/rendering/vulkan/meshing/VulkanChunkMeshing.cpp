@@ -1,6 +1,9 @@
+#include "utils/profiling/Mesh_Trace.h"
 #include "rendering/vulkan/meshing/VulkanChunkMeshing.h"
 #include "rendering/vulkan/rendering/SurfaceLod.h"
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include "rendering/vulkan/meshing/MeshDispatchRuns.h"
 #include <cstring>
 #include <limits>
@@ -12,10 +15,16 @@ namespace {
 constexpr VkBufferUsageFlags kDeviceStorage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|
     VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 VkDeviceSize multiplesOf16(VkDeviceSize n){return (n+15u)&~VkDeviceSize(15u);}
+void appendPreviewCopy(std::vector<VkBufferCopy>& out,VkDeviceSize src,VkDeviceSize dst){
+    constexpr VkDeviceSize bytes=sizeof(VkDrawIndirectCommand);
+    if(!out.empty()&&out.back().srcOffset+out.back().size==src&&out.back().dstOffset+out.back().size==dst)
+        out.back().size+=bytes;
+    else out.push_back({src,dst,bytes});
+}
 }
 void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
      VulkanChunkStreamGpu& stream,const VulkanMaterialTables& materials,
-     Config config,const Shaders& shaders) {
+     Config config,const Shaders& shaders,VkPipelineCache cache) {
     if (device_ || !physical || !device || !config.batchLimit ||
         config.batchLimit>1024 || !config.activeBatches || config.activeBatches>kBatchCount || !config.opaqueArenaBytes || !config.miscArenaBytes ||
         config.opaqueArenaBytes%16u || config.miscArenaBytes%32u)
@@ -27,6 +36,8 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
         config.opaqueArenaBytes/8>UINT32_MAX || config.miscArenaBytes/32>UINT32_MAX)
         throw std::invalid_argument("VulkanChunkMeshing geometry exceeds device SSBO range");
     physical_=physical;device_=device;stream_=&stream;
+    static std::atomic<uint64_t> nextTraceEpoch{1};
+    traceEpoch_=nextTraceEpoch.fetch_add(1,std::memory_order_relaxed);
     batchLimit_=config.batchLimit;activeBatches_=config.activeBatches;fastOpaque_=config.fastOpaque;fastMiscQuads_=config.fastMiscQuads;
     // Keep the bounded cache within the device storage range. A zero capacity
     // uses the original two-pass mesher (including on constrained devices).
@@ -46,6 +57,7 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
         if (maxSlots>65536u) throw std::invalid_argument("GPU row faces encode at most 65536 stable slots");
         jobs_=std::make_unique<GpuMeshTransactions>(maxSlots,config.opaqueArenaBytes,
                                                     config.miscArenaBytes,config.batchLimit,config.workBudget,activeBatches_);
+
         opaqueFaces_.create(physical,device,config.opaqueArenaBytes,kDeviceStorage,
                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         miscQuads_.create(physical,device,config.miscArenaBytes,kDeviceStorage,
@@ -53,10 +65,14 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
         miscDraws_.create(physical,device,VkDeviceSize(maxSlots)*sizeof(VkDrawIndirectCommand),
                           kDeviceStorage|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const char* shareFlag=std::getenv("OPTICRAFT_VULKAN_SHARE_MESH_PROGRAMS");
+        const bool sharePrograms=!shareFlag||shareFlag[0]!='0';
         for(uint32_t i=0;i<activeBatches_;++i){
             auto& batch=batches_[i];
             batch.readOpaque.reserve(batchLimit_);batch.readMisc.reserve(batchLimit_);
             batch.readFastDraws.reserve(batchLimit_);
+            batch.firstMiscCopies.reserve(batchLimit_);
+            batch.firstPreviewCopies.reserve(2*batchLimit_);batch.firstSelection.reserve(batchLimit_);
             batch.opaqueScratch.create(physical,device,multiplesOf16(config.batchLimit*4ull),kDeviceStorage,
                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             batch.miscScratch.create(physical,device,multiplesOf16(config.batchLimit*4ull),kDeviceStorage,
@@ -65,6 +81,8 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             batch.opaqueCandidates.create(physical,device,multiplesOf16(config.batchLimit*16ull),kDeviceStorage,
                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            batch.firstDrawCommands.create(physical,device,multiplesOf16(config.batchLimit*(shaders.firstMixed.empty()?16ull:32ull)+16),
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             batch.readback.create(physical,device,2*multiplesOf16(config.batchLimit*4ull)+config.batchLimit*16ull,
                              VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -73,6 +91,7 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
             GpuMesherBuffers opaqueB{};
             opaqueB.cacheRectsPerJob=opaqueCacheRects_;
             opaqueB.coarseCache=coarseCache;
+            opaqueB.bitRows=config.bitRows&&coarseCache;
             opaqueB.planeCompaction=planeCompaction;
             opaqueB.buffers={stream.blocks(),stream.opaqueSlots(),batch.opaqueScratch.buffer(),
                 opaqueFaces_.buffer(),materials.opaqueFlags(),stream.publishedDraws(),
@@ -84,7 +103,8 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
                 batch.opaqueCandidates.size(),stream.voxelSizes()[1],
                 stream.voxelSizes()[2],batch.opaqueCache.size()};
             batch.opaque.initialize(physical,device,opaqueB,shaders.opaqueCount,shaders.opaqueEmit,
-                               shaders.opaqueFinalize,shaders.opaquePublish);
+                               shaders.opaqueFinalize,shaders.opaquePublish,cache,
+                               sharePrograms&&i?&batches_[0].opaque:nullptr);
             GpuMiscBuffers miscB{};
             miscB.buffers={stream.blocks(),stream.metadata(),stream.miscSlots(),
                 materials.blockDescriptors(),materials.shapeIndex(),materials.shapeBoxes(),
@@ -97,8 +117,20 @@ void VulkanChunkMeshing::initialize(VkPhysicalDevice physical,VkDevice device,
                 materials.blockDescriptorBytes(),materials.shapeIndexBytes(),
                 materials.shapeBoxBytes(),batch.miscScratch.size(),miscQuads_.size(),
                 batch.jobSlots.size(),materials.faceUvBytes(),stream.voxelSizes()[2]};
-            batch.misc.initialize(physical,device,miscB,shaders.miscCount,shaders.miscEmit);
+            batch.misc.initialize(physical,device,miscB,shaders.miscCount,shaders.miscEmit,cache,
+                                  sharePrograms&&i?&batches_[0].misc:nullptr);
         }
+        if(!shaders.firstMixed.empty()){
+            try{initializeFirstMixed(shaders.firstMixed,cache);}
+            catch(const VulkanBufferError& e){
+                if(e.result==VK_ERROR_DEVICE_LOST)throw;
+                shutdownFirstMixed();std::cerr<<"[Vulkan] mixed first preview disabled: "<<e.what()<<'\n';
+            }catch(const std::exception& e){
+                shutdownFirstMixed();std::cerr<<"[Vulkan] mixed first preview disabled: "<<e.what()<<'\n';
+            }
+        }
+        std::cout<<"[Vulkan] mesh program objects "<<(sharePrograms?6:6*activeBatches_)
+                 <<" across "<<activeBatches_<<" batches\n";
     }catch(...){shutdown();throw;}
 }
 void VulkanChunkMeshing::selectVoxelFrame(uint32_t frameSlot){
@@ -108,13 +140,28 @@ void VulkanChunkMeshing::selectVoxelFrame(uint32_t frameSlot){
         b.misc.selectVoxelFrame(frameSlot,stream_->voxelEpoch(),stream_->voxelBuffers(),stream_->voxelSizes());
     }
 }
-void VulkanChunkMeshing::beginFrame(uint32_t frameSlot) {
+uint32_t VulkanChunkMeshing::waitingFrameSlots()const noexcept {
+    uint32_t mask=0;
+    for(uint32_t i=0;i<activeBatches_;++i){
+        const auto& b=batches_[i];
+        if(b.waiting!=Wait::None&&b.waitingSlot<VulkanChunkStreamGpu::kFrameSlots)
+            mask|=uint32_t(1)<<b.waitingSlot;
+    }
+    return mask;
+}
+void VulkanChunkMeshing::beginFrame(uint32_t frameSlot,uint32_t completedMask) {
     if (!device_ || frameSlot>=VulkanChunkStreamGpu::kFrameSlots)
         throw std::invalid_argument("VulkanChunkMeshing::beginFrame invalid slot");
+    // Retirement accounting remains exactly one per reused slot, even if
+    // an additional completed readback can now be consumed earlier.
     jobs_->completedFrame();
+    completedMask|=uint32_t(1)<<frameSlot;
     for(uint32_t i=0;i<activeBatches_;++i){
         auto& batch=batches_[i];
-        if(frameSlot!=batch.waitingSlot || batch.waiting==Wait::None)continue;
+        if(batch.waiting==Wait::None||batch.waitingSlot>=VulkanChunkStreamGpu::kFrameSlots||
+           !(completedMask&(uint32_t(1)<<batch.waitingSlot)))continue;
+        if(batch.waitingSlot!=frameSlot&&Mesh_Trace::on())
+            Mesh_Trace::event("vk_mesh_early_fence",frameSlot,batch.waitingSlot,i,uint32_t(batch.waiting));
         jobs_->selectBatch(i);
         const size_t count=jobs_->jobs().size();
         batch.readOpaque.resize(count);batch.readMisc.resize(count);
@@ -153,7 +200,7 @@ bool VulkanChunkMeshing::acceptsUploads() const noexcept {
 }
 bool VulkanChunkMeshing::mayDispatch(const StreamBatch& changed) const noexcept {
     if(jobs_->hasPending() || !changed.remeshSlots.empty())return true;
-    for(const auto& batch:batches_)if(batch.emitReady)return true;
+    for(const auto& batch:batches_)if(batch.emitReady||(Mesh_Trace::on()&&batch.waiting==Wait::PublishReady))return true;
     return false;
 }
 bool VulkanChunkMeshing::matching(const GpuMeshTransactions::Entry& j)const {
@@ -202,10 +249,11 @@ void VulkanChunkMeshing::recordReadback(Batch& batch,VkCommandBuffer cmd){
         VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
 }
 uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
-                                const StreamBatch& changed,float sceneTime){
+                                const StreamBatch& changed,float sceneTime,bool allowFirstDraw,
+                                std::span<const FirstPreviewExclusion> proxyExclusions,const GpuFrustum* firstFrustum){
     if (!device_ || !cmd || frameSlot>=VulkanChunkStreamGpu::kFrameSlots)
         throw std::invalid_argument("VulkanChunkMeshing::record invalid command buffer");
-    lastDispatchWasCount_=false;
+    lastDispatchWasCount_=false;firstDrawCount_=0;firstPreviewKeys_.clear();
     // Published draws are shared across frame slots. A previous frame may
     // still read them in culling; order reads before clear/publish writes.
     if(!changed.remeshSlots.empty() || !changed.releases.empty() ||
@@ -284,8 +332,21 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
         batch.opaque.recordPublish(cmd,uint32_t(ids.size()));
         for(const auto& change:changes){
             if(!change.valid)continue;
-            if(change.opaqueCount || change.miscCount)
+            if(Mesh_Trace::on()){
+                const size_t job=size_t(&change-changes.data());
+                const auto& entry=jobs_->jobs()[job];
+                Mesh_Trace::event("vk_mesh_ticket_publish",traceEpoch_,entry.slot,entry.generation,entry.revision,
+                                  change.opaqueCount,change.miscCount);
+            }
+            if(Mesh_Trace::on())if(const auto resident=stream_->plan().slotInfo(change.slot)){
+                Mesh_Trace::point("org_vk_mesh",resident->key,resident->key.dimension,
+                                  change.opaqueCount,change.miscCount);
+                if(change.opaqueCount || change.miscCount)
+                    Mesh_Trace::point("vk_gpu_publish",resident->key,change.opaqueCount,change.miscCount);
+            }
+            if(change.opaqueCount || change.miscCount){
                 stream_->recordFirstAppearance(cmd,change.slot,change.generation,sceneTime);
+            }
             VkDrawIndirectCommand indirect{6,change.miscCount,0,change.miscBase};
             vkCmdUpdateBuffer(cmd,miscDraws_.buffer(),VkDeviceSize(change.slot)*16,16,&indirect);
         }
@@ -314,6 +375,8 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
         if(!batch.emitReady || (readyInteractiveEmit && !jobs_->batchInteractive(i)) || bypassBackgroundEmit)continue;
         jobs_->selectBatch(i);
         const auto indices=batchIndices(true);
+        if(Mesh_Trace::on())for(auto id:indices)if(id!=UINT32_MAX)
+            if(const auto resident=stream_->plan().slotInfo(id))Mesh_Trace::point("vk_gpu_emit",resident->key);
         uploadJobs(batch,cmd,indices);
         auto kinds=batchKinds(indices);
         if(opaqueCacheRects_)for(size_t job=0;job<kinds.size();++job){
@@ -330,14 +393,27 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
         nextBatch_=(i+1)%activeBatches_;
         return jobs_->batchWork(true);
     }
+    // Spend the remaining Count budget on a second idle lane only.
+    // Do not mix Count and Emit in the same timestamp estimator sample.
+    static const bool multiCount=[]{const char* v=std::getenv("OPTICRAFT_VULKAN_MULTI_COUNT");return !v||v[0]!='0';}();
+    const uint32_t firstLane=nextBatch_,frameBudget=jobs_->workBudget();
+    uint32_t dispatchedWork=0;
     for(uint32_t offset=0;offset<activeBatches_;++offset){
-        const uint32_t i=(nextBatch_+offset)%activeBatches_;
+        if(dispatchedWork>=frameBudget)break;
+        const uint32_t i=(firstLane+offset)%activeBatches_;
         auto& batch=batches_[i];
         if(batch.waiting!=Wait::None || batch.emitReady)continue;
         jobs_->selectBatch(i);
-        if(!jobs_->startCount())continue;
+        if(!jobs_->startCount(frameBudget-dispatchedWork,dispatchedWork==0))continue;
         if(bypassBackgroundEmit)deferredBackgroundEmit_=true;
         const auto indices=batchIndices(false);
+        if(Mesh_Trace::on())for(const auto& entry:jobs_->jobs())
+            Mesh_Trace::event("vk_mesh_ticket_start",traceEpoch_,entry.slot,entry.generation,entry.revision,frameSlot,entry.workCost);
+        if(Mesh_Trace::on())for(auto id:indices)if(id!=UINT32_MAX)
+            if(const auto resident=stream_->plan().slotInfo(id)){
+                Mesh_Trace::point("vk_gpu_start",resident->key);
+                Mesh_Trace::point("vk_mesh_program_lane",resident->key,i);
+            }
         uploadJobs(batch,cmd,indices);
         const auto kinds=batchKinds(indices);
         const bool pureOpaque=std::all_of(kinds.begin(),kinds.end(),[](uint8_t k){return (k&3u)==1u;});
@@ -362,6 +438,61 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
             }
             barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+            // A previously published revision must never be drawn twice.
+            // Select only new, still-current jobs, rather than blocking a
+            // whole GPU batch because it also contains a background remesh.
+            static const bool firstDraw=[]{const char* v=std::getenv("OPTICRAFT_VULKAN_FIRST_DRAW");return !v||v[0]!='0';}();
+            static const bool selective=[]{const char* v=std::getenv("OPTICRAFT_VULKAN_FIRST_DRAW_SELECTIVE");return !v||v[0]!='0';}();
+            static const bool filterFirst=[]{const char* v=std::getenv("OPTICRAFT_VULKAN_FIRST_FRUSTUM");return !v||v[0]!='0';}();
+            if(allowFirstDraw&&firstDraw&&(pureOpaque||(firstMixedPipeline_&&batch.fastMixed))){
+                auto& selected=batch.firstSelection;selected.clear();
+                const auto& entries=jobs_->jobs();
+                for(uint32_t j=0;j<entries.size();++j){
+                    const auto& entry=entries[j];
+                    if(!matching(entry)||!jobs_->canPreviewFirst(entry))continue;
+                    const auto slot=stream_->plan().slotInfo(entry.slot);
+                    if(firstFrustum&&filterFirst&&selective&&slot&&
+                        !firstFrustum->maybeContainsFirstSection(slot->key.x,slot->key.y,slot->key.z)){
+                        if(Mesh_Trace::on())Mesh_Trace::event("vk_mesh_first_frustum_excluded",traceEpoch_,entry.slot,entry.generation,entry.revision,frameSlot);
+                        continue;
+                    }
+                    if(!proxyExclusions.empty()){
+                        if(!slot||std::any_of(proxyExclusions.begin(),proxyExclusions.end(),
+                            [&](const auto& tile){return tile.contains(slot->key);})){
+                            if(Mesh_Trace::on())Mesh_Trace::event("vk_mesh_first_proxy_excluded",traceEpoch_,entry.slot,entry.generation,entry.revision,frameSlot);
+                            continue;
+                        }
+                    }
+                    selected.push_back(j);
+                }
+                if(!selected.empty()&&(selective||selected.size()==entries.size())){
+                    const uint32_t drawCount=uint32_t(selected.size());
+                    if(pureOpaque){
+                        auto& copies=batch.firstPreviewCopies;copies.clear();
+                        for(uint32_t k=0;k<drawCount;++k)
+                            appendPreviewCopy(copies,VkDeviceSize(selected[k])*16,16+VkDeviceSize(k)*16);
+                        vkCmdCopyBuffer(cmd,batch.opaqueCandidates.buffer(),batch.firstDrawCommands.buffer(),uint32_t(copies.size()),copies.data());
+                        vkCmdUpdateBuffer(cmd,batch.firstDrawCommands.buffer(),0,sizeof(drawCount),&drawCount);
+                        barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+                        firstDraws_[firstDrawCount_++]={batch.firstDrawCommands.buffer(),drawCount,0,i};
+                    }else{
+                        buildFirstMixed(cmd,i,uint32_t(indices.size()),slab,miscSlab,selected);
+                        const VkDeviceSize miscOffset=16+VkDeviceSize(batchLimit_)*16;
+                        batch.firstMiscCopies.clear();
+                        for(uint32_t k=0;k<drawCount;++k)
+                            batch.firstMiscCopies.push_back({miscOffset+VkDeviceSize(k)*16,VkDeviceSize(indices[selected[k]])*16,16});
+                        firstDraws_[firstDrawCount_++]={batch.firstDrawCommands.buffer(),drawCount,miscOffset,i};
+                    }
+                    for(uint32_t j:selected)if(auto r=stream_->plan().slotInfo(entries[j].slot))
+                        firstPreviewKeys_.push_back(r->key);
+                    if(Mesh_Trace::on()){
+                        if(drawCount<entries.size())Mesh_Trace::event("vk_mesh_first_selective",traceEpoch_,i,frameSlot,drawCount,entries.size());
+                        for(uint32_t j:selected){const auto& entry=entries[j];
+                            Mesh_Trace::event("vk_mesh_first_preview",traceEpoch_,entry.slot,entry.generation,entry.revision,frameSlot,entry.workCost);}
+                    }
+                }
+            }
             batch.waiting=Wait::FastOpaque;
         }else{
             batch.misc.recordCount(cmd,uint32_t(indices.size()),kinds);
@@ -371,22 +502,113 @@ uint32_t VulkanChunkMeshing::record(VkCommandBuffer cmd,uint32_t frameSlot,
         batch.waitingSlot=frameSlot;
         nextBatch_=(i+1)%activeBatches_;
         lastDispatchWasCount_=true;
-        return jobs_->batchWork(false);
+        const auto work=jobs_->batchWork(false);
+        dispatchedWork+=work;
+        if(Mesh_Trace::on())Mesh_Trace::event("vk_count_lane_budget",frameSlot,i,work,dispatchedWork,frameBudget);
+        // Interactive Count retains the original short submission: a
+        // distant second batch must not delay this edit's completion fence.
+        if(!multiCount || bypassBackgroundEmit || jobs_->batchInteractive(i))break;
     }
-    return 0;
+    return dispatchedWork;
+}
+bool VulkanChunkMeshing::recordFirstMiscShadow(VkCommandBuffer cmd,VkBuffer target,VkDeviceSize bytes)const{
+    if(!cmd||!target||bytes!=miscDraws_.size()||target==miscDraws_.buffer())return false;
+    bool hasMixed=false;
+    for(const auto& preview:firstDraws())hasMixed|=preview.miscOffset!=0;
+    if(!hasMixed)return false;
+    barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+    const VkBufferCopy table{0,0,bytes};
+    vkCmdCopyBuffer(cmd,miscDraws_.buffer(),target,1,&table);
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+    for(const auto& preview:firstDraws())if(preview.miscOffset){
+        const auto& b=batches_[preview.lane];
+        vkCmdCopyBuffer(cmd,preview.commands,target,uint32_t(b.firstMiscCopies.size()),b.firstMiscCopies.data());
+    }
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    return true;
+}
+void VulkanChunkMeshing::initializeFirstMixed(std::span<const uint32_t> shader,VkPipelineCache cache){
+    const auto check=[](VkResult result,const char* action){if(result!=VK_SUCCESS)throw VulkanBufferError(result,action);};
+    if(shader.empty()||shader.front()!=0x07230203u)throw std::invalid_argument("mixed first preview shader");
+    std::array<VkDescriptorSetLayoutBinding,3> bindings{};
+    for(uint32_t i=0;i<bindings.size();++i)bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=3;dl.pBindings=bindings.data();
+    check(vkCreateDescriptorSetLayout(device_,&dl,nullptr,&firstMixedDescriptors_),"first mixed descriptors");
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,3*activeBatches_};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};dp.maxSets=activeBatches_;dp.poolSizeCount=1;dp.pPoolSizes=&size;
+    check(vkCreateDescriptorPool(device_,&dp,nullptr,&firstMixedPool_),"first mixed pool");
+    for(uint32_t i=0;i<activeBatches_;++i){
+        auto& batch=batches_[i];
+        batch.firstDrawScratch.create(physical_,device_,batch.firstDrawCommands.size(),kDeviceStorage,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};da.descriptorPool=firstMixedPool_;da.descriptorSetCount=1;da.pSetLayouts=&firstMixedDescriptors_;
+        check(vkAllocateDescriptorSets(device_,&da,&firstMixedSets_[i]),"first mixed set");
+        std::array<VkDescriptorBufferInfo,3> infos{{
+            {batch.opaqueCandidates.buffer(),0,batch.opaqueCandidates.size()},
+            {batch.miscScratch.buffer(),0,batch.miscScratch.size()},
+            {batch.firstDrawScratch.buffer(),0,batch.firstDrawScratch.size()}}};
+        std::array<VkWriteDescriptorSet,3> writes{};
+        for(uint32_t j=0;j<3;++j){auto& w=writes[j];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=firstMixedSets_[i];w.dstBinding=j;w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&infos[j];}
+        vkUpdateDescriptorSets(device_,3,writes.data(),0,nullptr);
+    }
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,28};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&firstMixedDescriptors_;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
+    check(vkCreatePipelineLayout(device_,&pl,nullptr,&firstMixedLayout_),"first mixed layout");
+    VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=shader.size_bytes();sm.pCode=shader.data();VkShaderModule module=VK_NULL_HANDLE;
+    check(vkCreateShaderModule(device_,&sm,nullptr,&module),"first mixed shader");
+    VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};cp.layout=firstMixedLayout_;
+    cp.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=module;cp.stage.pName="main";
+    const auto result=vkCreateComputePipelines(device_,cache,1,&cp,nullptr,&firstMixedPipeline_);vkDestroyShaderModule(device_,module,nullptr);
+    check(result,"first mixed pipeline");
+}
+void VulkanChunkMeshing::shutdownFirstMixed()noexcept{
+    if(device_){
+        if(firstMixedPipeline_)vkDestroyPipeline(device_,firstMixedPipeline_,nullptr);
+        if(firstMixedLayout_)vkDestroyPipelineLayout(device_,firstMixedLayout_,nullptr);
+        if(firstMixedPool_)vkDestroyDescriptorPool(device_,firstMixedPool_,nullptr);
+        if(firstMixedDescriptors_)vkDestroyDescriptorSetLayout(device_,firstMixedDescriptors_,nullptr);
+    }
+    for(auto& b:batches_)b.firstDrawScratch.destroy();
+    firstMixedPipeline_=VK_NULL_HANDLE;firstMixedLayout_=VK_NULL_HANDLE;firstMixedPool_=VK_NULL_HANDLE;firstMixedDescriptors_=VK_NULL_HANDLE;
+    firstMixedSets_={};
+}
+void VulkanChunkMeshing::buildFirstMixed(VkCommandBuffer cmd,uint32_t lane,uint32_t count,BufferRange opaque,BufferRange misc,std::span<const uint32_t> selected){
+    auto& batch=batches_[lane];
+    const std::array<uint32_t,7> push{count,batchLimit_,uint32_t(opaque.offset/8),uint32_t((opaque.offset+opaque.size)/8),
+        uint32_t(misc.offset/32),fastMiscQuads_,opaqueCacheRects_};
+    barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,firstMixedPipeline_);
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,firstMixedLayout_,0,1,&firstMixedSets_[lane],0,nullptr);
+    vkCmdPushConstants(cmd,firstMixedLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),push.data());
+    vkCmdDispatch(cmd,(count+63)/64,1,1);
+    barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+    const VkDeviceSize miscOffset=16+VkDeviceSize(batchLimit_)*16;
+    auto& copies=batch.firstPreviewCopies;copies.clear();
+    const uint32_t drawCount=uint32_t(selected.size());
+    // Compact the guard's per-job commands into the visual-only list.
+    // Persistent misc slots are overlaid later using the same selection.
+    for(uint32_t k=0;k<drawCount;++k)
+        appendPreviewCopy(copies,16+VkDeviceSize(selected[k])*16,16+VkDeviceSize(k)*16);
+    for(uint32_t k=0;k<drawCount;++k)
+        appendPreviewCopy(copies,miscOffset+VkDeviceSize(selected[k])*16,miscOffset+VkDeviceSize(k)*16);
+    vkCmdCopyBuffer(cmd,batch.firstDrawScratch.buffer(),batch.firstDrawCommands.buffer(),uint32_t(copies.size()),copies.data());
+    vkCmdUpdateBuffer(cmd,batch.firstDrawCommands.buffer(),0,sizeof(drawCount),&drawCount);
+    barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
 }
 void VulkanChunkMeshing::shutdown()noexcept{
+    shutdownFirstMixed();
     // Only legal after all submissions have finished (renderer shutdown).
     for(auto& batch:batches_){
         batch.misc.shutdown();batch.opaque.shutdown();
-        batch.readback.destroy();batch.opaqueCandidates.destroy();batch.opaqueCache.destroy();
+        batch.readback.destroy();batch.opaqueCandidates.destroy();batch.opaqueCache.destroy();batch.firstDrawCommands.destroy();
         batch.jobSlots.destroy();batch.miscScratch.destroy();batch.opaqueScratch.destroy();
         batch.waiting=Wait::None;batch.waitingSlot=UINT32_MAX;batch.emitReady=false;batch.fastMixed=false;
         batch.readOpaque.clear();batch.readMisc.clear();batch.readFastDraws.clear();
     }
     miscDraws_.destroy();miscQuads_.destroy();opaqueFaces_.destroy();
     jobs_.reset();device_=VK_NULL_HANDLE;physical_=VK_NULL_HANDLE;stream_=nullptr;
-    lastDispatchWasCount_=false;deferredBackgroundEmit_=false;
+    lastDispatchWasCount_=false;deferredBackgroundEmit_=false;firstDrawCount_=0;
     batchLimit_=0;nextBatch_=0;activeBatches_=0;opaqueCacheRects_=0;fastMiscQuads_=0;
 }
 } // namespace OptiCraft::Vulkan

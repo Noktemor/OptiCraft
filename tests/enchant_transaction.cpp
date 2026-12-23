@@ -18,7 +18,7 @@ void* operator new(size_t n){if(fail_after==0)throw std::bad_alloc();if(fail_aft
 void* operator new[](size_t n){return ::operator new(n);}
 void operator delete(void* p)noexcept{std::free(p);}void operator delete[](void* p)noexcept{std::free(p);}
 void operator delete(void* p,size_t)noexcept{std::free(p);}void operator delete[](void* p,size_t)noexcept{std::free(p);}
-Block_Registry::Block_Registry(){m_properties.resize(1024);for(size_t i=1;i<m_properties.size();++i){m_properties[i].name="Registered item "+std::to_string(i);m_properties[i].show_in_creative=true;}m_properties[82].max_durability=100;m_properties[82].tool_type=Tool_Type::Pickaxe;m_properties[83].max_durability=100;m_properties[83].tool_type=Tool_Type::Sword;m_properties[105].max_durability=100;m_properties[105].armor_slot=Armor_Slot::Feet;}
+Block_Registry::Block_Registry(){m_properties.resize(1024);for(size_t i=1;i<m_properties.size();++i){m_properties[i].name="Registered item "+std::to_string(i);m_properties[i].show_in_creative=true;}m_properties[82].max_durability=100;m_properties[82].tool_type=Tool_Type::Pickaxe;m_properties[83].max_durability=100;m_properties[83].tool_type=Tool_Type::Sword;m_properties[102].max_durability=100;m_properties[102].armor_slot=Armor_Slot::Head;m_properties[105].max_durability=100;m_properties[105].armor_slot=Armor_Slot::Feet;}
 Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;}
 const Block_Properties& Block_Registry::get_properties(B t)const{return m_properties.at(static_cast<unsigned>(t));}
 const Block_Properties& Block_Registry::get_properties(Block_ID t)const{return m_properties.at(t);}
@@ -50,9 +50,19 @@ int main(int argc,char** argv){(void)Block_Registry::get_instance();int total=0,
  {Inventory inv;inv.set_mode(Game_Mode::Creative);Item_Stack a{B::Book,1},b{};uint32_t seed=17;auto o=offers(a,4,seed)[0];ck(buy(a,b,inv,4,seed,0,17,o)&&b.is_empty()&&inv.total_xp()==0,"creative free purchase");auto old=a;auto xp=inv.total_xp();auto new_seed=seed;ck(!buy(a,b,inv,4,seed,0,17,o)&&same(a,old)&&xp==inv.total_xp()&&seed==new_seed,"duplicate old click rejected");}
  {Inventory inv;inv.set_mode(Game_Mode::Survival);inv.add_xp(Inventory::xp_required_for_level(50));Item_Stack a{B::Book,1},b{B::Lapis_Lazuli,3};uint32_t seed=17;auto o=offers(a,4,seed)[0];bool ok=false;try{ok=buy(a,b,inv,4,seed,0,17,o,true);}catch(...){}ck(ok&&a.type==B::Enchanted_Book&&b.count==2&&inv.xp_level()==49&&seed!=17,"sound failure cannot hide completed purchase");}
  {Inventory inv;inv.set_mode(Game_Mode::Creative);Item_Stack a{B::Book,1},b{};a.custom_name="An item name too long for SSO";uint32_t seed=17;auto o=offers(a,4,seed)[0];bool ok=false;size_t before=allocations;fail_after=0;try{ok=buy(a,b,inv,4,seed,0,17,o);}catch(...){}fail_after=-1;ck(ok&&allocations==before&&a.type==B::Enchanted_Book,"purchase has no dynamic allocations");}
- // Differential generation on valid items: all three offers must be identical to the previous release.
- std::mt19937 gen(20261210);const B ids[]={B::Book,B::Enchanted_Book,static_cast<B>(82),static_cast<B>(83),B::Iron_Boots,B::Stone};
- for(int k=0;k<3000;++k){Item_Stack a{ids[gen()%6],1};a.damage=gen()%100;a.enchant_durability=gen()%4;a.enchant_efficiency=gen()%6;a.enchant_fortune=gen()%4;a.enchant_sharpness=gen()%6;a.enchant_protection=gen()%6;a.enchant_looting=gen()%4;a.enchant_feather_falling=gen()%5;int tier=1+gen()%4;auto seed=gen();auto x=offers(a,tier,seed);auto y=Legacy_Enchanting::offers(a,tier,seed);bool ok=true;for(int i=0;i<3;++i)ok&=equivalent(x[i],y[i]);ck(ok,"differential offer generation");}
+ // Offers on unaffected items retain their seeded legacy results. When the new
+ // enchantment is eligible, the expanded catalog changes this specific distribution.
+ std::mt19937 gen(20261210);const B ids[]={B::Book,B::Enchanted_Book,static_cast<B>(82),static_cast<B>(83),B::Iron_Boots,B::Iron_Helmet,B::Stone};
+ for(int k=0;k<3000;++k){Item_Stack a{ids[gen()%std::size(ids)],1};a.damage=gen()%100;a.enchant_durability=gen()%4;a.enchant_efficiency=gen()%6;a.enchant_fortune=gen()%4;a.enchant_sharpness=gen()%6;a.enchant_protection=gen()%6;a.enchant_looting=gen()%4;a.enchant_feather_falling=gen()%5;int tier=1+gen()%4;auto seed=gen();auto x=offers(a,tier,seed);auto y=Legacy_Enchanting::offers(a,tier,seed);bool ok=true;
+#ifndef BASELINE
+  if(supports(Kind::Silk_Touch,a)||supports(Kind::Deep_Breath,a)){
+   ok=x==offers(a,tier,seed);
+   for(const auto& o:x)if(o.available)ok&=supports(o.kind,a)&&o.level<=maximum(o.kind)&&o.level>level(a,o.kind);
+   ck(ok,"expanded catalog remains deterministic and valid");
+   continue;
+  }
+#endif
+  for(int i=0;i<3;++i)ok&=equivalent(x[i],y[i]);ck(ok,"differential offer generation for unchanged catalog");}
  // Real World_File read/write round-trip; default for old worlds.
  std::filesystem::path p=argv[1];World_File f(p);World_Settings w;w.name="test";
 #ifndef BASELINE

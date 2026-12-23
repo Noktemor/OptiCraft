@@ -44,6 +44,7 @@ public:
         } else slow_ = fast_ = 0;
     }
     [[nodiscard]] bool emergency_memory() const noexcept { return memory_pressure_ == 3; }
+    [[nodiscard]] unsigned memory_pressure() const noexcept { return memory_pressure_; }
     [[nodiscard]] unsigned pressure() const noexcept { return std::max(memory_pressure_, time_pressure_); }
     [[nodiscard]] std::size_t normal_capacity() const noexcept { return memory_pressure_ == 3 ? 0 : normal_limit >> pressure(); }
     [[nodiscard]] std::size_t urgent_capacity() const noexcept { return memory_pressure_ == 3 ? 0 : urgent_limit >> memory_pressure_; }

@@ -1,4 +1,4 @@
-// Shared GLSL: sparse angular stars, smooth night colors, and horizontal clouds.
+// Shared GLSL: sparse angular stars, smooth night colors.
 uint skyStarHash(uint value){
     value^=value>>16u;value*=0x7feb352du;value^=value>>15u;
     value*=0x846ca68bu;return value^(value>>16u);
@@ -29,9 +29,4 @@ vec3 styledNightSky(vec3 ray){
     vec3 dark=mix(vec3(.080,.113,.205),vec3(.023,.035,.073),h);
     float stars=skyStarBrightness(ray)*smoothstep(.02,.28,ray.y);
     return mix(dark,vec3(.86,.89,.95),stars);
-}
-vec2 horizontalCloudUv(vec3 ray,vec2 eyeXZ){
-    // A planar layer above the ground. Clamp the projection near the
-    // horizon; the cloud opacity fades out there before the clamp.
-    return ray.xz*(.155/max(ray.y,.13))+eyeXZ*(1./2700.);
 }

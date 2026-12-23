@@ -1,0 +1,73 @@
+{
+  "case": "Three independent one-wide adjacent 41+4 filters, full middle output",
+  "base": 216,
+  "native_fixture_sha256": "d58030f590e8a2cac0722978f3cb4949253e5cbf2569847f4beaebabd497d379",
+  "official_java_reference": "26.4.1",
+  "source_feeds": [
+    {
+      "stage": "initial",
+      "ordered": [
+        {
+          "item": "iron_ingot",
+          "count": 20
+        },
+        {
+          "item": "gold_ingot",
+          "count": 64
+        },
+        {
+          "item": "cobblestone",
+          "count": 24
+        },
+        {
+          "item": "gold_ingot",
+          "count": 26
+        },
+        {
+          "item": "copper_ingot",
+          "count": 20
+        },
+        {
+          "item": "dirt",
+          "count": 8
+        }
+      ]
+    },
+    {
+      "stage": "after Jam release",
+      "removed_from_middle_stock": {
+        "gold_ingot": 128
+      },
+      "added": {
+        "gold_ingot": 16
+      }
+    }
+  ],
+  "expected_steady": {
+    "jam": {
+      "outer_output_chest_each": 19,
+      "outer_output_hopper_each": 1,
+      "outer_filter_target_each": 41,
+      "center_output_chest_gold": 1728,
+      "center_output_hopper_gold": 320,
+      "center_filter_gold": 64
+    },
+    "released": {
+      "outer_output_chest_each": 19,
+      "outer_output_hopper_each": 1,
+      "outer_filter_target_each": 41,
+      "center_output_chest_gold": 1639,
+      "center_output_hopper_gold": 320,
+      "center_filter_gold": 41
+    },
+    "both": {
+      "overflow": {
+        "gold_ingot": 67,
+        "cobblestone": 24,
+        "dirt": 8
+      },
+      "named_filter_cobblestone_per_filter": 4
+    }
+  },
+  "measurement_scope": "4 rotations; 2301 post-admission/release snapshots per rotation; 14 whole inventories and 18 logic signals matched at equal completed transport passes. Native diagnostics write events and read outputs; actual production owner sorts. No per-lane shifts. Lock states checked separately."
+}

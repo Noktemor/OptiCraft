@@ -33,7 +33,8 @@ void VulkanGpuMesher::initialize(VkPhysicalDevice physical, VkDevice device,
                                 std::span<const uint32_t> countSpv,
                                 std::span<const uint32_t> emitSpv,
                                 std::span<const uint32_t> finalizeSpv,
-                                 std::span<const uint32_t> publishSpv) {
+                                 std::span<const uint32_t> publishSpv,VkPipelineCache cache,
+                                 const VulkanGpuMesher* sharedProgramsFrom) {
     if (device_ != VK_NULL_HANDLE || physical == VK_NULL_HANDLE || device == VK_NULL_HANDLE)
         throw std::invalid_argument("VulkanGpuMesher: bad device or already initialized");
     VkPhysicalDeviceProperties props{};
@@ -72,7 +73,7 @@ void VulkanGpuMesher::initialize(VkPhysicalDevice physical, VkDevice device,
         (buffers.planeCompaction?4ull*kPlaneWordsPerJob:0ull);
     const bool hasCache=buffers.cacheRectsPerJob||buffers.coarseCache;
     const uint64_t usable=hasCache?std::min(maxJobs,buffers.byteSizes[10]/cacheJobBytes):maxJobs;
-    if(!usable || usable>=kPlaneCompactFlag || (hasCache && usable*cacheJobBytes/4>UINT32_MAX))
+    if(!usable || usable>=kBitRowsFlag || (hasCache && usable*cacheJobBytes/4>UINT32_MAX))
         throw std::invalid_argument("VulkanGpuMesher: invalid rectangle cache size");
     maxJobs_ = static_cast<uint32_t>(usable);
 
@@ -90,8 +91,16 @@ void VulkanGpuMesher::initialize(VkPhysicalDevice physical, VkDevice device,
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         dl.bindingCount = static_cast<uint32_t>(bindings.size());
         dl.pBindings = bindings.data();
-        require(vkCreateDescriptorSetLayout(device_, &dl, nullptr, &descriptorLayout_),
-                "vkCreateDescriptorSetLayout");
+        if(sharedProgramsFrom){
+            if(sharedProgramsFrom->device_!=device_||!sharedProgramsFrom->programs_)
+                throw std::invalid_argument("VulkanGpuMesher: incompatible shared programs");
+            programs_=sharedProgramsFrom->programs_;
+        }else{
+            programs_=std::make_shared<Programs>();programs_->device=device_;
+            require(vkCreateDescriptorSetLayout(device_, &dl, nullptr, &programs_->descriptors),
+                    "vkCreateDescriptorSetLayout");
+        }
+        descriptorLayout_=programs_->descriptors;
 
         VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                       static_cast<uint32_t>(bindings.size())*FrameVoxelDescriptors::kFrames};
@@ -129,45 +138,44 @@ void VulkanGpuMesher::initialize(VkPhysicalDevice physical, VkDevice device,
             vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes.size()),writes.data(),0,nullptr);
         }
 
-        VkPushConstantRange push{};
-        push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        push.offset = 0;
-        push.size = sizeof(Params);
-        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pl.setLayoutCount = 1;
-        pl.pSetLayouts = &descriptorLayout_;
-        pl.pushConstantRangeCount = 1;
-        pl.pPushConstantRanges = &push;
-        require(vkCreatePipelineLayout(device_, &pl, nullptr, &pipelineLayout_),
-                "vkCreatePipelineLayout");
+        if(!sharedProgramsFrom){
+            VkPushConstantRange push{};
+            push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            push.offset = 0;
+            push.size = sizeof(Params);
+            VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pl.setLayoutCount = 1;
+            pl.pSetLayouts = &descriptorLayout_;
+            pl.pushConstantRangeCount = 1;
+            pl.pPushConstantRanges = &push;
+            require(vkCreatePipelineLayout(device_, &pl, nullptr, &programs_->layout),
+                    "vkCreatePipelineLayout");
 
-        const std::array<std::span<const uint32_t>,4> codes{countSpv, emitSpv, finalizeSpv, publishSpv};
-        for (size_t i = 0; i < codes.size(); ++i) {
-            VkShaderModule shader = createModule(device_, codes[i]);
-            VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            stage.module = shader;
-            stage.pName = "main";
-            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            ci.stage = stage;
-            ci.layout = pipelineLayout_;
-            VkResult result = vkCreateComputePipelines(device_, VK_NULL_HANDLE,
-                                                       1, &ci, nullptr, &pipelines_[i]);
-            vkDestroyShaderModule(device_, shader, nullptr);
-            require(result, "vkCreateComputePipelines");
+            const std::array<std::span<const uint32_t>,4> codes{countSpv, emitSpv, finalizeSpv, publishSpv};
+            for (size_t i = 0; i < codes.size(); ++i) {
+                VkShaderModule shader = createModule(device_, codes[i]);
+                VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+                stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                stage.module = shader;
+                stage.pName = "main";
+                VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                ci.stage = stage;
+                ci.layout = programs_->layout;
+                VkResult result = vkCreateComputePipelines(device_, cache,
+                                                           1, &ci, nullptr, &programs_->pipelines[i]);
+                vkDestroyShaderModule(device_, shader, nullptr);
+                require(result, "vkCreateComputePipelines");
+            }
         }
+        pipelineLayout_=programs_->layout;pipelines_=programs_->pipelines;
     } catch (...) { shutdown(); throw; }
 }
 
 void VulkanGpuMesher::shutdown() {
     if (device_ == VK_NULL_HANDLE) return;
-    for (auto& pipeline : pipelines_) {
-        if (pipeline) vkDestroyPipeline(device_, pipeline, nullptr);
-        pipeline = VK_NULL_HANDLE;
-    }
-    if (pipelineLayout_) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
+    pipelines_.fill(VK_NULL_HANDLE);
     if (descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
-    if (descriptorLayout_) vkDestroyDescriptorSetLayout(device_, descriptorLayout_, nullptr);
+    programs_.reset();
     pipelineLayout_ = VK_NULL_HANDLE;
     descriptorPool_ = VK_NULL_HANDLE;
     descriptorLayout_ = VK_NULL_HANDLE;
@@ -201,6 +209,7 @@ void VulkanGpuMesher::dispatchMeshes(VkCommandBuffer cmd, uint32_t jobs,
                             0, 1, &descriptorSet_, 0, nullptr);
     const bool coarse=buffers_.coarseCache && std::any_of(kinds.begin(),kinds.end(),
         [](uint8_t k){return (k&kCoarseOpaqueMesh)!=0;});
+    const bool bitRows=buffers_.bitRows&&buffers_.coarseCache&&!kinds.empty();
     const bool compact=buffers_.planeCompaction && std::any_of(kinds.begin(),kinds.end(),compactPlaneKind);
     std::vector<uint8_t> directKinds;
     if(compact){
@@ -209,7 +218,7 @@ void VulkanGpuMesher::dispatchMeshes(VkCommandBuffer cmd, uint32_t jobs,
         for(uint32_t job=0;job<jobs;++job)if(compactPlaneKind(kinds[job]))directKinds[job]=0;
     }
     for (const auto& run:meshDispatchRuns(jobs,compact?std::span<const uint8_t>(directKinds):kinds,false,dispatchYLimit_)) {
-        const Params params{run.first, jobs|(coarse?kCoarseCacheFlag:0u), buffers_.cacheRectsPerJob};
+        const Params params{run.first, jobs|(coarse?kCoarseCacheFlag:0u)|(bitRows?kBitRowsFlag:0u), buffers_.cacheRectsPerJob};
         vkCmdPushConstants(cmd, pipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(params), &params);
         vkCmdDispatch(cmd, run.groupsX, run.count, 1);
@@ -219,6 +228,26 @@ void VulkanGpuMesher::dispatchMeshes(VkCommandBuffer cmd, uint32_t jobs,
         vkCmdPushConstants(cmd,pipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatchIndirect(cmd,buffers_.buffers[10],planeArgsOffset(jobs,buffers_.cacheRectsPerJob,job));
     }
+}
+
+void VulkanGpuMesher::recordBitRows(VkCommandBuffer cmd,uint32_t jobs,std::span<const uint8_t> kinds) const {
+    if(!buffers_.bitRows||!buffers_.coarseCache||kinds.empty())return;
+    if(kinds.size()!=jobs)throw std::invalid_argument("Invalid exact bit-row job mask");
+    if(std::none_of(kinds.begin(),kinds.end(),bitRowKind))return;
+    barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelines_[0]);
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout_,0,1,&descriptorSet_,0,nullptr);
+    for(uint32_t first=0;first<jobs;){
+        if(!bitRowKind(kinds[first])){++first;continue;}
+        uint32_t n=1;
+        while(n<dispatchYLimit_&&n<jobs-first&&bitRowKind(kinds[first+n]))++n;
+        const Params params{first,jobs|kBitRowsFlag,buffers_.cacheRectsPerJob,3u};
+        vkCmdPushConstants(cmd,pipelineLayout_,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatch(cmd,32,n,1);first+=n;
+    }
+    barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
 }
 
 void VulkanGpuMesher::recordCoarseCache(VkCommandBuffer cmd,uint32_t jobs,std::span<const uint8_t> kinds) const {
@@ -276,6 +305,7 @@ void VulkanGpuMesher::recordCount(VkCommandBuffer cmd, uint32_t jobCount, std::s
     if (!jobCount) return; // no command or GPU query when no work
     if (!device_) throw std::logic_error("VulkanGpuMesher not initialized");
     resetCounts(cmd, jobCount);
+    recordBitRows(cmd,jobCount,kinds);
     recordCoarseCache(cmd,jobCount,kinds);
     recordPlaneCompaction(cmd,jobCount,kinds);
     dispatchMeshes(cmd, jobCount, pipelines_[0], kinds);
@@ -309,6 +339,8 @@ void VulkanGpuMesher::recordEmit(VkCommandBuffer cmd, uint32_t jobCount, std::sp
             VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
             VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+    // Uncached exact Emit consumes the current immutable voxel snapshot.
+    recordBitRows(cmd,jobCount,kinds);
     dispatchMeshes(cmd, jobCount, pipelines_[1], kinds);
     barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,

@@ -53,6 +53,16 @@
       "Green Wool",
       "Red Wool",
       "Black Wool"
+    ],
+    "cooked_fish": [
+      "Cooked Fish",
+      "Roast Silverfin",
+      "Roast Copperfin"
+    ],
+    "quartz_building_blocks": [
+      "Block of Quartz",
+      "Chiseled Quartz Block",
+      "Quartz Pillar"
     ]
   },
   "recipes": [
@@ -377,23 +387,6 @@
       }
     },
     {
-      "name": "wooden_axe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "SM",
-        "S "
-      ],
-      "key": {
-        "M": "#planks",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Wooden Axe",
-        "count": 1
-      }
-    },
-    {
       "name": "wooden_shovel",
       "type": "shaped",
       "pattern": [
@@ -445,23 +438,6 @@
       }
     },
     {
-      "name": "wooden_hoe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "S ",
-        "S "
-      ],
-      "key": {
-        "M": "#planks",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Wooden Hoe",
-        "count": 1
-      }
-    },
-    {
       "name": "stone_pickaxe",
       "type": "shaped",
       "pattern": [
@@ -485,23 +461,6 @@
         "MM",
         "MS",
         " S"
-      ],
-      "key": {
-        "M": "Cobblestone",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Stone Axe",
-        "count": 1
-      }
-    },
-    {
-      "name": "stone_axe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "SM",
-        "S "
       ],
       "key": {
         "M": "Cobblestone",
@@ -564,23 +523,6 @@
       }
     },
     {
-      "name": "stone_hoe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "S ",
-        "S "
-      ],
-      "key": {
-        "M": "Cobblestone",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Stone Hoe",
-        "count": 1
-      }
-    },
-    {
       "name": "iron_pickaxe",
       "type": "shaped",
       "pattern": [
@@ -604,23 +546,6 @@
         "MM",
         "MS",
         " S"
-      ],
-      "key": {
-        "M": "Iron Ingot",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Iron Axe",
-        "count": 1
-      }
-    },
-    {
-      "name": "iron_axe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "SM",
-        "S "
       ],
       "key": {
         "M": "Iron Ingot",
@@ -683,23 +608,6 @@
       }
     },
     {
-      "name": "iron_hoe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "S ",
-        "S "
-      ],
-      "key": {
-        "M": "Iron Ingot",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Iron Hoe",
-        "count": 1
-      }
-    },
-    {
       "name": "diamond_pickaxe",
       "type": "shaped",
       "pattern": [
@@ -723,23 +631,6 @@
         "MM",
         "MS",
         " S"
-      ],
-      "key": {
-        "M": "Diamond",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Diamond Axe",
-        "count": 1
-      }
-    },
-    {
-      "name": "diamond_axe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "SM",
-        "S "
       ],
       "key": {
         "M": "Diamond",
@@ -791,23 +682,6 @@
         "MM",
         " S",
         " S"
-      ],
-      "key": {
-        "M": "Diamond",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Diamond Hoe",
-        "count": 1
-      }
-    },
-    {
-      "name": "diamond_hoe_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "MM",
-        "S ",
-        "S "
       ],
       "key": {
         "M": "Diamond",
@@ -900,46 +774,12 @@
       }
     },
     {
-      "name": "wooden_spear_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "M  ",
-        " S ",
-        "  S"
-      ],
-      "key": {
-        "M": "#planks",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Wooden Spear",
-        "count": 1
-      }
-    },
-    {
       "name": "stone_spear",
       "type": "shaped",
       "pattern": [
         "  M",
         " S ",
         "S  "
-      ],
-      "key": {
-        "M": "Cobblestone",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Stone Spear",
-        "count": 1
-      }
-    },
-    {
-      "name": "stone_spear_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "M  ",
-        " S ",
-        "  S"
       ],
       "key": {
         "M": "Cobblestone",
@@ -968,46 +808,12 @@
       }
     },
     {
-      "name": "iron_spear_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "M  ",
-        " S ",
-        "  S"
-      ],
-      "key": {
-        "M": "Iron Ingot",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Iron Spear",
-        "count": 1
-      }
-    },
-    {
       "name": "diamond_spear",
       "type": "shaped",
       "pattern": [
         "  M",
         " S ",
         "S  "
-      ],
-      "key": {
-        "M": "Diamond",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Diamond Spear",
-        "count": 1
-      }
-    },
-    {
-      "name": "diamond_spear_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "M  ",
-        " S ",
-        "  S"
       ],
       "key": {
         "M": "Diamond",
@@ -1138,46 +944,12 @@
       }
     },
     {
-      "name": "iron_rapier_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "M  ",
-        " M ",
-        "  S"
-      ],
-      "key": {
-        "M": "Iron Ingot",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Iron Rapier",
-        "count": 1
-      }
-    },
-    {
       "name": "diamond_rapier",
       "type": "shaped",
       "pattern": [
         "  M",
         " M ",
         "S  "
-      ],
-      "key": {
-        "M": "Diamond",
-        "S": "Stick"
-      },
-      "output": {
-        "item": "Diamond Rapier",
-        "count": 1
-      }
-    },
-    {
-      "name": "diamond_rapier_mirrored",
-      "type": "shaped",
-      "pattern": [
-        "M  ",
-        " M ",
-        "  S"
       ],
       "key": {
         "M": "Diamond",
@@ -4686,8 +4458,8 @@
       "name": "generated_iron_trapdoor",
       "type": "shaped",
       "pattern": [
-        "III",
-        "III"
+        "II",
+        "II"
       ],
       "key": {
         "I": "Iron Ingot"
@@ -4746,8 +4518,8 @@
       "name": "generated_gold_trapdoor",
       "type": "shaped",
       "pattern": [
-        "III",
-        "III"
+        "II",
+        "II"
       ],
       "key": {
         "I": "Gold Ingot"
@@ -4806,8 +4578,8 @@
       "name": "generated_copper_trapdoor",
       "type": "shaped",
       "pattern": [
-        "III",
-        "III"
+        "II",
+        "II"
       ],
       "key": {
         "I": "Copper Ingot"
@@ -5046,20 +4818,6 @@
       ],
       "output": {
         "item": "Blue Dye",
-        "count": 1
-      }
-    },
-    {
-      "name": "white_dye_from_oxeye",
-      "type": "shapeless",
-      "ingredients": [
-        {
-          "item": "Oxeye Daisy",
-          "count": 1
-        }
-      ],
-      "output": {
-        "item": "White Dye",
         "count": 1
       }
     },
@@ -5972,6 +5730,10 @@
         {
           "item": "Stick",
           "count": 2
+        },
+        {
+          "item": "Leather",
+          "count": 1
         }
       ],
       "output": {
@@ -7311,11 +7073,12 @@
       "name": "brew_empty_flask",
       "type": "shaped",
       "pattern": [
-        "g g",
+        "gsg",
         " g "
       ],
       "key": {
-        "g": "Glass"
+        "g": "Glass",
+        "s": "Stick"
       },
       "output": {
         "item": "Empty Flask",
@@ -9306,6 +9069,22 @@
       }
     },
     {
+      "name": "pumpkin_lantern_classic",
+      "type": "shaped",
+      "pattern": [
+        "P",
+        "T"
+      ],
+      "key": {
+        "P": "Pumpkin",
+        "T": "Torch"
+      },
+      "output": {
+        "item": "Pumpkin Lantern",
+        "count": 1
+      }
+    },
+    {
       "name": "hopper_cart",
       "type": "shapeless",
       "ingredients": [
@@ -9619,8 +9398,14 @@
       "name": "signal_chest",
       "type": "shapeless",
       "ingredients": [
-        {"item":"Chest","count":1},
-        {"item":"Copper Tension Hook","count":1}
+        {
+          "item": "Chest",
+          "count": 1
+        },
+        {
+          "item": "Copper Tension Hook",
+          "count": 1
+        }
       ],
       "output": {
         "item": "Signal Chest",
@@ -10153,6 +9938,1568 @@
       "output": {
         "item": "Tipped Arrow of Extended Night",
         "count": 8
+      }
+    },
+    {
+      "name": "wooden_bowl",
+      "type": "shaped",
+      "pattern": [
+        "P P",
+        " P "
+      ],
+      "key": {
+        "P": "#planks"
+      },
+      "output": {
+        "item": "Wooden Bowl",
+        "count": 4
+      }
+    },
+    {
+      "name": "forest_stew",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Wooden Bowl",
+          "count": 1
+        },
+        {
+          "item": "Mushroom",
+          "count": 1
+        },
+        {
+          "item": "Carrot",
+          "count": 1
+        },
+        {
+          "item": "Baked Potato",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Forest Stew",
+        "count": 1
+      }
+    },
+    {
+      "name": "fish_chowder",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Wooden Bowl",
+          "count": 1
+        },
+        {
+          "item": "#cooked_fish",
+          "count": 1
+        },
+        {
+          "item": "Baked Potato",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Fish Chowder",
+        "count": 1
+      }
+    },
+    {
+      "name": "beetroot_soup",
+      "type": "shaped",
+      "pattern": [
+        "BBB",
+        "BBB",
+        " W "
+      ],
+      "key": {
+        "B": "Beetroot",
+        "W": "Wooden Bowl"
+      },
+      "output": {
+        "item": "Beetroot Soup",
+        "count": 1
+      }
+    },
+    {
+      "name": "red_dye_from_beetroot",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Beetroot",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Red Dye",
+        "count": 1
+      }
+    },
+    {
+      "name": "pumpkin_pie",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Pumpkin",
+          "count": 1
+        },
+        {
+          "item": "Sugar",
+          "count": 1
+        },
+        {
+          "item": "Egg",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Pumpkin Pie",
+        "count": 1
+      }
+    },
+    {
+      "name": "gold_nuggets_from_ingot",
+      "type": "shaped",
+      "pattern": [
+        "I"
+      ],
+      "key": {
+        "I": "Gold Ingot"
+      },
+      "output": {
+        "item": "Gold Nugget",
+        "count": 9
+      }
+    },
+    {
+      "name": "gold_ingot_from_nuggets",
+      "type": "shaped",
+      "pattern": [
+        "NNN",
+        "NNN",
+        "NNN"
+      ],
+      "key": {
+        "N": "Gold Nugget"
+      },
+      "output": {
+        "item": "Gold Ingot",
+        "count": 1
+      }
+    },
+    {
+      "name": "golden_carrot",
+      "type": "shaped",
+      "pattern": [
+        "NNN",
+        "NCN",
+        "NNN"
+      ],
+      "key": {
+        "N": "Gold Nugget",
+        "C": "Carrot"
+      },
+      "output": {
+        "item": "Golden Carrot",
+        "count": 1
+      }
+    },
+    {
+      "name": "cookie",
+      "type": "shaped",
+      "pattern": [
+        "WCW"
+      ],
+      "key": {
+        "W": "Wheat",
+        "C": "Cocoa Beans"
+      },
+      "output": {
+        "item": "Cookie",
+        "count": 8
+      }
+    },
+    {
+      "name": "brown_dye_from_cocoa",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cocoa Beans",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Brown Dye",
+        "count": 1
+      }
+    },
+    {
+      "name": "rabbit_stew_from_red_mushroom",
+      "type": "shaped",
+      "pattern": [
+        " R ",
+        "CPM",
+        " B "
+      ],
+      "key": {
+        "R": "Cooked Rabbit",
+        "C": "Carrot",
+        "P": "Baked Potato",
+        "M": "Mushroom",
+        "B": "Wooden Bowl"
+      },
+      "output": {
+        "item": "Rabbit Stew",
+        "count": 1
+      }
+    },
+    {
+      "name": "rabbit_stew_from_brown_mushroom",
+      "type": "shaped",
+      "pattern": [
+        " R ",
+        "CPM",
+        " B "
+      ],
+      "key": {
+        "R": "Cooked Rabbit",
+        "C": "Carrot",
+        "P": "Baked Potato",
+        "M": "Brown Mushroom",
+        "B": "Wooden Bowl"
+      },
+      "output": {
+        "item": "Rabbit Stew",
+        "count": 1
+      }
+    },
+    {
+      "name": "leather_from_rabbit_hide",
+      "type": "shaped",
+      "pattern": [
+        "HH",
+        "HH"
+      ],
+      "key": {
+        "H": "Rabbit Hide"
+      },
+      "output": {
+        "item": "Leather",
+        "count": 1
+      }
+    },
+    {
+      "name": "mushroom_stew",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Mushroom",
+          "count": 1
+        },
+        {
+          "item": "Brown Mushroom",
+          "count": 1
+        },
+        {
+          "item": "Wooden Bowl",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Mushroom Stew",
+        "count": 1
+      }
+    },
+    {
+      "name": "yellow_dye_from_dandelion",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Dandelion",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Yellow Dye",
+        "count": 1
+      }
+    },
+    {
+      "name": "glistering_melon_slice",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GMG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Gold Nugget",
+        "M": "Melon Slice"
+      },
+      "output": {
+        "item": "Glistering Melon Slice",
+        "count": 1
+      }
+    },
+    {
+      "name": "nether_wart_block",
+      "type": "shaped",
+      "pattern": [
+        "WWW",
+        "WWW",
+        "WWW"
+      ],
+      "key": {
+        "W": "Nether Wart"
+      },
+      "output": {
+        "item": "Nether Wart Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "nether_bricks",
+      "type": "shaped",
+      "pattern": [
+        "NN",
+        "NN"
+      ],
+      "key": {
+        "N": "Nether Brick"
+      },
+      "output": {
+        "item": "Nether Bricks",
+        "count": 1
+      }
+    },
+    {
+      "name": "red_nether_bricks",
+      "type": "shaped",
+      "pattern": [
+        "NW",
+        "WN"
+      ],
+      "key": {
+        "N": "Nether Brick",
+        "W": "Nether Wart"
+      },
+      "output": {
+        "item": "Red Nether Bricks",
+        "count": 1
+      }
+    },
+    {
+      "name": "fermented_spider_eye",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Spider Eye",
+          "count": 1
+        },
+        {
+          "item": "Brown Mushroom",
+          "count": 1
+        },
+        {
+          "item": "Sugar",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Fermented Spider Eye",
+        "count": 1
+      }
+    },
+    {
+      "name": "quartz_block",
+      "type": "shaped",
+      "pattern": [
+        "##",
+        "##"
+      ],
+      "key": {
+        "#": "Quartz Crystal"
+      },
+      "output": {
+        "item": "Block of Quartz",
+        "count": 1
+      }
+    },
+    {
+      "name": "chiseled_quartz_block",
+      "type": "shaped",
+      "pattern": [
+        "#",
+        "#"
+      ],
+      "key": {
+        "#": "Quartz Slab"
+      },
+      "output": {
+        "item": "Chiseled Quartz Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "pillar_quartz_block",
+      "type": "shaped",
+      "pattern": [
+        "#",
+        "#"
+      ],
+      "key": {
+        "#": "Block of Quartz"
+      },
+      "output": {
+        "item": "Quartz Pillar",
+        "count": 2
+      }
+    },
+    {
+      "name": "quartz_slab",
+      "type": "shaped",
+      "pattern": [
+        "###"
+      ],
+      "key": {
+        "#": "#quartz_building_blocks"
+      },
+      "output": {
+        "item": "Quartz Slab",
+        "count": 6
+      }
+    },
+    {
+      "name": "quartz_stairs",
+      "type": "shaped",
+      "pattern": [
+        "#  ",
+        "## ",
+        "###"
+      ],
+      "key": {
+        "#": "#quartz_building_blocks"
+      },
+      "output": {
+        "item": "Quartz Stairs",
+        "count": 4
+      }
+    },
+    {
+      "name": "nether_brick_slab",
+      "type": "shaped",
+      "pattern": [
+        "###"
+      ],
+      "key": {
+        "#": "Nether Bricks"
+      },
+      "output": {
+        "item": "Nether Brick Slab",
+        "count": 6
+      }
+    },
+    {
+      "name": "nether_brick_stairs",
+      "type": "shaped",
+      "pattern": [
+        "#  ",
+        "## ",
+        "###"
+      ],
+      "key": {
+        "#": "Nether Bricks"
+      },
+      "output": {
+        "item": "Nether Brick Stairs",
+        "count": 4
+      }
+    },
+    {
+      "name": "nether_brick_fence",
+      "type": "shaped",
+      "pattern": [
+        "###",
+        "###"
+      ],
+      "key": {
+        "#": "Nether Bricks"
+      },
+      "output": {
+        "item": "Nether Brick Fence",
+        "count": 6
+      }
+    },
+    {
+      "name": "glowstone",
+      "type": "shaped",
+      "pattern": [
+        "DD",
+        "DD"
+      ],
+      "key": {
+        "D": "Glowstone Dust"
+      },
+      "output": {
+        "item": "Glowstone",
+        "count": 1
+      }
+    },
+    {
+      "name": "prismarine",
+      "type": "shaped",
+      "pattern": [
+        "SS",
+        "SS"
+      ],
+      "key": {
+        "S": "Prismarine Shard"
+      },
+      "output": {
+        "item": "Prismarine",
+        "count": 1
+      }
+    },
+    {
+      "name": "prismarine_bricks",
+      "type": "shaped",
+      "pattern": [
+        "SSS",
+        "SSS",
+        "SSS"
+      ],
+      "key": {
+        "S": "Prismarine Shard"
+      },
+      "output": {
+        "item": "Prismarine Bricks",
+        "count": 1
+      }
+    },
+    {
+      "name": "dark_prismarine",
+      "type": "shaped",
+      "pattern": [
+        "SSS",
+        "SIS",
+        "SSS"
+      ],
+      "key": {
+        "S": "Prismarine Shard",
+        "I": "Black Dye"
+      },
+      "output": {
+        "item": "Dark Prismarine",
+        "count": 1
+      }
+    },
+    {
+      "name": "sea_lantern",
+      "type": "shaped",
+      "pattern": [
+        "SCS",
+        "CCC",
+        "SCS"
+      ],
+      "key": {
+        "S": "Prismarine Shard",
+        "C": "Prismarine Crystals"
+      },
+      "output": {
+        "item": "Sea Lantern",
+        "count": 1
+      }
+    },
+    {
+      "name": "end_stone_bricks",
+      "type": "shaped",
+      "pattern": [
+        "EE",
+        "EE"
+      ],
+      "key": {
+        "E": "End Stone"
+      },
+      "output": {
+        "item": "End Stone Bricks",
+        "count": 4
+      }
+    },
+    {
+      "name": "purpur_block",
+      "type": "shaped",
+      "pattern": [
+        "FF",
+        "FF"
+      ],
+      "key": {
+        "F": "Popped Chorus Fruit"
+      },
+      "output": {
+        "item": "Purpur Block",
+        "count": 4
+      }
+    },
+    {
+      "name": "purpur_pillar",
+      "type": "shaped",
+      "pattern": [
+        "S",
+        "S"
+      ],
+      "key": {
+        "S": "Purpur Slab"
+      },
+      "output": {
+        "item": "Purpur Pillar",
+        "count": 1
+      }
+    },
+    {
+      "name": "purpur_slab",
+      "type": "shaped",
+      "pattern": [
+        "BBB"
+      ],
+      "key": {
+        "B": "Purpur Block"
+      },
+      "output": {
+        "item": "Purpur Slab",
+        "count": 6
+      }
+    },
+    {
+      "name": "purpur_stairs",
+      "type": "shaped",
+      "pattern": [
+        "B  ",
+        "BB ",
+        "BBB"
+      ],
+      "key": {
+        "B": "Purpur Block"
+      },
+      "output": {
+        "item": "Purpur Stairs",
+        "count": 4
+      }
+    },
+    {
+      "name": "end_rod_chorus",
+      "type": "shaped",
+      "pattern": [
+        "E",
+        "F"
+      ],
+      "key": {
+        "E": "Nether Ember",
+        "F": "Popped Chorus Fruit"
+      },
+      "output": {
+        "item": "End Rod",
+        "count": 4
+      }
+    },
+    {
+      "name": "wool_carpet_orange",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Orange Wool"
+      },
+      "output": {
+        "item": "Orange Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_magenta",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Magenta Wool"
+      },
+      "output": {
+        "item": "Magenta Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_light_blue",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Light Blue Wool"
+      },
+      "output": {
+        "item": "Light Blue Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_yellow",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Yellow Wool"
+      },
+      "output": {
+        "item": "Yellow Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_lime",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Lime Wool"
+      },
+      "output": {
+        "item": "Lime Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_pink",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Pink Wool"
+      },
+      "output": {
+        "item": "Pink Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_gray",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Gray Wool"
+      },
+      "output": {
+        "item": "Gray Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_light_gray",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Light Gray Wool"
+      },
+      "output": {
+        "item": "Light Gray Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_cyan",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Cyan Wool"
+      },
+      "output": {
+        "item": "Cyan Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_purple",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Purple Wool"
+      },
+      "output": {
+        "item": "Purple Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_blue",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Blue Wool"
+      },
+      "output": {
+        "item": "Blue Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_brown",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Brown Wool"
+      },
+      "output": {
+        "item": "Brown Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_green",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Green Wool"
+      },
+      "output": {
+        "item": "Green Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "wool_carpet_black",
+      "type": "shaped",
+      "pattern": [
+        "WW"
+      ],
+      "key": {
+        "W": "Black Wool"
+      },
+      "output": {
+        "item": "Black Carpet",
+        "count": 3
+      }
+    },
+    {
+      "name": "oc_sandstone_dune_raw",
+      "type": "shaped",
+      "pattern": [
+        "##",
+        "##"
+      ],
+      "key": {
+        "#": "Sand"
+      },
+      "output": {
+        "item": "Sandstone",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_sandstone_dune_smooth",
+      "type": "shaped",
+      "pattern": [
+        "##",
+        "##"
+      ],
+      "key": {
+        "#": "Sandstone"
+      },
+      "output": {
+        "item": "Smooth Sandstone",
+        "count": 4
+      }
+    },
+    {
+      "name": "oc_sandstone_dune_carved",
+      "type": "shaped",
+      "pattern": [
+        "#",
+        "#"
+      ],
+      "key": {
+        "#": "Sandstone Slab"
+      },
+      "output": {
+        "item": "Carved Sandstone",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_sandstone_dune_slab",
+      "type": "shaped",
+      "pattern": [
+        "###"
+      ],
+      "key": {
+        "#": "Sandstone"
+      },
+      "output": {
+        "item": "Sandstone Slab",
+        "count": 6
+      }
+    },
+    {
+      "name": "oc_sandstone_dune_stairs",
+      "type": "shaped",
+      "pattern": [
+        "#  ",
+        "## ",
+        "###"
+      ],
+      "key": {
+        "#": "Sandstone"
+      },
+      "output": {
+        "item": "Sandstone Stairs",
+        "count": 4
+      }
+    },
+    {
+      "name": "oc_sandstone_rust_raw",
+      "type": "shaped",
+      "pattern": [
+        "##",
+        "##"
+      ],
+      "key": {
+        "#": "Red Sand"
+      },
+      "output": {
+        "item": "Red Sandstone",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_sandstone_rust_smooth",
+      "type": "shaped",
+      "pattern": [
+        "##",
+        "##"
+      ],
+      "key": {
+        "#": "Red Sandstone"
+      },
+      "output": {
+        "item": "Smooth Red Sandstone",
+        "count": 4
+      }
+    },
+    {
+      "name": "oc_sandstone_rust_carved",
+      "type": "shaped",
+      "pattern": [
+        "#",
+        "#"
+      ],
+      "key": {
+        "#": "Red Sandstone Slab"
+      },
+      "output": {
+        "item": "Carved Red Sandstone",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_sandstone_rust_slab",
+      "type": "shaped",
+      "pattern": [
+        "###"
+      ],
+      "key": {
+        "#": "Red Sandstone"
+      },
+      "output": {
+        "item": "Red Sandstone Slab",
+        "count": 6
+      }
+    },
+    {
+      "name": "oc_sandstone_rust_stairs",
+      "type": "shaped",
+      "pattern": [
+        "#  ",
+        "## ",
+        "###"
+      ],
+      "key": {
+        "#": "Red Sandstone"
+      },
+      "output": {
+        "item": "Red Sandstone Stairs",
+        "count": 4
+      }
+    },
+    {
+      "name": "oc_masonry_plain",
+      "type": "shaped",
+      "pattern": [
+        "##",
+        "##"
+      ],
+      "key": {
+        "#": "Stone"
+      },
+      "output": {
+        "item": "Stone Masonry",
+        "count": 4
+      }
+    },
+    {
+      "name": "oc_masonry_moss",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Stone Masonry",
+          "count": 1
+        },
+        {
+          "item": "Moss",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Mossy Stone Masonry",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_masonry_carved",
+      "type": "shaped",
+      "pattern": [
+        "#",
+        "#"
+      ],
+      "key": {
+        "#": "Stone Masonry Slab"
+      },
+      "output": {
+        "item": "Carved Stone Masonry",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_masonry_slab",
+      "type": "shaped",
+      "pattern": [
+        "###"
+      ],
+      "key": {
+        "#": "Stone Masonry"
+      },
+      "output": {
+        "item": "Stone Masonry Slab",
+        "count": 6
+      }
+    },
+    {
+      "name": "oc_masonry_stairs",
+      "type": "shaped",
+      "pattern": [
+        "#  ",
+        "## ",
+        "###"
+      ],
+      "key": {
+        "#": "Stone Masonry"
+      },
+      "output": {
+        "item": "Stone Masonry Stairs",
+        "count": 4
+      }
+    },
+    {
+      "name": "oc_masonry_wall",
+      "type": "shaped",
+      "pattern": [
+        "###",
+        "###"
+      ],
+      "key": {
+        "#": "Stone Masonry"
+      },
+      "output": {
+        "item": "Stone Masonry Wall",
+        "count": 6
+      }
+    },
+    {
+      "name": "oc_survey_desk",
+      "type": "shaped",
+      "pattern": [
+        "PP",
+        "WW",
+        "WW"
+      ],
+      "key": {
+        "P": "Paper",
+        "W": "#planks"
+      },
+      "output": {
+        "item": "Survey Desk",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_wall_art",
+      "type": "shaped",
+      "pattern": [
+        "sss",
+        "sws",
+        "sss"
+      ],
+      "key": {
+        "s": "Stick",
+        "w": "#wool"
+      },
+      "output": {
+        "item": "Wall Art",
+        "count": 1
+      }
+    },
+    {
+      "name": "wayfarer_compass",
+      "type": "shaped",
+      "pattern": [
+        " I ",
+        "ICI",
+        " I "
+      ],
+      "key": {
+        "I": "Iron Ingot",
+        "C": "Copper Wire"
+      },
+      "output": {
+        "item": "Wayfarer Compass",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_solar_clock",
+      "type": "shaped",
+      "pattern": [
+        " G ",
+        "GCG",
+        " P "
+      ],
+      "key": {
+        "G": "Gold Ingot",
+        "C": "Copper Wire",
+        "P": "Glass"
+      },
+      "output": {
+        "item": "Brass Sky Dial",
+        "count": 1
+      }
+    },
+    {
+      "name": "soot_ink",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Black Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Soot Ink",
+        "count": 1
+      }
+    },
+    {
+      "name": "quill_draft",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Book",
+          "count": 1
+        },
+        {
+          "item": "Feather",
+          "count": 1
+        },
+        {
+          "item": "Soot Ink",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Quill Draft",
+        "count": 1
+      }
+    },
+    {
+      "name": "anchor_vault",
+      "type": "shaped",
+      "pattern": [
+        "BBB",
+        "BRB",
+        "BBB"
+      ],
+      "key": {
+        "B": "Blackglass",
+        "R": "Rift Crystal"
+      },
+      "output": {
+        "item": "Anchor Vault",
+        "count": 1
+      }
+    },
+    {
+      "name": "festival_light_amber",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Paper",
+          "count": 1
+        },
+        {
+          "item": "Glowstone Dust",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Amber Festival Light",
+        "count": 1
+      }
+    },
+    {
+      "name": "festival_light_azure",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Paper",
+          "count": 1
+        },
+        {
+          "item": "Glowstone Dust",
+          "count": 1
+        },
+        {
+          "item": "Light Blue Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Azure Festival Light",
+        "count": 1
+      }
+    },
+    {
+      "name": "festival_light_ruby",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Paper",
+          "count": 1
+        },
+        {
+          "item": "Glowstone Dust",
+          "count": 1
+        },
+        {
+          "item": "Red Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Ruby Festival Light",
+        "count": 1
+      }
+    },
+    {
+      "name": "tipped_arrow_might",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Might"
+      },
+      "output": {
+        "item": "Tipped Arrow of Might",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_might_ii",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Might II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Might II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_might_extended",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Might Extended"
+      },
+      "output": {
+        "item": "Tipped Arrow of Might Extended",
+        "count": 8
+      }
+    },
+    {
+      "name": "rift_lens",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lapis Lazuli",
+          "count": 1
+        },
+        {
+          "item": "Quartz Crystal",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Eye Of Ender",
+        "count": 2
+      }
+    },
+    {
+      "name": "rift_watch_sigil",
+      "type": "shaped",
+      "pattern": [
+        " I ",
+        "ERE",
+        "E E"
+      ],
+      "key": {
+        "E": "End Stone Bricks",
+        "R": "Quartz Crystal",
+        "I": "Iron Ingot"
+      },
+      "output": {
+        "item": "Rift Watch Sigil",
+        "count": 1
+      }
+    },
+    {
+      "name": "tipped_arrow_weakness",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Weakness"
+      },
+      "output": {
+        "item": "Tipped Arrow of Weakness",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_weakness_extended",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Weakness Extended"
+      },
+      "output": {
+        "item": "Tipped Arrow of Weakness Extended",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_healing",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Healing"
+      },
+      "output": {
+        "item": "Tipped Arrow of Healing",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_healing_ii",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Healing II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Healing II",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_harming",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Harming"
+      },
+      "output": {
+        "item": "Tipped Arrow of Harming",
+        "count": 8
+      }
+    },
+    {
+      "name": "tipped_arrow_harming_ii",
+      "type": "shaped",
+      "pattern": [
+        "AAA",
+        "APA",
+        "AAA"
+      ],
+      "key": {
+        "A": "Arrow",
+        "P": "Lingering Harming II"
+      },
+      "output": {
+        "item": "Tipped Arrow of Harming II",
+        "count": 8
+      }
+    },
+    {
+      "name": "scribe_shelf",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "BBB",
+        "PPP"
+      ],
+      "key": {
+        "P": "#planks",
+        "B": "Book"
+      },
+      "output": {
+        "item": "Scribe Shelf",
+        "count": 1
+      }
+    },
+    {
+      "name": "trail_saddle",
+      "type": "shaped",
+      "pattern": [
+        "LLL",
+        "CIC"
+      ],
+      "key": {
+        "L": "Leather",
+        "C": "Woven Cord",
+        "I": "Iron Ingot"
+      },
+      "output": {
+        "item": "Trail Saddle",
+        "count": 1
+      }
+    },
+    {
+      "name": "root_guide",
+      "type": "shaped",
+      "pattern": [
+        "S  ",
+        " SC",
+        "  R"
+      ],
+      "key": {
+        "S": "Stick",
+        "C": "Carrot",
+        "R": "Woven Cord"
+      },
+      "output": {
+        "item": "Root Guide",
+        "count": 1
+      }
+    },
+    {
+      "name": "beacon_arrow",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Arrow",
+          "count": 1
+        },
+        {
+          "item": "Glowstone Dust",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Beacon Arrow",
+        "count": 1
+      }
+    },
+    {
+      "name": "lightning_rod",
+      "type": "shaped",
+      "pattern": [
+        "C",
+        "C",
+        "C"
+      ],
+      "key": {
+        "C": "Copper Ingot"
+      },
+      "output": {
+        "item": "Copper Lightning Rod",
+        "count": 1
       }
     }
   ]

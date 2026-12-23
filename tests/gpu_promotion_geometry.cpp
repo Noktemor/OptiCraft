@@ -12,7 +12,7 @@ int main(){
  const ChunkKey key{1,2,3,4};
  for(uint64_t cpu:{8ull,100ull,200ull}){
   VulkanChunkStreamPlan p(2,4);GpuMeshTransactions q(2,4096,4096,1);
-  put(p,packet(key,100));auto first=p.take(1);auto old=p.lookup(key).value();q.dirty(old.slot,old.generation);check(publish(q),"initial mesh published");
+  put(p,packet(key,100));auto first=p.take(1);auto old=p.lookup(key).value();const auto snapshot=p.residentSnapshot();check(snapshot.size()==1&&snapshot[0].key==key&&snapshot[0].generation==old.generation,"bulk resident snapshot matches lookup");q.dirty(old.slot,old.generation);check(publish(q),"initial mesh published");
 #ifdef OC_GEOMETRY_HANDOFF
   check(p.beginPromotionReplacement(key,100,cpu),"authorized handoff");
 #else

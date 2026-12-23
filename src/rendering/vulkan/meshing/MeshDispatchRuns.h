@@ -9,6 +9,8 @@ inline constexpr uint8_t kCachedOpaqueMesh=0x80u;
 inline constexpr uint8_t kCoarseOpaqueMesh=0x40u; // CPU dispatch mask, not the slot ABI
 inline constexpr uint32_t kCoarseCacheFlag=0x80000000u;
 inline constexpr uint32_t kCoarseWordsPerJob=4096u;
+inline constexpr uint32_t kBitRowsFlag=0x20000000u;
+inline constexpr bool bitRowKind(uint8_t k){return (k&(1u|4u|kCoarseOpaqueMesh|kCachedOpaqueMesh))==1u;}
 inline constexpr uint32_t kPlaneCompactFlag=0x40000000u;
 inline constexpr uint32_t kPlaneScanGroups=48u; // four consecutive planes per group
 inline constexpr uint32_t kPlaneWordsPerJob=3u+192u+192u*32u;

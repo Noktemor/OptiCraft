@@ -5,12 +5,13 @@ vec2 objectLightChannels(float packedValue){
     return vec2(floor(n/16.0),mod(n,16.0))/15.0;
 }
 float objectLightResponse(float x){return x/(4.0-3.0*x);}
+#include "local_light_chroma.glsl"
 vec3 objectLightmap(vec2 level,float ambient,vec3 normal){
     float nightVision=ambient>=4.0?.72:(ambient>=2.0?.48:0.0);
-    float skyIntensity=clamp(ambient-(ambient>=4.0?4.0:(ambient>=2.0?2.0:0.0)),0.0,1.0);
+    float skyIntensity=clamp(dimensionSkyAmbient(ambient)-(ambient>=4.0?4.0:(ambient>=2.0?2.0:0.0)),0.0,1.0);
     float sky=objectLightResponse(level.x)*skyIntensity;
     float block=objectLightResponse(level.y);
-    vec3 rgb=vec3(.03)+sky*vec3(.94,.97,1.0)+block*vec3(1.0,.85,.65);
+    vec3 rgb=vec3(.03)+sky*vec3(.94,.97,1.0)+block*localLightChroma(level.x,level.y)+dimensionBounce(ambient,sky,block);
     // Smooth normal-dependent shading for skeletal geometry; the light
     // sampled at the entity still comes from the physical voxel field.
     float face=.58+.42*max(normal.y,0.0)-.18*max(-normal.y,0.0);

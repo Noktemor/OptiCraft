@@ -15,8 +15,9 @@ namespace Config {
     constexpr float player_step_height = 0.5f;             // подъём без прыжка: полублок (ступеньки, плиты)
     constexpr float player_sneak_edge_drop = 0.6f;         // Shift: не шагать туда, где под ногами пусто глубже этого
     constexpr float player_fly_speed = 8.0f;
+    constexpr float player_fly_max_speed = 500.0f; // Ctrl while flying: traversal boost
     constexpr float double_jump_window_seconds = 0.35f;
-    // Бег: удержание Ctrl на земле при движении вперёд. Не работает при приседе и в полёте.
+    // Бег: удержание Ctrl на земле при движении вперёд. В полёте Ctrl включает отдельное ускорение.
     constexpr float player_sprint_speed_multiplier = 1.3f;
     constexpr float exhaustion_sprint_per_meter = 0.1f;   // бег тратит сытость в 10 раз быстрее ходьбы
     // Падение (Survival): первые fall_damage_safe_height блоков падения — без урона (как в

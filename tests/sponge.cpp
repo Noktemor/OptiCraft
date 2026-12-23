@@ -24,11 +24,13 @@ int main(){
     for(uint32_t seed=0;seed<256;++seed){
         auto chest=Block_Entity::make(Block_Entity_Type::Chest);
         Ocean_Loot::fill(chest,seed,-99,51,65);
-        int sponge=0,other=0;
+        int sponge=0,other=0,shards=0,crystals=0;
         for(const auto& stack:chest.slots){
             if(stack.type==Block_Types::Wet_Sponge)sponge+=stack.count;
+            else if(stack.type==Block_Types::Prismarine_Shard)shards+=stack.count;
+            else if(stack.type==Block_Types::Prismarine_Crystals)crystals+=stack.count;
             else if(!stack.is_empty())++other;
         }
-        assert(sponge==1 && other>=4 && other<=8);
+        assert(sponge==1 && other>=4 && other<=8 && shards>=4 && shards<=7 && crystals>=5 && crystals<=7);
     }
 }

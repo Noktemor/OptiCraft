@@ -1,4 +1,5 @@
 #include "world/lighting/Local_Block_Light_Cache.h"
+#include "utils/profiling/Mesh_Trace.h"
 #include "world/lighting/Chunk_Sky_Light.h"
 #include "world/lighting/Light_System.h"
 #include "world/lighting/Light_Live_Sky_Proof.h"
@@ -163,7 +164,8 @@ namespace {
         const auto& dim=gen.get_dimension();
         const uint32_t flags=uint32_t(dim.terrain)|(uint32_t(dim.ground)<<8)|
             (uint32_t(dim.has_sky_light)<<9)|(uint32_t(dim.single_biome)<<10)|
-            (uint32_t(dim.rivers)<<11)|(uint32_t(dim.sky_islands)<<12);
+            (uint32_t(dim.rivers)<<11)|(uint32_t(dim.sky_islands)<<12)|
+            (uint32_t(gen.get_hydrology_revision()==2)<<13);
         return {{gen.get_seed(),gen.get_generation_algorithm(),uint32_t(gen.get_dimension_id()),
             uint32_t(gen.get_biome()),flags,uint32_t(chunk.get_chunk_x()),uint32_t(chunk.get_chunk_y()),
             uint32_t(chunk.get_chunk_z())},gen.get_generation_folder()};
@@ -392,6 +394,9 @@ void Light_System::install_saved_roofs(Chunk& chunk){
 
 bool Light_System::finish_arrival(Chunk& chunk,glm::ivec3 key){
     OC_ZONE("LightSystem::finish arrival");
+    const bool tracing=Mesh_Trace::on();
+    const auto started=tracing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool deferred_block=tracing && chunk.has_resolved_light_candidate();
     install_saved_roofs(chunk);
     const bool deferred_sky=chunk.has_resolved_sky_candidate();
     const bool sky=adopt_resolved_sky_arrival(chunk);
@@ -421,6 +426,18 @@ bool Light_System::finish_arrival(Chunk& chunk,glm::ivec3 key){
             m_pending_sky_seams.insert(p);
         if((!owner.m_vulkan_primary||owner.capture_active()) && light_face_nonzero(chunk.get_light_grid(),face))
             near->mark_light_dirty();
+    }
+    if(tracing){
+        const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-started).count();
+        Mesh_Trace::point("org_light",key,block,sky,has_sky);
+        const unsigned raw=chunk.take_disk_trace_channels();
+        if(raw){
+            // Low bit block, next bit sky. Bit 2 of accepted means sky enabled.
+            const unsigned candidates=unsigned(deferred_block)|(unsigned(deferred_sky)<<1);
+            const unsigned accepted=unsigned(block)|(unsigned(sky)<<1)|(unsigned(has_sky)<<2);
+            Mesh_Trace::point("disk_light_owner",key,elapsed,(raw&3u)|(candidates<<2),accepted);
+        }
     }
     return sky||block;
 }
@@ -712,7 +729,7 @@ void Light_System::queue_sunlight_edit(int world_x, int world_y, int world_z) {
 }
 
 void Light_System::process_pending_sky_edits(size_t max_jobs) {
-    if (m_pending_sky_edits.empty() || max_jobs == 0) return;
+    if (m_pending_sky_edits.active_empty() || max_jobs == 0) return;
 
     const bool have_player = owner.m_player_chunk.x != std::numeric_limits<int>::min();
     const auto start = std::chrono::steady_clock::now();
@@ -1334,8 +1351,35 @@ void Light_System::advance_sky_seams(size_t limit,std::chrono::steady_clock::tim
     }
 }
 
+void Light_System::trace_work_state()noexcept{
+    const auto state=work_state();
+    if(state.has_dormant()!=m_trace_dormant){
+        m_trace_dormant=state.has_dormant();
+        Mesh_Trace::event("org_light_dormant",owner.m_chunk_lookup_identity,m_trace_dormant);
+    }
+    const auto mask=state.active_mask();
+    if(mask==m_trace_wave_mask)return;
+    const auto now=Checkpoint_Clock::now();
+    if(!m_trace_wave_mask){
+        if(++m_trace_wave_sequence==0)++m_trace_wave_sequence;
+        m_trace_wave_start=now;
+        Mesh_Trace::event("org_light_wave_open",owner.m_chunk_lookup_identity,m_trace_wave_sequence,mask);
+    }else if(state.stable()){
+        const auto us=std::chrono::duration_cast<std::chrono::microseconds>(now-m_trace_wave_start).count();
+        Mesh_Trace::event("org_light_wave_settled",owner.m_chunk_lookup_identity,m_trace_wave_sequence,us);
+    }else{
+        Mesh_Trace::event("org_light_wave_state",owner.m_chunk_lookup_identity,m_trace_wave_sequence,mask,
+            std::chrono::duration_cast<std::chrono::microseconds>(now-m_trace_wave_start).count());
+    }
+    m_trace_wave_mask=mask;
+}
+
 void Light_System::advance(std::chrono::steady_clock::time_point chunk_apply_start) {
     OC_ZONE("LightSystem::advance");
+    const bool trace=Mesh_Trace::on();
+    if(trace)trace_work_state();
+    struct WaveTraceEnd{Light_System* self;~WaveTraceEnd(){if(self)self->trace_work_state();}};
+    WaveTraceEnd waveEnd{trace?this:nullptr};
     process_local_block_light();
     if (owner.capture_active()) return;
 
@@ -1354,7 +1398,7 @@ void Light_System::advance(std::chrono::steady_clock::time_point chunk_apply_sta
     // User edits use a local, deferred relight job. It is separate from the full-column
     // direct-sun pass used when a chunk streams in, so a block edit never forces every
     // vertical chunk in its 32x32 column to rebuild its mesh.
-    if (!m_pending_sky_edits.empty()) process_pending_sky_edits(1);
+    if (!m_pending_sky_edits.active_empty()) process_pending_sky_edits(1);
     process_local_sky_light();
 
     const auto sky_start = std::chrono::steady_clock::now();
@@ -1514,10 +1558,58 @@ bool Light_System::checkpoint_before_unload(const Chunk& chunk,bool queued) noex
         if(!owner.m_chunk_io->enqueue_light_checkpoint(region,std::move(snapshot),receipt))return false;
         const bool sky=owner.m_world_generator&&owner.m_world_generator->get_dimension().has_sky_light;
         m_light_checkpoint_inflight=Checkpoint_In_Flight{key,uint8_t(Light_Save_Certificate::block_saved|
-            (sky?Light_Save_Certificate::sky_saved:0)),std::move(receipt)};
+            (sky?Light_Save_Certificate::sky_saved:0)),std::move(receipt),0,
+            chunk.get_instance_id(),chunk.get_blocks_version(),chunk.get_dirty_epoch()};
+        if(Mesh_Trace::on())Mesh_Trace::point("org_light_checkpoint_begin",key,
+            chunk.get_instance_id(),chunk.get_blocks_version(),chunk.get_dirty_epoch());
         return true;
     }catch(...){return false;}
 }
+Light_Local_Readiness::Pair Light_System::checkpoint_readiness(glm::ivec3 p)const noexcept{
+    using L=Light_Local_Readiness::State;
+    using namespace Light_Local_Readiness;
+    const auto global=work_state();
+    if(global.stable())return {};
+    constexpr int guard=1,reach=2,side=Config::chunk_size;
+    static_assert(Config::chunk_height==side);
+    const auto lo=[](int x){return (int64_t(x)-guard)*side;};
+    const auto hi=[](int x){return (int64_t(x)+guard+1)*side-1;};
+    const int64_t x0=lo(p.x),y0=lo(p.y),z0=lo(p.z),x1=hi(p.x),y1=hi(p.y),z1=hi(p.z);
+    if(std::min({x0,y0,z0})<INT32_MIN||std::max({x1,y1,z1})>INT32_MAX)return {L::Unknown,L::Unknown};
+    size_t budget=64;
+    Pair result;
+    const auto near3=[&](glm::ivec3 k){return near(k.x,p.x,reach)&&near(k.y,p.y,reach)&&near(k.z,p.z,reach);};
+    const auto near2=[&](glm::ivec3 k){return near(k.x,p.x,reach)&&near(k.z,p.z,reach);};
+    if(global.block_pending()){
+        result.block=bounded(m_chunks_pending_block_light,budget,near3);
+        if(m_block_light_seed_progress&&near3(m_block_light_seed_progress->chunk))result.block=L::Pending;
+        if(result.block!=L::Pending)result.block=merge(result.block,m_block_light_frontier.readiness(budget,
+            [&](const auto& k){return near(k.cx,p.x,reach)&&near(k.cy,p.y,reach)&&near(k.cz,p.z,reach);}));
+        if(result.block!=L::Pending)result.block=merge(result.block,m_local_block_light.readiness(
+            {int(x0),int(y0),int(z0),int(x1),int(y1),int(z1)},budget));
+        if(result.block!=L::Pending)result.block=merge(result.block,bounded(m_fluid_light_regions,budget,[&](const auto& item){
+            const auto& k=item.first;const int64_t r=int64_t(item.second)+3;
+            const int64_t x=int64_t(k.x)*4+2,y=int64_t(k.y)*4+2,z=int64_t(k.z)*4+2;
+            return x-r<=x1&&x+r>=x0&&y-r<=y1&&y+r>=y0&&z-r<=z1&&z+r>=z0;
+        }));
+        if(!m_fluid_light_queue.empty()&&m_fluid_light_regions.empty())result.block=merge(result.block,L::Unknown);
+    }
+    if(global.sky_pending()){
+        // Column tasks have an unbounded vertical direct-sun dependency, but
+        // horizontal propagation falls by at least one per voxel.
+        for(int dz=-reach;dz<=reach;++dz)for(int dx=-reach;dx<=reach;++dx){
+            const int x=p.x+dx,z=p.z+dz;
+            const auto key=sunlight_column_key(x,z);
+            if(m_columns_pending_sky_recompute.contains(key)||m_sky_column_slices.active_key()==key||
+               m_pending_sky_edits.active_contains(x,z))result.sky=L::Pending;
+        }
+        if(result.sky!=L::Pending)result.sky=merge(result.sky,bounded(m_pending_sky_seams,budget,near2));
+        if(result.sky!=L::Pending)result.sky=merge(result.sky,m_local_sky_light.readiness(
+            {int(x0),int(y0),int(z0),int(x1),int(y1),int(z1)},budget));
+    }
+    return result;
+}
+
 void Light_System::advance_light_checkpoints(std::chrono::steady_clock::time_point start){
     using namespace std::chrono;
     const auto now=Checkpoint_Clock::now();
@@ -1527,7 +1619,16 @@ void Light_System::advance_light_checkpoints(std::chrono::steady_clock::time_poi
         const auto& request=*m_light_checkpoint_inflight;
         const auto saved=request.receipt->channels.load(std::memory_order_acquire);
         if(saved==Light_Save_Certificate::pending)return;
-        if((saved&request.required)!=request.required&&owner.get_chunk(request.key.x,request.key.y,request.key.z))
+        const auto* c=owner.get_chunk(request.key.x,request.key.y,request.key.z);
+        const bool same=c&&c->get_instance_id()==request.instance&&
+            c->get_blocks_version()==request.blocks&&c->get_dirty_epoch()==request.dirty;
+        if(Mesh_Trace::on())Mesh_Trace::point("org_light_checkpoint_receipt",request.key,saved,request.required,same);
+        // The durable proof describes its immutable halo snapshot. An edit
+        // or reload while IO was in flight must not credit that old receipt
+        // as readiness of the current local revision. A later dirty event
+        // usually already queued it; explicitly re-arm if it did not.
+        if(c&&!same)queue_light_checkpoint(request.key,now);
+        else if(c&&(saved&request.required)!=request.required)
             queue_light_checkpoint(request.key,now+seconds(1<<request.attempts),request.attempts+1);
         m_light_checkpoint_inflight.reset();
     }
@@ -1545,6 +1646,16 @@ void Light_System::advance_light_checkpoints(std::chrono::steady_clock::time_poi
         m_light_checkpoint_pending.erase(p);queue.pop_front();
         const auto* c=owner.get_chunk(p.x,p.y,p.z);
         if(!c)continue;
+        const auto ready=checkpoint_readiness(p);
+        if(Mesh_Trace::on())Mesh_Trace::point("org_light_local_ready",p,
+            int(ready.block)|(int(ready.sky)<<2),c->get_instance_id(),c->get_dirty_epoch());
+        const bool sky=owner.m_world_generator&&owner.m_world_generator->get_dimension().has_sky_light;
+        if(Light_Local_Readiness::postpone(ready,sky)){
+            // The result is not a failed certificate, merely unfinished local
+            // propagation. Unknown still takes the exact writer-proof path.
+            queue_light_checkpoint(p,now+milliseconds(50),request.attempts);
+            continue;
+        }
         const auto before=m_save_halo;
         if(!checkpoint_before_unload(*c,true)){
             queue_light_checkpoint(p,now+milliseconds(250<<request.attempts),request.attempts+1);
@@ -1559,6 +1670,8 @@ void Light_System::advance_light_checkpoints(std::chrono::steady_clock::time_poi
 }
 
 void Light_System::clear() {
+    if(m_trace_wave_mask&&Mesh_Trace::on())Mesh_Trace::event("org_light_wave_cancelled",owner.m_chunk_lookup_identity,m_trace_wave_sequence,m_trace_wave_mask);
+    m_trace_wave_mask=0;m_trace_dormant=false;
     m_light_sources.clear(); m_torch_sources.clear(); m_chunks_pending_block_light.clear();
     m_light_checkpoint_queue.clear();m_light_checkpoint_pending.clear();m_light_checkpoint_inflight.reset();
     m_block_light_seed_progress.reset(); m_block_light_frontier.clear();
@@ -1625,7 +1738,7 @@ void Light_System::arrival_column(glm::ivec3 p) {
     }
 }
 void Light_System::arrival_sources(glm::ivec3 position,const Chunk_Block_Grid& blocks,
-                                   std::span<const Block_ID> unpacked) {
+                                   std::span<const Block_ID> unpacked,const Arrival_Source_Masks::Prepared* prepared) {
     OC_ZONE("LightSystem::arrival_sources");
     const auto& registry=Block_Registry::get_instance();
     const auto* emission=registry.light_emission_table();
@@ -1633,7 +1746,12 @@ void Light_System::arrival_sources(glm::ivec3 position,const Chunk_Block_Grid& b
     std::vector<uint16_t> found_sources,found_torches;
     const auto interesting=[&](Block_ID id){return size_t(id)<capacity &&
         (emission[id]||Torch_Flame::active(static_cast<Block_Types>(id)));};
-    if(blocks.any_used_block(interesting)){
+    if(prepared){
+        found_sources.reserve(prepared->emitterCount);found_torches.reserve(prepared->torchCount);
+        Arrival_Source_Masks::Prepared::visit(prepared->emit,[&](uint16_t i){found_sources.push_back(i);});
+        Arrival_Source_Masks::Prepared::visit(prepared->torch,[&](uint16_t i){found_torches.push_back(i);});
+        if(Mesh_Trace::on())Mesh_Trace::point("org_arrival_sources",position,found_sources.size(),found_torches.size(),1);
+    }else if(blocks.any_used_block(interesting)){
         if(unpacked.size()!=Chunk_Block_Grid::voxel_count){
             static thread_local std::array<Block_ID,Chunk_Block_Grid::voxel_count> scratch;
             blocks.unpack(scratch.data());unpacked=scratch;
@@ -1689,7 +1807,23 @@ void Light_System::block_changed(glm::ivec3 pos,Block_Types old_type,Block_Types
     else it->second=std::max<uint8_t>(it->second,static_cast<uint8_t>(radius));
 }
 bool Light_System::advance_capture(size_t columns) {
+    const bool trace=Mesh_Trace::on();
+    if(trace)trace_work_state();
+    struct WaveTraceEnd{Light_System* self;~WaveTraceEnd(){if(self)self->trace_work_state();}};
+    WaveTraceEnd waveEnd{trace?this:nullptr};
+    // Capture pauses the regular tick, so it must service every active
+    // propagation producer itself. A dormant unloaded edit is not live work.
+    if(!m_fluid_light_queue.empty())drain_fluid_edits();
     if(!m_local_block_light.empty()){process_local_block_light();return false;}
+    if(owner.m_world_generator&&!owner.m_world_generator->get_dimension().has_sky_light){
+        m_columns_pending_sky_recompute.clear();m_pending_sky_seams.clear();
+        m_sky_column_slices.clear();m_pending_sky_edits.clear();m_local_sky_light.clear();
+    }else if(!m_pending_sky_edits.active_empty()){
+        // Coalesce pending edits before starting the final local scratch
+        // field; capture has no live input stream to keep this queue growing.
+        process_pending_sky_edits(std::max<size_t>(1,columns));
+        if(!m_pending_sky_edits.active_empty())return false;
+    }
     std::unordered_set<uint64_t> batch;
     if(m_sky_column_slices.active()){
         m_sky_column_slices.advance(Config::world_height_chunks,std::chrono::steady_clock::time_point::max(),
@@ -1703,6 +1837,10 @@ bool Light_System::advance_capture(size_t columns) {
     if(!m_columns_pending_sky_recompute.empty())return false;
     advance_sky_seams(columns,std::chrono::steady_clock::time_point::max());
     if(!m_pending_sky_seams.empty())return false;
+    if(!m_local_sky_light.empty()){
+        process_local_sky_light();
+        if(!m_local_sky_light.empty())return false;
+    }
     relight_block_light_new_chunks();
-    return m_chunks_pending_block_light.empty() && !m_block_light_seed_progress && m_block_light_frontier.empty();
+    return work_state().stable();
 }

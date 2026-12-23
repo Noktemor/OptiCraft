@@ -13,7 +13,11 @@ layout(std430,set=0,binding=2) readonly buffer MaterialTable {Material materials
 layout(std430,set=0,binding=3) readonly buffer FaceTable {FaceUv faceUvs[];};
 layout(std430,set=0,binding=4) readonly buffer MetaBytes {uint metadata[];};
 layout(std430,set=0,binding=5) readonly buffer LightBytes {uint lightWords[];};
-layout(std430,set=2,binding=0) readonly buffer SceneClock {uvec4 sceneHeader;};
+layout(std430,set=2,binding=0) readonly buffer SceneClock {
+    uvec4 sceneHeader;
+    layout(offset=1584) ivec4 chestHeader;
+    ivec4 chestCells[4]; // xyz world cell; w material
+};
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 layout(location=0) out vec2 vTileUv;
 layout(location=2) out vec4 vAtlasRect;
@@ -59,6 +63,15 @@ void main(){
     uint rx=x^(rep&1u),ry=y^((rep>>1u)&1u),rz=z^((rep>>2u)&1u);
     uint index=(ry*32u+rz)*32u+rx;
     ChunkSlot own=slots[slot];
+    if ((id==50u||id==983u) && surfaceLod==0u) {
+        const ivec4 cell=ivec4(own.origin.xyz+ivec3(x,y,z),int(id));
+        for(int i=0;i<chestHeader.x;++i)if(all(equal(cell,chestCells[i]))) {
+            // Every vertex of this exact 1x1 quad leaves the clip volume;
+            // it cannot write stale depth even with early_fragment_tests.
+            gl_Position=vec4(2.0,2.0,2.0,1.0);
+            return;
+        }
+    }
     appearance=chunkAppearance(own.source.w,sceneHeader);
     uint metaBase=voxelIndirect(own.origin.w)?uint(own.zb.z):slot*8192u;
     uint packedMeta=VOXEL_WORD(metadata,metaBase,index>>2u,own.origin.w,VOXEL_UNIFORM_META);

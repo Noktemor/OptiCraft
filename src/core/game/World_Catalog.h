@@ -14,7 +14,7 @@ struct World_Info {
     std::string detail;   // "name (папка, дата)"
     std::string detail2;  // "Survival, Classic, seed N"
 };
-inline constexpr std::uint32_t generation_algorithm = 6;
+inline constexpr std::uint32_t generation_algorithm = 9;
 std::filesystem::path world_path(const std::string& directory);
 std::string now_string();
 std::vector<World_Info> list_worlds();

@@ -1,0 +1,12 @@
+setblock 24 96 42 minecraft:redstone_block
+setblock 36 96 40 minecraft:redstone_block
+setblock 3 96 72 minecraft:redstone_block
+setblock 22 108 40 minecraft:redstone_block
+setblock 40 108 36 minecraft:redstone_block
+setblock 8 108 67 minecraft:redstone_block
+setblock 24 120 38 minecraft:redstone_block
+setblock 44 120 40 minecraft:redstone_block
+setblock 13 120 72 minecraft:redstone_block
+setblock 26 132 40 minecraft:redstone_block
+setblock 40 132 44 minecraft:redstone_block
+setblock 8 132 77 minecraft:redstone_block

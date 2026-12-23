@@ -8,7 +8,9 @@
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 
+#ifndef GLM_ENABLE_EXPERIMENTAL
 #define GLM_ENABLE_EXPERIMENTAL
+#endif
 #include "mobs/Mob_Model.h"
 #include <cctype>
 #include "utils/logging/Logger.h"

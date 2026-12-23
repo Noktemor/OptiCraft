@@ -27,8 +27,11 @@
 #include "world/crafting/Smelting.h"
 #include "world/crafting/Infusion.h"
 #include "world/enchanting/Enchanting.h"
+#include "world/enchanting/Fading_Trace.h"
 #include "world/enchanting/Anvil.h"
 #include "world/blocks/Cake_Rules.h"
+#include "world/survey/Survey_Copy.h"
+#include "world/survey/Survey_Enlarge.h"
 #include "entities/player/Inventory.h"
 #include "entities/player/Item_Stack_Transfer.h"
 
@@ -38,6 +41,7 @@ public:
         m_entity = &entity;
         m_anvil_name.reset();
         invalidate_anvil_display();
+        m_survey_display.clear();
     }
 
     // Не очищать источник, пока остаток не принят инвентарём или его резервом.
@@ -53,6 +57,7 @@ public:
         m_entity=nullptr;
         m_anvil_name.reset();
         invalidate_anvil_display();
+        m_survey_display.clear();
     }
     bool has_detached_cursor() const noexcept { return !m_entity&&!m_carried.is_empty(); }
 
@@ -80,9 +85,23 @@ public:
     // в HUD, до фактического клика) — пусто, если рецепт не подобрался.
     Item_Stack peek_crafting_output() const {
         if (!has_output_slot()) return {};
+        if(const auto copy=Survey_Copy::plan(m_entity->slots))return m_entity->slots[copy->source];
         const Recipe* recipe = find_matching_recipe();
         if (!recipe) return {};
         return Item_Stack{ recipe->output_type, recipe->output_count };
+    }
+
+    bool has_survey_enlarge_pattern() const noexcept {
+        return has_output_slot()&&Survey_Enlarge::ingredients(m_entity->slots);
+    }
+    Item_Stack survey_enlarge_preview(const Survey_Map::Store& maps,unsigned dim) const {
+        return has_output_slot()?Survey_Enlarge::preview(m_entity->slots,maps,dim):Item_Stack{};
+    }
+    uint64_t remember_survey_enlarge(const Survey_Map::Store& maps,unsigned dim) {
+        return has_output_slot()?m_survey_display.remember(m_entity->slots,maps,dim):0;
+    }
+    uint32_t take_survey_enlarge(Survey_Map::Store& maps,unsigned dim,Inventory& bag,bool shift,uint64_t token) {
+        return has_output_slot()?m_survey_display.take(m_entity->slots,maps,dim,m_carried,bag,shift,token):0;
     }
 
     Anvil::Offer anvil_offer() const {
@@ -119,9 +138,12 @@ public:
         const bool creative=inventory.get_mode()==Game_Mode::Creative;
         try {
             auto o=anvil_offer();
-            if(o.result.is_empty() || o.result.count!=1 || o.cost<=0 || o.donor_count<0 ||
-                (o.donor_count>0 && (m_entity->slots[1].is_empty() || m_entity->slots[1].count<o.donor_count)) ||
-                (!creative&&inventory.xp_level()<o.cost)) return false;
+            const auto& input=m_entity->slots[0];
+            const bool whole_stack_rename=o.rename_only&&o.donor_count==0&&m_entity->slots[1].is_empty()&&
+                Anvil::ordinary_stack_rename_target(input)&&Anvil::ordinary_stack_rename_target(o.result)&&
+                o.result.type==input.type&&o.result.count==input.count;
+            if(!o.payable(inventory.xp_level(),creative) || (Anvil::ordinary_stack_rename_target(input)?!whole_stack_rename:o.result.count!=1) || o.donor_count<0 ||
+                (o.donor_count>0 && (m_entity->slots[1].is_empty() || m_entity->slots[1].count<o.donor_count))) return false;
             // После успешной выдачи остаются только гарантированные операции владельца симуляции.
             if(quick){if(!inventory.try_add_stack_exact(o.result))return false;}
             else m_carried=std::move(o.result);
@@ -138,10 +160,14 @@ public:
     }
     Item_Stack get_carried() const { return m_carried; }
     bool has_carried() const { return !m_carried.is_empty(); }
+    // An accepted click transferred this actual stack to the player,
+    // including when the former container has since been detached.
+    bool retire_fading_cursor_after_death() noexcept { return Fading_Trace::erase_owned(m_carried); }
 
     // index — как описано в комментарии класса. paired — вторая половина двойного
     // сундука (см. Chunk_Manager::get_paired_block_entity), может быть nullptr.
-    void click_slot(size_t index, Inventory& inventory, Block_Entity* paired = nullptr, bool right = false) {
+    void click_slot(size_t index, Inventory& inventory, Block_Entity* paired = nullptr, bool right = false,
+                    Recipe_Craft_Notice notice={}) {
         if (!m_entity) return;
         if (paired == m_entity) paired = nullptr;
 
@@ -150,7 +176,7 @@ public:
 
         if (m_entity->type==Block_Entity_Type::Anvil && index==k_output_slot) {take_anvil_output(inventory,false);return;}
         if (has_output_slot() && index == get_output_slot_index()) {
-            click_crafting_output();
+            click_crafting_output(notice);
             return;
         }
 
@@ -222,17 +248,24 @@ public:
 
     // Shift+ЛКМ: из контейнера — в сумку игрока, из сумки — в контейнер (оба режима).
     // index — как в click_slot.
-    void quick_move(size_t index, Inventory& inventory, Block_Entity* paired = nullptr) {
+    void quick_move(size_t index, Inventory& inventory, Block_Entity* paired = nullptr,
+                    Recipe_Craft_Notice notice={}) {
         if (!m_entity) return;
         if (paired == m_entity) paired = nullptr;
 
         if (m_entity->type==Block_Entity_Type::Anvil && index==k_output_slot) {take_anvil_output(inventory,true);return;}
         if (has_output_slot() && index == get_output_slot_index()) {
             for (int guard = 0; guard < 64; ++guard) {
+                if(const auto copy=Survey_Copy::plan(m_entity->slots)){
+                    if(!inventory.try_add_stack_exact(m_entity->slots[copy->source]))return;
+                    m_entity->slots[copy->blank]={};
+                    continue;
+                }
                 const Recipe* recipe = find_matching_recipe();
                 if (!recipe) return;
                 if (!inventory.try_add_stack_exact({recipe->output_type, recipe->output_count})) return;
                 Cake_Rules::pay_grid(recipe->output_type,m_entity->slots);
+                notice(recipe);
             }
             return;
         }
@@ -303,6 +336,7 @@ public:
 private:
     Block_Entity* m_entity = nullptr;
     Item_Stack m_carried;
+    Survey_Enlarge::Displayed_Offer m_survey_display;
     std::optional<std::string> m_anvil_name;
     struct Anvil_Display { Item_Stack input, donor; std::optional<std::string> name; };
     std::optional<Anvil_Display> m_anvil_display;
@@ -329,15 +363,16 @@ private:
         return recipe&&Cake_Rules::valid_grid(recipe->output_type,grid)?recipe:nullptr;
     }
 
-    void click_crafting_output() {
+    void click_crafting_output(Recipe_Craft_Notice notice) {
         // Как в Minecraft: клик по слоту результата ничего туда не кладёт — только
         // забирает готовый предмет (и только если рука пуста или там уже лежит то же
         // самое и есть место), одновременно списывая по 1 штуке каждого ингредиента
         // из сетки. Само устройство рецептов — см. Recipe_Registry.
-        const Recipe* recipe = find_matching_recipe();
-        if (!recipe) return;
+        const auto copy=Survey_Copy::plan(m_entity->slots);
+        const Recipe* recipe=copy?nullptr:find_matching_recipe();
+        if(!copy&&!recipe)return;
 
-        Item_Stack result{ recipe->output_type, recipe->output_count };
+        Item_Stack result=copy?m_entity->slots[copy->source]:Item_Stack{recipe->output_type,recipe->output_count};
         if (result.is_empty() || result.count > max_stack_for(result.type)) return;
         if (!m_carried.is_empty() &&
             !(Item_Stack_Transfer::same(m_carried, result) &&
@@ -345,13 +380,15 @@ private:
             return; // рука занята чем-то несовместимым — забрать некуда
         }
 
-        Cake_Rules::pay_grid(recipe->output_type,m_entity->slots);
+        if(copy)m_entity->slots[copy->blank]={};
+        else Cake_Rules::pay_grid(recipe->output_type,m_entity->slots);
 
         if (m_carried.is_empty()) {
             m_carried = std::move(result);
         } else {
             m_carried.count += result.count;
         }
+        notice(recipe);
     }
 };
 

@@ -1,4 +1,5 @@
 #include "world/chunks/Chunk_Stream_Window.h"
+#include "world/chunks/Visual_Render_Distance.h"
 #include "world/chunks/Gpu_World_Streaming_Policy.h"
 #include "world/chunks/Gpu_World_Distances.h"
 #include <cassert>
@@ -8,6 +9,12 @@
 
 int main() {
     using namespace Gpu_World_Streaming;
+    static_assert(Visual_Render_Distance::clamp(48)==16);
+    static_assert(Visual_Render_Distance::clamp(16)==16);
+    static_assert(Visual_Render_Distance::clamp(1)==Config::render_distance_min);
+    static_assert(Visual_Render_Distance::effective(48,48,true)==16);
+    static_assert(Visual_Render_Distance::interactive(48,true)==8);
+    static_assert(Visual_Render_Distance::interactive(48,false)==16);
     // At every render distance, the X/Z window is a full square. Y must not
     // contract as a function of the X/Z ring (the old large-radius bug).
     for (int radius : {2, 4, 15, 23, 24, 32, 35, 48}) {

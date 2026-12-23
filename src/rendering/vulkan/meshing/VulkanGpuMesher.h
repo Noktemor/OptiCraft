@@ -4,6 +4,7 @@
 #include "rendering/vulkan/streaming/GpuWorldCore.h"
 #include <vulkan/vulkan.h>
 #include <array>
+#include <memory>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -36,6 +37,7 @@ struct GpuMesherBuffers {
     // 8 packed byte metadata, 9 packed light bytes, 10 batch-private rectangle cache.
     uint32_t cacheRectsPerJob=0;
     bool coarseCache=false; // optional 4096 uints/job after rectangle cache
+    bool bitRows=false; // exact jobs reuse the mutually exclusive coarse scratch
     bool planeCompaction=false; // optional indirect arguments, list, visibility rows
 };
 
@@ -52,7 +54,8 @@ public:
                     std::span<const uint32_t> countSpv,
                     std::span<const uint32_t> emitSpv,
                     std::span<const uint32_t> finalizeSpv,
-                    std::span<const uint32_t> publishSpv);
+                    std::span<const uint32_t> publishSpv,VkPipelineCache cache=VK_NULL_HANDLE,
+                    const VulkanGpuMesher* sharedProgramsFrom=nullptr);
     void shutdown(); // must be called AFTER GPU work referencing these pipelines completes
 
     // Caller has uploaded chunk-slot table, neighbor data, dispatch indices and
@@ -73,8 +76,25 @@ public:
         descriptorSet_=frameDescriptors_.select(device_,frame,epoch,{0,8,9},buffers,sizes);
     }
 private:
+    // Immutable compute programs and their exact layout are device-owned but
+    // shared by batch instances. Storage buffers and descriptor sets remain
+    // independent; callers of the sharing path supply identical SPIR-V.
+    struct Programs {
+        VkDevice device=VK_NULL_HANDLE;
+        VkDescriptorSetLayout descriptors=VK_NULL_HANDLE;
+        VkPipelineLayout layout=VK_NULL_HANDLE;
+        std::array<VkPipeline,4> pipelines{};
+        ~Programs(){
+            if(!device)return;
+            for(auto p:pipelines)if(p)vkDestroyPipeline(device,p,nullptr);
+            if(layout)vkDestroyPipelineLayout(device,layout,nullptr);
+            if(descriptors)vkDestroyDescriptorSetLayout(device,descriptors,nullptr);
+        }
+    };
+    std::shared_ptr<Programs> programs_;
     struct Params { uint32_t firstJob, totalJobs, cacheCapacity, fastBasePlusOne=0; };
     void dispatchMeshes(VkCommandBuffer cmd, uint32_t jobs, VkPipeline pipeline, std::span<const uint8_t> kinds) const;
+    void recordBitRows(VkCommandBuffer cmd,uint32_t jobs,std::span<const uint8_t> kinds) const;
     void recordCoarseCache(VkCommandBuffer cmd,uint32_t jobs,std::span<const uint8_t> kinds) const;
     void recordPlaneCompaction(VkCommandBuffer cmd,uint32_t jobs,std::span<const uint8_t> kinds) const;
     void resetCounts(VkCommandBuffer cmd, uint32_t jobs) const;

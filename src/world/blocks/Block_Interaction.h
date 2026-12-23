@@ -9,10 +9,12 @@
 #include <vector>
 #include "physics/Raycast.h"
 #include "world/blocks/Broken_Block_Effects.h"
+#include "world/blocks/Coffer_Gas.h"
 #include "world/blocks/Block_Types.h"
 #include "entities/player/Inventory.h" // Item_Stack
 
 class Chunk_Manager;
+class Logic_Manager;
 class Input_Manager;
 class Renderer;
 class Player;
@@ -42,6 +44,7 @@ struct Broken_Block_Event {
     uint8_t effects_cursor = 0; // retained until mandatory secondary effects finish
     uint8_t previous_meta = 0;
     bool disarmed_tension = false;
+    bool release_stone_borer = false; // one committed ordinary Survival break
 };
 
 struct Block_Sound_Event { glm::ivec3 position; Block_Types type; bool toggle=false; bool placed=false; };
@@ -64,7 +67,7 @@ public:
                 Dropped_Item_Manager& items,
                 float entity_hit_distance = -1.0f,
                 const std::function<std::optional<bool>(glm::ivec3)>& assemble_golem={},
-                bool* unused_secondary_click=nullptr);
+                bool* unused_secondary_click=nullptr,Logic_Manager* logic=nullptr);
 
     const Raycast_Hit& get_current_hit() const { return m_current_hit; }
     bool has_target() const { return m_current_hit.hit; }
@@ -136,9 +139,15 @@ public:
     // «зависла» бы на прежнем значении.
     std::optional<Block_Sound_Event> take_sound_event() { auto e=m_sound_event; m_sound_event.reset(); return e; }
     void cancel_actions();
+    void tick_coffer_gas(float dt) noexcept {m_coffer_vents.tick(dt);}
+    std::optional<Coffer_Gas::Vent> take_coffer_vent() noexcept {return std::exchange(m_coffer_vent,std::nullopt);}
+    const auto& coffer_vents()const noexcept{return m_coffer_vents;}
+    void clear_coffer_gas() noexcept {m_coffer_vent.reset();m_coffer_vents={};}
 
 private:
     std::optional<Block_Sound_Event> m_sound_event;
+    std::optional<Coffer_Gas::Vent> m_coffer_vent;
+    Coffer_Gas::Vents m_coffer_vents;
     Raycast_Hit m_current_hit;
     float m_action_cooldown = 0.0f;
     static constexpr float k_action_delay = 0.15f;

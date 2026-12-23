@@ -11,6 +11,9 @@ struct alignas(16) GpuFrustum {
     static GpuFrustum fromVulkanViewProjection(const float* columnMajor16);
     // Reference implementation for tests and conservative diagnostic checks.
     bool containsChunk(int32_t x, int32_t y, int32_t z, float side = 32.f) const noexcept;
+    // Only for optional same-frame geometry. Input is section coordinates,
+    // not voxel origin. With uncertainty, keep the candidate.
+    bool maybeContainsFirstSection(int32_t x,int32_t y,int32_t z) const noexcept;
 };
 static_assert(sizeof(GpuFrustum) == 96);
 } // namespace OptiCraft::Vulkan

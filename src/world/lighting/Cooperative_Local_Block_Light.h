@@ -1,4 +1,5 @@
 #pragma once
+#include "world/lighting/Light_Local_Readiness.h"
 #include "world/lighting/Light_Optical_Mask.h"
 #include "world/lighting/Light_Block_Wave.h"
 
@@ -59,6 +60,15 @@ public:
     void clear() { m_pending.clear();m_order.clear();m_work.reset(); }
     [[nodiscard]] bool empty() const {return m_pending.empty()&&!m_work;}
     [[nodiscard]] size_t pending() const {return m_pending.size()+(m_work?1u:0u);}
+    Light_Local_Readiness::State readiness(Box target,size_t& budget)const noexcept{
+        using namespace Light_Local_Readiness;
+        if(m_work){
+            if(!budget)return State::Unknown;
+            --budget;if(m_work->box.depends_on(target))return State::Pending;
+        }
+        return bounded(m_pending,budget,[&](const auto& item){return item.second.depends_on(target);});
+    }
+
 
     void enqueue(Key key, Box box) {
         if (box.x0>box.x1 || box.y0>box.y1 || box.z0>box.z1) return;

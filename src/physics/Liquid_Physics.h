@@ -33,6 +33,12 @@ namespace Liquid_Physics {
         glm::vec3 flow{0.0f};         // течение, блоков/с (только горизонталь)
     };
 
+    bool point_in_water(const Chunk_Manager& chunks,glm::vec3 point);
+    // Gameplay immersion for mining at the actual logical eye, not camera interpolation.
+    bool eye_below_mining_waterline(const Chunk_Manager& chunks,glm::vec3 eye);
+    // True water volume for the player-only horizontal boot effect, not generic wetness.
+    bool tide_tread_water(const Chunk_Manager& chunks,const glm::vec3& feet,float height);
+
     // feet — ноги тела (низ коллизии), height — его высота.
     Sample sample(const Chunk_Manager& chunks, const glm::vec3& feet, float height);
 
@@ -55,6 +61,7 @@ namespace Liquid_Physics {
 
         // Возвращает, сколько раз за шаг сработало утопление (обычно 0 или 1).
         int tick(float dt, bool head_in_liquid, float max_air);
+        int tick_with_helmet(float dt, bool head_in_liquid, float max_air, int breath_level);
         int tick_resident(float dt, bool known, bool wet, float max_air) { return known ? tick(dt,wet,max_air) : 0; }
         bool is_drowning() const { return air <= 0.0f; }
     };

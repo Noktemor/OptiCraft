@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -13,6 +14,9 @@
 #include <mutex>
 #include "world/storage/Checkpoint_Integrity.h"
 #include "world/storage/Checkpoint_Region_Source.h"
+#include "world/storage/Checkpoint_Sidecar_Capture.h"
+#include "world/storage/Checkpoint_Publication_Lane.h"
+#include "utils/profiling/Save_Phase_Trace.h"
 #include "world/storage/Atomic_File.h"
 #if defined(__linux__)
 #include <sys/ioctl.h>
@@ -38,6 +42,7 @@ class World_Checkpoint {
     mutable std::mutex diagnostic_mutex_;
     mutable std::optional<Checkpoint_Integrity::Digest> diagnostic_base_;
     mutable std::future<bool> background_; // lifecycle owner alone starts, polls and joins
+    mutable Checkpoint_Publication_Lane publication_lane_;
     void set_diagnostic_base(std::optional<Checkpoint_Integrity::Digest> value) const {
         std::lock_guard lock(diagnostic_mutex_);
         diagnostic_base_=value;
@@ -208,7 +213,8 @@ class World_Checkpoint {
     static bool copy_tree(const Path& from, const Path& to, bool legacy = false,
                           bool reuse = false, bool top = true, bool durable = true,
                           const Checkpoint_Region_Sources* deferred_regions = nullptr,
-                          const Path& relative = {}) {
+                          const Path& relative = {},const Path* skip_file=nullptr,const Path* skip_positions=nullptr,
+                          std::span<const Checkpoint_Sidecar_Capture::File> skip_sidecars={}) {
         namespace fs = std::filesystem;
         std::error_code ec;
         if (!fs::is_directory(fs::symlink_status(from,ec)) || ec) return false;
@@ -247,9 +253,10 @@ class World_Checkpoint {
             if (excluded(name,legacy)) continue;
             const auto status = it->symlink_status(ec);
             if (ec) return false;
-            const auto child = deferred_regions ? relative/name : Path{};
+            const auto child = (deferred_regions||skip_file||skip_positions||!skip_sidecars.empty()) ? relative/name : Path{};
+            if((skip_file&&child==*skip_file)||(skip_positions&&child==*skip_positions)||Checkpoint_Sidecar_Capture::skip_deferred_sidecar(child,skip_sidecars)){if(!fs::is_regular_file(status))return false;continue;}
             if (fs::is_directory(status)) {
-                if (!copy_tree(it->path(),to/name,false,reuse,false,durable,deferred_regions,child)) return false;
+                if (!copy_tree(it->path(),to/name,false,reuse,false,durable,deferred_regions,child,skip_file,skip_positions,skip_sidecars)) return false;
             } else if (fs::is_regular_file(status)) {
                 if (deferred_regions && deferred_regions->contains(child)) continue;
                 if (reuse && same_large_file(it->path(),to/name)) {
@@ -360,6 +367,7 @@ public:
     ~World_Checkpoint() { close(); }
     void close() {
         wait_background(); // never release the world lock while publication is in flight
+        publication_lane_.stop();
         if (lock_ >= 0) {
 #ifdef _WIN32
             ::_close(lock_);
@@ -402,7 +410,13 @@ public:
                 p = current(root_);
                 i = select(root_,p,true);
             }
-            if (i >= 0 && restore_work(i,p)) return true;
+            if (i >= 0 && restore_work(i,p)) {
+                // Thread creation belongs to world opening, not the autosave
+                // pause. If resources are unavailable keep the old safe path.
+                const char* worker=std::getenv("OPTICRAFT_AUTOSAVE_PERSISTENT_WORKER");
+                if(!worker||worker[0]!='0')(void)publication_lane_.start();
+                return true;
+            }
             close(); return false;
         } catch (...) { close(); return false; }
     }
@@ -437,43 +451,105 @@ public:
         if (!background_.valid()) return std::nullopt;
         try { return background_.get(); } catch (...) { return false; }
     }
-    bool start_background(Checkpoint_Region_Sources regions) const {
+    bool start_background(Checkpoint_Region_Sources regions,
+            std::optional<Checkpoint_Sidecar_Capture::File> map_override={},
+            std::optional<Checkpoint_Sidecar_Capture::File> positions_override={},
+            std::vector<Checkpoint_Sidecar_Capture::File> sidecar_overrides={},
+            std::function<bool(const Path&)> region_overlay={}) const {
         if (lock_<0 || background_.valid()) return false;
         const auto stage=staging();
         try {
+            Save_Phase_Trace::Timer trace("org_save_stage_detail",1);
             std::error_code ec;
-            std::filesystem::remove_all(stage,ec);
-            // Сторонние файлы захватываем под барьером. Большие OPCR-файлы
-            // читаются отдельно, уже после возобновления симуляции.
-            if (ec || !has_metadata(working()) ||
-                !copy_tree(working(),stage,false,false,true,false,&regions)) {
+            if(!has_metadata(working()))return false;
+            const char* flag=std::getenv("OPTICRAFT_AUTOSAVE_RAM_CAPTURE");
+            using namespace Checkpoint_Sidecar_Capture;
+            Limits limits;
+            if(map_override){
+                if(!Minimap_Tile_Bytes::valid_relative(map_override->relative)||!Minimap_Tile_Bytes::valid(map_override->data)||
+                   map_override->data.size()>limits.map_bytes)return false;
+                limits.map_bytes-=map_override->data.size();
+                const auto pathBytes=map_override->relative.native().size()*sizeof(Path::value_type);
+                if(!limits.entries||pathBytes>limits.path_bytes)return false;
+                --limits.entries;limits.path_bytes-=pathBytes;
+            }
+            if(positions_override){
+                if(!valid_position_override(*positions_override)||positions_override->data.size()>limits.bytes)return false;
+                limits.bytes-=positions_override->data.size();
+                const auto pathBytes=positions_override->relative.native().size()*sizeof(Path::value_type);
+                if(!limits.entries||pathBytes>limits.path_bytes)return false;
+                --limits.entries;limits.path_bytes-=pathBytes;
+            }
+            if(!valid_deferred_sidecars(sidecar_overrides))return false;
+            for(const auto& file:sidecar_overrides){
+                const auto pathBytes=file.relative.native().size()*sizeof(Path::value_type);
+                if(file.data.size()>limits.bytes||!limits.entries||pathBytes>limits.path_bytes)return false;
+                limits.bytes-=file.data.size();--limits.entries;limits.path_bytes-=pathBytes;
+            }
+            auto sidecars=(!flag||flag[0]!='0')?
+                Checkpoint_Sidecar_Capture::capture(working(),regions,limits,
+                    map_override?&map_override->relative:nullptr,positions_override?&positions_override->relative:nullptr,sidecar_overrides):
+                std::optional<Checkpoint_Sidecar_Capture::Snapshot>{};
+            if(sidecars&&map_override){sidecars->bytes+=map_override->data.size();
+                sidecars->files.push_back(std::move(*map_override));map_override.reset();}
+            if(sidecars&&positions_override){sidecars->bytes+=positions_override->data.size();
+                sidecars->files.push_back(std::move(*positions_override));positions_override.reset();}
+            if(sidecars){
+                for(auto& file:sidecar_overrides){sidecars->bytes+=file.data.size();sidecars->files.push_back(std::move(file));}
+                sidecar_overrides.clear();
+            }
+            trace.mark(1,sidecars?sidecars->files.size():0,sidecars?sidecars->bytes:0);
+            if(!sidecars){
+                // Legacy or larger snapshots retain the original synchronous
+                // staging and optional efficient reflink path.
                 std::filesystem::remove_all(stage,ec);
-                return false;
+                if (ec || !copy_tree(working(),stage,false,false,true,false,&regions,{},map_override?&map_override->relative:nullptr,
+                                     positions_override?&positions_override->relative:nullptr,sidecar_overrides)) {
+                    std::filesystem::remove_all(stage,ec);
+                    return false;
+                }
+                trace.mark(2);
+                for (auto it=regions.begin(); it!=regions.end();) {
+                    if (try_clone_file(working()/it->first,stage/it->first)) it=regions.erase(it);
+                    else ++it;
+                }
+                trace.mark(3,regions.size());
             }
-            // На ФС с reflink получаем независимый inode без копирования
-            // данных. На прочих ФС pin остаётся до чтения в фоне.
-            for (auto it=regions.begin(); it!=regions.end();) {
-                if (try_clone_file(working()/it->first,stage/it->first)) it=regions.erase(it);
-                else ++it;
-            }
-            background_=std::async(std::launch::async,[this,stage,regions=std::move(regions)]() mutable {
+            // RAM snapshot contains exact bytes (not hardlinks or late reads).
+            // Do not try a potentially blocking region reflink on this path:
+            // the existing captured header + sector pin permits background copy.
+            auto publish=[this,stage,regions=std::move(regions),sidecars=std::move(sidecars),map_override=std::move(map_override),
+                          positions_override=std::move(positions_override),sidecar_overrides=std::move(sidecar_overrides),region_overlay=std::move(region_overlay)]() mutable {
                 bool ok = false;
                 try {
+                    ok=!sidecars||Checkpoint_Sidecar_Capture::materialize(stage,*sidecars);
+                    sidecars.reset();
+                    if(ok&&map_override)ok=Checkpoint_Sidecar_Capture::materialize_file(stage,*map_override);
+                    map_override.reset();
+                    if(ok&&positions_override)ok=Checkpoint_Sidecar_Capture::materialize_file(stage,*positions_override);
+                    positions_override.reset();
+                    for(const auto& file:sidecar_overrides)if(ok)ok=Checkpoint_Sidecar_Capture::materialize_file(stage,file);
+                    sidecar_overrides.clear();
                     std::vector<char> buffer;
-                    if (!regions.empty()) buffer.resize(1024 * 1024);
-                    ok = true;
+                    if (ok&&!regions.empty()) buffer.resize(1024 * 1024);
                     while (!regions.empty() && ok) {
                         auto current = regions.extract(regions.begin());
                         ok = current.mapped().copy_to(stage/current.key(),buffer);
                         // Секторы этого региона сразу можно использовать снова.
                     }
                     regions.clear();
+                    if(ok&&region_overlay)ok=region_overlay(stage);
+                    region_overlay={};
                     if (ok) ok = commit_from(stage, true);
                 } catch (...) { regions.clear(); ok = false; }
                 std::error_code cleanup;
                 std::filesystem::remove_all(stage,cleanup);
                 return ok;
-            });
+            };
+            const bool persistent=publication_lane_.available();
+            background_=persistent?publication_lane_.submit(std::move(publish)):
+                std::async(std::launch::async,std::move(publish));
+            trace.mark(4,persistent);
             return true;
         } catch (...) {
             std::error_code ec;

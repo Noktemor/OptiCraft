@@ -69,11 +69,68 @@ int main(){
     assert(!before_wall.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{false,true,0};},
         wait,false,[&](glm::vec3 p,glm::vec3 d,float cap){++probes;return item_trace(p,d,cap);}));
     assert(probes==0);
+    {
+        auto deep=[](glm::ivec3 p)->std::optional<Cell>{
+            if(p.y==0||p.y==-1)return Cell{true,false,.952f,true};
+            return Cell{};
+        };
+        const glm::ivec3 center{-31,0,10};
+        assert(Fishing_Line::open_water(center,deep));
+        assert(!Fishing_Line::open_water(center,lake));
+        assert(!Fishing_Line::open_water(center,[&](glm::ivec3 p)->std::optional<Cell>{
+            if(p==center+glm::ivec3{1,0,0})return Cell{true,false,.71f,false};
+            return deep(p);
+        }));
+        assert(!Fishing_Line::open_water(center,[&](glm::ivec3 p)->std::optional<Cell>{
+            if(p==center+glm::ivec3{1,1,0})return {};
+            return deep(p);
+        }));
+        assert(!Fishing_Line::open_water(center,[&](glm::ivec3 p)->std::optional<Cell>{
+            if(p==center+glm::ivec3{0,1,1})return Cell{false,true,0.f};
+            return deep(p);
+        }));
+        Fishing_Line float_line;float_line.phase=Phase::Floating;float_line.position=glm::vec3(center)+glm::vec3(.5f,1.f,.5f);
+        float_line.water_cell=center;float_line.timer=1;
+        assert(float_line.tick(float_line.position,deep,wait,false)==Event::Nibble&&float_line.open_at_bite);
+        float_line.timer=1;assert(float_line.tick(float_line.position,deep,wait,false)==Event::Missed);
+        float_line.timer=1;
+        assert(float_line.tick(float_line.position,[&](glm::ivec3 p)->std::optional<Cell>{
+            if(p.y<0)return Cell{false,true,0.f};
+            return deep(p);
+        },wait,false)==Event::Nibble&&!float_line.open_at_bite);
+        using Fishing_Loot::Habitat;
+        assert(Fishing_Loot::select(95,0,true,Habitat::Ocean)==B::Coral_Tube);
+        assert(Fishing_Loot::select(95,0,true,Habitat::Marsh)==B::Slimeball);
+        assert(Fishing_Loot::select(95,1,true,Habitat::Marsh)==B::Woven_Cord);
+        assert(Fishing_Loot::select(95,0,true,Habitat::Inland)==B::Lapis_Lazuli);
+        for(auto habitat:{Habitat::Inland,Habitat::Ocean,Habitat::Marsh})
+            for(unsigned i=0;i<100;++i){
+                const auto item=Fishing_Loot::select(i,i,false,habitat);
+                assert(Fish_Food::raw(item)||item==B::Leather||item==B::Bone||item==B::Stick);
+            }
+    }
     std::array<int,3> group{};
     for(unsigned i=0;i<100;++i) {
         auto item=Fishing_Loot::select(i,i);
-        group[item==Block_Types::Raw_Fish?0:item==Block_Types::Leather||item==Block_Types::Stick||
+        group[Fish_Food::raw(item)?0:item==Block_Types::Leather||item==Block_Types::Stick||
             item==Block_Types::Bone?1:2]++;
     }
     assert(group[0]==85&&group[1]==10&&group[2]==5);
+    using Fishing_Loot::Habitat;
+    for(auto habitat:{Habitat::Inland,Habitat::Ocean,Habitat::Marsh})for(bool open:{false,true}){
+        unsigned ordinary=0,silver=0,copper=0,junk=0,treasure=0;
+        for(unsigned probability=0;probability<100;++probability)for(unsigned variant=0;variant<30;++variant){
+            const auto t=Fishing_Loot::select(probability,variant,open,habitat);
+            if(Fish_Food::raw(t)){
+                ++ordinary;
+                silver+=t==Fish_Food::silverfin;copper+=t==Fish_Food::copperfin;
+            }else if(probability<95)++junk;
+            else ++treasure;
+        }
+        const unsigned rolls=open?85u:90u;
+        assert(ordinary==30*rolls && junk==300 && treasure==(open?150u:0u));
+        assert(silver==rolls*(habitat==Habitat::Inland?12u:habitat==Habitat::Marsh?6u:0u));
+        assert(copper==rolls*(habitat==Habitat::Ocean?15u:0u));
+    }
+
 }

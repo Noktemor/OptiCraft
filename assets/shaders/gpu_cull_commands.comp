@@ -39,6 +39,7 @@ const uint KIND_COUNT = 4u;
 const uint STREAMS_PER_CHUNK = 16u;
 const uint KIND_SOLID = 0u;
 const uint KIND_SHAPED = 1u;
+const uint KIND_FLORA = 2u;
 const uint KIND_LIQUID = 3u;
 
 bool aabb_in_frustum(vec3 box_min, vec3 box_max) {
@@ -124,14 +125,27 @@ void main() {
 
     const uvec4 candidate = candidates[candidate_index];
     const uint handle = candidate.x;
-    const uint reachable_mask = candidate.y;
-    const uint packed_kinds = candidate.z;
     const uint flags = candidate.w;
-    const uint liquid_reachable_mask = (flags >> 16u) & 0xFu;
+    // Same GL queue and storage barrier as an ordinary resident mesh. No CPU
+    // visibility until readback; this frame can use the fully written first
+    // geometry. As soon as one stream overflowed, draw none of the chunk,
+    // including water/shape/foliage. Do NOT return: fixed lists must be zeroed.
+    bool accepted = true;
+    if ((flags & 2u) != 0u) {
+        const uint base_stream = handle * STREAMS_PER_CHUNK;
+        for (uint i=0u; i<STREAMS_PER_CHUNK; ++i) {
+            const uint stream=base_stream+i;
+            if (counts[stream] > ranges[stream].y) {accepted=false;break;}
+        }
+    }
+    const uint reachable_mask=accepted?candidate.y:0u;
+    const uint packed_kinds=accepted?candidate.z:0u;
+    const uint liquid_reachable_mask=accepted?((flags>>16u)&0xFu):0u;
     const uint lod_section_mask = (flags >> 20u) & 0xFu;
     const vec3 origin = origins[handle].xyz;
 
     uint frustum_visible_mask = 0u;       // reachable opaque sections
+    uint flora_frustum_visible_mask = 0u;
     uint liquid_frustum_visible_mask = 0u; // liquid sections, independent of opaque reachability
     uint hiz_occluded_mask = 0u;
     uint culled_sections = 0u;
@@ -146,19 +160,26 @@ void main() {
         if ((!opaque_reachable && !liquid_reachable) || section_kinds == 0u) continue;
 
         const vec4 bounds = section_bounds[candidate_index * SECTION_COUNT + section];
-        // Conservative padding for shader-side vertex displacement: water waves move
-        // the top surface by up to 0.07 blocks and crossed flora sways by up to 0.09.
-        // Without this guard a section touching a frustum plane could be rejected even
-        // though some animated vertices have moved just outside its static voxel AABB.
+        // Bound ordinary geometry and allow a spill side to extend into
+        // the section below. Liquid remains independent of opaque occlusion.
         const vec3 bounds_guard = vec3(0.10);
         const vec3 box_min = vec3(origin.x, bounds.x, origin.z) - bounds_guard;
         const vec3 box_max = vec3(origin.x + 32.0, bounds.y, origin.z + 32.0) + bounds_guard;
-        if (!aabb_in_frustum(box_min, box_max)) {
+        const bool ordinary_visible = aabb_in_frustum(box_min, box_max);
+        const bool liquid_visible = liquid_reachable &&
+            (ordinary_visible || aabb_in_frustum(box_min - vec3(0.0, 1.0, 0.0), box_max));
+        // Allow the wind-bent tips (under .40 blocks) to cross the static
+        // horizontal box without changing opaque Hi-Z or fluid visibility.
+        const vec3 flora_extra = vec3(.35,0.0,.35);
+        const bool flora_visible = opaque_reachable && (flags & 1u) == 0u &&
+            (section_kinds & (1u << KIND_FLORA)) != 0u &&
+            (ordinary_visible || aabb_in_frustum(box_min-flora_extra,box_max+flora_extra));
+        if (!ordinary_visible && !liquid_visible && !flora_visible) {
             ++culled_sections;
             continue;
         }
 
-        if (opaque_reachable) {
+        if (opaque_reachable && ordinary_visible) {
             frustum_visible_mask |= section_bit;
             const bool is_lod_section = (lod_section_mask & section_bit) != 0u;
             if (u_use_hiz != 0 && u_meshlet_enabled == 0 && !is_lod_section &&
@@ -167,9 +188,8 @@ void main() {
                 ++occluded_sections;
             }
         }
-        // The same conservative section bounds can be used for liquid frustum culling,
-        // but opaque query/Hi-Z results must never erase a transparent water command.
-        if (liquid_reachable) liquid_frustum_visible_mask |= section_bit;
+        if (flora_visible) flora_frustum_visible_mask |= section_bit;
+        if (liquid_visible) liquid_frustum_visible_mask |= section_bit;
     }
 
     if (culled_sections != 0u) atomicAdd(stats[u_stats_offset + 3u], culled_sections);
@@ -203,7 +223,8 @@ void main() {
         // Opaque lists are near-to-far; transparent lists are far-to-near.
         const uint destination_entry = (kind >= 2u)
             ? (u_candidate_count - 1u - candidate_index) : candidate_index;
-        uint kind_visible_mask = kind == KIND_LIQUID ? liquid_frustum_visible_mask : frustum_visible_mask;
+        uint kind_visible_mask = kind == KIND_LIQUID ? liquid_frustum_visible_mask
+                               : kind == KIND_FLORA ? flora_frustum_visible_mask : frustum_visible_mask;
         if (kind <= KIND_SHAPED) kind_visible_mask &= ~hiz_occluded_mask;
         order[kind * u_candidate_count + destination_entry] = uvec2(handle, kind_visible_mask);
 

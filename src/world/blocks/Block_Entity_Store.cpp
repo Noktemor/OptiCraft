@@ -1,5 +1,11 @@
+#include "world/storage/Atomic_File.h"
+#include "world/logic/Book_Shelf.h"
+#include "entities/items/Item_Name.h"
 #include "world/storage/Coffer_Payload.h"
 #include "world/blocks/Block_Entity_Store.h"
+#include "world/blocks/Entity_Snapshot_Ranks.h"
+#include "world/storage/Silk_Text.h"
+#include "world/enchanting/Enchant_Catalog.h"
 #include "world/blocks/Record_Player.h"
 #include <cmath>
 #include "world/blocks/Record_Player.h"
@@ -10,6 +16,18 @@
 #include <sstream>
 #include <limits>
 #include <iomanip>
+#include <charconv>
+#include <locale>
+#include <type_traits>
+#include <string_view>
+#include <cstring>
+#include <array>
+#if defined(__linux__)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "world/blocks/Block_Types.h"
 #include "world/crafting/Infusion.h"
 #include "world/crafting/Furnace.h"
@@ -17,6 +35,77 @@
 #include "utils/logging/Logger.h"
 
 namespace {
+    // Only the parked autosave work-tree writer uses this formatter.
+    // The classic locale and precision match the original ostringstream.
+    // It does not change item validation, order or the JSON file format.
+    struct Fast_Entity_Json {
+        std::string bytes;
+        bool valid=true;
+        explicit operator bool()const noexcept{return valid;}
+        Fast_Entity_Json& operator<<(std::string_view v){bytes.append(v);return *this;}
+        Fast_Entity_Json& operator<<(char c){bytes.push_back(c);return *this;}
+        template<class T> requires(std::is_integral_v<T>&&!std::is_same_v<T,char>&&!std::is_same_v<T,bool>)
+        Fast_Entity_Json& operator<<(T n){
+            char text[32];const auto r=std::to_chars(text,text+sizeof(text),n);
+            if(r.ec!=std::errc{})valid=false;else bytes.append(text,r.ptr);
+            return *this;
+        }
+        Fast_Entity_Json& operator<<(float n){
+            char text[64];const auto r=std::to_chars(text,text+sizeof(text),double(n),std::chars_format::general,
+                std::numeric_limits<float>::max_digits10);
+            if(r.ec!=std::errc{})valid=false;else bytes.append(text,r.ptr);
+            return *this;
+        }
+        void hex(std::string_view data){
+            constexpr char digits[]="0123456789abcdef";
+            if(data.size()>(bytes.max_size()-bytes.size())/2){valid=false;return;}
+            const size_t pos=bytes.size();bytes.resize(pos+2*data.size());
+            char* dest=bytes.data()+pos;
+            for(unsigned char c:data){*dest++=digits[c>>4];*dest++=digits[c&15];}
+        }
+    };
+    // The JSON is already materialized by the exact fast formatter. Large
+    // unchanged sidecars previously spilled the stream's 64KiB scratch and
+    // overwrote the working file even when every byte matched. No hash,
+    // timestamp or cached mutable state can certify equality here.
+    bool same_large_parked_entity_file(const std::filesystem::path& path,std::string_view bytes){
+        static const bool enabled=[]{
+            const char* v=std::getenv("OPTICRAFT_AUTOSAVE_ENTITY_LARGE_COMPARE");
+            const char* small=std::getenv("OPTICRAFT_AUTOSAVE_SMALL_FILES");return (!v||v[0]!='0')&&(!small||small[0]!='0');
+        }();
+        // Bounded by ordinary sidecar capture budget; enormous data still
+        // takes the existing one-pass replacement path.
+        if(!enabled||bytes.size()<=Deferred_Small_File::capacity||bytes.size()>2*1024*1024)return false;
+        std::array<char,32*1024> buffer;
+#if defined(__linux__)
+        int fd;
+        do{fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);}while(fd<0&&errno==EINTR);
+        if(fd<0)return false;
+        struct Close{int fd;~Close(){::close(fd);}} close{fd};
+        struct stat st{};int rc;
+        do{rc=::fstat(fd,&st);}while(rc<0&&errno==EINTR);
+        if(rc||!S_ISREG(st.st_mode)||st.st_size<0||uintmax_t(st.st_size)!=bytes.size())return false;
+        for(size_t off=0;off<bytes.size();){
+            const size_t requested=std::min(buffer.size(),bytes.size()-off);ssize_t got;
+            do{got=::read(fd,buffer.data(),requested);}while(got<0&&errno==EINTR);
+            if(got<=0||std::memcmp(buffer.data(),bytes.data()+off,size_t(got))!=0)return false;
+            off+=size_t(got);
+        }
+        char tail;ssize_t got;do{got=::read(fd,&tail,1);}while(got<0&&errno==EINTR);
+        return got==0;
+#else
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec))||ec)return false;
+        if(std::filesystem::file_size(path,ec)!=bytes.size()||ec)return false;
+        std::ifstream in(path,std::ios::binary);if(!in)return false;
+        for(size_t off=0;off<bytes.size();){
+            const auto n=std::min(buffer.size(),bytes.size()-off);
+            if(!in.read(buffer.data(),std::streamsize(n))||std::memcmp(buffer.data(),bytes.data()+off,n)!=0)return false;
+            off+=n;
+        }
+        return in.peek()==std::char_traits<char>::eof()&&in.eof()&&!in.bad();
+#endif
+    }
     std::string escape_json_string(const std::string& value) {
         std::string out;
         out.reserve(value.size());
@@ -27,34 +116,75 @@ namespace {
         return out;
     }
 
-    void write_item_stack(std::ostringstream& out, size_t slot_index, const Item_Stack& stack) {
+    template<class Output>
+    bool write_item_stack(Output& out, size_t slot_index, const Item_Stack& stack,bool* directFirst=nullptr) {
         // Пустые слоты не пишем вовсе — при загрузке всё, что не перечислено явно,
         // остаётся пустым по умолчанию (см. Block_Entity::make), так файл заметно короче.
-        if (stack.is_empty()) return;
+        if (stack.is_empty()) return true;
+        const auto ranks=[&]{
+            if constexpr(std::is_same_v<Output,Fast_Entity_Json>){
+                static const bool zeroShortcut=[]{const char* v=std::getenv("OPTICRAFT_AUTOSAVE_ENTITY_ZERO_RANKS");return !v||v[0]!='0';}();
+                return Block_Entity_Store_Detail::snapshot_ranks(stack,zeroShortcut);
+            }else return Enchanting::rank_rows(stack);
+        }();
+        if(!ranks||((ranks->count||stack.anvil_work)&&!World_Transaction::item_codec_detail::valid(stack)))return false;
         const std::string& name = get_block_props(stack.type).name;
+        if(directFirst){
+            if(!*directFirst)out<<',';
+            *directFirst=false;
+        }
         out << "{\"slot\":" << slot_index
             << ",\"item\":\"" << escape_json_string(name) << "\""
             << ",\"count\":" << stack.count;
         if(!stack.custom_name.empty())out << ",\"custom_name\":\"" << escape_json_string(sanitize_item_name(stack.custom_name)) << "\"";
+        if(stack.anvil_work)out<<",\"anvil_work_v1\":"<<unsigned(stack.anvil_work);
         if(stack.survey_id)out<<",\"survey_id\":"<<stack.survey_id;
-        if(stack.coffer){out<<",\"coffer\":\"";Coffer_Payload::write_hex(out,stack);out<<'"';}
+        if(ranks->count){
+            out<<",\"enchantments_v2\":[";
+            for(std::size_t i=0;i<ranks->count;++i){
+                if(i)out<<',';
+                out<<'['<<unsigned(ranks->rows[i].id)<<','<<unsigned(ranks->rows[i].rank)<<']';
+            }
+            out<<']';
+        }
+        if(stack.book){out<<",\"player_book\":\"";
+            if constexpr(std::is_same_v<Output,Fast_Entity_Json>)out.hex(*stack.book);
+            else Silk_Text::write_book_hex(out,stack);
+            out<<'"';
+        }
+        if(stack.coffer){out<<",\"coffer\":\"";
+            if constexpr(std::is_same_v<Output,Fast_Entity_Json>)out.hex(*stack.coffer);
+            else Coffer_Payload::write_hex(out,stack);
+            out<<'"';
+        }
         if (stack.damage > 0) out << ",\"damage\":" << stack.damage;
-        if (stack.enchant_durability) out << ",\"unbreaking\":" << stack.enchant_durability;
-        if (stack.enchant_efficiency) out << ",\"efficiency\":" << stack.enchant_efficiency;
-        if (stack.enchant_fortune) out << ",\"fortune\":" << stack.enchant_fortune;
-        if (stack.enchant_sharpness) out << ",\"sharpness\":" << stack.enchant_sharpness;
-        if (stack.enchant_protection) out << ",\"protection\":" << stack.enchant_protection;
-        if (stack.enchant_looting) out << ",\"looting\":" << stack.enchant_looting;
-        if (stack.enchant_feather_falling) out << ",\"feather_falling\":" << stack.enchant_feather_falling;
-        out << "},";
+        out << '}';
+        if(!directFirst)out<<',';
+        return bool(out);
+    }
+    bool read_rank_list(const Json_Value& value,Enchanting::Rank_List& out) {
+        if(!value.is_array()||value.array_value.empty()||value.array_value.size()>Enchanting::rank_capacity)return false;
+        const auto u8=[](const Json_Value& v,uint8_t& n){
+            const double x=v.number_value;
+            if(!v.is_number()||!std::isfinite(x)||x<0||x>255||std::floor(x)!=x)return false;
+            n=static_cast<uint8_t>(x);
+            return true;
+        };
+        for(const auto& entry:value.array_value){
+            if(!entry.is_array()||entry.array_value.size()!=2)return false;
+            auto& row=out.rows[out.count++];
+            if(!u8(entry.array_value[0],row.id)||!u8(entry.array_value[1],row.rank))return false;
+        }
+        return true;
     }
 }
 
 namespace Block_Entity_Store {
 
 bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
-    out_entities.clear();
-    if (!std::filesystem::exists(path)) {
+    Block_Entity_Map staged;
+    std::error_code status_error;
+    if (!std::filesystem::exists(path,status_error)) {
         return false; // новый мир/пресет без единого контейнера — это не ошибка
     }
 
@@ -108,32 +238,46 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
                 const Json_Value* slot_index_value = slot_entry.find("slot");
                 const Json_Value* item_name_value = slot_entry.find("item");
                 const Json_Value* count_value = slot_entry.find("count");
-                if (!slot_index_value || !item_name_value || !item_name_value->is_string()) continue;
+                const auto* new_ranks=slot_entry.find("enchantments_v2");
+                const auto* work=slot_entry.find("anvil_work_v1");
+                const bool strict_slot=new_ranks||work||entity_type==Block_Entity_Type::Lectern||entity_type==Block_Entity_Type::Scribe_Shelf;
+                if (!slot_index_value || !item_name_value || !item_name_value->is_string()) {
+                    if(strict_slot)return false;
+                    continue;
+                }
+                const auto exact_integer=[](const Json_Value* n,double low,double high){
+                    return n&&n->is_number()&&std::isfinite(n->number_value)&&
+                           n->number_value>=low&&n->number_value<=high&&std::floor(n->number_value)==n->number_value;
+                };
+                if(strict_slot&&(!exact_integer(slot_index_value,0,double(entity.slots.size())-1)||
+                              !exact_integer(count_value,1,255)))return false;
 
                 const size_t slot_index = static_cast<size_t>(json_read_int(*slot_index_value, -1));
                 if (slot_index >= entity.slots.size()) continue; // битые/устаревшие данные — молча пропускаем
 
                 const Block_ID id = registry.get_block_id(item_name_value->string_value);
-                if (id == 0) continue; // блок с таким именем больше не существует (например, правили blocks.json)
+                if(id==0){
+                    if(strict_slot)return false;
+                    continue; // a removed item in an old snapshot
+                }
 
+                if(const auto* n=slot_entry.find("mending");n){
+                    if(!n->is_number()||n->number_value!=1||
+                       !count_value||!count_value->is_number()||count_value->number_value!=1)return false;
+                    if(const auto* d=slot_entry.find("damage");d){
+                        const double v=d->number_value;
+                        if(!d->is_number()||!(v>=0&&v<=INT32_MAX)||std::floor(v)!=v)return false;
+                    }
+                }
                 Item_Stack stack;
                 stack.type = static_cast<Block_Types>(id);
                 stack.count = count_value ? json_read_int(*count_value, 0) : 0;
                 if (const Json_Value* damage_value = slot_entry.find("damage")) {
+                    if(strict_slot&&!exact_integer(damage_value,0,INT32_MAX))return false;
                     stack.damage = std::max(0, json_read_int(*damage_value, 0));
                 }
-                auto read_enchant=[&](const char* key,int max){
-                    const Json_Value* v=slot_entry.find(key);
-                    return v ? std::clamp(json_read_int(*v,0),0,max) : 0;
-                };
-                stack.enchant_durability=read_enchant("unbreaking",3);
-                stack.enchant_efficiency=read_enchant("efficiency",5);
-                stack.enchant_fortune=read_enchant("fortune",3);
-                stack.enchant_sharpness=read_enchant("sharpness",5);
-                stack.enchant_protection=read_enchant("protection",5);
-                stack.enchant_looting=read_enchant("looting",3);
-                stack.enchant_feather_falling=read_enchant("feather_falling",4);
-                if(const auto* n=slot_entry.find("custom_name");n&&n->is_string()&&max_stack_for(stack.type)==1)stack.custom_name=sanitize_item_name(n->string_value);
+                const auto* name=slot_entry.find("custom_name");
+                if(name&&name->is_string()&&max_stack_for(stack.type)==1)stack.custom_name=sanitize_item_name(name->string_value);
                 if(const auto* data=slot_entry.find("coffer");data){
                     if(!data->is_string()||!Coffer_Payload::read_hex(data->string_value,stack))return false;
                 }
@@ -142,9 +286,89 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
                        std::floor(m->number_value)!=m->number_value)return false;
                     stack.survey_id=uint32_t(m->number_value);
                 }
-                if(!valid_survey_ref(stack))return false;
+
+                if(const auto* b=slot_entry.find("player_book");b)
+                    if(!b->is_string()||!Silk_Text::read_book_hex(b->string_value,stack))return false;
+                if(new_ranks){
+                    constexpr const char* old_fields[]{"unbreaking","efficiency","fortune","sharpness","protection",
+                        "looting","feather_falling","silk_touch","deep_breath","frost_step","mending","depth_grip",
+                        "bow_force","water_call","sweep"};
+                    for(const char* key:old_fields)if(slot_entry.find(key))return false;
+                    Enchanting::Rank_List pending{};
+                    if(!read_rank_list(*new_ranks,pending)||
+                       !Enchanting::restore_rank_rows(stack,{pending.rows.data(),pending.count})||
+                       !World_Transaction::item_codec_detail::valid(stack))return false;
+                }else{
+                    // Read-only bridge for prior named fields.
+                    auto read_enchant=[&](const char* key,int max){
+                        const Json_Value* v=slot_entry.find(key);
+                        return v ? std::clamp(json_read_int(*v,0),0,max) : 0;
+                    };
+                    stack.enchant_durability=read_enchant("unbreaking",3);
+                    stack.enchant_efficiency=read_enchant("efficiency",5);
+                    stack.enchant_fortune=read_enchant("fortune",3);
+                    stack.enchant_sharpness=read_enchant("sharpness",5);
+                    stack.enchant_protection=read_enchant("protection",5);
+                    stack.enchant_looting=read_enchant("looting",3);
+                    stack.enchant_feather_falling=read_enchant("feather_falling",4);
+                    if(const auto* silk=slot_entry.find("silk_touch");silk){
+                        if(!silk->is_number()||(silk->number_value!=0&&silk->number_value!=1))return false;
+                        stack.enchant_silk_touch=static_cast<int>(silk->number_value);
+                        if(!valid_silk_touch(stack))return false;
+                    }
+                    if(const auto* breath=slot_entry.find("deep_breath");breath){
+                        const auto level=breath->number_value;
+                        if(!breath->is_number()||!(level==1||level==2||level==3))return false;
+                        stack.enchant_deep_breath=static_cast<int>(level);
+                        if(!valid_deep_breath(stack))return false;
+                    }
+                    if(const auto* n=slot_entry.find("frost_step");n){
+                        if(!n->is_number()||(n->number_value!=1&&n->number_value!=2))return false;
+                        stack.enchant_frost_step=static_cast<int>(n->number_value);
+                        if(!valid_frost_step(stack))return false;
+                    }
+                    if(const auto* n=slot_entry.find("mending");n){
+                        if(!n->is_number()||n->number_value!=1)return false;
+                        stack.enchant_mending=1;
+                        if(!valid_mending(stack))return false;
+                    }
+                    if(const auto* n=slot_entry.find("depth_grip");n){
+                        if(!n->is_number()||n->number_value!=1)return false;
+                        stack.enchant_depth_grip=1;
+                        if(!valid_depth_grip(stack))return false;
+                    }
+                    if(const auto* n=slot_entry.find("bow_force");n){
+                        const auto level=n->number_value;
+                        if(!n->is_number()||!(level==1||level==2||level==3||level==4||level==5))return false;
+                        stack.enchant_bow_force=static_cast<int>(level);
+                        if(!valid_bow_force(stack))return false;
+                    }
+                    if(const auto* n=slot_entry.find("water_call");n){
+                        const auto level=n->number_value;
+                        if(!n->is_number()||!(level==1||level==2||level==3))return false;
+                        stack.enchant_water_call=static_cast<int>(level);
+                        if(!valid_water_call(stack))return false;
+                    }
+                    if(const auto* n=slot_entry.find("sweep");n){
+                        const auto level=n->number_value;
+                        if(!n->is_number()||!(level==1||level==2||level==3))return false;
+                        stack.enchant_sweep=static_cast<int>(level);
+                        if(!valid_sweep(stack))return false;
+                    }
+                }
+                if(work){
+                    if(!exact_integer(work,1,max_anvil_work))return false;
+                    stack.anvil_work=static_cast<uint8_t>(work->number_value);
+                    if(!World_Transaction::item_codec_detail::valid(stack))return false;
+                }
+                if(!valid_book_payload(stack)||!valid_survey_ref(stack))return false;
                 if(entity_type==Block_Entity_Type::Rift_Coffer&&stack.type==Block_Types::Rift_Coffer)return false;
                 if(entity_type==Block_Entity_Type::Record_Player&&!Record_Player::valid_disc(stack))return false;
+                if(entity_type==Block_Entity_Type::Lectern&&
+                   (!is_player_book(stack.type)||stack.count!=1||!entity.slots[slot_index].is_empty()))return false;
+                if(entity_type==Block_Entity_Type::Scribe_Shelf&&
+                   (!Book_Shelf::accepts(stack)||stack.count!=1||!entity.slots[slot_index].is_empty()))return false;
+                if(name&&name->is_string()&&Item_Name::ordinary_stack(stack))stack.custom_name=sanitize_item_name(name->string_value);
                 entity.slots[slot_index] = std::move(stack);
             }
         }
@@ -198,6 +422,13 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
             }
         }
 
+        if(entity_type==Block_Entity_Type::Record_Player){
+            if(const auto* slot=entry.find("record_playlist_slot");slot&&slot->is_number()){
+                const auto n=slot->number_value;
+                if(std::isfinite(n)&&std::floor(n)==n&&n>=0&&n<Block_Entity_Slots::chest)
+                    entity.record_playlist_slot=static_cast<int8_t>(n);
+            }
+        }
         if(entity_type==Block_Entity_Type::Record_Player&&Record_Player::comparator_output(entity)>0){
             if(const auto* remaining=entry.find("record_ticks_left");remaining&&remaining->is_number()){
                 const double value=remaining->number_value;
@@ -221,20 +452,15 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
         const glm::ivec3 world_pos{
             json_read_int(*x, 0), json_read_int(*y, 0), json_read_int(*z, 0)
         };
-        out_entities[world_pos] = std::move(entity);
+        staged[world_pos] = std::move(entity);
     }
 
+    out_entities.swap(staged);
     return true;
 }
 
-bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-
-    std::ostringstream out;
-    out << std::setprecision(std::numeric_limits<float>::max_digits10);
+template<class Output>
+static bool serialize_entities(Output& out,const Block_Entity_Map& entities) {
     out << "{\"entities\":[";
     bool first = true;
     for (const auto& [world_pos, entity] : entities) {
@@ -254,6 +480,8 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
         }
         if(entity.type==Block_Entity_Type::Record_Player&&Record_Player::playing(entity))
             out<<",\"record_ticks_left\":"<<entity.record_ticks_left;
+        if(entity.type==Block_Entity_Type::Record_Player&&entity.record_playlist_slot>=0)
+            out<<",\"record_playlist_slot\":"<<int(entity.record_playlist_slot);
         if(entity.type==Block_Entity_Type::Copper_Assembler&&entity.assembler_mask)
             out<<",\"disabled_slots\":"<<unsigned(entity.assembler_mask&511u);
         if (entity.type == Block_Entity_Type::Hopper && entity.hopper_cooldown_ticks != 0) {
@@ -273,16 +501,51 @@ bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
         out
             << ",\"slots\":[";
 
-        std::ostringstream slots_stream;
-        for (size_t i = 0; i < entity.slots.size(); ++i) {
-            write_item_stack(slots_stream, i, entity.slots[i]);
+        if constexpr(std::is_same_v<Output,Fast_Entity_Json>){
+            bool firstSlot=true;
+            for(size_t i=0;i<entity.slots.size();++i)
+                if(!write_item_stack(out,i,entity.slots[i],&firstSlot))return false;
+        }else{
+            std::ostringstream slots_stream;
+            for(size_t i=0;i<entity.slots.size();++i)
+                if(!write_item_stack(slots_stream,i,entity.slots[i]))return false;
+            std::string slots_text=slots_stream.str();
+            if(!slots_text.empty())slots_text.pop_back();
+            out<<slots_text;
         }
-        std::string slots_text = slots_stream.str();
-        if (!slots_text.empty()) slots_text.pop_back(); // хвостовая запятая
-        out << slots_text << "]}";
+        out<<"]}";
     }
-    out << "]}";
+    out<<"]}";
+    return bool(out);
+}
 
+bool save(const std::filesystem::path& path, const Block_Entity_Map& entities) {
+    static const bool fast=[]{
+        const char* v=std::getenv("OPTICRAFT_AUTOSAVE_FAST_BLOCK_ENTITIES");return !v||v[0]!='0';
+    }();
+    if(fast&&std::locale()==std::locale::classic()&&Atomic_File::deferred_for(path)){
+        Fast_Entity_Json json;
+        json.bytes.reserve(std::min<size_t>(entities.size(),32768)*128+16);
+        if(serialize_entities(json,entities)){
+            if(same_large_parked_entity_file(path,json.bytes)){
+                Mesh_Trace::event("org_save_entity_large_unchanged",json.bytes.size());
+                return true;
+            }
+            return Atomic_File::replace(path,[&](std::ostream& file){
+                file.write(json.bytes.data(),std::streamsize(json.bytes.size()));
+            });
+        }
+        if(json.valid)return false; // rejected item, never publish partial bytes
+        // Formatting failure: use the original stream, not a partial snapshot.
+    }
+    std::ostringstream out;
+    out<<std::setprecision(std::numeric_limits<float>::max_digits10);
+    if(!serialize_entities(out,entities))return false;
+    if(Atomic_File::deferred_for(path)){
+        return Atomic_File::replace(path,[&](std::ostream& file){file << out.view();});
+    }
+    std::error_code ec;
+    if(path.has_parent_path())std::filesystem::create_directories(path.parent_path(),ec);
     // Never truncate the live container snapshot before the replacement is ready.
     // This does not make chunk + block-entity saves one transaction, but an
     // interrupted write cannot leave a half-written container JSON in place.

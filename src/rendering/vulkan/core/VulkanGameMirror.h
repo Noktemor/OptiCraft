@@ -21,7 +21,7 @@ public:
 
     void initialize(GLFWwindow* window,const Block_Registry& registry);
     void beginGameFrame();
-    void setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight);
+    void setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight,const glm::vec4& waterFog=glm::vec4(0.f));
     void setMenuClear(const glm::vec3& color);
     void setPostSettings(int aa,float grain) noexcept {fxaa_=aa;grain_=grain;}
     bool supportsPostSettings()const noexcept{return runtime_.supportsSceneCopy();}
@@ -30,19 +30,35 @@ public:
                       const glm::vec3& right,const glm::vec3& up,
                       const glm::vec3& sun,const glm::vec3& moon,
                       float sunDarkness,float moonDarkness,float moonIllumination,
-                      float animationTime,float skyBrightness,float cloudiness);
+                      float animationTime,float skyBrightness,float cloudiness,float lightning_flash=0.f);
     void setSceneTime(float seconds) noexcept{skyBodies_.sunDirection[3]=seconds;}
     void setFloraDistance(uint32_t chunks) noexcept{floraDistance_=chunks;}
     void setChunkFade(float duration) noexcept{chunkFade_=duration;}
+    void setWetSurface(const Wet_Surface::Frame& wet){wet_=wet;}
+    void setChestClip(std::span<const glm::ivec4> cells){
+        chestCount_=std::min(cells.size(),chestCells_.size());
+        std::copy_n(cells.begin(),chestCount_,chestCells_.begin());
+    }
     void setSceneLights(std::span<const ScenePointLight> lights){pointLights_.assign(lights.begin(),lights.end());}
     void submitUi(std::span<const UiVertex> vertices,bool blocks){ui_.append(vertices,blocks);}
-    template<class Vertex> void submitItems(const std::vector<Vertex>& vertices){
+    template<class Vertex> void submitItems(const std::vector<Vertex>& vertices,std::span<const Wall_Map_Visual::Tile_Ptr> maps={}){
+        wallMapTiles_.assign(maps.begin(),maps.end());
         items_.clear();items_.reserve(vertices.size());
         for(const auto& v:vertices)items_.push_back({v.x,v.y,v.z,v.u,v.v,v.nx,v.ny,v.nz,v.light});
+    }
+    template<class Vertex> void submitRain(const std::vector<Vertex>& vertices){
+        rain_.clear();rain_.reserve(vertices.size());
+        for(const auto& v:vertices)rain_.push_back({v.x,v.y,v.z,v.u,v.v,v.nx,v.ny,v.nz,v.light});
     }
     void submitEntity(EntityDraw&& draw){entities_.push_back(std::move(draw));}
     // Immutable window sample from the platform owner; no GLFW queries here.
     void present(int framebufferWidth, int framebufferHeight, bool closeRequested);
+    void submitSurfacePreview(std::shared_ptr<const Chunk_Residency::SurfaceFrame> frame){scene_.setSurfacePreview(std::move(frame));}
+    void submitFarSaved(std::shared_ptr<const Chunk_Residency::Far_Saved_Frame> frame){scene_.setFarSaved(std::move(frame));}
+    void prewarmFarHorizon(std::shared_ptr<const Chunk_Residency::Far_Horizon_Frame> frame){scene_.prewarmFarHorizon(std::move(frame));}
+    Chunk_Residency::Far_Loading_Mesh_Sink loadingFarMeshSink(){return scene_.loadingFarMeshSink();}
+    bool farPrewarmReady()const noexcept{return scene_.farPrewarmReady();}
+    void submitFarHorizon(std::shared_ptr<const Chunk_Residency::Far_Horizon_Frame> frame,int nearRadius,const Chunk_Residency::Far_Horizon_Window& window){scene_.setFarHorizon(std::move(frame),nearRadius,window);}
     void attachWorld(Chunk_Manager& manager){scene_.attachWorld(manager);}
     bool flushOwnedWrites(){return scene_.flushOwnedWrites();}
     void detachWorld(bool destroyingStream=false);
@@ -91,7 +107,11 @@ private:
     uint32_t floraDistance_=0;
     float chunkFade_=0.f;
     UiBatch ui_;
-    std::vector<ItemVertex> items_;
+    std::vector<ItemVertex> items_,rain_;
+    std::vector<Wall_Map_Visual::Tile_Ptr> wallMapTiles_;
+    Wet_Surface::Frame wet_;
+    std::array<glm::ivec4,4> chestCells_{};
+    size_t chestCount_=0;
     std::vector<EntityDraw> entities_;
     std::vector<ScenePointLight> pointLights_;
     glm::mat4 viewProjection_{1.f};

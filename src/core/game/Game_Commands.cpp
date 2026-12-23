@@ -2,6 +2,9 @@
 #include "core/game/Game.h"
 
 #include "commands/Command_System.h"
+#include "entities/effects/Environment_Damage.h"
+#include "entities/effects/Player_Blast_Motion.h"
+#include "entities/hostile/Hostile_Extras.h"
 #include "utils/configs/Config_Camera.h"
 #include "utils/configs/Config_Capture.h"
 #include "utils/configs/Config_Effects.h"
@@ -179,20 +182,61 @@ bool Game::build_fortress(const glm::ivec3& origin,std::uint32_t seed,bool ruine
     return m_chunk_manager_ptr->set_structure_blocks_world(writes,changed,&prepared);
 } catch(const std::bad_alloc&) { return false; }
 
-bool Game::detonate(const glm::ivec3& center, float radius, float max_damage) {
+bool Game::detonate(const glm::ivec3& center, float radius, float max_damage,Blast_Source source) {
+    const glm::vec3 c=glm::vec3(center)+glm::vec3(.5f);
+    const float reach=radius*2.f;
+    glm::vec3 motion{};
+    unsigned exposure=0;
+    int strongest=0;
+    const auto feet=m_player_ptr->get_position();
+    const bool eligible=source==Blast_Source::Stock_Queued&&m_game_mode==Game_Mode::Survival&&
+        !m_spectator&&!m_portal_transit.landing()&&!m_world_session.transition().pending()&&
+        m_player_ptr->is_alive()&&!m_player_ptr->is_riding()&&!m_player_ptr->is_flying()&&
+        !m_player_ptr->is_gliding()&&Player_Blast_Motion::close_enough(feet,c,reach);
+    if(eligible&&Environment_Damage::resident_block(*m_chunk_manager_ptr,center.x,center.y,center.z)){
+        // Read cover before the existing block transaction, including walls it
+        // might subsequently remove. This changes only the new motion.
+        const auto clear=[&](glm::ivec3 p){
+            if(p==center)return true; // the actual loaded source owns its cell
+            const auto b=Environment_Damage::resident_block(*m_chunk_manager_ptr,p.x,p.y,p.z);
+            return b&&!get_block_props(*b).is_solid;
+        };
+        const float height=m_player_ptr->get_height();
+        for(float sample:{.35f,.8f})
+            exposure+=Hostile_Extras::clear_segment(c,feet+glm::vec3(0.f,height*sample,0.f),clear)?1u:0u;
+        if(exposure){
+            strongest=m_inventory_ptr->strongest_shock_ward();
+            motion=Player_Blast_Motion::launch(feet,c,reach,exposure,strongest,m_player_ptr->is_on_ground());
+        }
+    }
     if(!m_block_interaction_ptr->explode(center,radius,*m_chunk_manager_ptr,*m_dropped_items_ptr,
                                          m_tnt,m_falling_blocks,m_tick.current_tick()))return false;
     m_audio.play(Audio::Sound::Boom,glm::vec3(center)+glm::vec3(.5f),1.f,5);
-    const glm::vec3 c = glm::vec3(center) + glm::vec3(0.5f);
     if(m_logic.has_echo_sensors())try{
         const auto world=make_chunk_world(*m_chunk_manager_ptr);
         m_logic.notify_blast_vibration(world,center);
     }catch(const std::bad_alloc&){}
-    const float reach = radius * 2.0f;
     m_mobs.damage_in_radius(c,reach,max_damage,*m_dropped_items_ptr);
     const float d = glm::distance(m_player_ptr->get_position(), c);
     if (m_game_mode==Game_Mode::Survival && !m_spectator && d < reach) {
-        m_player_ptr->take_damage(static_cast<int>(std::ceil(max_damage * (1.0f - d / reach))));
+        const int raw=static_cast<int>(std::ceil(max_damage*(1.0f-d/reach)));
+        const int points=m_inventory_ptr->armor_ward_points(Armor_Wards::Source::Blast);
+        const int damage=Armor_Wards::mitigate_round_up(raw,points);
+        const int before=m_player_ptr->get_health();
+        if(damage)m_player_ptr->take_damage(damage);
+        if(raw>0&&std::getenv("OPTICRAFT_CMDFILE"))try{
+            LOG_INFO("[Armor Ward] blast raw="+std::to_string(raw)+" damage="+std::to_string(damage)+
+                     " points="+std::to_string(points)+" hp="+std::to_string(before)+"->"+std::to_string(m_player_ptr->get_health()));
+        }catch(...){}
+        if(eligible&&raw>0){
+            const auto moved=m_player_ptr->apply_blast_motion(motion);
+            if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                if(glm::dot(moved,moved)>0.f)
+                    LOG_INFO("[Blast Motion] rank="+std::to_string(strongest)+" exposure="+std::to_string(exposure)+
+                             " x="+std::to_string(moved.x)+" y="+std::to_string(moved.y)+" z="+std::to_string(moved.z));
+                else LOG_INFO("[Blast Motion] Skipped exposure="+std::to_string(exposure));
+            }catch(...){}
+        }
     }
     return true;
 }

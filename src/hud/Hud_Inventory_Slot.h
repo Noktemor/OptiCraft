@@ -21,5 +21,7 @@ struct Hud_Inventory_Slot {
     glm::vec4 uv_cube_left{0.0f};   // левая видимая грань (у печи/сундука здесь лицевая сторона)
     glm::vec4 uv_cube_right{0.0f};
     glm::vec4 uv_cube_bottom{0.0f}; // материал третьего компонента (ручка рычага)
+    bool wayfarer_compass = false;
+    bool solar_clock = false;
 };
 

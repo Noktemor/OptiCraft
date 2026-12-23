@@ -8,6 +8,8 @@ uniform int objectKind; // 0 sun, 1 moon, 2 halo
 uniform mat4 inverseViewProjection;
 uniform vec3 eyePosition;
 uniform vec3 sunDirection;
+uniform vec3 moonDirection;
+uniform float moonIllumination;
 uniform vec3 color;
 uniform float alpha;
 uniform float illumination;
@@ -16,6 +18,7 @@ uniform float specialMode;
 uniform float animationTime;
 uniform float nightBlend;
 uniform float cloudiness;
+uniform float lightningFlashMix;
 uniform sampler2D objectTexture;
 uniform sampler2D cloudTexture;
 
@@ -63,6 +66,22 @@ vec4 cinematicSky(vec3 ray,vec3 sun){
 }
 // CINEMATIC_SKY_END
 
+// DAYLIGHT_PROFILE_BEGIN
+// An angular gradient, not a screen overlay: match the distant scene tint
+// to the same sky ray. Let the weather-adjusted clear color remain visible.
+vec4 daylightProfile(vec3 ray,vec3 sun){
+    if(sun.y<=.16 || dot(sun,sun)<.01)return vec4(0.0);
+    float day=smoothstep(.16,.52,sun.y);
+    float y=ray.y;
+    float elevation=smoothstep(.02,.78,y);
+    float rim=(1.0-elevation)*smoothstep(-.19,.01,y);
+    float sunward=smoothstep(-.18,.88,dot(ray,sun));
+    vec3 horizon=mix(vec3(.74,.86,.90),vec3(.91,.88,.76),sunward*.64);
+    vec3 upper=vec3(.28,.56,.84);
+    return vec4(mix(horizon,upper,elevation),day*(.48*rim+.75*elevation));
+}
+// DAYLIGHT_PROFILE_END
+
 void over(inout vec4 acc, vec4 top){
     float a = top.a + acc.a * (1.0 - top.a);
     if (a <= 0.0) return;
@@ -102,38 +121,140 @@ vec3 styledNightSky(vec3 ray){
     float stars=skyStarBrightness(ray)*smoothstep(.02,.28,ray.y);
     return mix(dark,vec3(.86,.89,.95),stars);
 }
-vec2 horizontalCloudUv(vec3 ray,vec2 eyeXZ){
-    // A planar layer above the ground. Clamp the projection near the
-    // horizon; the cloud opacity fades out there before the clamp.
-    return ray.xz*(.155/max(ray.y,.13))+eyeXZ*(1./2700.);
-}
+
 // NIGHT_SKY_STYLE_END
+
+// CLOUD_LOWER_FIELD_BEGIN
+// Same world scale, direction and speed for the sky and terrain.
+vec2 lowCloudUv(vec2 worldXZ,vec2 horizontalSlope,float time){
+    return horizontalSlope*.087+worldXZ/3200.0+vec2(time*.00092,time*.00027)+vec2(.36,.51);
+}
+float lowCloudBody(float density,float cloudiness){
+    float threshold=mix(.66,.25,cloudiness);
+    return smoothstep(threshold,threshold+.20,density);
+}
+// CLOUD_LOWER_FIELD_END
+
+// LAYERED_CLOUDS_BEGIN
+vec4 layeredClouds(sampler2D mask,vec3 ray,vec2 eyeXZ,vec3 sun,float time,float night,float cloudiness){
+    if(cloudiness<=0.0 || ray.y<=.045)return vec4(0.0);
+    // Layers sit on horizontal planes in world space: the lower deck has
+    // stronger parallax and moves faster than the thinner upper wisps.
+    vec2 eye=eyeXZ/3200.0;
+    vec2 direction=ray.xz/ray.y;
+    vec2 lowUv=lowCloudUv(eyeXZ,direction,time);
+    vec2 highUv=direction*.214+eye*.83+vec2(time*.00034,-time*.00013)+vec2(.71,.29);
+    // Repeating texture coordinates are deliberately not passed through fract.
+    float density=texture(mask,lowUv).a;
+    float veil=texture(mask,highUv).a;
+    float storm=smoothstep(.52,.88,cloudiness);
+    float body=lowCloudBody(density,cloudiness);
+    float thin=smoothstep(.50,.83,veil);
+    float fade=smoothstep(.045,.23,ray.y);
+    float lowAlpha=body*fade*mix(.47,.83,cloudiness);
+    float highAlpha=thin*fade*mix(.15,.32,cloudiness)*(1.0-.36*storm);
+    float day=1.0-night;
+    lowAlpha*=mix(.48,1.0,day);
+    highAlpha*=mix(.36,1.0,day);
+
+    // A short sample towards the sun lights the edges and gives the body
+    // a shaded underside. Warm edges remain subtle at sunrise and sunset.
+    vec2 along=sun.xz;
+    float toward=texture(mask,lowUv+along*.039).a;
+    float edge=smoothstep(.02,.39,density-toward);
+    float lit=clamp(.52+.63*edge-.32*body,0.0,1.0);
+    float golden=smoothstep(-.12,.09,sun.y)*(1.0-smoothstep(.16,.54,sun.y))*
+        smoothstep(-.10,.89,dot(ray,sun));
+    vec3 silver=mix(vec3(.98,.97,.98),vec3(1.,.80,.58),golden*.80);
+    vec3 shadow=mix(vec3(.65,.73,.84),vec3(.32,.37,.46),storm);
+    vec3 lower=mix(vec3(.12,.15,.21),mix(shadow,silver,lit*(1.0-.54*storm)),day);
+    vec3 upper=mix(vec3(.14,.17,.25),mix(vec3(.81,.88,.96),silver,golden*.56),day);
+    float a=lowAlpha+highAlpha*(1.0-lowAlpha);
+    return vec4((lower*lowAlpha+upper*highAlpha*(1.0-lowAlpha))/max(a,1e-6),a);
+}
+// LAYERED_CLOUDS_END
+
+// LUNAR_AUREOLE_BEGIN
+// The angular envelope stays centred on the moon at every FOV. The night
+// outside its support, daylight and the unlit lunar phase are untouched.
+vec4 lunarAureole(vec3 ray,vec3 moon,float phase,float visible,float night,float weather){
+    float fullness=clamp(phase*.5+.5,0.0,1.0);
+    float strength=smoothstep(.24,.92,night)*fullness*fullness*visible
+        *(1.0-.78*smoothstep(.47,.85,weather));
+    float mu=dot(ray,moon);
+    if(strength<=0.0||mu<=.924||ray.y<=0.0)return vec4(0.0);
+    float broad=smoothstep(.924,.993,mu);
+    float tight=smoothstep(.986,.9997,mu);
+    vec3 tint=mix(vec3(.37,.52,.81),vec3(.75,.85,1.0),tight);
+    float alpha=strength*smoothstep(0.0,.13,ray.y)*(.245*broad*broad+.48*tight);
+    return vec4(tint,alpha);
+}
+vec4 lunarCloudEdge(vec4 clouds,vec4 aura){
+    float veil=clouds.a*(1.0-smoothstep(.24,.59,clouds.a));
+    clouds.rgb=mix(clouds.rgb,aura.rgb,aura.a*veil*1.25);
+    return clouds;
+}
+// LUNAR_AUREOLE_END
+
+// DISTANT_RAIN_BEGIN
+// A soft world-space shower cell, sheared slightly with elevation. Its
+// support never touches the lattice edges, so there is no tile seam.
+float showerDensity(vec3 p,float seconds){
+    vec2 uv=(p.xz+vec2(70.0,18.0)+seconds*vec2(.31,-.12)
+             -(p.y-80.0)*vec2(.105,-.055))/156.0;
+    vec2 id=floor(uv);
+    vec2 offset=fract(vec2(dot(id,vec2(.75488,.56984)),dot(id,vec2(.43858,.91439))));
+    vec2 center=mix(vec2(.43),vec2(.57),offset);
+    vec2 q=(fract(uv)-center)/vec2(.28,.34);
+    float body=1.0-smoothstep(.10,1.0,dot(q,q));
+    float base=1.0-smoothstep(127.0,174.0,p.y);
+    float bands=.84+.16*cos(q.x*7.0+q.y*2.1);
+    return body*base*bands;
+}
+float distantRain(vec3 eye,vec3 ray,float reach,vec3 sun,float seconds,float cloudiness){
+    // Weather only supplies permission to render this optical effect. It
+    // neither creates near-player particles nor changes the world's weather.
+    if(cloudiness<=.31 || reach<=44.0 || sun.y<=.02)return 0.0;
+    float daylight=smoothstep(.02,.32,sun.y);
+    float weather=smoothstep(.31,.70,cloudiness);
+    float wet=0.0;
+    // Fixed optical sample distances keep the air along a sky ray continuous
+    // with the shorter ray to terrain. Each sample enters gradually.
+    for(int i=0;i<4;++i){
+        float d=54.0+26.0*float(i);
+        float path=smoothstep(d-10.0,d+14.0,reach);
+        if(path>0.0)wet+=path*showerDensity(eye+ray*d,seconds);
+    }
+    return weather*daylight*(1.0-exp2(-.94*wet));
+}
+vec3 distantRainTint(){return vec3(.54,.60,.65);}
+// DISTANT_RAIN_END
 
 void main() {
     if(atmospherePass!=0){
         vec4 q=inverseViewProjection*vec4(vLocalPos,0.0,1.0);
         vec3 ray=normalize(q.xyz-eyePosition*q.w);
-        vec4 composed = cinematicSky(ray,sunDirection);
+        vec4 composed = daylightProfile(ray,sunDirection);
+        over(composed,cinematicSky(ray,sunDirection));
 
         if(nightBlend>0.0){
             float nightMask=nightBlend*smoothstep(-.16,.28,ray.y);
             over(composed,vec4(styledNightSky(ray),nightMask*.97));
         }
-        if(cloudiness>0.0){
-            vec2 uv=horizontalCloudUv(ray,eyePosition.xz);
-            vec2 cloudUv0=fract(uv+vec2(animationTime*.0012,animationTime*.00015));
-            vec2 cloudUv1=fract(uv*1.84+vec2(-animationTime*.00065,.17));
-            float c0=texture(cloudTexture,cloudUv0).a;
-            float c1=texture(cloudTexture,cloudUv1).a;
-            float field=clamp(c0*.78+c1*.46,0.0,1.0);
-            float cover=smoothstep(.38,.84,field);
-            float cloudAlpha=cover*cloudiness*smoothstep(.03,.21,ray.y)*mix(.55,.85,cloudiness);
-            cloudAlpha*=mix(.32,1.0,1.0-nightBlend);
-            vec3 tint=mix(vec3(.14,.18,.26),vec3(.97,.97,.99),1.0-nightBlend);
-            tint=mix(tint,vec3(.62,.64,.68),cloudiness*.32*(1.0-nightBlend));
-            over(composed,vec4(tint,cloudAlpha));
-        }
+        float moonVisible=clamp((moonDirection.y+.06)/.12,0.0,1.0);
+        vec4 aura=lunarAureole(ray,moonDirection,moonIllumination,moonVisible,nightBlend,cloudiness);
+        over(composed,aura);
+        vec4 clouds=layeredClouds(cloudTexture,ray,eyePosition.xz,sunDirection,
+                                  animationTime,nightBlend,cloudiness);
+        over(composed,lunarCloudEdge(clouds,aura));
+        float shaft=distantRain(eyePosition,ray,152.0,sunDirection,animationTime,cloudiness);
+        over(composed,vec4(distantRainTint(),shaft));
 
+        // Cool, bounded tint on the existing atmosphere, not scene light.
+        if(lightningFlashMix>0.0 && composed.a>0.0){
+            float weight=lightningFlashMix*smoothstep(-.14,.26,ray.y);
+            composed.rgb=mix(composed.rgb,vec3(.79,.86,.98),weight);
+        }
         if(composed.a <= 0.0) discard;
         FragColor = composed;
         return;

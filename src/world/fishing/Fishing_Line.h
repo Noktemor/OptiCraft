@@ -1,4 +1,7 @@
 #pragma once
+#include "world/fishing/Fish_Food.h"
+#include "world/fishing/Lucky_Float.h"
+#include "world/enchanting/Water_Call.h"
 #include "world/blocks/Block_Types.h"
 #include <glm/glm.hpp>
 #include <algorithm>
@@ -14,9 +17,9 @@ public:
     static constexpr int max_range=32;
     static constexpr int offhand_slot=-1;
     [[nodiscard]] bool offhand() const noexcept {return slot==offhand_slot;}
-    [[nodiscard]] bool still_held(int selected,Block_Types main,Block_Types other) const noexcept {
-        return offhand() ? other==Block_Types::Fishing_Rod
-                         : selected==slot&&main==Block_Types::Fishing_Rod;
+    [[nodiscard]] bool still_held(int selected,Block_Types main,Block_Types other,int current_water_call=0,int current_lucky_float=0) const noexcept {
+        return water_call_level==current_water_call && lucky_float_level==current_lucky_float &&
+            (offhand()?other==Block_Types::Fishing_Rod:selected==slot&&main==Block_Types::Fishing_Rod);
     }
     static constexpr bool can_use_offhand(Block_Types main,Tool_Type tool,Block_Types other) noexcept {
         return other==Block_Types::Fishing_Rod&&
@@ -26,8 +29,9 @@ public:
     glm::vec3 position{},velocity{};
     glm::ivec3 water_cell{};
     unsigned age=0,timer=0;
-    int slot=0;
+    int slot=0,water_call_level=0,lucky_float_level=0;
     std::uint64_t hooked_item=0;
+    bool open_at_bite=false;
 
     bool follow(glm::vec3 eye,std::optional<glm::vec3> center) {
         if(!center||glm::distance(eye,*center)>max_range||++age>4800)return false;
@@ -35,13 +39,37 @@ public:
         return true;
     }
 
-    static Fishing_Line cast(glm::vec3 eye,glm::vec3 forward,int slot) {
+    static Fishing_Line cast(glm::vec3 eye,glm::vec3 forward,int slot,int water_call=0,int lucky_float=0) {
         Fishing_Line s;
         s.position=eye+forward*.3f;
         s.velocity=forward*12.f+glm::vec3(0,1.25f,0);
         s.slot=slot;
+        s.water_call_level=Water_Call::level_or_zero(water_call);
+        s.lucky_float_level=Lucky_Float::level_or_zero(lucky_float);
         return s;
     }
+    struct Cell {bool water=false,solid=false;float surface=1.f;bool still=false;};
+    static Cell block_cell(Block_Types tile,uint8_t meta=0) {
+        using B=Block_Types;
+        if(tile!=B::Water)return {false,get_block_props(tile).is_solid||tile==B::Lava,0.f};
+        const unsigned level=meta&Block_Meta::fluid_level_mask;
+        const bool falling=(meta&Block_Meta::fluid_falling_bit)!=0;
+        return {true,false,falling?.95f:(8-level)*.119f,!falling&&level==0};
+    }
+    template<class Read>
+    static bool open_water(glm::ivec3 center,Read&& sample) {
+        // A usable fishery has two full layers of still water and room at
+        // the surface. Unloaded cells and a falling/flowing source never
+        // count as confirmed open water; they do not prevent ordinary fish.
+        for(int x=-1;x<=1;++x)for(int z=-1;z<=1;++z){
+            const auto p=center+glm::ivec3{x,0,z};
+            const auto w=sample(p),beneath=sample(p+glm::ivec3{0,-1,0}),air=sample(p+glm::ivec3{0,1,0});
+            if(!w||!beneath||!air||!w->water||!beneath->water||!w->still||!beneath->still||
+               air->water||air->solid)return false;
+        }
+        return true;
+    }
+
     // The caller owns the RNG so the line does not consume randomness every tick.
     struct No_Item_Trace {
         std::optional<Fishing_Item_Hook::Contact> operator()(glm::vec3,glm::vec3,float) const {return {};}
@@ -75,7 +103,7 @@ public:
                     const auto above=sample(cell+glm::ivec3(0,1,0));
                     if(!above||above->solid||above->water)return {};
                     position={p.x,float(cell.y)+b->surface+.015f,p.z};
-                    phase=Phase::Floating;timer=next_wait();
+                    phase=Phase::Floating;timer=Water_Call::wait_ticks(next_wait(),water_call_level);
                     return Event::Landed;
                 }
             }
@@ -88,22 +116,31 @@ public:
         position.y=float(water_cell.y)+surface->surface+.015f;
         if(phase==Phase::Bite){
             if(timer>1){--timer;return Event::None;}
-            phase=Phase::Floating;timer=next_wait();return Event::Missed;
+            phase=Phase::Floating;timer=Water_Call::wait_ticks(next_wait(),water_call_level);return Event::Missed;
         }
         const unsigned advance=1+unsigned(raining&&age%4==0);
         if(timer>advance){timer-=advance;return Event::None;}
+        open_at_bite=open_water(water_cell,sample);
         phase=Phase::Bite;timer=bite_ticks;return Event::Nibble;
     }
-
-    struct Cell {bool water=false,solid=false;float surface=1.f;};
 };
 
 namespace Fishing_Loot {
-constexpr Block_Types select(unsigned probability,unsigned variant) {
-    if(probability<85)return Block_Types::Raw_Fish;
-    if(probability<95)return (variant%3==0)?Block_Types::Leather:
-        (variant%3==1)?Block_Types::Bone:Block_Types::Stick;
-    return (variant%3==0)?Block_Types::Lapis_Lazuli:
-        (variant%3==1)?Block_Types::Gold_Ingot:Block_Types::Enchanted_Book;
+enum class Habitat { Inland, Ocean, Marsh };
+constexpr Block_Types select(unsigned probability,unsigned variant,bool open=true,
+                             Habitat habitat=Habitat::Inland) {
+    using B=Block_Types;
+    if(probability<Lucky_Float::first_junk||(!open&&probability>=Lucky_Float::first_treasure)){
+        const auto local=variant%10u;
+        if(habitat==Habitat::Ocean && local<5)return Fish_Food::copperfin;
+        if(habitat==Habitat::Inland && local<4)return Fish_Food::silverfin;
+        if(habitat==Habitat::Marsh && local<2)return Fish_Food::silverfin;
+        return B::Raw_Fish;
+    }
+    const auto pick=variant%3;
+    if(probability<Lucky_Float::first_treasure)return pick==0?B::Leather:pick==1?B::Bone:B::Stick;
+    if(habitat==Habitat::Ocean)return pick==0?B::Coral_Tube:pick==1?B::Gold_Ingot:B::Enchanted_Book;
+    if(habitat==Habitat::Marsh)return pick==0?B::Slimeball:pick==1?B::Woven_Cord:B::Enchanted_Book;
+    return pick==0?B::Lapis_Lazuli:pick==1?B::Gold_Ingot:B::Enchanted_Book;
 }
 }

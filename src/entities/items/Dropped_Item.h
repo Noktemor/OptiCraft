@@ -15,11 +15,13 @@
 #ifndef OPTICRAFT_DROPPED_ITEM_H
 #define OPTICRAFT_DROPPED_ITEM_H
 
+#include "entities/effects/Ember_Arrow.h"
 #include <span>
 #include "core/game/Game_Entity_Frame_Exchange.h"
 #include "world/logic/Piston_Entities.h"
 #include "world/logic/Signal_Target.h"
 #include "entities/items/Dropped_Item_Residency.h"
+#include "entities/hostile/Rime_Archer.h"
 #include "utils/configs/Config_Items.h"
 #include <functional>
 #include <cstdint>
@@ -43,6 +45,8 @@ struct Arrow_Button_Anchor {
     bool operator==(const Arrow_Button_Anchor&) const = default;
 };
 
+enum class Arrow_Recovery : uint8_t { Normal, No_Item };
+
 struct Dropped_Item {
     Item_Stack stack;
     int experience = 0; // XP orb (not a normal inventory item); 0 = conventional drop
@@ -58,6 +62,8 @@ struct Dropped_Item {
     // Брошенный зелье-шарик: летит, не подбирается и не сливается, разбивается о блок или моба.
     bool thrown = false;
     bool hostile_throw=false, automated_throw=false, guardian_throw=false;
+    // In-flight hostile origin only; thrown instances are never persisted or picked up.
+    Rime_Archer::Arrow_Mark arrow_mark=Rime_Archer::Arrow_Mark::None;
     float projectile_damage=0.f;
     bool shattered = false;    // разбился — будет удалён на этом же шаге
     std::optional<Arrow_Button_Anchor> button_anchor;
@@ -67,6 +73,8 @@ struct Dropped_Item {
     float collect_time = 0.0f;
     glm::vec3 collect_from{0.0f};
     Entity_Visual_Id visual_identity; // transient, never serialized
+    Arrow_Recovery recovery=Arrow_Recovery::Normal;
+    Ember_Arrow::Shot ember=Ember_Arrow::Shot::None;
 };
 
 struct Dropped_Item_Codec {
@@ -93,6 +101,9 @@ struct Thrown_Hit {
     std::optional<Arrow_Button_Anchor> button_anchor;
     std::optional<Signal_Target::Impact> signal_impact;
     std::optional<glm::vec3> impact_origin;
+    Rime_Archer::Arrow_Mark arrow_mark=Rime_Archer::Arrow_Mark::None;
+    Arrow_Recovery recovery=Arrow_Recovery::Normal;
+    Ember_Arrow::Shot ember=Ember_Arrow::Shot::None;
 };
 
 using Projectile_Trace=std::function<float(glm::vec3,glm::vec3,float,bool)>;
@@ -105,7 +116,11 @@ public:
 
     // Брошенный шарик: летит по баллистике с гравитацией. Разбивается, когда задел блок,
     // когда mob_hit(позиция) вернул true (моб рядом) или по истечении potion_thrown_lifetime.
-    bool spawn_thrown(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity,bool hostile=false,float damage=0.f,bool automated=false,bool guardian=false);
+    bool spawn_thrown(const Item_Stack& stack, const glm::vec3& position, const glm::vec3& velocity,
+                      bool hostile=false,float damage=0.f,bool automated=false,bool guardian=false,
+                      Rime_Archer::Arrow_Mark mark=Rime_Archer::Arrow_Mark::None,
+                      Arrow_Recovery recovery=Arrow_Recovery::Normal,
+                      Ember_Arrow::Shot ember=Ember_Arrow::Shot::None);
     // Забирает места разбитых шариков (и очищает список).
     std::vector<Thrown_Hit> take_thrown_hits();
 
@@ -122,7 +137,7 @@ public:
     // Commit synchronously on the simulation owner, with no further allocations.
     bool prepare_player_drops(glm::ivec3 pos, Block_Types block, bool harvested,
                               int fortune, const std::vector<Item_Stack>& contents,
-                              std::function<void()>& commit);
+                              std::function<void()>& commit,bool silk=false);
     // Stage loot and its RNG state; reserve before piston entity staging.
     bool prepare_piston_drops(const std::vector<std::pair<glm::ivec3,Block_Types>>& blocks,
                               std::function<void()>& commit);
@@ -199,7 +214,7 @@ public:
     bool refresh_residency(size_t loaded_count,Loaded&& loaded,Enumerate&& enumerate){
         const bool ready=m_dormant.wake(m_items,loaded_count,loaded,enumerate);
         m_dormant.park(m_items,loaded,[](const Dropped_Item& i){
-            return !i.thrown && !i.collecting && !i.shattered && !i.stack.is_empty() &&
+            return i.recovery==Arrow_Recovery::Normal && !i.thrown && !i.collecting && !i.shattered && !i.stack.is_empty() &&
                 i.age<Config::dropped_item_lifetime && i.position.y>=float(Config::world_min_y)-8.f;
         });
         return ready;
@@ -208,7 +223,7 @@ public:
     bool refresh_residency_async(size_t loaded_count,Loaded&& loaded,Enumerate&& enumerate){
         const bool ready=m_dormant.wake_async(m_items,loaded_count,loaded,enumerate);
         m_dormant.park(m_items,loaded,[](const Dropped_Item& i){
-            return !i.thrown && !i.collecting && !i.shattered && !i.stack.is_empty() &&
+            return i.recovery==Arrow_Recovery::Normal && !i.thrown && !i.collecting && !i.shattered && !i.stack.is_empty() &&
                 i.age<Config::dropped_item_lifetime && i.position.y>=float(Config::world_min_y)-8.f;
         });
         return ready;

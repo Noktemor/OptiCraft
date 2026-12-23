@@ -2,16 +2,16 @@
 #define OPTICRAFT_ENCHANTING_H
 
 // Data-driven tier limits.
-// No bookshelves are required: the table tier alone determines maximum strength.
+// A shelf circle improves available offers without replacing the four tier limits.
 #include <array>
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <optional>
-#include "entities/player/Inventory.h"
+#include "world/enchanting/Enchant_Catalog.h"
+#include "world/enchanting/Shelf_Circle.h"
 
 namespace Enchanting {
-    enum class Kind : uint8_t { Unbreaking, Efficiency, Fortune, Sharpness, Protection, Looting, Feather_Falling };
     struct Tier {
         int max_power;
         int max_enchantment_level;
@@ -28,68 +28,6 @@ namespace Enchanting {
             case Block_Types::Enchanting_Table_III: return 3;
             case Block_Types::Enchanting_Table_IV: return 4;
             default: return 0;
-        }
-    }
-    inline bool supports(Kind kind, const Item_Stack& item) {
-        if (item.is_empty() || item.count != 1 || static_cast<unsigned>(kind) > static_cast<unsigned>(Kind::Feather_Falling)) return false;
-        if (item.type == Block_Types::Book || item.type == Block_Types::Enchanted_Book) return true;
-        const auto& p = get_block_props(item.type);
-        if (p.max_durability <= 0) return false;
-        switch (kind) {
-            case Kind::Unbreaking: return true;
-            case Kind::Efficiency: case Kind::Fortune:
-                return p.tool_type == Tool_Type::Pickaxe || p.tool_type == Tool_Type::Axe ||
-                       p.tool_type == Tool_Type::Shovel || p.tool_type == Tool_Type::Hoe;
-            case Kind::Sharpness: case Kind::Looting:
-                return p.tool_type == Tool_Type::Sword || p.tool_type == Tool_Type::Weapon;
-            case Kind::Protection: return p.armor_slot != Armor_Slot::None;
-            case Kind::Feather_Falling: return p.armor_slot == Armor_Slot::Feet;
-        }
-        return false;
-    }
-    inline int level(const Item_Stack& item, Kind kind) {
-        switch (kind) {
-            case Kind::Unbreaking: return item.enchant_durability;
-            case Kind::Efficiency: return item.enchant_efficiency;
-            case Kind::Fortune: return item.enchant_fortune;
-            case Kind::Sharpness: return item.enchant_sharpness;
-            case Kind::Protection: return item.enchant_protection;
-            case Kind::Looting: return item.enchant_looting;
-            case Kind::Feather_Falling: return item.enchant_feather_falling;
-        }
-        return 0;
-    }
-    inline int maximum(Kind kind) {
-        switch (kind) {
-            case Kind::Unbreaking: case Kind::Fortune: case Kind::Looting: return 3;
-            case Kind::Feather_Falling: return 4;
-            default: return 5;
-        }
-    }
-    inline const char* name(Kind kind) {
-        switch (kind) {
-            case Kind::Unbreaking: return "Unbreaking";
-            case Kind::Efficiency: return "Efficiency";
-            case Kind::Fortune: return "Fortune";
-            case Kind::Sharpness: return "Sharpness";
-            case Kind::Protection: return "Protection";
-            case Kind::Looting: return "Looting";
-            case Kind::Feather_Falling: return "Feather Falling";
-        }
-        return "?";
-    }
-    // Вызывается только после полной проверки предложения. Меняет скалярные поля,
-    // не копирует имя и не обращается к реестру предметов.
-    inline void commit_level(Item_Stack& item, Kind kind, int lvl) noexcept {
-        if (item.type == Block_Types::Book) item.type = Block_Types::Enchanted_Book;
-        switch (kind) {
-            case Kind::Unbreaking: item.enchant_durability = lvl; break;
-            case Kind::Efficiency: item.enchant_efficiency = lvl; break;
-            case Kind::Fortune: item.enchant_fortune = lvl; break;
-            case Kind::Sharpness: item.enchant_sharpness = lvl; break;
-            case Kind::Protection: item.enchant_protection = lvl; break;
-            case Kind::Looting: item.enchant_looting = lvl; break;
-            case Kind::Feather_Falling: item.enchant_feather_falling = lvl; break;
         }
     }
     inline bool apply(Item_Stack& item, Kind kind, int desired) {
@@ -109,14 +47,16 @@ namespace Enchanting {
         bool operator==(const Offer&) const = default;
     };
     // Stable offers within the same session and item. Purchases reroll via session seed.
-    inline std::array<Offer,3> offers(const Item_Stack& item, int table_tier, uint32_t seed) {
+    inline std::array<Offer,3> offers(const Item_Stack& item, int table_tier, uint32_t seed,
+                                     Shelf_Circle::Snapshot shelves={}) {
         std::array<Offer,3> out{};
         if (table_tier < 1 || table_tier > 4) return out;
         const Tier& t = tiers[static_cast<size_t>(table_tier-1)];
-        std::array<Kind,7> choices{};
+        std::array<Kind,kind_count> choices{};
         size_t count=0;
-        for (int i=0;i<7;++i) {
+        for (unsigned i=0;i<kind_count;++i) {
             const Kind kind = static_cast<Kind>(i);
+            if(!catalog[i].table)continue; // preserve original seeded candidate order
             if (supports(kind,item) && level(item,kind)<std::min(maximum(kind),t.max_enchantment_level)) choices[count++]=kind;
         }
         if (count==0) return out;
@@ -127,9 +67,10 @@ namespace Enchanting {
         for (int i=0;i<3;++i) {
             Offer& o=out[static_cast<size_t>(i)];
             o.kind=choices[next()%count];
-            o.required_level=t.required_xp[static_cast<size_t>(i)];
+            o.required_level=std::max(i+1,t.required_xp[static_cast<size_t>(i)]-shelves.requirement_discount());
             o.xp_cost=i+1; o.lapis_cost=i+1;
-            const int power=std::min(t.max_enchantment_level, std::max(1, t.max_enchantment_level - 2 + i + static_cast<int>(next()%2)));
+            const int bare_power=std::max(1,t.max_enchantment_level-2+i+static_cast<int>(next()%2));
+            const int power=std::min(t.max_enchantment_level,bare_power+shelves.rank_bonus());
             o.level=std::min(maximum(o.kind),power);
             if (level(item,o.kind)>=o.level) o.level=std::min({maximum(o.kind),t.max_enchantment_level,level(item,o.kind)+1});
             o.available=level(item,o.kind)<o.level;
@@ -156,9 +97,11 @@ namespace Enchanting {
     // фиксируем только скалярные поля. Не вызываем UI, звук или аллокаторы после списания.
     inline std::optional<Offer> purchase(Item_Stack& item, Item_Stack& lapis, Inventory& inventory,
                                          int tier, uint32_t& seed, int index,
-                                         uint32_t expected_seed, const Offer& expected_offer) {
-        if (&item == &lapis || index < 0 || index >= 3 || seed != expected_seed) return std::nullopt;
-        const auto option = offers(item,tier,seed)[static_cast<size_t>(index)];
+                                         uint32_t expected_seed, const Offer& expected_offer,
+                                         Shelf_Circle::Snapshot shown_shelves={},
+                                         Shelf_Circle::Snapshot current_shelves={}) {
+        if (&item == &lapis || index < 0 || index >= 3 || seed != expected_seed || shown_shelves!=current_shelves) return std::nullopt;
+        const auto option = offers(item,tier,seed,current_shelves)[static_cast<size_t>(index)];
         const bool creative = inventory.get_mode() == Game_Mode::Creative;
         if (option != expected_offer || !affordable(option,lapis,inventory.xp_level(),creative)) return std::nullopt;
         if (!creative) {

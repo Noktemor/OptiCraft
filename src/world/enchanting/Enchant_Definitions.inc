@@ -1,0 +1,33 @@
+// One row per enchantment. IDs are persistent; keep rows in ID order, append
+// new IDs only. Use OC_NEW_ENCHANT for newly registered effects; the verbose
+// OC_ENCHANT rows below describe the inherited slots and appearance.
+// kind, id, legacy member, max, eligible, legacy validation, table, conflicts,
+// English name, locale key, HUD short label, table number, HUD number/order.
+OC_ENCHANT(Unbreaking,       0, &Item_Stack::enchant_durability,     3, Durable, nullptr,           true,  Invalid,    "Unbreaking",      "",                      "U",  Decimal, Decimal,  0)
+OC_ENCHANT(Efficiency,       1, &Item_Stack::enchant_efficiency,     5, Mining,  nullptr,           true,  Invalid,    "Efficiency",      "",                      "E",  Decimal, Decimal,  1)
+OC_ENCHANT(Fortune,          2, &Item_Stack::enchant_fortune,        3, Mining,  nullptr,           true,  Silk_Touch, "Fortune",         "",                      "F",  Decimal, Decimal,  2)
+OC_ENCHANT_FAMILY(Sharpness, 3, &Item_Stack::enchant_sharpness,      5, Melee,   nullptr,           true,  Invalid,    "Sharpness",       "",                      "S",  Decimal, Decimal,  3, Melee_Damage)
+OC_ENCHANT_FAMILY(Protection,4, &Item_Stack::enchant_protection,     5, Armor,   nullptr,           true,  Invalid,    "Protection",      "",                      "P",  Decimal, Decimal,  4, Armor_Protection)
+OC_ENCHANT(Looting,          5, &Item_Stack::enchant_looting,        3, Melee,   nullptr,           true,  Invalid,    "Looting",         "",                      "L",  Decimal, Decimal,  5)
+OC_ENCHANT(Feather_Falling,  6, &Item_Stack::enchant_feather_falling,4, Feet,    nullptr,           true,  Invalid,    "Feather Falling", "",                      "FF", Decimal, Decimal,  6)
+OC_ENCHANT(Silk_Touch,       7, &Item_Stack::enchant_silk_touch,     1, Silk,    Legacy_Check::Silk,  true,  Fortune,    "Gentle Mining",   "enchant.gentle_mining","",    Fixed_I, Fixed_I, 14)
+OC_ENCHANT(Deep_Breath,      8, &Item_Stack::enchant_deep_breath,    3, Head,    Legacy_Check::Breath, true,  Invalid,    "Deep Breath",     "enchant.deep_breath",  "",    Breath,  Breath,   9)
+OC_ENCHANT(Frost_Step,       9, &Item_Stack::enchant_frost_step,     2, Feet,    Legacy_Check::Frost,  false, Tide_Tread,    "Frost Step",      "enchant.frost_step",   "",    Decimal, Frost,    8)
+OC_ENCHANT(Mending,         10, &Item_Stack::enchant_mending,        1, Durable, Legacy_Check::Mending,     false, Second_Flight, "Repair Spark",    "enchant.mending",      "",    Decimal, Omit,     7)
+OC_ENCHANT(Depth_Grip,      11, &Item_Stack::enchant_depth_grip,     1, Head,    Legacy_Check::Depth,  true,  Invalid,    "Depth Grip",      "enchant.depth_grip",   "",    Fixed_I, Fixed_I, 10)
+OC_ENCHANT(Strong_Draw,     12, &Item_Stack::enchant_bow_force, Bow_Force::max_level, Bow, Legacy_Check::Bow, true, Invalid,"Strong Draw","enchant.strong_draw", "", Bow, Bow, 13)
+OC_ENCHANT(Water_Call,      13, &Item_Stack::enchant_water_call, Water_Call::max_level, Rod, Legacy_Check::Water,true,Invalid,"Water Call","enchant.water_call", "", Water, Water, 11)
+OC_ENCHANT(Wide_Swing,      14, &Item_Stack::enchant_sweep,          3, Sword,   Legacy_Check::Sweep,       true,  Invalid,    "Wide Swing",      "enchant.wide_swing",   "",    Three,   Three,   12)
+OC_NEW_ENCHANT(Lucky_Float, 15, 3, Rod, true, Invalid, "Lucky Float", "enchant.lucky_float", Three)
+OC_NEW_ENCHANT(Second_Flight, 16, 1, Bow, true, Mending, "Second Flight", "enchant.second_flight", Fixed_I)
+OC_NEW_ENCHANT(Tide_Tread, 17, Tide_Tread::maximum_rank, Feet, true, Frost_Step, "Tide Tread", "enchant.tide_tread", Three)
+OC_NEW_ENCHANT(Ember_Trail, 18, 1, Bow, true, Invalid, "Ember Trail", "enchant.ember_trail", Fixed_I)
+OC_NEW_ARMOR_WARD(Heat_Ward,  19, "Heat Ward",  "enchant.heat_ward")
+OC_NEW_ARMOR_WARD(Shaft_Ward, 20, "Shaft Ward", "enchant.shaft_ward")
+OC_NEW_ARMOR_WARD(Shock_Ward, 21, "Shock Ward", "enchant.shock_ward")
+OC_NEW_ENCHANT(Blade_Ember, 22, Melee_Ember::max_rank, Sword, true, Invalid, "Blade Ember", "enchant.blade_ember", Three)
+OC_NEW_ENCHANT(Bristle_Ward, 23, Bristle_Ward::max_rank, Ward_Armor, true, Invalid, "Bristle Ward", "enchant.bristle_ward", Three)
+OC_NEW_MELEE_SPECIALTY(Dawn_Sigil, 24, "Dawn Sigil", "enchant.dawn_sigil")
+OC_NEW_MELEE_SPECIALTY(Carapace_Breaker, 25, "Carapace Breaker", "enchant.carapace_breaker")
+OC_NEW_ENCHANT(Stone_Oath, 26, 1, Ward_Armor, false, Invalid, "Stone Oath", "enchant.stone_oath", Fixed_I)
+OC_NEW_ENCHANT(Fading_Trace, 27, 1, Durable, false, Invalid, "Fading Trace", "enchant.fading_trace", Fixed_I)

@@ -31,11 +31,19 @@ void World_Container_Binding::bind(const Selection& selection) noexcept {
     m_anchor = selection.anchor;
     m_peer = selection.peer;
     m_paired = selection.paired;
+    m_anchor_chunk_instance.reset();
     m_active = true;
+}
+
+void World_Container_Binding::bind_personal_anchor(glm::ivec3 anchor,
+                                                  std::uint64_t chunk_instance) noexcept {
+    bind({anchor,nullptr,nullptr,std::nullopt});
+    m_anchor_chunk_instance=chunk_instance;
 }
 void World_Container_Binding::clear() noexcept {
     m_active = false;
     m_peer.reset();
+    m_anchor_chunk_instance.reset();
     m_paired = nullptr;
 }
 
@@ -48,6 +56,13 @@ bool World_Container_Binding::valid_for(const Chunk_Manager& chunks, glm::vec3 p
         return glm::dot(delta, delta) <= radius * radius;
     };
     if (!in_reach(m_anchor) && (!m_peer || !in_reach(*m_peer))) return false;
+    if(m_anchor_chunk_instance){
+        const auto c=chunks.get_chunk_coords_for_world(m_anchor.x,m_anchor.y,m_anchor.z);
+        const auto* chunk=chunks.get_chunk(c.x,c.y,c.z);
+        return expected_primary&&expected_primary->type==Block_Entity_Type::Anchor_Vault&&
+               chunk&&chunk->get_instance_id()==*m_anchor_chunk_instance&&
+               chunks.get_block_world(m_anchor.x,m_anchor.y,m_anchor.z)==Block_Types::Anchor_Vault;
+    }
     const auto read = [&](glm::ivec3 p) -> const Block_Entity* {
         const auto c = chunks.get_chunk_coords_for_world(p.x, p.y, p.z);
         if (!chunks.is_chunk_loaded(c.x, c.y, c.z)) return nullptr;

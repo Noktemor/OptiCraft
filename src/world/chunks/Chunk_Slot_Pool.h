@@ -29,6 +29,12 @@
 #include <memory>
 #include <new>
 #include <utility>
+#include <vector>
+#include <optional>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 class Chunk_Slot_Pool {
 public:
@@ -97,7 +103,26 @@ public:
         return m_headers[index_of(chunk)].generation.load(std::memory_order_relaxed);
     }
 
+    size_t reserved_bytes()const noexcept{return m_capacity*(m_stride+sizeof(Header));}
+    size_t occupied_bytes()const noexcept{return in_use()*m_stride;}
     size_t capacity() const { return m_capacity; }
+    std::optional<size_t> resident_page_bytes() const noexcept {
+#if defined(__linux__)
+        const auto page=page_size();
+        if(!page||!m_storage||!m_capacity)return {};
+        const uintptr_t origin=reinterpret_cast<uintptr_t>(m_storage);
+        const uintptr_t first=origin-origin%page;
+        const size_t length=m_capacity*m_stride+size_t(origin-first);
+        try{
+            std::vector<unsigned char> bits((length+page-1)/page);
+            if(::mincore(reinterpret_cast<void*>(first),length,bits.data())!=0)return {};
+            size_t resident=0;for(auto b:bits)resident+=bool(b&1);
+            return resident*page;
+        }catch(...){return {};}
+#else
+        return {};
+#endif
+    }
     size_t in_use() const { return m_in_use.load(std::memory_order_relaxed); }
 
 private:
@@ -131,6 +156,14 @@ private:
                                                std::memory_order_release, std::memory_order_acquire));
     }
 
+    static size_t page_size()noexcept{
+#if defined(__linux__)
+        static const size_t page=[](){long v=::sysconf(_SC_PAGESIZE);return v>0?size_t(v):size_t(0);}();
+        return page;
+#else
+        return 0;
+#endif
+    }
     size_t m_capacity;
     size_t m_stride;
     std::byte* m_storage = nullptr;

@@ -4,6 +4,9 @@
 
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
+#include "world/blocks/Block_Shapes.h"
+#include "world/fluids/Waterlogged.h"
+#include "world/enchanting/Depth_Grip.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,15 +26,84 @@ namespace Liquid_Physics {
             return get_block_props(type).state == Block_State::Liquid;
         }
 
+        bool inside_logged(const Chunk_Manager& chunks,glm::ivec3 p,glm::vec3 local,Block_Types type) {
+            const auto shape=get_block_props(type).shape;
+            if(!Waterlogged::supports(shape))return false;
+            auto meta=chunks.get_block_meta_world(p.x,p.y,p.z);
+            if(!Waterlogged::wet(shape,meta))return false;
+            meta=Waterlogged::drain(meta);
+            const auto props=[&](glm::ivec3 q)->const Block_Properties&{
+                return get_block_props(Environment_Damage::resident_block(chunks,q.x,q.y,q.z).value_or(Block_Types::Air));
+            };
+            if(shape==Block_Shape::Stairs){
+                const auto d=k_horizontal[meta&3u],a=p+d,b=p-d;
+                meta=stairs_effective_meta(meta,props(a).shape==Block_Shape::Stairs,
+                    chunks.get_block_meta_world(a.x,a.y,a.z),props(b).shape==Block_Shape::Stairs,
+                    chunks.get_block_meta_world(b.x,b.y,b.z));
+            }else if(shape==Block_Shape::Fence||shape==Block_Shape::Wall||shape==Block_Shape::Pane){
+                bool c[4]{};
+                for(int d=0;d<4;++d){
+                    const auto& q=props(p+k_horizontal[d]);
+                    c[d]=shapes_connect(shape,q.shape,q.is_solid&&!q.is_transparent&&q.shape==Block_Shape::None);
+                }
+                meta=shape_connection_meta(shape,c[0],c[1],c[2],c[3]);
+            }
+            Shape_Box boxes[16];const int n=shape_boxes(shape,meta,boxes);
+            for(int i=0;i<n;++i)
+                if(glm::all(glm::greaterThanEqual(local,boxes[i].lo))&&glm::all(glm::lessThan(local,boxes[i].hi)))
+                    return false;
+            return true;
+        }
+
         // Уровень жидкости клетки: источник и падающая вода — 8, течение — 8 - level, не жидкость — 0.
         int fluid_amount(const Chunk_Manager& chunks, int x, int y, int z) {
             const Block_Types type = Environment_Damage::resident_block(chunks,x,y,z).value_or(Block_Types::Air);
-            if (!is_liquid(type)) return 0;
+            if (!is_liquid(Waterlogged::medium(type))) return 0;
             const uint8_t meta = chunks.get_block_meta_world(x, y, z);
             if (meta & Block_Meta::fluid_falling_bit) return 8;
             const int level = meta & Block_Meta::fluid_level_mask;
             return level == 0 ? 8 : 8 - level;
         }
+    }
+
+    bool point_in_water(const Chunk_Manager& chunks,glm::vec3 at) {
+        const glm::ivec3 p(glm::floor(at));
+        const auto type=Environment_Damage::resident_block(chunks,p.x,p.y,p.z).value_or(Block_Types::Air);
+        return Waterlogged::medium(type)==Block_Types::Water||inside_logged(chunks,p,at-glm::vec3(p),type);
+    }
+
+    namespace {
+        bool below_waterline(const Chunk_Manager& chunks,glm::ivec3 p,glm::vec3 local,Block_Types type) {
+            const bool free=Waterlogged::medium(type)==Block_Types::Water;
+            if (!free&&!inside_logged(chunks,p,local,type)) return false;
+            const auto above=Environment_Damage::resident_block(chunks,p.x,p.y+1,p.z);
+            const bool column_above=above&&Waterlogged::any_water(*above,get_block_props(*above).shape,
+                                           chunks.get_block_meta_world(p.x,p.y+1,p.z));
+            // Same logical waterline used by the existing eye-mining test.
+            // It does not depend on rendering or on camera interpolation.
+            return Depth_Grip::below_waterline(local.y,chunks.get_block_meta_world(p.x,p.y,p.z),column_above,!free);
+        }
+    }
+
+    bool eye_below_mining_waterline(const Chunk_Manager& chunks,glm::vec3 eye) {
+        const glm::ivec3 p(glm::floor(eye));
+        const auto type=Environment_Damage::resident_block(chunks,p.x,p.y,p.z);
+        return type&&below_waterline(chunks,p,eye-glm::vec3(p),*type);
+    }
+
+    bool tide_tread_water(const Chunk_Manager& chunks,const glm::vec3& feet,float height) {
+        using B=Block_Types;
+        const auto body=feet+glm::vec3(0,height*.5f,0), foot=feet+glm::vec3(0,.06f,0);
+        const glm::ivec3 bc(glm::floor(body)),fc(glm::floor(foot));
+        const auto read=[&](glm::ivec3 p){return Environment_Damage::resident_block(chunks,p.x,p.y,p.z);};
+        const auto body_type=read(bc),foot_type=fc==bc?body_type:read(fc);
+        if(!body_type||!foot_type||Waterlogged::medium(*body_type)==B::Lava||
+            Waterlogged::medium(*foot_type)==B::Lava)return false;
+        if(below_waterline(chunks,bc,body-glm::vec3(bc),*body_type))return true;
+        // The old movement solver also considers the fluid gap around the
+        // boots in waterlogged shapes, but not a mere puddle touching a toe.
+        return fc!=bc&&Waterlogged::supports(get_block_props(*foot_type).shape)&&
+            below_waterline(chunks,fc,foot-glm::vec3(fc),*foot_type);
     }
 
     Sample sample(const Chunk_Manager& chunks, const glm::vec3& feet, float height) {
@@ -44,15 +116,23 @@ namespace Liquid_Physics {
         const auto body=Environment_Damage::resident_block(chunks,x,body_y,z).value_or(Block_Types::Air);
         const auto head=Environment_Damage::resident_block(chunks,x,head_y,z);
         s.head_resident=head.has_value();
-        s.body_in_liquid = is_liquid(body);
-        s.head_in_liquid = head==Block_Types::Water; // heat, not drowning, is the hazard in lava
-        if (!s.body_in_liquid) return s;
+        const glm::ivec3 bc{x,body_y,z}, hc{x,head_y,z};
+        const auto bp=feet+glm::vec3(0,height*.5f,0), hp=feet+glm::vec3(0,height*.9f,0);
+        const bool body_logged=inside_logged(chunks,bc,bp-glm::vec3(bc),body);
+        const auto foot=feet+glm::vec3(0,.06f,0);
+        const glm::ivec3 fc(glm::floor(foot));
+        const auto foot_type=Environment_Damage::resident_block(chunks,fc.x,fc.y,fc.z).value_or(Block_Types::Air);
+        s.body_in_liquid = is_liquid(Waterlogged::medium(body))||body_logged||inside_logged(chunks,fc,foot-glm::vec3(fc),foot_type);
+        s.head_in_liquid = (head&&Waterlogged::medium(*head)==Block_Types::Water) ||
+            (head&&inside_logged(chunks,hc,hp-glm::vec3(hc),*head));
+        // Water within a shape is a still source locally.
+        if (!is_liquid(Waterlogged::medium(body))) return s;
 
         // Течение: тянет к соседним клеткам жидкости с меньшим уровнем (только между жидкостями).
         const int here = fluid_amount(chunks, x, body_y, z);
         glm::vec3 flow(0.0f);
         for (const glm::ivec3& d : k_horizontal) {
-            const int there_amount = Environment_Damage::resident_block(chunks,x+d.x,body_y,z+d.z)==body
+            const int there_amount = Waterlogged::medium(Environment_Damage::resident_block(chunks,x+d.x,body_y,z+d.z).value_or(Block_Types::Air))==Waterlogged::medium(body)
                 ? fluid_amount(chunks, x + d.x, body_y, z + d.z)
                 : -1;
             if (there_amount < 0) continue;
@@ -90,10 +170,18 @@ namespace Liquid_Physics {
     }
 
     int Breath::tick(float dt, bool head_in_liquid, float max_air) {
+        return tick_with_helmet(dt, head_in_liquid, max_air, 0);
+    }
+
+    int Breath::tick_with_helmet(float dt, bool head_in_liquid, float max_air, int breath_level) {
         if (head_in_liquid) {
-            const float spent=std::min(air,dt);
-            air = std::max(0.0f, air - dt);
-            dt-=spent;
+            const int duration_multiplier = 1 + std::clamp(breath_level, 0, 3);
+            // Keep air in gauge units; only the cost of breathing changes. Buying,
+            // removing or swapping a helmet must never credit air to a swimmer.
+            const float spent = std::min(air * duration_multiplier, dt);
+            air = std::max(0.0f, air - spent / duration_multiplier);
+            if (spent < dt) air = 0.0f; // crosses the empty boundary in this tick
+            dt -= spent; // unscaled real time: armor does not delay damage at zero
         } else {
             air = std::min(max_air, air + dt * Config::breath_refill_per_second);
             drown_timer = 0.0f;

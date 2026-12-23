@@ -6,6 +6,36 @@
 #include "chunk_appearance.glsl"
 layout(early_fragment_tests) in;
 layout(set=1,binding=0) uniform sampler2D atlas;
+layout(set=SCENE_LIGHT_SET,binding=1) uniform sampler2D cloudMask;
+
+// CLOUD_LOWER_FIELD_BEGIN
+// Same world scale, direction and speed for the sky and terrain.
+vec2 lowCloudUv(vec2 worldXZ,vec2 horizontalSlope,float time){
+    return horizontalSlope*.087+worldXZ/3200.0+vec2(time*.00092,time*.00027)+vec2(.36,.51);
+}
+float lowCloudBody(float density,float cloudiness){
+    float threshold=mix(.66,.25,cloudiness);
+    return smoothstep(threshold,threshold+.20,density);
+}
+// CLOUD_LOWER_FIELD_END
+
+// CLOUD_SHADOW_BEGIN
+float cloudSolarOcclusion(sampler2D mask,vec2 worldXZ,vec3 sun,vec3 normal,float sky,
+                         float time,float cloudiness){
+    if(cloudiness<=0.0 || sun.y<=.13 || sky<=.85)return 0.0;
+    float facing=max(dot(normal,sun),0.0);
+    if(facing<=0.0)return 0.0;
+    // The lower sky deck uses a fixed angular projection; applying the same
+    // slope from each world XZ column keeps the footprint independent of the camera.
+    float density=textureLod(mask,lowCloudUv(worldXZ,sun.xz/sun.y,time),0.0).a;
+    float body=lowCloudBody(density,cloudiness);
+    // Rain already dims the sky; leave broad shade for broken cloud cover.
+    float contrast=.47*mix(.70,1.0,smoothstep(.08,.45,cloudiness))
+                       *(1.0-.8*smoothstep(.50,.95,cloudiness));
+    return contrast*body*smoothstep(.13,.43,sun.y)*smoothstep(.85,1.0,sky)*sqrt(facing);
+}
+// CLOUD_SHADOW_END
+
 layout(location=0) in vec2 vTileUv;
 layout(location=2) in vec4 vAtlasRect;
 layout(location=3) flat in uint vPackedLight;
@@ -136,6 +166,38 @@ void smoothFaceLight(float range,inout vec2 light,out float ao){
 }
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
+// WET_SURFACE_BEGIN
+// A frame-proven precipitation hit, not a skylight guess. Match both the
+// exact X/Z cell and the height of the exposed top; lower roofs stay dry.
+vec2 wetSurface(vec3 p,vec3 normal,vec3 eye,vec3 sun){
+    if(wetParams.z<=0 || normal.y<.99)return vec2(1.0,0.0);
+    ivec2 cell=ivec2(floor(p.xz))-wetParams.xy;
+    if(any(lessThan(cell,ivec2(0)))||any(greaterThanEqual(cell,ivec2(16))))
+        return vec2(1.0,0.0);
+    int index=cell.x+16*cell.y;
+    int encoded=wetTops[index/4][index&3];
+    if(encoded<=0 || abs(float((encoded>>8)-2048)-p.y)>.025)return vec2(1.0,0.0);
+    vec2 horizontal=abs(p.xz-eye.xz);
+    float edge=1.0-smoothstep(4.4,7.35,max(horizontal.x,horizontal.y));
+    float w=float(wetParams.z)*(1.0/1024.0)*float(encoded&255)*(1.0/255.0)*edge;
+    if(w<=0.0)return vec2(1.0,0.0);
+    vec3 delta=eye-p;
+    vec3 view=delta*inversesqrt(max(dot(delta,delta),1e-6));
+    vec3 lightDirection=normalize(vec3(sun.x,max(sun.y,.20),sun.z));
+    vec3 h=lightDirection+view;
+    float facing=max(0.0,h.y*inversesqrt(max(dot(h,h),1e-6)));
+    // Broad sky sheen, not an environment reflection.
+    float sheen=.16*w*smoothstep(.54,.97,facing)*smoothstep(-.08,.25,sun.y);
+    return vec2(1.0-.28*w,sheen);
+}
+// WET_SURFACE_END
+
+vec3 shaftOnOpaque(vec3 shaded,vec3 delta,float range,float sky){
+    if(sky<=.84 || range<=44.0 || sceneCloudiness<=.31)return shaded;
+    float shaft=distantRain(camera.eyeAmbient.xyz,delta/range,range,camera.fogEnd.yzw,
+                            uintBitsToFloat(sceneCount.y),sceneCloudiness);
+    return mix(shaded,profileDisplayToLinear(distantRainTint()),shaft*smoothstep(.84,.99,sky));
+}
 layout(location=8) flat in float appearance;
 void main(){
     if(appearance<1.0 && (appearance<=0.0 ||
@@ -156,7 +218,7 @@ void main(){
     // Compute derivatives before divergent return; fully fogged fragments
     // need neither the atlas sample nor any lighting/AO computation.
     vec2 dx=dFdx(tile)*scale,dy=dFdy(tile)*scale;
-    if(range>=camera.fogEnd.x){outColor=vec4(atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,1.0),1.0);return;}
+    if(range>=camera.fogEnd.x){outColor=vec4(camera.fogColorStart.w<0.0?camera.fogColorStart.rgb:atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,1.0),1.0);return;}
     // The atlas already contains tile-isolated mipmaps. Increase the sampling
     // footprint only at distance to suppress subpixel texture noise without
     // interpolating neighbouring block tiles or changing the near pixel art.
@@ -169,13 +231,26 @@ void main(){
         // Keep the real front-cell sunlight/blocklight (not a guessed daylight).
         ao=1.0;
     }else smoothFaceLight(range,light,ao);
-    vec3 lighting=atmosphericLight(light.x,light.y,camera.eyeAmbient.w,vNormal,camera.fogEnd.yzw,atmosphericDistance(range));
+    float cloudShade=cloudSolarOcclusion(cloudMask,worldPosition.xz,camera.fogEnd.yzw,vNormal,light.x,
+                                         uintBitsToFloat(sceneCount.y),sceneCloudiness);
+    vec3 lighting=atmosphericLight(light.x,light.y,camera.eyeAmbient.w,vNormal,camera.fogEnd.yzw,atmosphericDistance(range),cloudShade);
     vec3 directLighting=scenePointLightingAtRange(worldPosition,vNormal,light.y,range2);
     vec3 held=dynamicLightAtRange(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.heldLight,range);
     vec3 shade=(max(min(lighting+.40*directLighting,vec3(1.55)),held)+
                 sceneSolarLighting(worldPosition,vNormal))*ao;
+    if(camera.fogColorStart.w<0.0){outColor=vec4(waterOptics(texel.rgb*shade,camera.fogColorStart.rgb,range,camera.fogEnd.x),1.0);return;}
     float fogAmount=smoothstep(camera.fogColorStart.w,camera.fogEnd.x,range);
     vec3 fogTint=atmosphericFogColor(camera.fogColorStart.rgb,eyeDelta,camera.fogEnd.yzw,fogAmount);
-    vec3 shaded=mix(texel.rgb*shade,fogTint,fogAmount);
+    vec3 surface=caveDepth(texel.rgb*shade,eyeDelta,range,light.x,light.y,camera.eyeAmbient.w,camera.fogEnd.yzw);
+    vec2 wet=wetSurface(worldPosition,vNormal,camera.eyeAmbient.xyz,camera.fogEnd.yzw);
+    surface=mix(surface*(wet.x*wet.x),profileDisplayToLinear(vec3(.57,.65,.72)),wet.y);
+    float mist=lowlandDawnMist(worldPosition.y,range,light.x,camera.fogEnd.yzw);
+    if(mist>0.0){
+        vec3 mistTint=atmosphericFogColor(mix(camera.fogColorStart.rgb,vec3(.76,.80,.81),.55),
+                                          eyeDelta,camera.fogEnd.yzw,mist);
+        surface=mix(surface,mistTint,mist);
+    }
+    surface=shaftOnOpaque(surface,eyeDelta,range,light.x);
+    vec3 shaded=mix(surface,fogTint,fogAmount);
     outColor=vec4(shaded,1.0);
 }

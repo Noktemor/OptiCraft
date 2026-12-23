@@ -1,3 +1,4 @@
+#include "world/chunks/Visual_Render_Distance.h"
 #include <chrono>
 //
 // Created by noktemor on 28.03.2026.
@@ -7,6 +8,7 @@
 #include "utils/configs/Config_Render.h"
 #include "utils/configs/Config_World.h"
 #include "utils/profiling/Profiler.h"
+#include "utils/profiling/Mesh_Trace.h"
 #include "core/app/Application.h"
 #include <cstdlib>
 
@@ -361,9 +363,13 @@ namespace {
         void update(float dt) override {
             Game& game = m_application.get_game();
             m_time += dt;
-            game.pump_world_loading();
+            const bool terrain_ready=game.pump_world_loading();
             m_progress = std::max(m_progress, game.get_world_load_progress());
-            if ((m_progress >= 0.999f && m_time > 0.4f) || m_time > 15.0f) {
+            // Use the same collision gate. A completed nonempty nearby GL
+            // mesh can bypass only the old cosmetic minimum duration.
+            if (game.far_horizon_loading_ready() && ((m_progress >= 0.999f && (terrain_ready || m_time > 0.4f)) || m_time > 15.0f)) {
+                if(!game.publish_loading_handoff())return;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_loading_gate",int64_t(m_time*1000.f),int64_t(m_progress*1000.f),terrain_ready);
                 m_application.request_replace_all(Game_State_Id::Playing);
             }
         }
@@ -391,6 +397,7 @@ namespace {
             auto& game=m_application.get_game();
             m_last_panels=game.frontend_panels();
             game.set_gameplay_input_active(true);
+            if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_input_enabled");
         }
 
         void on_exit() override {
@@ -454,10 +461,15 @@ namespace {
             game.apply_panel_frontend_effect();
             const bool container_open = panels.container;
 
+            if (container_open && panels.expedition) { game.handle_crypt_menu(); return; }
             if (container_open) {
-                if(game.handle_sign_input() || game.handle_anvil_name_input())return;
+                if(game.handle_book_input() || game.handle_sign_input() || game.handle_anvil_name_input())return;
                 if (game.is_key_pressed(GLFW_KEY_ESCAPE) || game.is_key_pressed(GLFW_KEY_E) || game.is_key_pressed(GLFW_KEY_F)) {
                     game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Container_Close);
+                    return;
+                }
+                if (game.is_key_pressed(GLFW_KEY_F6)) {
+                    game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Workbench_Recipes_Open);
                     return;
                 }
                 if (left_clicked(game)) game.container_click(false);
@@ -583,6 +595,10 @@ namespace {
         void render() override {
             Game& game = m_application.get_game();
             game.render_gameplay(!m_is_paused, true);
+            if(m_firstGameplayRender){
+                m_firstGameplayRender=false;
+                if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_first_render_return");
+            }
             if (m_is_paused) {
                 const Hud_Screen screen = pause_screen();
                 game.render_pause_screen(screen, hovered_widget(game, screen));
@@ -590,6 +606,7 @@ namespace {
         }
 
     private:
+        bool m_firstGameplayRender{true};
         bool m_is_paused{false};
         bool m_close_pending{false};
         void try_close_world(Game& game) {
@@ -757,7 +774,7 @@ namespace {
             const int rd = game.get_render_distance();
             screen.widgets.push_back(Hud_Widget::slider(tr("options.render_distance"), std::to_string(rd),
                 static_cast<float>(rd - Config::render_distance_min) /
-                static_cast<float>(Config::render_distance_max - Config::render_distance_min)));
+                static_cast<float>(Visual_Render_Distance::player_max - Config::render_distance_min)));
 
             const int vs = game.get_vertical_distance_setting();
             const int vertical_pos = vs <= 0 ? 0 : vs - Config::vertical_render_min + 1;
@@ -839,7 +856,7 @@ namespace {
             switch (index) {
                 case k_idx_render:
                     game.set_render_distance(Config::render_distance_min +
-                        static_cast<int>(std::lround(t * (Config::render_distance_max - Config::render_distance_min))));
+                        static_cast<int>(std::lround(t * (Visual_Render_Distance::player_max - Config::render_distance_min))));
                     break;
                 case k_idx_vertical: {
                     const int pos = static_cast<int>(std::lround(t * static_cast<float>(k_vertical_positions - 1)));

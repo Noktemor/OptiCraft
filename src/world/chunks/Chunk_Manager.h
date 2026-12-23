@@ -1,3 +1,4 @@
+#include "world/chunks/Region_Prep_Gate.h"
 #include "world/blocks/Torch_Flame.h"
 //
 // Created by noktemor on 28.03.2026.
@@ -21,6 +22,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -29,7 +31,23 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "world/chunks/Chunk.h"
+#include "world/chunks/Orgasm_Gpu_Plan.h"
+#include "world/chunks/Orgasm_Disk_Queue.h"
+#include "world/chunks/Orgasm_Legacy_Index.h"
+#include "world/chunks/Orgasm_Deadline_Latency.h"
+#include "world/chunks/Orgasm_Request_Budget.h"
+#include "world/chunks/Orgasm_Visual_Surface.h"
+#include "world/chunks/Orgasm_Far_Horizon.h"
+#include "world/chunks/Orgasm_Far_Saved.h"
+#include "world/chunks/Orgasm_Retention.h"
+#include "world/chunks/Orgasm_Request_Set.h"
+#include "world/chunks/Orgasm_Work_Snapshot_Hints.h"
+#include "utils/configs/Config_Player.h"
 #include "world/lighting/Light_System.h"
+#include "world/chunks/Arrival_Liquid_Masks.h"
+#include "world/chunks/Orgasm_Exact_Visual.h"
+#include "world/chunks/Orgasm_Deferred_Interior.h"
+#include "world/lighting/Arrival_Source_Masks.h"
 #include "world/chunks/Chunk_Table.h"
 #include "world/chunks/Chunk_Retirement_Scan.h"
 #include "world/chunks/Chunk_Arrival_Journal.h"
@@ -79,6 +97,8 @@ struct Renderable_Chunk {
 // The joined Tick physics batch may call const block/chunk/meta lookups concurrently while
 // the owner is at the barrier. No publication or chunk destruction during that batch.
 // Generation workers publish into protected result queues, not the resident table.
+namespace Chunk_Residency { class Surface_Lane; }
+
 class Chunk_Manager {
     friend class Light_System;
     friend class Game; // guarded Vulkan frame borrow; no simulation access
@@ -99,6 +119,7 @@ private:
     struct Pair_Edit_Cell {
         glm::ivec3 pos{}, chunk{}, local{};
         Block_Types old_type{}, new_type{};
+        uint8_t target_meta=0;
         bool changed=false, sky_changed=false, light_changed=false, save_first=false;
     };
     struct Pair_Edit_Journal {
@@ -125,6 +146,10 @@ private:
         uint64_t generation_id;
         // Ниже = обрабатывается раньше. Считается при постановке в очередь.
         int priority;
+        Chunk_Residency::Request_Timing timing{};
+        Chunk_Residency::Request_Budget::Lease lease{};
+        bool visual_priority=false;
+        bool surface_sample=false;
     };
 
     // Работа генерации поставляется по вертикальным колонкам: одна задача может содержать
@@ -136,16 +161,57 @@ private:
         uint64_t generation_id = 0;
         int priority = 0;
         std::vector<Chunk_Job> chunks;
+        uint8_t region_waiting_parts=0;
     };
 
     // Persistent prioritized backlog for the current streaming window. Without this
     // cache, every time a few requests completed load_around() rescanned and sorted
     // the entire render-distance square again (41x41 columns at 20 chunks).
-    std::vector<Chunk_Column_Job> m_column_load_backlog;
+    std::vector<Chunk_Residency::Column> m_column_load_backlog;
+    Chunk_Residency::Forecast m_stream_forecast{};
+    Chunk_Residency::Deadline_Latency m_deadline_latency;
     size_t m_column_load_backlog_cursor = 0;
     // GPU-only requests have their own scan cursor: CPU worker saturation must
     // never prevent the Vulkan producer from filling free owned slots.
-    std::vector<glm::ivec3> m_gpu_visual_backlog;
+    Chunk_Residency::GpuPlan<glm::ivec3> m_gpu_visual_backlog;
+    std::unique_ptr<Chunk_Residency::Surface_Lane> m_surface_lane;
+    bool m_surface_lane_active=false,m_surface_lane_cpu_mode=false;
+    Chunk_Residency::Exact_Visual_Cache m_exact_visual;
+    Chunk_Residency::Deferred_Interior m_deferred_interior;
+    bool deferred_interior(int x,int y,int z)const noexcept{return m_deferred_interior.size()&&m_deferred_interior.contains(x,y,z);}
+    bool try_defer_interior(const glm::ivec3& p);
+    void refresh_deferred_interior();
+    void reactivate_column(int x,int z,Chunk_Residency::Mask mask)noexcept;
+    void reprioritize_unsent_columns()noexcept;
+    void advance_deferred_interior();
+    void clear_deferred_interior();
+    bool exact_visual_background(int x,int y,int z)const noexcept;
+    bool exact_visual_far(const glm::ivec3& p)const;
+    void refresh_exact_visual();
+    void clear_exact_visual();
+    std::vector<Chunk_Residency::SurfaceTile> m_surface_preview_tiles;
+    std::vector<glm::ivec2> m_surface_parent_refused;
+    Chunk_Coord_Set m_surface_verified_columns,m_surface_refined_columns;
+    bool try_authorize_surface_column(int x,int z);
+    std::shared_ptr<const Chunk_Residency::SurfaceFrame> m_surface_preview_frame;
+    std::unique_ptr<Chunk_Residency::Far_Horizon_Lane> m_far_horizon;
+    Chunk_Residency::Far_Loading_Mesh_Sink m_far_loading_mesh_sink;
+    std::unique_ptr<Chunk_Residency::Far_Saved_Lane> m_far_saved_lane;
+    Chunk_Residency::Far_Protected_Holds m_far_fluid_visual_holds;
+    size_t m_far_bootstrap_cursor=0;
+    int m_far_bootstrap_x=0,m_far_bootstrap_z=0,m_far_bootstrap_radius=0;
+    bool m_far_bootstrap_done=false;
+    std::chrono::steady_clock::time_point m_far_bootstrap_start{};
+    size_t m_surface_preview_cursor=0;
+    int m_surface_view_octant=-1;
+    uint64_t m_surface_preview_revision=0;
+    bool m_surface_preview_dirty=false;
+    std::atomic<bool> m_surface_proxy_fade_allowed{true};
+    void update_surface_previews();
+    void drop_surface_preview(int x,int z)noexcept;
+    void drop_empty_surface_preview(int x,int y,int z)noexcept;
+    void clear_surface_previews()noexcept;
+    uint64_t m_cpu_surface_probe_counter=0;
     size_t m_gpu_visual_cursor = 0;
     // Independent, persistent secondary scan: player movement reprioritizes
     // nearby positions without permanently starving more distant GPU sections.
@@ -211,6 +277,9 @@ private:
         int64_t region_key = 0;
         uint8_t parts_mask = 0;
         uint64_t attempt = 0;
+        bool speculative=false;
+        std::array<std::pair<int,int>,4> samples{};
+        uint8_t sample_count=0;
     };
     using Generation_Job = std::variant<Chunk_Column_Job, Chunk_Build_Job>;
 
@@ -218,6 +287,15 @@ private:
         glm::ivec3 position;
         uint64_t generation_id;
         Chunk_Ptr chunk;
+        Chunk_Residency::Request_Timing timing{};
+        Chunk_Residency::Request_Budget::Lease lease{};
+        // Admission route is a latency class, not payload provenance. Disk
+        // misses may be generated, and a legacy lookup may actually load.
+        bool from_storage=false;
+        bool from_procedural_cache=false; // bound to the actual successful disk payload, visual only
+        std::unique_ptr<Arrival_Liquid_Masks::Prepared> liquid_masks;
+        std::unique_ptr<Arrival_Source_Masks::Prepared> source_masks;
+        std::shared_ptr<const OptiCraft::Vulkan::PreparedChunk> visual_image;
     };
 
     // Границы области захвата (см. begin_capture_region), прикладываются к задаче меша в момент
@@ -292,13 +370,41 @@ private:
     // Буферный слой диска: пачками пишет и читает регионы, не заставляя главный поток ждать диск.
     std::unique_ptr<Chunk_IO> m_chunk_io;
     Chunk_Table m_chunks;
+    struct Pending_Work_Snapshot {
+        glm::ivec3 position{};
+        uint64_t instance=0,epoch=0;
+        Chunk_IO::Live_Write_Receipt_Ptr receipt;
+    };
+    mutable std::array<Pending_Work_Snapshot,16> m_work_snapshots{};
+    mutable Chunk_Residency::Work_Snapshot_Hints<> m_work_snapshot_hints;
+    size_t m_work_snapshot_cursor=0;
+    std::atomic<bool> m_autosave_preparing{false}; // frontend hint, owner decides admission
+    std::chrono::steady_clock::time_point m_work_snapshot_next{};
+    void collect_work_receipts() noexcept;
+    void advance_work_snapshots();
+    void clear_work_receipts() noexcept;
+
     // Меняется при загрузке, выгрузке и замене чанков: по нему кэш обхода достижимости знает, что набор изменился.
     uint64_t m_chunk_set_epoch = 0;
     const uint64_t m_chunk_lookup_identity;
     // Тот же open-addressing, что и у m_chunks, но без нагрузки-значения — только координаты
     // "в полёте": запрошенные к генерации, ожидающие пересборки меша, требующие повторной
     // пересборки. См. Chunk_Coord_Set в Chunk_Table.h.
-    Chunk_Coord_Set m_requested_chunks;
+    // Declared before all queues/results holding leases; workers are joined
+    // before destruction. Only the current ticket owns the coordinate marker.
+    // Optional bounded capacity census; does not participate in admission
+    // until exact allocator ownership across subsystems is established.
+    std::unique_ptr<Chunk_Residency::ResidentCensus<>> m_resident_census;
+    std::chrono::steady_clock::time_point m_memory_census_next{},m_memory_census_start{};
+    size_t m_memory_census_cursor=0,m_memory_census_target=0;
+    uint64_t m_memory_census_epoch=0,m_memory_census_dirty=0;
+    bool m_memory_census_active=false;
+    size_t m_cold_light_cursor=0;
+    std::chrono::steady_clock::time_point m_cold_light_next{};
+    void advance_cold_light_compaction();
+    void advance_memory_census();
+    Chunk_Residency::Request_Budget m_request_budget;
+    Chunk_Residency::Request_Set m_requested_chunks;
     // Owner-thread only. A reservation is separate from CPU worker requests:
     // stale worker completions cannot erase it. Match the readback concurrency.
     struct Promotion_Reservation { uint64_t ticket=0; glm::ivec3 position{}; uint64_t claim=0; };
@@ -321,6 +427,7 @@ private:
     bool gpu_generation_candidate(const glm::ivec3& position) const;
     void prune_gpu_generation_claims(bool all_pending=false);
     void offer_gpu_generation(const glm::ivec3& position,Gpu_World_Streaming::Budget& budget);
+    bool prepare_surface_hints(bool cpu);
     void pump_gpu_visual_streaming();
     std::array<Promotion_Reservation,OptiCraft::Gpu_Promotion_Cancel_Inbox::capacity> m_promotions{};
     OptiCraft::Gpu_Promotion_Cancel_Inbox m_gpu_promotion_cancel_inbox;
@@ -337,12 +444,18 @@ private:
     bool m_promotion_storage_bound=false;
     OptiCraft::Gpu_Persistence_Region_Inbox<Region_File> m_gpu_persistence_region_inbox;
     std::shared_ptr<Region_File> m_gpu_persistence_region;
+    Chunk_Residency::Legacy_Index m_legacy_index;
+    bool m_legacy_plan_pending=false;
     static inline std::atomic<uint64_t> s_promotion_ticket{0};
     static uint64_t allocate_promotion_ticket() noexcept;
     bool promotion_reserved(const glm::ivec3& position) const;
     bool promotion_eligible(const glm::ivec3& position, uint64_t bound_claim=0, bool restore=false);
     void cancel_all_gpu_promotions();
     Chunk_Arrival_Journal<glm::ivec3, 9> m_chunk_arrival;
+    Chunk_Residency::Request_Timing m_arrival_timing{};
+    std::unique_ptr<Arrival_Liquid_Masks::Prepared> m_arrival_liquid_masks;
+    std::unique_ptr<Arrival_Source_Masks::Prepared> m_arrival_source_masks;
+    Chunk_Residency::Request_Budget::Lease m_arrival_lease;
     // The table reserves authority immediately; the journal gates owner-side visibility.
     bool m_chunk_arrival_deferred = false;
     uint64_t m_gpu_arrival_ticket = 0; // only the world owner; at most one private arrival
@@ -388,6 +501,7 @@ private:
     bool m_load_backlog = false;
 
     const World_Generator* m_world_generator = nullptr;
+    bool m_rift_equipment_rewards=false; // first-open loot only; never used to generate terrain
     World_File m_world_file;
     std::string m_generation_folder{"Classic"};
     const Texture_Atlas* m_texture_atlas = nullptr;
@@ -404,6 +518,12 @@ private:
     // Regional cache preparation must not be starved behind a continuous mesh queue.
     // It is a small, mutex-protected priority deque and is popped before mesh jobs.
     std::deque<Region_Prep_Job> m_pending_region_prep_jobs;
+    std::atomic<bool> m_speculative_region_active{false};
+    Chunk_Residency::Region_Probe_Owner m_speculative_region_owner; // under m_job_mutex
+    struct Region_Prewarm_Recent {
+        int64_t key=0;uint64_t generation=0;std::chrono::steady_clock::time_point next{};uint8_t parts=0;
+    };
+    std::array<Region_Prewarm_Recent,64> m_prewarm_recent{};
     Priority_Bucket_Queue<Generation_Job> m_pending_jobs;
     std::atomic<size_t> m_pending_job_count{0};
     std::atomic<int> m_sleepers{0};
@@ -434,7 +554,7 @@ private:
     void refresh_view_rings();
     Mpmc_Queue<Chunk_Result> m_completed_jobs;
     // Задачи загрузки, которые есть на диске: их читает m_disk_reader пачками (см. Chunk_IO).
-    std::deque<Chunk_Job> m_pending_disk_reads;
+    Chunk_Residency::DiskQueue<Chunk_Job> m_pending_disk_reads;
     std::thread m_disk_reader;
     // Задачи мешинга: отдельные классы (срочная правка, LOD, первый меш, фоновое обновление)
     // плюс кольцо * 128 и смещённое по направлению движения расстояние. Корзины шириной 16
@@ -523,7 +643,7 @@ private:
     // worker pool. Columns waiting for a missing region sit here; only warm columns enter
     // the ordinary generation queue. This prevents all workers from blocking on one future.
     std::unordered_map<int64_t, std::vector<Chunk_Column_Job>> m_region_waiting_columns;
-    struct Region_Prep_Attempt { uint64_t generation = 0, ticket = 0; };
+    struct Region_Prep_Attempt { uint64_t generation = 0, ticket = 0; uint8_t requested=0; };
     std::unordered_map<int64_t, Region_Prep_Attempt> m_regions_preparing;
     uint64_t m_region_prep_ticket = 0;
     // Bits scheduled for this region/generation: caves=1, rivers=2. They can build in parallel.
@@ -535,6 +655,7 @@ private:
     // единицы по сравнению с обычными. Загружается целиком в set_world_storage (см. .cpp),
     // сохраняется целиком в save_all() — см. Block_Entity_Store.
     Block_Entity_Map m_block_entities;
+    bool m_block_entity_snapshot_writable=true; // protect unreadable existing snapshots
     Resident_Tick_Index<Block_Entity> m_processing_entities;
     void index_processing_entity(const glm::ivec3& pos, Block_Entity& entity);
     std::set<std::array<int,3>> m_hoppers;
@@ -590,9 +711,9 @@ private:
     Capture_Clip current_capture_clip() const;
     void capture_finish_planning();
 
-    void unload_chunk(int cx, int cy, int cz);
+    Chunk_Residency::Retention unload_chunk(int cx, int cy, int cz);
     void enqueue_chunk_load(int cx, int cy, int cz);
-    bool enqueue_chunk_column_load(int cx, int cz, const std::vector<Chunk_Job>& chunks);
+    bool enqueue_chunk_column_load(int cx, int cz, std::span<const Chunk_Job> chunks);
     // Приоритет задачи генерации: квадрат расстояния до игрока, вертикаль весит в 4 раза сильнее.
     int chunk_job_priority(int cx, int cy, int cz) const;
     // Лимит одновременно запрошенных чанков: растёт со скоростью игрока.
@@ -605,18 +726,19 @@ private:
     // То же для задач мешинга: приоритет пересчитывается по текущему кольцу и расстоянию (задачи не снимаются).
     void reprioritize_pending_meshes();
     void reprioritize_completed_meshes();
-    bool save_chunk_to_disk(const Chunk& chunk) const;
+    bool save_chunk_to_disk(const Chunk& chunk,bool force=false) const;
     void enqueue_mesh_rebuild(int cx, int cy, int cz, bool urgent = false, int lod_stride = 0,
                               Chunk* arrival_target = nullptr);
     bool is_chunk_wanted(const glm::ivec3& position) const;
     void start_workers();
     void disk_reader_loop();
     bool requeue_generation(const Chunk_Job& job);
-    void publish_chunk_result(Chunk_Result result);
+    void publish_chunk_result(Chunk_Result result,bool visualPriority=false);
     void publish_mesh_result(Mesh_Result result);
     bool publish_generation_job(Generation_Job& job, int priority, uint64_t generation);
     void fail_region_preparation(const Region_Prep_Job& job);
     bool enqueue_generation_column(Chunk_Column_Job column);
+    bool park_generation_column(Chunk_Column_Job& column,uint8_t missing_parts);
     void schedule_region_preparation_locked(int chunk_x, int chunk_z, uint64_t generation_id,
                                             int priority, int64_t region_key, uint8_t missing_parts);
     // Starts cave/hydrology region work before the player reaches a region boundary.
@@ -636,7 +758,9 @@ public:
     std::vector<Torch_Flame::Emitter> collect_torch_flames(glm::vec3 eye) const;
     // Загружен ли чанк (нужен менеджеру посевов: вне загруженной зоны ничего не растёт).
     bool is_chunk_loaded(int cx, int cy, int cz) const;
-    bool precipitation_open_column(glm::ivec3 from);
+    bool precipitation_open_column(glm::ivec3 from,bool air_only=false);
+    // Owner-only near weather snapshot. Unknown columns are not rendered.
+    std::optional<int> rain_visual_floor(int wx,int wz,int y_low,int y_top,bool* solid_surface=nullptr);
     struct Beacon_Pulse {glm::ivec3 position; uint8_t tier,focus;};
     int expedition_beacon_level(glm::ivec3 position);
     void nearby_expedition_beacons(glm::vec3 player,std::vector<Beacon_Pulse>& pulses);
@@ -651,6 +775,7 @@ public:
     void service_graphics_worldgen() { if (m_legacy_gpu_service.split()) pump_gpu_worldgen(); }
     ~Chunk_Manager();
 
+    void set_rift_equipment_rewards(bool enabled) noexcept { m_rift_equipment_rewards=enabled; }
     void set_world_generator(std::shared_ptr<const World_Generator> generator) {
         // World changes create a new manager; rebinding would invalidate raw
         // generator references in pooled chunks and already accepted jobs.
@@ -666,6 +791,16 @@ public:
     }
     // Генератор мира (для запросов биома, например спавном мобов); nullptr, если не задан.
     const World_Generator* world_generator() const noexcept { return m_generator_binding.get(); }
+    // World-owner snapshot, visual only. The render frame owns the immutable copy.
+    std::shared_ptr<const Chunk_Residency::SurfaceFrame> surface_preview_snapshot()const noexcept{return m_surface_preview_frame;}
+    std::shared_ptr<const Chunk_Residency::Far_Horizon_Frame> far_horizon_snapshot()const noexcept{return m_far_horizon?m_far_horizon->snapshot():nullptr;}
+    // Loading frontend calls only with the simulation owner parked.
+    bool collect_far_horizon_loading(){return m_far_horizon&&m_far_horizon->collect_finished();}
+    void set_far_loading_mesh_sink(Chunk_Residency::Far_Loading_Mesh_Sink sink){m_far_loading_mesh_sink=std::move(sink);}
+    std::shared_ptr<const Chunk_Residency::Far_Saved_Frame> far_saved_snapshot()const noexcept{return m_far_saved_lane?m_far_saved_lane->snapshot():nullptr;}
+    bool far_horizon_ready()const noexcept{return !m_far_horizon||(m_far_horizon->ready()&&
+        (!m_far_horizon->snapshot()||m_far_bootstrap_done||!m_gpu_persistence_region));}
+    Chunk_Residency::Far_Horizon_Window far_horizon_window()const;
     std::shared_ptr<const World_Generator> world_generator_snapshot() const noexcept { return m_generator_binding.lease(); }
     // Загружает world_file/generation_folder И связанный с ним Block_Entity_Store
     // (содержимое сундуков/печей/верстаков этого пресета генерации) — раньше это
@@ -687,7 +822,8 @@ public:
 
     void load_around(int player_cx, int player_cz);
     void unload_distant(int center_cx, int center_cz, int max_distance);
-    void update_player_position(float player_x, float player_y, float player_z);
+    void update_player_position(float player_x, float player_y, float player_z,
+                                float body_height=Config::player_height);
     void collect_finished_chunks();
     // Explicit GPU-only authority must be established by the caller BEFORE
     // reservation and retained through commit. A renderer light-owner flag is
@@ -787,9 +923,14 @@ public:
     // Сохраняет все изменённые чанки и сбрасывает индекс region-файла на диск.
     // Зовётся из деструктора (то есть на выходе из игры) и доступна отдельно,
     // если понадобится ручное сохранение мира по кнопке.
-    bool save_all();
+    bool save_all(std::shared_ptr<Checkpoint_Chunk_Overlay>* checkpoint_overlay=nullptr,bool* checkpoint_busy=nullptr);
+    // Optional owner hint only. Full save_all still scans authoritative dirty revisions.
+    void note_work_snapshot_dirty(const Chunk& chunk)const noexcept;
     // World owner holds this scope from before drain through checkpoint publication.
-    [[nodiscard]] auto pause_procedural_writes() { return m_chunk_io->pause_procedural_writes(); }
+    void set_autosave_preparation(bool preparing)noexcept {
+        m_autosave_preparing.store(preparing,std::memory_order_relaxed);
+    }
+    [[nodiscard]] auto pause_procedural_writes(bool discard_optional=false) { return m_chunk_io->pause_procedural_writes(discard_optional); }
 
     Chunk* get_chunk(int cx, int cy, int cz);
     const Chunk* get_chunk(int cx, int cy, int cz) const;
@@ -799,7 +940,14 @@ public:
     Block_Types get_loaded_block_world(int wx,int wy,int wz) const;
     // meta — метаданные нового блока (ориентация/активность, см. Block_Meta); 0 по умолчанию.
     bool set_block_world(int wx, int wy, int wz, Block_Types type, uint8_t meta = 0);
+    // Only a freshly verified owner may advance an anvil. If it crumbles,
+    // reserve the remaining slot contents before writing Air and publish once
+    // after the commit. The prepared publication must not allocate or throw.
+    using Anvil_Spill_Reserve=std::function<bool(std::span<const Item_Stack>,std::function<void()>&)>;
+    bool advance_anvil_wear_world(glm::ivec3 pos,const Block_Entity* expected,Block_Types observed,
+                                  const Anvil_Spill_Reserve& prepare_spill={});
     bool place_coffer_world(glm::ivec3 pos,const Item_Stack& item);
+    bool freeze_surface_source(glm::ivec3 pos);
     // Two distinct cells, same target ID, neither cell may contain a block entity.
     // On success both primary writes are committed; secondary effects may retry.
     bool set_block_pair_world(glm::ivec3 a, glm::ivec3 b, Block_Types type,
@@ -816,10 +964,11 @@ public:
 
     // Strict dynamic transaction for trees/structures; optional pre-filled new chests.
     // Existing containers and other block entity types are protected.
-    // Repeated positions use the last requested ID; metadata is reset to zero.
+    // Repeated positions use the last requested ID and optional metadata (zero by default).
     // On rejection neither blocks nor out_changed are modified.
     bool set_structure_blocks_world(const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
-                                    std::vector<glm::ivec3>& out_changed, Block_Entity_Map* prepared_chests = nullptr);
+                                    std::vector<glm::ivec3>& out_changed, Block_Entity_Map* prepared_chests = nullptr,
+                                    const std::vector<uint8_t>* metadata = nullptr);
 
     // Main simulation thread only; generation/streaming workers do not call this listener.
     void set_block_change_listener(std::function<void(glm::ivec3,std::optional<Old_Block>)> listener) {
@@ -855,7 +1004,18 @@ public:
         bool retain_offscreen = false // publish all immutable meshes; frustum is only a priority hint
     );
     const std::vector<Renderable_Chunk>& get_vulkan_resident_chunks();
+    std::shared_ptr<const OptiCraft::Vulkan::PreparedChunk> exact_visual_snapshot(int x,int y,int z)const noexcept;
+    size_t deferred_interior_count()const noexcept{return m_deferred_interior.size();}
+    std::optional<Chunk_Residency::Deferred_Interior::Position> first_deferred_interior()const noexcept{
+        return m_deferred_interior.first_pending();
+    }
+    bool is_interior_deferred(int x,int y,int z)const noexcept{return deferred_interior(x,y,z);}
+    size_t exact_visual_count()const noexcept{return m_exact_visual.size();}
+    size_t exact_visual_bytes()const noexcept{return m_exact_visual.bytes();}
     void set_vulkan_primary(bool enabled);
+    // World owner only, from the current simulation view or parked loading.
+    void set_surface_view_direction(float x,float z)noexcept;
+    void set_surface_proxy_fade_allowed(bool enabled)noexcept{m_surface_proxy_fade_allowed.store(enabled,std::memory_order_relaxed);}
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     void set_vulkan_worldgen(OptiCraft::Vulkan::VulkanFrameRuntime* runtime);
 #endif
@@ -874,9 +1034,13 @@ public:
 
     // Тик блоков с внутренним состоянием — сейчас это печи: горение топлива, прожарка,
     // выдача результата. Печь в незагруженном чанке не тикает (как в Minecraft).
-    struct Furnace_Audio {glm::ivec3 position{};bool completed=false;int record_track=-1;};
+    struct Furnace_Audio {glm::ivec3 position{};bool completed=false;int record_track=-1;bool record_restart=false;};
     struct Furnace_Audio_Batch {std::array<Furnace_Audio,8> events{};unsigned count=0;glm::vec3 listener{};};
-    void update_block_entities(float delta_time,Furnace_Audio_Batch* audio=nullptr);
+    using Entity_Signal_Change=std::function<void(glm::ivec3)>;
+    using Brew_Commit=std::function<void(glm::ivec3)>;
+    Block_Entity* record_playlist_chest(glm::ivec3 record);
+    void update_block_entities(float delta_time,Furnace_Audio_Batch* audio=nullptr,
+                               const Entity_Signal_Change& signal_change={},const Brew_Commit& brewed={});
     void ensure_hopper(glm::ivec3 pos);
     struct Hopper_Composter {
         std::function<bool(glm::ivec3,Block_Entity&)> feed;

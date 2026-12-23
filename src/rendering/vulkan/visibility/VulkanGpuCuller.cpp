@@ -155,6 +155,14 @@ void VulkanGpuCuller::record(VkCommandBuffer cmd, uint32_t count,
                          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
                          (buffers_.depthSort ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0u), 0, 1, &barrier,0,nullptr,0,nullptr);
 }
+bool VulkanGpuCuller::setDrawSource(VkBuffer source,VkDeviceSize bytes){
+    if(!device_||!source||bytes!=buffers_.byteSizes[1])throw std::invalid_argument("invalid frame-local culler draw source");
+    if(source==buffers_.buffers[1])return false;
+    VkDescriptorBufferInfo info{source,0,bytes};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};write.dstSet=descriptorSet_;write.dstBinding=1;
+    write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&info;
+    vkUpdateDescriptorSets(device_,1,&write,0,nullptr);buffers_.buffers[1]=source;return true;
+}
 void VulkanGpuCuller::shutdown() {
     if (!device_) return;
     if (pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);

@@ -74,7 +74,7 @@ void operator delete(void* p) noexcept {std::free(p);}
 void operator delete[](void* p) noexcept {std::free(p);}
 void operator delete(void* p,std::size_t) noexcept {std::free(p);}
 void operator delete[](void* p,std::size_t) noexcept {std::free(p);}
-struct Run {int moves=0,drops=0,writes=0;bool threw=false,failed=false,flushed=true;std::vector<std::string> rows;};
+struct Run {int moves=0,drops=0,writes=0,hopper_at_step=0,hopper_at_flush=0,hopper_after_resume=0;bool threw=false,failed=false,flushed=true;std::vector<std::string> rows;};
 static Run run(int failure){
  Run result;World world;Logic_Manager logic;
  // Two unloaded diodes on opposite sides of the piston transaction. Their
@@ -85,6 +85,8 @@ static Run run(int failure){
  std::istringstream input("OC_COPPER 8 0 0 0\nN 31 31 0\nN 30 31 0\nN 31 32 0\nN 32 32 0\nI 31 32 0\nI 32 32 0\nEND\n");
  if(!logic.load(input))std::abort();
  auto a=world.access();
+ int hopper_calls=0;
+ a.update_hoppers=[&](auto,auto){++hopper_calls;};
  a.piston_entities=[&](const auto&,const auto&,glm::ivec3,bool,std::function<void()>& commit){commit=[&]{++result.moves;};return true;};
 #ifdef OPTICRAFT_PISTON_EFFECTS
  a.prepare_piston_drops=[&](const auto& edits,std::function<void()>& commit){const int count=int(edits.size());commit=[&,count]{result.drops+=count;};return true;};
@@ -93,26 +95,31 @@ static Run run(int failure){
 #endif
  a.write_batch=[&](const auto& edits){++result.writes;for(const auto& e:edits)world.set(e.pos,e.type,e.meta);injected=false;fail_after=failure;return true;};
  try {logic.step(a);}catch(const std::bad_alloc&){result.threw=true;}
- fail_after=-1;result.failed=injected;
+ fail_after=-1;result.failed=injected;result.hopper_at_step=hopper_calls;
 #ifdef OPTICRAFT_PISTON_EFFECTS
  result.flushed=logic.flush_piston_effects();
 #endif
+ result.hopper_at_flush=hopper_calls;
  std::ostringstream out;try{logic.save(out);}catch(const std::out_of_range&){result.flushed=false;}
  if(!out)result.flushed=false;
  std::istringstream saved(out.str());std::string line;
  while(std::getline(saved,line))if(line.starts_with("E 31 32 0 ")||line.starts_with("E 32 32 0 "))result.rows.push_back(line);
+ Logic_Manager restored;std::istringstream restore(out.str());
+ if(restored.load(restore)){restored.step(a);result.hopper_after_resume=hopper_calls;}
  return result;
 }
 int main(){
  int total=0,passed=0;
  const auto baseline=run(-1);
  check(baseline.moves==1&&baseline.drops==1&&baseline.writes==1&&baseline.rows.size()==2,"baseline two retained NC rows and immediate effects",total,passed);
+ check(baseline.hopper_at_step==1&&baseline.hopper_at_flush==1&&baseline.hopper_after_resume==2,"ordinary hopper callback once on step and once on next restored step",total,passed);
  for(int n=0;n<8;++n){
     const auto r=run(n);
     // First eight post-commit allocations are in the NC publication path.
     check(r.failed,"fault reached",total,passed);
     check(!r.threw&&r.flushed,"recoverable postcommit allocation failure",total,passed);
     check(r.moves==1&&r.drops==1&&r.writes==1,"entities and loot committed once",total,passed);
+    check(r.hopper_at_step==0&&r.hopper_at_flush==0&&r.hopper_after_resume==1,"partial piston journal never ticks hopper until next complete restored step",total,passed);
     check(r.rows==baseline.rows,"no lost or duplicate dormant NC rows",total,passed);
  }
  std::cout<<"RESULT_EFFECTS "<<passed<<"/"<<total<<"\n";

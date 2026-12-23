@@ -1,4 +1,5 @@
 #include "world/survey/Survey_Map.h"
+#include "world/survey/Survey_Copy.h"
 #include <cassert>
 #include <sstream>
 
@@ -29,4 +30,43 @@ int main(){
     assert(!restored.open(trailing)&&restored.size()==2);
     for(unsigned i=2;i<max_maps;++i)assert(restored.try_create(0,100,100));
     assert(!restored.try_create(0,0,0)&&restored.stage_id()==0);
+    std::array<Item_Stack,9> grid{};
+    grid[7]={k_filled_survey_map,1};grid[7].survey_id=1;
+    grid[5]={k_blank_survey_map,1};grid[0]={k_blank_survey_map,1};
+    auto plan=Survey_Copy::plan(grid);
+    assert(plan&&plan->source==7&&plan->blank==0);
+    grid[0]={};plan=Survey_Copy::plan(grid);
+    assert(plan&&plan->source==7&&plan->blank==5);
+    grid[5].count=2;assert(!Survey_Copy::plan(grid));
+    grid[5].count=1;grid[7].survey_id=0;assert(!Survey_Copy::plan(grid));
+    grid[7].survey_id=1;grid[2]=grid[7];assert(!Survey_Copy::plan(grid));
+    grid[2]={Block_Types::Paper,1};assert(!Survey_Copy::plan(grid));
+    grid[2]={};grid[5].survey_id=2;assert(!Survey_Copy::plan(grid));
+    Store charts;
+    assert(charts.try_create(2,12,64));
+    const auto chart_id=charts.stage_id();
+    assert(!charts.try_create_landmark(chart_id+1,-193,-1)&&charts.stage_id()==chart_id);
+    auto* chart=charts.try_create_landmark(chart_id,-193,-1);
+    assert(chart&&(chart->landmark_world()==std::pair{-193,-1})&&chart->origin_x==-96&&chart->origin_z==-48);
+    std::stringstream v2;
+    assert(charts.save(v2)&&v2.str().starts_with("MAP2"));
+    assert(restored.size()==max_maps&&restored.open(v2));
+    assert(restored.size()==2&&!restored.find(1)->landmark_world());
+    assert(restored.find(chart_id)->landmark_world()==chart->landmark_world());
+    assert(restored.find(chart_id)->landmark_kind==Landmark_Kind::Ocean);
+    std::stringstream legacy_again;assert(restored.save(legacy_again)&&legacy_again.str()==v2.str());
+    auto* heathwatch=charts.try_create_landmark(charts.stage_id(),-212,191,Landmark_Kind::Heathwatch);
+    assert(heathwatch&&(heathwatch->landmark_world()==std::pair{-212,191}));
+    std::stringstream v3;assert(charts.save(v3)&&v3.str().starts_with("MAP3"));
+    assert(restored.open(v3)&&restored.size()==3);
+    assert(restored.find(chart_id)->landmark_kind==Landmark_Kind::Ocean);
+    auto* reopened=restored.find(heathwatch->id);
+    assert(reopened&&reopened->landmark_kind==Landmark_Kind::Heathwatch&&reopened->landmark_world()==heathwatch->landmark_world());
+    auto malformed=v3.str();
+    malformed[32]=2; // first map kind, unknown enumeration
+    std::istringstream unknown(malformed);
+    assert(!restored.open(unknown)&&restored.size()==3&&restored.find(heathwatch->id)==reopened);
+    malformed[32]=1; // plain map cannot advertise a landmark kind
+    std::istringstream wrong(malformed);
+    assert(!restored.open(wrong)&&restored.size()==3);
 }

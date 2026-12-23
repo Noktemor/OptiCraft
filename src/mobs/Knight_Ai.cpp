@@ -1808,7 +1808,8 @@ Boss_State_Save::Knight_Record Knight_Ai::persistent_state() const {
     r.attack_cooldown=m_attack_cooldown;r.jump_cooldown=0.f; // Старое поле формата сохранений.
     r.pattern=static_cast<int>(m_learned_pattern);r.confidence=m_learning_confidence;
     r.feint=m_feint_remaining;r.followup=static_cast<int>(m_planned_followup);
-    r.evidence=m_pattern_evidence;r.effects=m_effects.serialize();return r;
+    r.evidence=m_pattern_evidence;r.effects=m_effects.serialize();
+    r.sealed_challenge=m_sealed_challenge;return r;
 }
 
 bool Knight_Ai::restore_state(const Boss_State_Save::Knight_Record& r) {
@@ -1839,5 +1840,6 @@ bool Knight_Ai::restore_state(const Boss_State_Save::Knight_Record& r) {
         m_state_timer=.30f;
     }
     if(!r.effects.empty()&&!m_effects.deserialize(r.effects))return false;
+    m_sealed_challenge=r.sealed_challenge;
     return true;
 }

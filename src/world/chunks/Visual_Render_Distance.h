@@ -7,8 +7,12 @@
 // a bounded CPU interaction ring and GPU-accelerated streaming outside it.
 // OpenGL continues using the full selected radius for CPU world loading.
 namespace Visual_Render_Distance {
+// The exact player-visible ring is capped independently of the internal stress
+// window and the separate distant LOD horizon.
+inline constexpr int player_max = 16;
+static_assert(player_max <= Config::render_distance_max);
 constexpr int clamp(int chunks) noexcept {
-    return std::clamp(chunks, Config::render_distance_min, Config::render_distance_max);
+    return std::clamp(chunks, Config::render_distance_min, player_max);
 }
 // The public setting is the total visible square. Keep game/physics and
 // authoritative storage within a bounded CPU ring when Vulkan acceleration

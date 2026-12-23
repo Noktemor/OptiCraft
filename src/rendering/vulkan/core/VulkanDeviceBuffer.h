@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <span>
 
 namespace OptiCraft::Vulkan {
 struct DeviceMemoryUsage;
@@ -32,6 +33,8 @@ public:
     void destroy() noexcept;
     // For HOST_VISIBLE buffers; flushes only affected noncoherent atoms.
     void write(VkDeviceSize offset, const void* bytes, VkDeviceSize size);
+    // Copy adjacent immutable spans in order, flush the combined range once.
+    void writeSegments(VkDeviceSize offset,std::span<const std::span<const std::byte>> spans);
     // Readback only AFTER the GPU submission fence has signalled. Invalidates
     // the affected noncoherent atom range before accessing mapped memory.
     void read(VkDeviceSize offset, void* destination, VkDeviceSize bytes) const;
@@ -41,6 +44,7 @@ public:
     [[nodiscard]] uint32_t heapIndex() const noexcept {return heapIndex_;}
     [[nodiscard]] explicit operator bool() const noexcept { return buffer_ != VK_NULL_HANDLE; }
 private:
+    void flushMappedWrite(VkDeviceSize offset,VkDeviceSize bytes);
     VkDevice device_ = VK_NULL_HANDLE;
     VkBuffer buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;

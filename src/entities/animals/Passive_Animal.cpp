@@ -1,6 +1,7 @@
 #include "utils/configs/Config_Mobs.h"
 #include "utils/configs/Config_Physics.h"
 #include "entities/animals/Passive_Animal.h"
+#include "entities/effects/Environment_Damage.h"
 #include "world/chunks/Chunk_Manager.h"
 #include <algorithm>
 #include <cmath>
@@ -8,6 +9,10 @@
 
 namespace {
     constexpr float k_hitbox_margin = 0.1f;
+    std::string sheep_model(uint8_t color){
+        return color==0?"assets/mobs/sheep.glb":
+            "assets/mobs/sheep_fleece/"+std::to_string(color)+".glb";
+    }
 }
 
 // Таблица видов. Все числа — из Config; добавить вид = добавить строку.
@@ -51,9 +56,23 @@ Passive_Animal::Passive_Animal(Passive_Kind kind, std::string name, const glm::v
 }
 
 bool Passive_Animal::load_model() {
-    const bool ok = m_mob.load(stats().model_path);
+    const bool ok = m_kind==Passive_Kind::Sheep ?
+        m_mob.load(sheep_model(m_fleece_color)):m_mob.load(stats().model_path);
+    if(ok&&m_kind==Passive_Kind::Sheep){
+        m_graze_head=m_mob.bone_index("Head");
+        if(!m_has_wool)m_mob.set_hidden_material_matching("Sheep_Fur");
+    }
     if (ok && m_mob.has_animation("Idle")) m_mob.play_animation("Idle");
     return ok;
+}
+
+bool Passive_Animal::dye_fleece(uint8_t palette) {
+    if(!has_wool()||m_dying||palette>=Sheep_Fleece::count||palette==m_fleece_color)return false;
+    // Same topology, material names and clips; only the shared fur texture
+    // changes. A failed load leaves the previous model and dye slot alone.
+    if(!m_mob.load(sheep_model(palette)))return false;
+    m_fleece_color=palette;
+    return true;
 }
 
 bool Passive_Animal::shear() {
@@ -123,9 +142,11 @@ void Passive_Animal::compute_hitbox(glm::vec3& out_min, glm::vec3& out_max) cons
 glm::vec3 Passive_Animal::get_hitbox_min() const { glm::vec3 lo, hi; compute_hitbox(lo, hi); return lo; }
 glm::vec3 Passive_Animal::get_hitbox_max() const { glm::vec3 lo, hi; compute_hitbox(lo, hi); return hi; }
 
-bool Passive_Animal::take_drowning_damage(float amount) {
+bool Passive_Animal::take_drowning_damage(float amount,Death_Admission admission) {
     if (m_dying || amount <= 0.0f) return false;
-    m_health -= amount*m_effects.damage_factor();
+    amount*=m_effects.damage_factor();
+    if(m_health-amount<=0.f&&!admission())return false;
+    m_health -= amount;
     m_hurt_flash_timer = 0.4f;
     if (m_health <= 0.0f) {
         m_dying = true;
@@ -177,12 +198,26 @@ void Passive_Animal::seek_towards(const glm::vec3& target) {
     m_mob.set_yaw_degrees(glm::degrees(std::atan2(m_seek_dir.x, m_seek_dir.z)));
 }
 
+void Passive_Animal::set_bird_carried(bool carried) noexcept {
+    carried=carried&&m_kind==Passive_Kind::Chicken;
+    if(m_bird_carried==carried)return;
+    m_bird_carried=carried;
+    m_navigation_agent.reset();m_vertical_velocity=0.f;m_knockback=glm::vec3(0.f);
+    m_on_ground=false;
+}
+
+void Passive_Animal::place_raid_bird(glm::vec3 feet,float yaw,bool walking){
+    if(!m_bird_carried||m_dying)return;
+    m_mob.set_position(feet);m_mob.set_yaw_degrees(yaw);set_walking(walking);
+}
+
 void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav) {
     const Passive_Stats& s = stats();
     const int regen_ticks = m_effects.update(dt);
     if (!m_dying && regen_ticks > 0) m_health = std::min(s.max_health, m_health + static_cast<float>(regen_ticks));
     if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     if (m_dying) {
+        if(m_graze_plan)clear_grazing();
         m_death_timer += dt;
         const float fall_t = std::clamp(m_death_timer / (s.death_seconds * 0.75f), 0.0f, 1.0f);
         m_mob.set_roll_pivot_height(s.width * 0.5f);
@@ -192,14 +227,15 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
         return;
     }
 
-    if (m_kind == Passive_Kind::Sheep && !m_has_wool) {
-        m_wool_regrow_seconds -= dt;
-        if (m_wool_regrow_seconds <= 0.0f) {
-            m_has_wool = true;
-            m_wool_regrow_seconds = 0.0f;
-            m_mob.set_hidden_material_matching("");
-        }
+    if(m_bird_carried){
+        m_invulnerable_timer=std::max(0.f,m_invulnerable_timer-dt);
+        m_hurt_flash_timer=std::max(0.f,m_hurt_flash_timer-dt);
+        m_panic_timer=std::max(0.f,m_panic_timer-dt);
+        m_mob.set_hurt_flash(m_hurt_flash_timer/.4f);m_mob.update(dt);
+        return;
     }
+    if(m_kind==Passive_Kind::Sheep&&!m_has_wool)
+        m_wool_regrow_seconds=std::max(0.f,m_wool_regrow_seconds-dt);
     m_breeding.update(dt);
     if (m_kind == Passive_Kind::Chicken && !m_breeding.is_baby()) {
         m_egg_timer = std::max(0.f,m_egg_timer-dt); // zero persists until the egg is published
@@ -219,8 +255,8 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
     }
 
     // Простое «мышление»: постоять — пройтись — постоять.
-    m_state_timer -= dt;
-    if (m_state_timer <= 0.0f) {
+    if(!m_graze_plan)m_state_timer-=dt;
+    if (!m_graze_plan&&m_state_timer <= 0.0f) {
         std::uniform_real_distribution<float> idle_time(3.0f, 9.0f), walk_time(2.0f, 5.0f);
         set_walking(!m_walking);
         m_state_timer = m_walking ? walk_time(m_rng) : idle_time(m_rng);
@@ -240,10 +276,11 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
     }
 
     const bool panicking = m_panic_timer > 0.0f && !m_lead_goal;
-    const bool seeking = !panicking && (m_lead_goal?Animal_Lead::pull(position,*m_lead_goal):m_seek_timer>0.f);
+    const bool grazing=m_graze_plan.has_value()&&!is_panicking();
+    const bool seeking = !grazing && !panicking && (m_lead_goal?Animal_Lead::pull(position,*m_lead_goal):m_seek_timer>0.f);
     glm::vec3 velocity = m_knockback;
     bool nav_jump = false;
-    const bool roaming=m_walking&&!m_lead_goal;
+    const bool roaming=m_walking&&!m_lead_goal&&!grazing;
     const bool moving = panicking || seeking || roaming;
     if (moving && nav) {
         glm::vec3 goal = panicking ? m_panic_target : (seeking ? m_lead_goal.value_or(m_seek_target) : m_wander_target);
@@ -298,6 +335,66 @@ void Passive_Animal::update(float dt, const Chunk_Manager& chunk_manager, Mob_Na
 
     m_mob.set_position(position);
     m_mob.update(dt);
+}
+
+void Passive_Animal::grazing_pose(float amount) noexcept {
+    // Sheep rigs look along local +Z. Positive local X tilts the muzzle down.
+    m_mob.set_pose_offset(0,m_graze_head,glm::angleAxis(.72f*amount,glm::vec3(1,0,0)));
+}
+
+void Passive_Animal::clear_grazing() noexcept {
+    m_graze_plan.reset();
+    m_graze_bitten=false;
+    m_graze_remaining=0.f;
+    m_graze_retry=Sheep_Grazing::retry_seconds;
+    m_state_timer=0.f;
+    grazing_pose(0.f);
+}
+
+bool Passive_Animal::tick_grazing(float dt,Chunk_Manager& chunks) {
+    namespace G=Sheep_Grazing;
+    if(m_kind!=Passive_Kind::Sheep||dt<=0.f||!std::isfinite(dt))return false;
+    if(m_dying||!m_on_ground||is_panicking()||(m_lead_goal&&Animal_Lead::pull(get_position(),*m_lead_goal))){
+        if(m_graze_plan)clear_grazing();
+        return false;
+    }
+    const auto current=[&] {
+        // Lift only a tiny epsilon to treat ground contact at exact voxel
+        // boundaries consistently. The physics phase requires solid support.
+        const auto feet=glm::ivec3(glm::floor(get_position()+glm::vec3(0,.03125f,0)));
+        return G::plan(feet,[&](glm::ivec3 p){
+            return Environment_Damage::resident_block(chunks,p.x,p.y,p.z);
+        });
+    };
+    if(!m_graze_plan){
+        if(m_has_wool||m_wool_regrow_seconds>0.f)return false;
+        m_graze_retry=std::max(0.f,m_graze_retry-dt);
+        if(m_graze_retry>0.f)return false;
+        m_graze_plan=current();
+        if(!m_graze_plan){m_graze_retry=G::retry_seconds;return false;}
+        m_graze_remaining=G::duration;
+        if(m_mob.has_animation("Idle"))m_mob.play_animation("Idle");
+        return false;
+    }
+    m_graze_remaining-=dt;
+    bool ate=false;
+    if(!m_graze_bitten&&m_graze_remaining<=G::bite_remaining){
+        const auto live=current();
+        if(live!=m_graze_plan||!chunks.set_plant_block_world(live->cell,live->to)){
+            clear_grazing();return false;
+        }
+        m_graze_bitten=true;
+        m_has_wool=true;
+        m_wool_regrow_seconds=0.f;
+        m_mob.clear_hidden_material();
+        ate=true;
+    }
+    if(m_graze_remaining<=0.f)clear_grazing();
+    else {
+        const float dip=std::clamp(std::min((G::duration-m_graze_remaining)/.28f,m_graze_remaining/.34f),0.f,1.f);
+        grazing_pose(dip*dip*(3.f-2.f*dip));
+    }
+    return ate;
 }
 
 void Passive_Animal::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const {

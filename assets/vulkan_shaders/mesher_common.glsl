@@ -25,7 +25,9 @@ layout(push_constant) uniform DispatchParams { uint firstJob; uint totalJobs; ui
 // High bit is only passed to the plane dispatches, not finalize/publish or fast copy.
 const uint COARSE_CACHE_FLAG=0x80000000u;
 const uint PLANE_COMPACT_FLAG=0x40000000u;
-uint batchJobCount(){return dispatchParams.totalJobs&~(COARSE_CACHE_FLAG|PLANE_COMPACT_FLAG);}
+const uint BIT_ROWS_FLAG=0x20000000u;
+uint batchJobCount(){return dispatchParams.totalJobs&~(COARSE_CACHE_FLAG|PLANE_COMPACT_FLAG|BIT_ROWS_FLAG);}
+bool useBitRows(){return (dispatchParams.totalJobs&BIT_ROWS_FLAG)!=0u;}
 bool usePlaneCompaction(){return (dispatchParams.totalJobs&PLANE_COMPACT_FLAG)!=0u;}
 bool useCoarseCache(){return (dispatchParams.totalJobs&COARSE_CACHE_FLAG)!=0u;}
 uint cacheWord(uint job,uint rect) {

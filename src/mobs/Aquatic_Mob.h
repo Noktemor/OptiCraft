@@ -9,11 +9,13 @@
 #include <cmath>
 #include <string_view>
 #include <memory>
+#include <optional>
 #include "world/blocks/Block_Entity.h"
+#include "world/fishing/Fish_Food.h"
 
 // Compact per-instance state; no path jobs or allocations during swimming.
 namespace Aquatic {
-enum class Kind { Fish, Jellyfish, Dolphin, Squid, Turtle, Axolotl, Cat, Dog, Rabbit, GiantJellyfish, SlimeJellyfish, Wolf, Ocelot, CrestedWhistler, Count };
+enum class Kind { Fish, Jellyfish, Dolphin, Squid, Turtle, Axolotl, Cat, Dog, Rabbit, GiantJellyfish, SlimeJellyfish, Wolf, Ocelot, CrestedWhistler, Sporeback, Count };
 enum class Habitat { Water, Land, Air, Bird };
 struct Stats { const char* name; const char* model; float hp, radius, height, speed; int cap, school, depth; Habitat habitat; };
 inline constexpr std::array<Stats,static_cast<size_t>(Kind::Count)> stats{{
@@ -30,12 +32,13 @@ inline constexpr std::array<Stats,static_cast<size_t>(Kind::Count)> stats{{
     {"Slime Jellyfish", "assets/mobs/slime_jellyfish.glb", 40, 1.5f, 3.f, 2.f, 3, 1, 0, Habitat::Air},
     {"Ashen Wolf", "assets/mobs/ashen_wolf.glb", 16, .65f, .95f, 2.9f, 5, 3, 0, Habitat::Land},
     {"Dappled Ocelot", "assets/mobs/dappled_ocelot.glb", 10, .46f, .70f, 3.2f, 4, 1, 0, Habitat::Land},
-    {"Crested Whistler", "assets/mobs/crested_whistler.glb", 6, .27f, .68f, 3.6f, 6, 2, 0, Habitat::Bird}
+    {"Crested Whistler", "assets/mobs/crested_whistler.glb", 6, .27f, .68f, 3.6f, 6, 2, 0, Habitat::Bird},
+    {"Sporeback", "assets/mobs/sporeback.glb", 10, .55f, .88f, 1.25f, 4, 2, 0, Habitat::Land}
 }};
 inline const Stats& get(Kind k) { return stats[static_cast<size_t>(k)]; }
 inline bool tamable(Kind k){return k==Kind::Cat||k==Kind::Dog||k==Kind::Wolf||k==Kind::CrestedWhistler;}
-inline bool tame_food(Kind k,Block_Types b){return ((k==Kind::Dog||k==Kind::Wolf)&&b==Block_Types::Bone)||(k==Kind::Cat&&b==Block_Types::Raw_Fish)||(k==Kind::CrestedWhistler&&b==Block_Types::Wheat_Seeds);}
-inline bool breed_food(Kind k,Block_Types b){return ((k==Kind::Dog||k==Kind::Wolf)&&Pets::meat(b))||((k==Kind::Cat||k==Kind::Ocelot||k==Kind::Axolotl)&&b==Block_Types::Raw_Fish)||(k==Kind::Rabbit&&b==Block_Types::Carrot);}
+inline bool tame_food(Kind k,Block_Types b){return ((k==Kind::Dog||k==Kind::Wolf)&&b==Block_Types::Bone)||(k==Kind::Cat&&Fish_Food::raw(b))||(k==Kind::CrestedWhistler&&b==Block_Types::Wheat_Seeds);}
+inline bool breed_food(Kind k,Block_Types b){return ((k==Kind::Dog||k==Kind::Wolf)&&Pets::meat(b))||((k==Kind::Cat||k==Kind::Ocelot||k==Kind::Axolotl)&&Fish_Food::raw(b))||(k==Kind::Rabbit&&(b==Block_Types::Carrot||b==Block_Types::Golden_Carrot||b==Block_Types::Dandelion));}
 inline bool stings(Kind k){return k==Kind::Jellyfish || k==Kind::GiantJellyfish;}
 inline constexpr int max_chests=3, chest_slots=27;
 inline bool attach_chest(Block_Entity& cargo){
@@ -81,11 +84,15 @@ struct Creature {
     glm::vec3 position{}, velocity{}, desired{}, home{};
     float health=0, panic=0, hurt=0, dry=0;
     unsigned think=0, sting=0;
+    std::optional<glm::ivec3> reef_post; // reattached to a known site after ordinary wild restore
+    unsigned reef_charge=0;
+
     uint32_t school=0;
     float phase=0;
     std::shared_ptr<Block_Entity> cargo;
     Mob chest_model;
     bool owned=false, trusted=false;
+    bool grazing=false; // transient pose; never changes wild save format
     Pets::State pet;
     float yaw=0;
     glm::vec3 seat() const {return position+glm::vec3(0,3.02f,0);}
@@ -94,6 +101,13 @@ struct Creature {
     float get_health() const { return health; }
     bool is_dying() const { return health<=0; }
     bool kill() { if(is_dying())return false;health=0;return true; }
+    bool take_magic_damage(float damage,Death_Admission admission) {
+        if(is_dying()||damage<=0)return false;
+        const float next=std::max(0.f,health-damage*status.damage_factor());
+        if(next<=0.f&&!admission())return false;
+        health=next;hurt=.4f;
+        return is_dying();
+    }
     bool take_damage(float d, glm::vec3 from, Death_Admission admission = {}) {
         if(is_dying()||hurt>0||d<=0)return false;
         const float next=std::max(0.f,health-d*status.damage_factor());

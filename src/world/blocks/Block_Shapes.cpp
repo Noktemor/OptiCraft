@@ -25,17 +25,17 @@ uint8_t stairs_effective_meta(uint8_t meta, bool front_is_stairs, uint8_t front_
     // makes an inner corner. Front takes precedence in a compact 2x2 stair junction.
     uint8_t corner = 0u;
     uint8_t side = 0u; // 0 = left, 1 = right
-    if (front_is_stairs) {
+    if (front_is_stairs && Half_Block::upper(meta) == Half_Block::upper(front_meta)) {
         const uint8_t neighbor_facing = static_cast<uint8_t>(front_meta & 3u);
         if (neighbor_facing == left) { corner = 1u; side = 0u; }
         else if (neighbor_facing == right) { corner = 1u; side = 1u; }
     }
-    if (corner == 0u && back_is_stairs) {
+    if (corner == 0u && back_is_stairs && Half_Block::upper(meta) == Half_Block::upper(back_meta)) {
         const uint8_t neighbor_facing = static_cast<uint8_t>(back_meta & 3u);
         if (neighbor_facing == left) { corner = 2u; side = 0u; }
         else if (neighbor_facing == right) { corner = 2u; side = 1u; }
     }
-    return static_cast<uint8_t>(facing | (corner << 2u) | (side << 4u));
+    return static_cast<uint8_t>((meta & Half_Block::upper_bit) | facing | (corner << 2u) | (side << 4u));
 }
 
 bool shapes_connect(Block_Shape own, Block_Shape neighbor, bool full_cube) {
@@ -52,13 +52,26 @@ uint8_t shape_connection_meta(Block_Shape, bool north, bool east, bool south, bo
 }
 
 int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
+    if(shape>=Block_Shape::CocoaFirst&&shape<=Block_Shape::CocoaLast){
+        const int variant=int(shape)-int(Block_Shape::CocoaFirst);
+        const unsigned side=unsigned(variant)&3u;
+        const float r=float(2+variant/4)/16.f,depth=2.f*r;
+        const float lo=.5f-r,hi=.5f+r,y=.75f-depth;
+        if(side==0)out[0]={{lo,y,1.f-depth},{hi,.75f,1.f}};
+        if(side==1)out[0]={{0.f,y,lo},{depth,.75f,hi}};
+        if(side==2)out[0]={{lo,y,0.f},{hi,.75f,depth}};
+        if(side==3)out[0]={{1.f-depth,y,lo},{1.f,.75f,hi}};
+        return 1;
+    }
     switch (shape) {
         case Block_Shape::TampedPath:
             out[0] = {glm::vec3(0.f),glm::vec3(1.f,15.f/16.f,1.f)};
             return 1;
-        case Block_Shape::Slab:
-            out[0] = {glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(1.0f, 0.5f, 1.0f)};
+        case Block_Shape::Slab: {
+            const float y = Half_Block::upper(meta) ? .5f : 0.f;
+            out[0] = {glm::vec3(0.f,y,0.f), glm::vec3(1.f,y+.5f,1.f)};
             return 1;
+        }
         case Block_Shape::Stairs: {
             // Four lower quarter-columns cover the bottom half. The upper footprint is a
             // two-quarter strip (straight), one quarter (outer corner), or three quarters
@@ -107,6 +120,13 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
                 const int qz = quadrant >> 1;
                 out[count++] = {glm::vec3(qx * half, half, qz * half),
                                 glm::vec3((qx + 1) * half, 1.0f, (qz + 1) * half)};
+            }
+            if (Half_Block::upper(meta)) {
+                for (int i=0; i<count; ++i) {
+                    const float low = out[i].lo.y;
+                    out[i].lo.y = 1.f - out[i].hi.y;
+                    out[i].hi.y = 1.f - low;
+                }
             }
             return count;
         }
@@ -385,6 +405,15 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
         case Block_Shape::Candle:
             out[0]={glm::vec3(7.0f/16,0,7.0f/16),glm::vec3(9.0f/16,7.0f/16,9.0f/16)};return 1;
         case Block_Shape::Rod:
+            if((meta&16u)&&(meta&7u)<6u){
+                const unsigned mount=meta&7u,axis=mount/2;
+                const bool positive=(mount&1u)!=0;
+                glm::vec3 lo(7.f/16),hi(9.f/16);
+                lo[axis]=0;hi[axis]=1;out[0]={lo,hi};
+                lo=glm::vec3(6.f/16);hi=glm::vec3(10.f/16);
+                lo[axis]=positive?.75f:0.f;hi[axis]=positive?1.f:.25f;out[1]={lo,hi};
+                return 2;
+            }
             out[0]={glm::vec3(7.0f/16,0,7.0f/16),glm::vec3(9.0f/16,1,9.0f/16)};return 1;
         case Block_Shape::FlowerPot:
             out[0]={glm::vec3(5.0f/16,0,5.0f/16),glm::vec3(11.0f/16,1.0f/16,11.0f/16)};
@@ -403,7 +432,10 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
         case Block_Shape::Lectern:
             out[0]={glm::vec3(6.0f/16,0,6.0f/16),glm::vec3(10.0f/16,12.0f/16,10.0f/16)};
             out[1]={glm::vec3(2.0f/16,12.0f/16,2.0f/16),glm::vec3(14.0f/16,15.0f/16,14.0f/16)};
-            out[2]={glm::vec3(4.0f/16,0,4.0f/16),glm::vec3(12.0f/16,2.0f/16,12.0f/16)};return 3;
+            out[2]={glm::vec3(4.0f/16,0,4.0f/16),glm::vec3(12.0f/16,2.0f/16,12.0f/16)};
+            if(!(meta&60u))return 3;
+            out[3]={glm::vec3(3.f/16,15.f/16,4.f/16),glm::vec3(13.f/16,1,12.f/16)};
+            return 4;
         case Block_Shape::PistonHead: {
             // Head plate (4 px) + central shaft (4 px), rotated towards facing direction.
             // The base occupies the previous cell; shaft ends at this cell's rear boundary.
@@ -519,7 +551,7 @@ uint8_t wire_shape_meta(uint8_t mount, const glm::ivec3& pos,
                 const auto d=floor_dirs[meta(n)&3u];component=step==d||step==-d;
             }else if(t==Block_Types::Observer){
                 const unsigned m=meta(n)&7u;component=m<4u&&step==floor_dirs[m];
-            }else if(t==Block_Types::Copper_Daylight)component=true;
+            }else component=Copper_Wire_Topology::floor_source(t);
         }
         if (direct || up || down || component) connected|=static_cast<uint8_t>(1u<<i);
         if(up) rising|=static_cast<uint8_t>(1u<<i);

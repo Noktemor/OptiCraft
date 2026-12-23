@@ -17,6 +17,8 @@
 #include <random>
 #include <string>
 #include "entities/animals/Breeding.h"
+#include "entities/animals/Sheep_Fleece.h"
+#include "entities/animals/Sheep_Grazing.h"
 #include "mobs/Mob.h"
 #include "mobs/navigation/Navigation_System.h"
 #include "physics/Liquid_Physics.h"
@@ -57,6 +59,11 @@ public:
     Passive_Animal(Passive_Kind kind, std::string name, const glm::vec3& spawn_position);
 
     Passive_Kind kind() const { return m_kind; }
+    uint64_t raid_id() const noexcept {return m_raid_id;}
+    void set_raid_id(uint64_t id) noexcept {m_raid_id=m_kind==Passive_Kind::Chicken?id:0;}
+    bool bird_carried() const noexcept{return m_bird_carried;}
+    void place_raid_bird(glm::vec3 feet,float yaw,bool walking);
+    void set_bird_carried(bool carried) noexcept;
     const Passive_Stats& stats() const { return passive_stats(m_kind); }
 
     bool load_model();
@@ -75,12 +82,13 @@ public:
     }
     bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умер.
-    bool take_drowning_damage(float amount);
+    bool take_drowning_damage(float amount,Death_Admission admission={});
     bool is_dying() const { return m_dying; }
-    void restore_wild(float hp,float yaw,const Breeding_State& b,bool wool,float wool_time,float egg_time){m_health=std::clamp(hp,.01f,stats().max_health);m_breeding=b;m_has_wool=wool;m_wool_regrow_seconds=wool_time;m_egg_timer=egg_time;m_mob.set_scale(b.size_factor());m_mob.set_yaw_degrees(yaw);}
+    void restore_wild(float hp,float yaw,const Breeding_State& b,bool wool,float wool_time,float egg_time,uint8_t fleece_color=0){m_health=std::clamp(hp,.01f,stats().max_health);m_breeding=b;m_has_wool=wool;m_wool_regrow_seconds=wool_time;m_fleece_color=fleece_color;m_egg_timer=egg_time;m_mob.set_scale(b.size_factor());m_mob.set_yaw_degrees(yaw);}
     float wild_yaw()const{return m_mob.get_yaw_degrees();}
     float wool_time()const{return m_wool_regrow_seconds;} float egg_time()const{return m_egg_timer;}
     float get_health() const { return m_health; }
+    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(stats().max_health),m_health+float(hp));}
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
     bool is_panicking() const { return m_panic_timer > 0.0f; }
@@ -91,14 +99,19 @@ public:
     }
     bool is_removable() const { return m_dying && m_death_timer >= stats().death_seconds; }
 
-    bool accepts_food(Block_Types item) const { return item == stats().food; }
+    bool accepts_food(Block_Types item) const { return !m_bird_carried && item == stats().food; }
     Breeding_State& breeding() { return m_breeding; }
     const Breeding_State& breeding() const { return m_breeding; }
     bool is_baby() const { return m_breeding.is_baby(); }
     bool has_wool() const { return m_kind == Passive_Kind::Sheep && m_has_wool; }
-    // One fleece per shearing; regenerates after grazing time (no sheep recoloring yet).
+    uint8_t fleece_color() const noexcept {return m_fleece_color;}
+    Block_Types fleece_item() const noexcept {return Sheep_Fleece::wool(m_fleece_color);}
+    bool dye_fleece(uint8_t palette);
+    // The palette survives shearing and grazing. This mutates the world
+    // only after the parallel read-only passive movement phase completes.
     bool shear();
-    bool egg_ready() const { return m_kind==Passive_Kind::Chicken && !m_dying && !m_breeding.is_baby() && m_egg_timer<=0.f; }
+    bool tick_grazing(float dt,Chunk_Manager& chunks);
+    bool egg_ready() const { return !m_bird_carried && m_kind==Passive_Kind::Chicken && !m_dying && !m_breeding.is_baby() && m_egg_timer<=0.f; }
     void commit_egg() { m_egg_timer=std::uniform_real_distribution<float>(300.f,600.f)(m_rng); }
     void seek_towards(const glm::vec3& target);
     Animal_Lead::State leash;
@@ -108,8 +121,12 @@ public:
     }
     void on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill);
 
+    const Mob& beacon_visual() const noexcept {return m_mob;}
+
 private:
     Passive_Kind m_kind;
+    uint64_t m_raid_id=0;
+    bool m_bird_carried=false;
     std::string m_name;
     Mob m_mob;
     Mob_Nav::Agent m_navigation_agent;
@@ -118,7 +135,14 @@ private:
 
     float m_egg_timer = 360.f;
     bool m_has_wool = true;
+    uint8_t m_fleece_color=0;
     float m_wool_regrow_seconds = 0.0f;
+    float m_graze_remaining=0.f,m_graze_retry=0.f;
+    std::optional<Sheep_Grazing::Plan> m_graze_plan;
+    bool m_graze_bitten=false;
+    int m_graze_head=-1;
+    void clear_grazing() noexcept;
+    void grazing_pose(float amount) noexcept;
     float m_health;
     Status_Effects m_effects;
     float m_invulnerable_timer = 0.0f;

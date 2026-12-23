@@ -2,6 +2,18 @@
   "name": "blocks_main",
   "texture": "../texture/texture_atlas.png",
   "sprites": {
+    "oc_updraft_draught": {
+      "x": 48,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beacon_arrow": {
+      "x": 64,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
     "oc_sun_halo": {
       "x": 784,
       "y": 272,
@@ -9899,6 +9911,1116 @@
     "joinery_aspen_gate_icon": {
       "x": 752,
       "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wooden_bowl": {
+      "x": 832,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_forest_stew": {
+      "x": 848,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fish_chowder": {
+      "x": 864,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot_seeds": {
+      "x": 0,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot": {
+      "x": 16,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot_crop_0": {
+      "x": 32,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot_crop_1": {
+      "x": 48,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot_crop_2": {
+      "x": 64,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot_crop_3": {
+      "x": 80,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_beetroot_soup": {
+      "x": 96,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_pumpkin_pie": {
+      "x": 112,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_gold_nugget": {
+      "x": 128,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_golden_carrot": {
+      "x": 144,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cocoa_beans": {
+      "x": 160,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cookie": {
+      "x": 176,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cocoa_pod_0": {
+      "x": 192,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cocoa_pod_1": {
+      "x": 208,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cocoa_pod_2": {
+      "x": 224,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_raw_rabbit": {
+      "x": 240,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cooked_rabbit": {
+      "x": 256,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rabbit_hide": {
+      "x": 272,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rabbit_foot": {
+      "x": 288,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rabbit_stew": {
+      "x": 304,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_brown_mushroom": {
+      "x": 320,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mushroom_stew": {
+      "x": 336,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_dandelion": {
+      "x": 352,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_glistering_melon": {
+      "x": 368,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_healing_drink": {
+      "x": 384,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_healing_drink_ii": {
+      "x": 400,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_healing_splash": {
+      "x": 416,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_healing_splash_ii": {
+      "x": 432,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mob_fire_1": {
+      "x": 464,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mob_fire_2": {
+      "x": 480,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mob_fire_3": {
+      "x": 496,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mob_fire_4": {
+      "x": 512,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mob_fire_5": {
+      "x": 528,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wart_item": {
+      "x": 576,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_soul_sand": {
+      "x": 592,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wart_age0": {
+      "x": 608,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wart_age1": {
+      "x": 624,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wart_age3": {
+      "x": 640,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wart_block": {
+      "x": 656,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_nether_brick_item": {
+      "x": 672,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_nether_bricks": {
+      "x": 688,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_red_nether_bricks": {
+      "x": 704,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_spider_eye": {
+      "x": 720,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fermented_spider_eye": {
+      "x": 736,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_harming_drink": {
+      "x": 752,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_harming_drink_ii": {
+      "x": 768,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_harming_splash": {
+      "x": 784,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_harming_splash_ii": {
+      "x": 800,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quartz_crystal": {
+      "x": 816,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quartz_face": {
+      "x": 832,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quartz_cap": {
+      "x": 848,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quartz_chiseled": {
+      "x": 864,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quartz_pillar": {
+      "x": 880,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quartz_pillar_end": {
+      "x": 896,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rotten_flesh": {
+      "x": 912,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_glowstone_block": {
+      "x": 928,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_glowstone_dust": {
+      "x": 944,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_prismarine_shard": {
+      "x": 928,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_prismarine_crystals": {
+      "x": 944,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_prismarine": {
+      "x": 960,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_prismarine_bricks": {
+      "x": 976,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_dark_prismarine": {
+      "x": 992,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sea_lantern": {
+      "x": 1008,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_end_stone_bricks": {
+      "x": 0,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chorus_fruit": {
+      "x": 16,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_popped_chorus": {
+      "x": 32,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_purpur_block": {
+      "x": 48,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_purpur_pillar": {
+      "x": 64,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_purpur_pillar_end": {
+      "x": 80,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chorus_plant": {
+      "x": 96,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fish_silverfin": {
+      "x": 112,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fish_roast_silverfin": {
+      "x": 128,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fish_copperfin": {
+      "x": 144,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fish_roast_copperfin": {
+      "x": 160,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_dune_cap": {
+      "x": 176,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_dune_layer": {
+      "x": 192,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_dune_smooth": {
+      "x": 208,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_dune_carved": {
+      "x": 224,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_rust_cap": {
+      "x": 240,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_rust_layer": {
+      "x": 256,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_rust_smooth": {
+      "x": 272,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sandstone_rust_carved": {
+      "x": 288,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_masonry_plain": {
+      "x": 304,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_masonry_moss": {
+      "x": 320,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_masonry_cracked": {
+      "x": 336,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_masonry_carved": {
+      "x": 352,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_survey_desk_top": {
+      "x": 368,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_survey_desk_side": {
+      "x": 384,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_survey_desk_front": {
+      "x": 400,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wall_art_coast": {
+      "x": 416,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wall_art_grotto": {
+      "x": 432,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wall_art_orchard": {
+      "x": 448,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_raw_mutton": {
+      "x": 464,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cooked_mutton": {
+      "x": 480,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_00": {
+      "x": 496,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_01": {
+      "x": 512,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_02": {
+      "x": 528,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_03": {
+      "x": 544,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_04": {
+      "x": 560,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_05": {
+      "x": 576,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_06": {
+      "x": 592,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_07": {
+      "x": 608,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_08": {
+      "x": 624,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_09": {
+      "x": 640,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_10": {
+      "x": 656,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_11": {
+      "x": 672,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_12": {
+      "x": 688,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_13": {
+      "x": 704,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_14": {
+      "x": 720,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_15": {
+      "x": 736,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wayfarer_16": {
+      "x": 752,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_0": {
+      "x": 768,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_1": {
+      "x": 784,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_2": {
+      "x": 800,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_3": {
+      "x": 816,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_4": {
+      "x": 832,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_5": {
+      "x": 848,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_6": {
+      "x": 864,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_7": {
+      "x": 880,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_solar_clock_8": {
+      "x": 896,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_soot_ink": {
+      "x": 1008,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_quill_draft": {
+      "x": 992,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sealed_book": {
+      "x": 976,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_frost_sheet": {
+      "x": 960,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_barding_iron": {
+      "x": 944,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_barding_iron_plate": {
+      "x": 928,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_barding_gilded": {
+      "x": 912,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_barding_gilded_plate": {
+      "x": 896,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_barding_diamond": {
+      "x": 880,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_barding_diamond_plate": {
+      "x": 864,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anchor_vault_top": {
+      "x": 848,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anchor_vault_side": {
+      "x": 832,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anchor_vault_bottom": {
+      "x": 816,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_pack_donkey_egg": {
+      "x": 800,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_pack_donkey_bag": {
+      "x": 784,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_draught": {
+      "x": 768,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_splash": {
+      "x": 752,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_festival_amber": {
+      "x": 736,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_festival_azure": {
+      "x": 720,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_festival_ruby": {
+      "x": 704,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_draught": {
+      "x": 688,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_draught_ii": {
+      "x": 672,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_draught_extended": {
+      "x": 656,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_splash": {
+      "x": 640,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_splash_ii": {
+      "x": 624,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_splash_extended": {
+      "x": 608,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_lingering": {
+      "x": 592,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_lingering_ii": {
+      "x": 576,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_lingering_extended": {
+      "x": 560,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_arrow": {
+      "x": 544,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_arrow_ii": {
+      "x": 528,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_might_arrow_extended": {
+      "x": 512,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_lens": {
+      "x": 496,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_frame_empty_top": {
+      "x": 480,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_frame_filled_top": {
+      "x": 464,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_frame_carved_side": {
+      "x": 448,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_frame_stone_bottom": {
+      "x": 432,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anvil_chipped_top": {
+      "x": 416,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anvil_chipped_side": {
+      "x": 400,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anvil_damaged_top": {
+      "x": 384,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_anvil_damaged_side": {
+      "x": 368,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_knight_challenge_seal": {
+      "x": 880,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_watch_sigil": {
+      "x": 896,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rift_watch_core": {
+      "x": 912,
+      "y": 272,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_draught_extended": {
+      "x": 352,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_splash_extended": {
+      "x": 336,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_lingering": {
+      "x": 320,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_lingering_extended": {
+      "x": 304,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_arrow": {
+      "x": 288,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_weakness_arrow_extended": {
+      "x": 272,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_lingering_healing": {
+      "x": 256,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_lingering_healing_ii": {
+      "x": 240,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_lingering_harming": {
+      "x": 224,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_lingering_harming_ii": {
+      "x": 208,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_arrow_healing": {
+      "x": 192,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_arrow_healing_ii": {
+      "x": 176,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_arrow_harming": {
+      "x": 160,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_instant_arrow_harming_ii": {
+      "x": 144,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_scribe_shelf_books": {
+      "x": 128,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_scribe_shelf_top": {
+      "x": 112,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trail_saddle": {
+      "x": 96,
+      "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_root_guide": {
+      "x": 80,
+      "y": 496,
       "w": 16,
       "h": 16
     }

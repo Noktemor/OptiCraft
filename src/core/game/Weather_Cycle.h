@@ -3,6 +3,7 @@
 
 #include <glm/glm.hpp>
 #include <random>
+#include "core/game/Thunderstorm.h"
 
 enum class Weather { Clear, Cloudy, Rain };
 
@@ -12,7 +13,10 @@ class Weather_Cycle {
 public:
     Weather_Cycle();
 
-    void update(float delta_time);
+    void bind_world(uint32_t seed);
+    std::optional<Thunderstorm::Request> update(float delta_time);
+    bool thundering()const noexcept {return m_thunder.active();}
+    void set_thunder();
 
     Weather get_weather() const { return m_weather; }
     void set_weather(Weather weather); // для отладки/команд; сбрасывает таймер до следующей смены
@@ -28,6 +32,7 @@ private:
     Weather m_weather = Weather::Clear;
     float m_time_left = 0.0f;
     std::mt19937 m_rng;
+    Thunderstorm::Clock m_thunder;
 };
 
 #endif // OPTICRAFT_WEATHER_CYCLE_H

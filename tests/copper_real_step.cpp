@@ -1,3 +1,5 @@
+#include "world/logic/Lectern.h"
+#include "world/blocks/Record_Player.h"
 #include "world/logic/Cauldron_Logic.h"
 // Ограниченный тестовый стенд: реальный Logic_Manager::step и сериализация.
 // Заглушки только для GLM, реестра блоков и памяти мира; нет GPU или физики.
@@ -37,7 +39,7 @@ static K key(glm::ivec3 p){return {p.x,p.y,p.z};}
 static int floor32(int x){return x/32-(x%32<0?1:0);}
 static K ck(glm::ivec3 p){return {floor32(p.x),floor32(p.y),floor32(p.z)};}
 Block_Registry::Block_Registry(){
- m_properties.resize(1024);
+ m_properties.resize(1400);
  for(auto& p:m_properties){p.is_solid=false;p.is_opaque=false;p.is_transparent=true;p.shape=Block_Shape::None;p.hardness=1;p.state=Block_State::Solid;}
  auto shape=[&](Block_Types t,Block_Shape s){m_properties[static_cast<unsigned>(t)].shape=s;};
  shape(Block_Types::Copper_Wire,Block_Shape::Wire);
@@ -59,9 +61,9 @@ Block_Registry::Block_Registry(){
  m_properties[static_cast<unsigned>(Block_Types::Observer)].is_solid=true;
  m_properties[static_cast<unsigned>(Block_Types::Observer)].is_opaque=true;
  for(const unsigned id:{301u,405u,407u,428u,432u,436u})m_properties[id].shape=Block_Shape::PressurePlate;
- for(const auto sticky:{Block_Types::Slime_Block,Block_Types::Amber_Resin})
+ for(const auto sticky:{Block_Types::Slime_Block,Block_Types::Amber_Resin,Block_Types::Sticky_Piston,Block_Types::Piston})
   m_properties[static_cast<unsigned>(sticky)].is_solid=true;
- for(const unsigned id:{965u,259u,975u,976u,978u,979u,980u}){
+ for(const unsigned id:{512u,513u,681u,682u,982u,965u,259u,975u,976u,978u,979u,980u}){
   m_properties[id].is_solid=true;
   m_properties[id].is_opaque=true;
  }
@@ -91,8 +93,12 @@ struct World {
 static bool check(bool ok,const char* name,int& total,int& passed){
  ++total;passed+=ok;std::cout<<(ok?"PASS ":"FAIL ")<<name<<'\n';return ok;
 }
+#include "copper_circuits.inl"
+#include "copper_commands.inl"
 int main(){
  int total=0,passed=0;
+ test_circuits(total,passed);
+ test_copper_commands(total,passed);
  World world;world.loaded_chunks.insert({0,0,0});world.loaded_chunks.insert({-1,0,0});
  Logic_Manager logic;
  const std::vector<std::pair<glm::ivec3,Block_Types>> circuit={
@@ -313,6 +319,23 @@ int main(){
  }
  {
   using B=Block_Types;
+  const glm::ivec3 low{31,5,8},high{32,6,8},base{32,5,8};
+  for(auto material:{B::Stone,B(260),B(784),B(799)}){
+   World w;w.loaded_chunks={ck(low),ck(high)};
+   Logic_Manager logic;auto a=w.access();
+   auto set=[&](glm::ivec3 p,B b){w.set(p,b);logic.notify_block_changed(p,b,0);};
+   set(base,material);set(low,B::Copper_Wire);set(high,B::Copper_Wire);
+   logic.track(low);logic.track(high);
+   set({30,5,8},B::Copper_Cell);logic.step(a);
+   check(logic.wire_signal(high).value_or(0)==14,"step carries power upwards across seam",total,passed);
+   set({30,5,8},B::Air);set({33,6,8},B::Copper_Cell);logic.step(a);
+   check(logic.wire_signal(low).value_or(0)==(material==B::Stone?14:0),"only opaque step carries power down",total,passed);
+   set({30,5,8},B::Copper_Cell);set({33,6,8},B::Air);set({31,6,8},B::Stone);logic.step(a);
+   check(logic.wire_signal(high).value_or(0)==0,"ceiling cuts rising wire",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
   // A meter facing south has its rear at z=31. A container at z=30
   // may be read through that one solid block, but not through glass, air
   // or another full block. A direct inventory retains priority at level 0.
@@ -329,6 +352,18 @@ int main(){
   auto step=[&](){logic.step(access);return w.blocks.at(key(meter)).second>>4u;};
   const auto facing=Block_Meta::facing_south;
   set(meter,B::Copper_Meter,facing);logic.track(meter);
+  for(bool indirect:{false,true}){
+   const auto target=indirect?far:rear;
+   if(indirect)set(rear,B::Stone);
+   for(int bites=0;bites<7;++bites){
+    set(target,B::Cake,bites);step();step();
+    check(step()==14-2*bites,"cake signal tracks remaining slices",total,passed);
+   }
+   set(target,B::End_Portal_Frame_Filled);step();step();
+   check(step()==15,"filled portal frame reads full",total,passed);
+   set(target,B::End_Portal_Frame);step();step();
+   check(step()==0,"empty portal frame resets meter",total,passed);
+  }
   set(rear,B::Stone);set(far,B::Chest);container[key(far)]=7;
   std::vector<int> trace{step(),step(),step()};
   check(trace==std::vector<int>{0,0,7},"meter reads inventory through one full block after two ticks",total,passed);
@@ -996,6 +1031,56 @@ int main(){
   const auto roof=Copper_Automation::daylight_curve(.25,false);
   check(roof.signal(0,false)==0&&roof.signal(0,true)==15,
         "covered daylight solver respects raw skylight zero",total,passed);
+ }
+ {
+  using B=Block_Types; using namespace Copper_Automation;
+  World w;w.loaded_chunks={{0,0,0}};
+  Logic_Manager logic;
+  const glm::ivec3 day{10,10,10},lamp{11,10,10},echo{10,10,13},meter{11,10,13};
+  w.set(day,B::Copper_Daylight);w.set(lamp,B::Copper_Lamp);
+  w.set(echo,B::Echo_Sensor);w.set(meter,B::Copper_Meter,1);
+  for(const auto pos:{day,lamp,echo,meter})logic.track(pos);
+  auto a=w.access();
+  int sky=15,samples=0;bool rain=false;
+  a.daylight_signal=[&](glm::ivec3 p,bool inverted_mode){
+   if(p==day)++samples;
+   return daylight_curve(.25,rain).signal(sky,inverted_mode);
+  };
+  logic.step(a);
+  check(w.blocks[key(day)].second==15&&samples==1,"daylight initializes to full daylight",total,passed);
+  w.writes.clear();
+  check(logic.interact(a,day)&&w.blocks[key(day)].second==inverted&&samples==2&&
+        std::count(w.writes.begin(),w.writes.end(),key(day))==1,
+        "manual mode toggle atomically samples new output before another game tick",total,passed);
+  for(int i=0;i<8;++i)logic.step(a);
+  check(((w.blocks[key(meter)].second>>4)&15u)==11,
+        "manual daylight mode toggle emits exactly a block-change vibration",total,passed);
+  rain=true;
+  check(logic.interact(a,day)&&w.blocks[key(day)].second==12,
+        "switching to normal mode immediately sees the current rain",total,passed);
+  sky=0;
+  check(logic.interact(a,day)&&w.blocks[key(day)].second==(inverted|15u),
+        "switching to night mode under cover immediately emits strength 15",total,passed);
+  check(logic.interact(a,day)&&w.blocks[key(day)].second==0,
+        "switching back to day under cover immediately drops to zero",total,passed);
+  for(int i=0;i<60;++i)logic.step(a);
+  const auto echo_before=w.blocks[key(echo)].second;
+  sky=15;
+  for(int i=0;i<42;++i)logic.step(a);
+  check(w.blocks[key(day)].second==12&&echo_before==0&&w.blocks[key(echo)].second==0,
+        "a periodic daylight power change is silent to nearby echo sensors",total,passed);
+ }
+ {
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;
+  const glm::ivec3 day{7,10,7};
+  w.set(day,B::Copper_Daylight);logic.track(day);auto a=w.access();
+  check(logic.interact(a,day)&&w.blocks[key(day)].second==(Copper_Automation::inverted|15u),
+        "manual inversion samples darkness even without a periodic sky ticker",total,passed);
+  for(int i=0;i<44;++i)logic.step(a);
+  check(w.blocks[key(day)].second==(Copper_Automation::inverted|15u)&&
+        logic.interact(a,day)&&w.blocks[key(day)].second==0,
+        "skyless output persists until next manual switch",total,passed);
  }
  {
   using namespace Rift_Sensor_Sky;
@@ -1710,7 +1795,7 @@ int main(){
    logic.step(a);
    const auto expect=[](int dt,int amp){return dt<0?pending|amp:
         dt<active_ticks?active|amp:dt<active_ticks+rest_ticks?rest:0;};
-   check(meta(near)==expect(t-2,10)&&meta(far)==expect(t-6,2)&&!meta(shadow),
+   check(meta(near)==expect(t-2,12)&&meta(far)==expect(t-6,4)&&!meta(shadow),
          "Java26 impact strength, propagation delay, active and cooldown phases",total,passed);
    if(t==2){
     std::stringstream cp;logic.save(cp);
@@ -1729,6 +1814,142 @@ int main(){
         "both sensors rearm after cooldown",total,passed);
  }
 
+
+
+ // A resident center is not sufficient to deliver a scheduled vibration:
+ // both sensor types retain it at 1 tick until all 3x3 sections are ready.
+ for(const bool tuned:{false,true}){
+  using B=Block_Types;
+  using namespace Echo_Sensor;
+  World w; Logic_Manager logic;
+  const glm::ivec3 sensor{-31,10,-31};
+  for(int x=-2;x<=0;++x)for(int z=-2;z<=0;++z)w.loaded_chunks.insert({x,0,z});
+  w.loaded_chunks.erase({-2,0,-2});
+  w.set(sensor,tuned?B::Tuned_Echo:B::Echo_Sensor);
+  logic.track(sensor); auto a=w.access();
+  a.echo_delivery_ready=[&](glm::ivec3 p){
+   const auto k=ck(p);
+   return adjacent_ready({k[0],k[1],k[2]},[&](int x,int y,int z){return w.loaded_chunks.contains({x,y,z});});
+  };
+  const auto at=[&]{return w.blocks[key(sensor)].second;};
+  const auto signal=[&]{return tuned?tuned_output(at()):output(at());};
+  logic.step(a);
+  logic.notify_impact_vibration(a,{-28.1f,10.51f,-30.01f});
+  for(int t=0;t<25;++t)logic.step(a);
+  const auto pending_meta=at();
+  check(!signal()&&(tuned?((at()&tuned_power)!=0):((at()&phase_mask)==pending)),
+        "arrived echo waits at a negative chunk boundary without emitting",total,passed);
+  logic.notify_step_vibration(a,{-29.8f,10.0f,-30.5f});
+  check(at()==pending_meta,"a second vibration does not replace the waiting one",total,passed);
+  std::stringstream snap;logic.save(snap);Logic_Manager restored;
+  check(restored.load(snap),"waiting vibration can be restored",total,passed);logic=std::move(restored);
+  w.loaded_chunks.insert({-2,0,-2});logic.step(a);
+  check(signal()==(tuned?14:12),"arrival emits once at Java block-coordinate strength after neighbor loads",total,passed);
+  w.loaded_chunks.erase({-2,0,-2});
+  for(int t=0;t<(tuned?tuned_active_ticks:active_ticks);++t)logic.step(a);
+  check(signal()==0,"missing neighbors do not freeze the already active duration",total,passed);
+ }
+
+ // A nearer candidate wins within one tick; equal-distance candidates
+ // prefer a higher class, and no candidate may replace an in-flight event.
+ for(bool reverse:{false,true})for(bool equal:{false,true})for(bool later:{false,true}){
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;
+  const glm::ivec3 sensor{10,10,10},cmp{11,10,10};
+  w.set(sensor,B::Echo_Sensor);w.set(cmp,B::Copper_Meter,1);
+  logic.track(sensor);logic.track(cmp);auto a=w.access();logic.step(a);
+  auto impact=[&]{logic.notify_impact_vibration(a,{8.5f,10.5f,10.5f});};
+  auto blast=[&]{logic.notify_blast_vibration(a,{equal?12:15,10,10});};
+  if(reverse)impact();else blast();
+  if(later)logic.step(a);
+  if(reverse)blast();else impact();
+  for(int t=0;t<10;++t)logic.step(a);
+  const unsigned freq=(w.blocks[key(cmp)].second>>4u)&15u;
+  const unsigned expected=later?(reverse?3u:15u):(equal?15u:3u);
+  check(freq==expected,"echo arbitration: nearest, then higher class, with a fixed tick boundary",total,passed);
+ }
+ for(int id:{412,413,1140,1141,1142,1143,1144,1145,1146,1147,1148,1149,1150,1151,1152,1153}){
+  using B=Block_Types;
+  const glm::ivec3 sensor{10,10,10};
+  World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;
+  w.set(sensor,B::Echo_Sensor);logic.track(sensor);
+  w.set({6,9,10},B::Stone);w.set({6,10,10},static_cast<B>(id));
+  w.set({8,10,10},static_cast<B>(id));
+  auto a=w.access();logic.step(a);
+  const auto meta=[&]{return w.blocks[key(sensor)].second;};
+  const glm::vec3 feet{6.5f,10.0625f,10.5f};
+  logic.notify_step_vibration(a,feet);
+  check(meta()==0,"wool carpet dampens a step on its own top face",total,passed);
+  logic.notify_landing_vibration(a,feet);
+  check(meta()==0,"wool carpet dampens a landing sampled over stone support",total,passed);
+  logic.notify_impact_vibration(a,{6.5f,10.04f,10.5f});
+  for(int t=0;t<8;++t)logic.step(a);
+  check(Echo_Sensor::output(meta())>0,"carpet does not shield a through-path from an item vibration",total,passed);
+ }
+ // Occlusion is based on block-center paths, not the fractional event
+ // position: either side of a grazing corner can admit the vibration.
+ for(bool tuned:{false,true})for(int mode:{0,1,2,3,4})for(int region:{0,-32}){
+  using B=Block_Types;
+  World w; Logic_Manager logic;
+  const int chunk=region==0?0:-1;
+  w.loaded_chunks={{chunk,0,chunk}};
+  const auto pos=[&](int x,int y,int z){return glm::ivec3{x+region,y,z+region};};
+  const auto sensor=mode==4?pos(10,14,6):pos(10,10,10);
+  w.set(sensor,tuned?B::Tuned_Echo:B::Echo_Sensor);
+  logic.track(sensor);
+  if(mode!=4)w.set(pos(7,10,6),static_cast<B>(261));
+  if(mode==1)w.set(pos(6,10,7),static_cast<B>(262));
+  if(mode==2)w.set(pos(8,10,8),static_cast<B>(261));
+  if(mode==3)w.set(pos(6,10,6),static_cast<B>(262));
+  if(mode==4)w.set(pos(7,10,6),static_cast<B>(261));
+  auto a=w.access();logic.step(a);
+  logic.notify_impact_vibration(a,{region+6.99f,10.03f,region+6.01f});
+  for(int t=0;t<9;++t)logic.step(a);
+  const auto meta=w.blocks[key(sensor)].second;
+  const bool heard=(tuned?Echo_Sensor::tuned_output(meta):Echo_Sensor::output(meta))>0;
+  const char* layouts[]={"one side of corner exposed","both corner paths shielded",
+                        "all rays cross diagonal wool","source cell is wool",
+                        "vertical corner exposes another ray"};
+  check(heard==(mode==0||mode==4),layouts[mode],total,passed);
+ }
+ // Java sensors strongly power the full block underneath, but do not
+ // strongly power side blocks. A wire one level lower is a useful probe:
+ // it is diagonal from the sensor itself and cannot see its weak output.
+ for(const bool tuned:{false,true}){
+  using B=Block_Types;
+  using namespace Echo_Sensor;
+  const glm::ivec3 sensor{31,10,5},support{31,9,5},first{32,9,5},second{33,9,5},
+                   side_solid{30,10,5},side_wire{29,10,5};
+  World w;w.loaded_chunks={{0,0,0},{1,0,0}};
+  Logic_Manager logic;
+  const auto type=tuned?B::Tuned_Echo:B::Echo_Sensor;
+  w.set(sensor,type);w.set(support,B::Stone);w.set(side_solid,B::Stone);
+  for(const auto p:{first,second,side_wire}){
+   w.set(p,B::Copper_Wire);
+   w.set({p.x,p.y-1,p.z},B::Stone);
+   logic.track(p);
+  }
+  logic.track(sensor);
+  auto a=w.access();logic.step(a);
+  const auto level=[&](glm::ivec3 p){return logic.wire_signal(p).value_or(0);};
+  logic.notify_impact_vibration(a,{31.5f,10.5f,2.f});
+  const auto quiet=[&]{return level(first)==0&&level(second)==0;};
+  check(quiet(),tuned?"tuned echo support is quiet before arrival":"echo support is quiet before arrival",total,passed);
+  for(int i=0;i<4;++i)logic.step(a);
+  const auto m=w.blocks[key(sensor)].second;
+  const int amp=tuned?tuned_output(m):output(m);
+  check(amp>1&&level(first)==amp&&level(second)==amp-1,
+        tuned?"tuned echo strongly powers its support across chunk border":"echo strongly powers its support across chunk border",total,passed);
+  check(level(side_wire)==0,tuned?"tuned echo cannot strongly power a side block":"echo cannot strongly power a side block",total,passed);
+  std::stringstream snap; logic.save(snap); Logic_Manager restored;
+  check(restored.load(snap),"powered echo snapshot loads",total,passed);
+  logic=std::move(restored);
+  logic.step(a);
+  check(level(first)==amp&&level(second)==amp-1,"echo support output recovers after load",total,passed);
+  for(int i=0;i<45;++i)logic.step(a);
+  check(quiet(),"cooldown and idle leave the support unpowered",total,passed);
+ }
+
  {
   using B=Block_Types;
   const glm::ivec3 sensor{7,10,4},cmp{8,10,4};
@@ -1745,8 +1966,8 @@ int main(){
   check((get()&Echo_Sensor::phase_mask)==Echo_Sensor::pending&&
         (get()&Echo_Sensor::footstep_bit),"ground step queues a distinct event class",total,passed);
   for(int t=0;t<8;++t)logic.step(a);
-  check(Echo_Sensor::output(get())==9&&Echo_Sensor::frequency(get())==1&&
-        (w.blocks[key(cmp)].second>>4u)==1,"step comparator output remains 1 while distance output is 9",total,passed);
+  check(Echo_Sensor::output(get())==10&&Echo_Sensor::frequency(get())==1&&
+        (w.blocks[key(cmp)].second>>4u)==1,"step comparator output remains 1 while distance output is 10",total,passed);
  }
 
  {
@@ -1819,7 +2040,7 @@ int main(){
   logic.notify_impact_vibration(a,{3.f,10.5f,13.5f});
   for(int t=1;t<=50;++t){
    logic.step(a);
-   const auto expected=t>=2&&t<32?10:0, relayed=t>=9&&t<39?2:0;
+   const auto expected=t>=2&&t<32?12:0, relayed=t>=9&&t<39?2:0;
    check(output(get(first))==expected&&output(get(control_first))==expected&&
          output(get(far))==relayed&&!get(control_far),
          "crystal relays across normal radius with seven ticks of extra flight",total,passed);
@@ -2762,6 +2983,579 @@ int main(){
   w.loaded_chunks.erase(ck(source));
   for(int i=0;i<6;++i)logic.step(a);
   check(logic.wire_signal(wire)==0&&!lit(),"resident-only reads see air again after the source chunk leaves",total,passed);
+ }
+ {
+  using B=Block_Types;
+  // Lever on the top of a block, outputs one level below the lever.
+  World w;w.loaded_chunks={{0,0,0},{1,0,0}};
+  Logic_Manager logic;auto a=w.access();
+  auto node=[&](glm::ivec3 p,B t,uint8_t m=0){w.set(p,t,m);logic.track(p);};
+  for(int z:{2,6,10,14,18,22,26,30}){
+   node({31,11,z},B::Lever,3);w.set({31,10,z},z==18?B(260):B::Stone);
+   if(z==6||z==10||z==18||z==26){
+    node({32,10,z},B::Copper_Wire);w.set({32,9,z},B::Stone);
+    node({33,10,z},z==10?B::Repeater:B::Memory_Lantern,Block_Meta::facing_east);
+    w.set({33,9,z},B::Stone);
+   }else if(z==22){
+    w.set({32,10,z},B::Stone);node({33,10,z},B::Memory_Lantern);
+   }else if(z==30){
+    node({32,10,z},B::Repeater,Block_Meta::facing_east);w.set({32,9,z},B::Stone);
+   }else node({32,10,z},B::Memory_Lantern);
+  }
+  logic.step(a);
+  auto pulse=[&](int z){
+   const glm::ivec3 p{31,11,z};
+   logic.interact(a,p);logic.interact(a,p);
+  };
+  for(int z:{2,6,10,14,18,22,26,30})pulse(z);
+  pulse(14);pulse(26);
+  auto lit=[&](int x,int z){return w.blocks[key({x,10,z})].first==B::Memory_Lantern_On;};
+  logic.step(a);
+  check(lit(32,2),"short lever pulse through attachment block",total,passed);
+  check(lit(33,6),"short lever pulse seeds wire from strongly powered support",total,passed);
+  check(!lit(32,14)&&!lit(33,26),"double support pulse toggles each bulb twice",total,passed);
+  check(!lit(33,18)&&!lit(33,22),"glass and a second solid stop short support pulses",total,passed);
+  bool timing=true;
+  for(int tick=1;tick<=5;++tick){
+   logic.step(a);
+   for(auto p:{glm::ivec3{33,10,10},glm::ivec3{32,10,30}})
+    timing&=(w.blocks[key(p)].first==B::Repeater_On)==(tick==2||tick==3);
+  }
+  check(timing,"direct and wired support pulses keep repeater delay and duration",total,passed);
+  pulse(14);pulse(26);logic.step(a);
+  check(lit(32,14)&&lit(33,26),"single pulse re-arms both double-pulse controls",total,passed);
+ }
+ {
+  using B=Block_Types;
+  for(auto source:{B::Button,B(302),B::Signal_Chest}){
+   World w;w.loaded_chunks={{0,0,0}};
+   Logic_Manager logic;auto a=w.access();
+   const glm::ivec3 control{8,11,8},support{8,10,8},wire{9,10,8},bulb{10,10,8};
+   w.set(control,source,source==B::Signal_Chest?0:3);w.set(support,B::Stone);
+   w.set(wire,B::Copper_Wire);w.set({9,9,8},B::Stone);w.set(bulb,B::Memory_Lantern);
+   logic.track(wire);logic.track(bulb);logic.step(a);
+   if(source==B::Signal_Chest){
+    logic.open_signal_chest(a,control);logic.open_signal_chest(a,std::nullopt);
+   }else{
+    logic.interact(a,control);
+    const auto prev=w.blocks.at(key(control));
+    w.set(control,B::Air);logic.notify_block_changed(control,B::Air,0,a,prev);
+   }
+   std::ostringstream out;logic.save(out);
+   Logic_Manager restored;std::istringstream in(out.str());
+   bool ok=restored.load(in);
+   restored.step(a);
+   check(ok&&w.blocks[key(bulb)].first==B::Memory_Lantern_On,"support pulse survives save and reload for buttons and chest",total,passed);
+  }
+
+ }
+ {
+  using B=Block_Types;
+  // Remove the activated source before step. A level N pulse must light
+  // the bulb at the end of N wires but cannot cross the (N+1)th wire.
+  for(auto type:{B::Signal_Target,B::Copper_Daylight,B::Record_Player}){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};
+   Logic_Manager logic;auto a=w.access();
+   const int level=type==B::Record_Player?15:type==B::Signal_Target?2:5;
+   for(int z:{5,11}){
+    const glm::ivec3 source{30,10,z};
+    w.set(source,type);
+    const int length=level+(z==11);
+    for(int dx=1;dx<=length;++dx){
+     const glm::ivec3 q{30+dx,10,z};
+     w.set(q,B::Copper_Wire);w.set({q.x,9,z},B::Stone);logic.track(q);
+    }
+    const glm::ivec3 end{31+length,10,z};
+    w.set(end,B::Memory_Lantern);logic.track(end);
+   }
+   logic.step(a);
+   for(int z:{5,11}){
+    const glm::ivec3 source{30,10,z};
+    if(type==B::Signal_Target)logic.hit_signal_target(a,source,level,true);
+    else{
+     const auto prev=w.blocks.at(key(source));
+     const uint8_t meta=type==B::Record_Player?Record_Player::playing_bit|Record_Player::filled_bit:level;
+     w.set(source,type,meta);logic.notify_block_changed(source,type,meta,a,prev);
+    }
+    const auto prev=w.blocks.at(key(source));
+    w.set(source,B::Air);logic.notify_block_changed(source,B::Air,0,a,prev);
+   }
+   logic.step(a);
+   check(w.blocks[key({31+level,10,5})].first==B::Memory_Lantern_On&&
+         w.blocks[key({32+level,10,11})].first==B::Memory_Lantern,
+         "sub-tick target, daylight and player signals stop exactly at their wire range",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0},{1,0,0}};auto a=w.access();
+  Logic_Manager logic;
+  std::vector<int> notes;
+  a.play_resonator=[&](glm::ivec3 p,unsigned){notes.push_back(p.x);};
+  for(auto t:{B::Bell,B::Memory_Lantern,B::Signal_Target,B::Echo_Sensor,B::Copper_Resonator}){
+   uint8_t meta=255;
+   check(Logic_Manager::is_node(t)&&Logic_Manager::placement(t,a,{5,5,5},{5,4,5},2,meta)&&!meta,
+         "player can place unpowered logic device",total,passed);
+  }
+  auto edit=[&](glm::ivec3 p,B t){
+   const auto prev=w.blocks[key(p)];w.set(p,t);logic.notify_block_changed(p,t,0,a,prev);
+  };
+  for(int x:{5,38}){
+   for(auto z:{5,12,19,26}){
+    const glm::ivec3 p{x,5,z};
+    w.set(p,z==5?B::Bell:z==12?B::Observer:z==19?B::Copper_Lamp:B::Copper_Resonator);
+    logic.track(p);
+   }
+   w.set({x,6,5},B::Stone);
+  }
+  logic.step(a);
+  for(int x:{38,5}){
+   edit({x,5,11},B::Stone);edit({x,5,11},B::Air);
+   for(int z:{5,19,26})edit({x-1,5,z},B::Copper_Cell);
+  }
+  std::stringstream save;logic.save(save);Logic_Manager restored;
+  check(restored.load(save),"load ordered observer wakes and bell snapshots",total,passed);
+  logic=std::move(restored);
+  w.writes.clear();logic.step(a);
+  check(notes==std::vector<int>{38,38,5,5},"bell and resonator replay cross-chunk source order",total,passed);
+  auto order=[&](int z){
+   std::vector<int> xs;for(auto k:w.writes)if(k[2]==z)xs.push_back(k[0]);return xs;
+  };
+  check(order(19)==std::vector<int>{38,5},"lamp journal preserves cross-chunk order",total,passed);
+  w.writes.clear();logic.step(a);logic.step(a);
+  check(order(12)==std::vector<int>{38,5},"observer pulses follow edit order through save, coalescing repeated edits",total,passed);
+  check(notes.size()==4,"steady supply does not repeat bell",total,passed);
+  edit({37,5,5},B::Air);edit({37,5,5},B::Copper_Cell);edit({37,5,5},B::Air);
+  logic.step(a);
+  check(notes.size()==5&&notes.back()==38,"covered bell accepts a sub-tick pulse",total,passed);
+  check(logic.interact(a,{5,5,5})&&notes.size()==6,"manual bell works under power",total,passed);
+ }
+ {
+  using B=Block_Types;
+  bool all=Lectern::signal(Lectern::state(3,0,0,false))==0;
+  for(size_t n=1;n<=Player_Book::max_pages;++n)for(size_t page=0;page<n;++page){
+   auto m=Lectern::state(3,page,n,true);
+   all&=Lectern::page_for(m,n)==page&&(m&3u)==3u&&bool(m&Lectern::pulse);
+  }
+  check(all,"lectern page and facing round trip for every supported book length",total,passed);
+  World w;w.loaded_chunks={{0,0,0}};auto a=w.access();Logic_Manager logic;
+  const glm::ivec3 book{8,6,8},wire{7,6,8},meter{9,6,8},lower{8,5,9};
+  w.set({8,5,8},B::Stone);w.set({7,5,8},B::Stone);w.set({9,5,8},B::Stone);
+  w.set(book,B::Lectern,Lectern::state(1,0,3,false));w.set(meter,B::Copper_Meter,1);
+  w.set(wire,B::Copper_Wire);w.set(lower,B::Copper_Wire);
+  for(auto p:{book,wire,meter,lower})logic.track(p);
+  for(int i=0;i<3;i++)logic.step(a);
+  check((w.blocks[key(meter)].second>>4u)==1&&logic.wire_signal(wire)==0,"first page is analog only",total,passed);
+  auto edit=[&](uint8_t m){auto prev=w.blocks[key(book)];w.set(book,B::Lectern,m);logic.notify_block_changed(book,B::Lectern,m,a,prev);};
+  edit(Lectern::state(1,1,3,true));logic.step(a);
+  bool pulse=logic.wire_signal(wire)==15&&logic.wire_signal(lower)==15;
+  std::stringstream saved;logic.save(saved);Logic_Manager next;
+  check(next.load(saved),"load mid-page pulse",total,passed);
+  logic=std::move(next);
+  logic.step(a);pulse&=logic.wire_signal(wire)==15;
+  logic.step(a);pulse&=logic.wire_signal(wire)==0&&logic.wire_signal(lower)==0;
+  check(pulse,"page turn emits two ticks of power through support and adjacent wire",total,passed);
+  check((w.blocks[key(meter)].second>>4u)==8,"middle page reads 8 regardless of pulse",total,passed);
+  edit(Lectern::state(1,2,3,true));for(int i=0;i<3;i++)logic.step(a);
+  check((w.blocks[key(meter)].second>>4u)==15,"last page reads 15",total,passed);
+  edit(1);for(int i=0;i<3;i++)logic.step(a);
+  check((w.blocks[key(meter)].second>>4u)==0,"taking the book resets the comparator",total,passed);
+ }
+ {
+  using B=Block_Types;using E=Block_Entity_Type;
+  auto h=Block_Entity::make(E::Hopper),shelf=Block_Entity::make(E::Scribe_Shelf);
+  h.slots[0]={B::Stone,1};h.slots[1]={B::Book,7};
+  bool ok=true;
+  for(unsigned i=0;i<6;++i){
+   ok&=Hopper::push_shelf(h,shelf)&&Book_Shelf::occupied(shelf)==(2u<<i)-1&&shelf.slots[i].count==1;
+   const float u=(i%3+.5f)/3.f,y=i<3?.75f:.25f;
+   ok&=Book_Shelf::slot({0,0,1},{u,y,1})==int(i)&&Book_Shelf::slot({1,0,0},{1,y,1-u})==int(i)
+      &&Book_Shelf::slot({-1,0,0},{0,y,u})==int(i)&&Book_Shelf::slot({0,0,-1},{1-u,y,0})==int(i);
+  }
+  check(ok&&!Hopper::push_shelf(h,shelf)&&h.slots[1].count==1&&h.slots[0].type==B::Stone,
+     "six shelf slots, four face orientations and no stacking or junk",total,passed);
+  for(int i=0;i<6;i++)ok&=Hopper::pull(shelf,h);
+  check(ok&&h.slots[1].count==7&&!Book_Shelf::occupied(shelf),"shelf unloads without duplicating books",total,passed);
+  World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;auto a=w.access();
+  const glm::ivec3 pos{4,6,5},meter{5,6,5};w.set(meter,B::Copper_Meter,1);logic.track(meter);
+  uint8_t m=0;
+  for(unsigned i:{5u,0u,3u,1u,2u,4u,4u}){
+   const auto prev=w.blocks[key(pos)];m=Book_Shelf::changed(m,i);
+   w.set(pos,B::Scribe_Shelf,m);logic.notify_block_changed(pos,B::Scribe_Shelf,m,a,prev);
+   for(int step=0;step<3;step++)logic.step(a);
+   ok&=(w.blocks[key(meter)].second>>4u)==i+1u&&prev.second!=m;
+  }
+  check(ok,"shelf remembers last accessed slot including repeated extraction",total,passed);
+ }
+ {
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+  const glm::ivec3 base{30,5,9},src{29,5,9},head{31,5,9},load{32,5,9};
+  w.set(base,B::Sticky_Piston,1);logic.track(base);w.set(head,B::Stone);
+  auto power=[&](B b){w.set(src,b);logic.notify_block_changed(src,b,0,a);};
+  logic.step(a);power(B::Copper_Cell);power(B::Air);logic.step(a);
+  check(!logic.piston_motion(base)&&w.blocks[key(head)].first==B::Stone,"withdrawn input cancels queued piston extension",total,passed);
+  power(B::Copper_Cell);logic.step(a);power(B::Air);
+  w.loaded_chunks.erase(ck(load));for(int i=0;i<5;++i)logic.step(a);
+  check(logic.piston_motion(base)&&logic.piston_motion(base)->remaining==2&&logic.is_moving_piston_block(load),
+        "live piston pauses when only payload chunk leaves",total,passed);
+  std::stringstream snapshot;logic.save(snapshot);Logic_Manager next;
+  bool valid=next.load(snapshot);logic=std::move(next);
+  logic.step(a);w.loaded_chunks.insert(ck(load));
+  for(int i=0;i<6;++i)logic.step(a);
+  check(valid&&!logic.piston_motion(base)&&w.blocks[key(load)].first==B::Stone&&w.blocks[key(head)].first==B::Air,
+        "short sticky pulse leaves payload after boundary pause and reload",total,passed);
+ }
+ {
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0},{0,0,1}};Logic_Manager logic;auto a=w.access();
+  const glm::ivec3 base{6,8,31},src{5,8,31},gel{7,8,31},side{7,8,32};
+  w.set(base,B::Sticky_Piston,1);logic.track(base);w.set(gel,B::Slime_Block);w.set(side,B::Stone);
+  w.set(src,B::Copper_Cell);
+  for(int i=0;i<6;++i)logic.step(a);
+  w.loaded_chunks.erase(ck(side));w.set(src,B::Air);logic.notify_block_changed(src,B::Air,0,a);
+  for(int i=0;i<4;++i)logic.step(a);
+  check(w.blocks[key(gel)].first==B::Piston_Head,"unknown adhesive side is not treated as failed pull",total,passed);
+  w.loaded_chunks.insert(ck(side));for(int i=0;i<6;++i)logic.step(a);
+  check(w.blocks[key(gel)].first==B::Slime_Block&&w.blocks[key(side)].first==B::Stone,
+        "sticky piston retries entire load when adjacent chunk returns",total,passed);
+ }
+ {
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0},{4,0,0}};Logic_Manager logic;auto a=w.access();
+  const glm::ivec3 origin{5,10,5},covered{7,10,5},rod{133,10,5},far{134,10,5},wire{132,9,5};
+  for(auto p:{covered,rod,far}){
+   const auto support=p-glm::ivec3(0,1,0);w.set(support,B::Stone);uint8_t meta=0;
+   check(Logic_Manager::placement(B::Lightning_Rod,a,p,support,0,meta)&&meta==19,"place upright rod",total,passed);
+   w.set(p,B::Lightning_Rod,meta);logic.track(p);
+  }
+  w.set(wire,B::Copper_Wire);logic.track(wire);
+  auto sky=[&](glm::ivec3 p){return p.x!=covered.x;};
+  check(logic.redirect_lightning(a,origin,sky)==rod,"strike picks exposed rod at radius 128",total,passed);
+  bool ok=true;
+  for(int i=0;i<10;++i){
+   if(i==3){std::stringstream s;logic.save(s);Logic_Manager next;ok&=next.load(s);logic=std::move(next);}
+   logic.step(a);
+   ok&=logic.wire_signal(wire)==(i<8?15:0);
+  }
+  check(ok&&w.blocks[key(rod)].second==19,"rod strongly powers support for eight ticks through reload",total,passed);
+  check(!logic.redirect_lightning(a,{4,10,5},sky),"buried and distant rods ignored",total,passed);
+ }
+ {
+  using B=Block_Types;
+  World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;auto a=w.access();
+  const glm::ivec3 chest{6,6,6},partner{6,6,7},wire{7,6,6},end{8,6,6},other{7,6,7};
+  for(auto p:{chest,partner})w.set(p,B::Signal_Chest,3);
+  for(auto p:{wire,end,other}){w.set(p,B::Copper_Wire);logic.track(p);}
+  bool ok=true;
+  for(unsigned users:{1,5,23,3,0}){
+   logic.open_signal_chest(a,chest,partner,users);logic.step(a);
+   const int power=int(std::min(15u,users));
+   ok&=logic.wire_signal(wire)==power&&logic.wire_signal(other)==power&&
+       logic.wire_signal(end)==std::max(0,power-1)&&w.blocks[key(chest)].second==3;
+  }
+  check(ok,"paired chest viewer count clamps at 15 without changing block metadata",total,passed);
+ }
+ {
+  using B=Block_Types;
+  for(bool restore:{false,true}){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   std::vector<int> order;
+   a.fire_actuator=[&](glm::ivec3 p,B,uint8_t){order.push_back(p.x);return true;};
+   for(int x:{5,35,14}){w.set({x,6,7},B::Copper_Dropper);logic.track({x,6,7});}
+   logic.step(a);
+   w.set({5,6,8},B::Stone);logic.notify_block_changed({5,6,8},B::Stone,0,a);
+   for(int x:{35,14,5}){
+    const glm::ivec3 src{x,6,6};w.set(src,B::Copper_Cell);logic.notify_block_changed(src,B::Copper_Cell,0,a);
+   }
+   logic.step(a);
+   if(restore){
+    std::stringstream s;logic.save(s);Logic_Manager next;
+    check(next.load(s),"restore competing droppers",total,passed);logic=std::move(next);
+   }
+   for(int i=0;i<3;++i)logic.step(a);
+   logic.notify_block_changed({5,6,8},B::Stone,0,a);
+   check(order.empty(),"no early actuator transfer",total,passed);
+   logic.step(a);
+   check(order==std::vector<int>{35,14,5},"scheduled transfers preserve activation order across chunks and late wakes",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  // Two opposite pistons, two transparent slime blocks and two upward
+  // observers. A single edit starts the engine. No external clock.
+  auto fly=[&](int x,int dir,int checkpoint){
+   World w;for(int c=-3;c<=3;++c)w.loaded_chunks.insert({c,0,0});
+   Logic_Manager engine;auto a=w.access();
+   auto put=[&](int i,int y,int z,B t,uint8_t m=0){
+    const glm::ivec3 p{x+dir*i,y,z};w.set(p,t,m);
+    if(Logic_Manager::is_node(t))engine.track(p);
+   };
+   put(0,10,10,B::Sticky_Piston,dir>0?1:3);put(0,10,11,B::Slime_Block);
+   put(1,10,10,B::Slime_Block);put(1,10,11,B::Sticky_Piston,dir>0?3:1);
+   put(0,11,11,B::Observer,4);put(1,11,10,B::Observer,4);
+   engine.step(a);
+   const glm::ivec3 start{x,12,11};
+   w.set(start,B::Stone);engine.notify_block_changed(start,B::Stone,0,a);
+   for(int tick=0;tick<160;++tick){
+    engine.step(a);
+    if(tick==checkpoint){
+     std::stringstream s;engine.save(s);Logic_Manager resumed;
+     if(!resumed.load(s))return false;
+     engine=std::move(resumed);
+    }
+   }
+   const int rear=x+16*dir,front=rear+dir;
+   int blocks=0;
+   for(const auto& [p,b]:w.blocks)if(b.first!=B::Air&&p!=key(start))++blocks;
+   return blocks==6&&a.type(rear,10,10)==B::Sticky_Piston&&a.type(front,10,11)==B::Sticky_Piston&&
+       a.type(rear,10,11)==B::Slime_Block&&a.type(front,10,10)==B::Slime_Block&&
+       a.type(rear,11,11)==B::Observer&&a.type(front,11,10)==B::Observer;
+  };
+  check(fly(30,1,-1),"six-block flying machine travels sixteen cells across chunk boundary",total,passed);
+  check(fly(-30,-1,12),"mirrored flying machine resumes mid-extension across negative boundary",total,passed);
+  check(fly(30,1,8),"flying machine resumes mid-pull without duplicating a block",total,passed);
+ }
+ {
+  using B=Block_Types;
+  for(bool restore:{false,true})for(int first:{30,32})for(int mode:{0,1,2,3,4}){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   const int last=62-first;
+   for(int x:{30,32}){w.set({x,10,10},B::Piston,x==30?1:3);logic.track({x,10,10});}
+   logic.step(a);
+   auto edit=[&](glm::ivec3 p,B t){
+    auto before=w.blocks[key(p)];w.set(p,t);logic.notify_block_changed(p,t,0,a,before);
+   };
+   if(mode==1){edit({31,10,10},B::Copper_Cell);edit({31,10,10},B::Air);}
+   else {edit({last,10,9},B::Stone);edit({last,10,9},B::Air);}
+   if(mode==2){
+    edit({first,12,10},B::Copper_Cell);
+    edit({first,10,9},B::Stone);
+   }else if(mode==3){
+    // A wall lever strongly powers its support toward +Z.
+    w.set({first,10,8},B::Lever_On,4);
+    logic.notify_block_changed({first,10,8},B::Lever_On,4,a);
+    edit({first,10,9},B::Stone);
+   }else if(mode==4){
+    // A cell next to the support cannot power through it.
+    edit({last,10,8},B::Copper_Cell);
+    edit({last,10,9},B::Stone);
+    edit({first==30?29:33,10,10},B::Copper_Cell);
+   }else edit({first==30?29:33,10,10},B::Copper_Cell);
+   edit({last==30?29:33,10,10},B::Copper_Cell);
+   // A later direct edge must not take precedence over an earlier QC or conductor input.
+   if(mode==2||mode==3)edit({first==30?29:33,10,10},B::Copper_Cell);
+   if(restore){
+    std::stringstream s;logic.save(s);Logic_Manager next;
+    check(next.load(s),"restore pending piston inputs",total,passed);logic=std::move(next);
+   }
+   logic.step(a);
+   check((a.meta(first,10,10)&Block_Meta::active_bit)&&!(a.meta(last,10,10)&Block_Meta::active_bit)&&
+         a.type(31,10,10)==B::Piston_Head,"first powered piston wins despite earlier unrelated updates",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  for(auto device:{B::Copper_Dropper,B::Copper_Dispenser,B::Copper_Assembler}){
+   World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;auto a=w.access();
+   std::vector<int> shots;
+   a.fire_actuator=[&](glm::ivec3 p,B,uint8_t){shots.push_back(p.z);return true;};
+   auto put=[&](glm::ivec3 p,B t){
+    const auto prev=w.blocks[key(p)];w.set(p,t);logic.notify_block_changed(p,t,0,a,prev);
+   };
+   for(int z:{4,8,12}){
+    put({8,8,z},device);
+    put({7,8,z},B::Copper_Cell);put({7,8,z},B::Air);
+    if(z!=4){put({8,8,z},B::Air);put({8,8,z},device);}
+    if(z==12){put({7,8,z},B::Copper_Cell);put({7,8,z},B::Air);}
+   }
+   std::stringstream s;logic.save(s);Logic_Manager next;
+   check(next.load(s),"load placement and replacement before first actuator tick",total,passed);
+   for(int i=0;i<4;++i)next.step(a);
+   check(shots.empty(),"new actuators respect their delay",total,passed);
+   next.step(a);
+   check(shots==std::vector<int>{4,12},"only pulses delivered during current device lifetime fire",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  for(int path=0;path<6;++path)for(bool restore:{false,true}){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   auto put=[&](glm::ivec3 p,B t){
+    auto before=w.blocks[key(p)];w.set(p,t);logic.notify_block_changed(p,t,0,a,before);
+   };
+   const glm::ivec3 charge{33,10,9};
+   w.set(charge,B::Dynamite);
+   int x=32;
+   if(path==2||path==3)w.set({x--,10,9},B::Stone);
+   if(path==3)w.set({x--,10,9},B::Stone);
+   if(path>=1&&path<=3)while(x>=29){
+    w.set({x,9,9},B::Stone);put({x--,10,9},B::Copper_Wire);
+   }
+   for(int i=0;i<2;++i){put({x,10,9},B::Copper_Cell);put({x,10,9},B::Air);}
+   if(path==4){put(charge,B::Air);put(charge,B::Dynamite);}
+   if(restore){
+    std::stringstream s;logic.save(s);Logic_Manager copy;
+    check(copy.load(s),"restore a transient input to dynamite",total,passed);logic=std::move(copy);
+   }
+   if(path==5){
+    w.loaded_chunks.erase({1,0,0});logic.step(a);
+    check(logic.take_triggered().empty(),"unloaded charge waits for its chunk",total,passed);
+    w.loaded_chunks.insert({1,0,0});
+   }
+   logic.step(a);
+   const auto result=logic.take_triggered();
+   check(path==3||path==4?result.empty():result==std::vector<glm::ivec3>{charge},
+         "brief ignition respects one relay, deduplication, replacement and residency",total,passed);
+   logic.step(a);
+   check(logic.take_triggered().empty(),"consumed ignition never repeats",total,passed);
+  }
+  for(auto data:{"OC_COPPER 27 0 0 0\nF 0 5 0\nEND\n","OC_COPPER 28 0 0 0\nF 0 5 0\nF 0 5 0\nEND\n"}){
+   Logic_Manager logic;std::istringstream s(data);
+   check(!logic.load(s),"reject unsupported or duplicate ignition records",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  for(bool solid:{false,true})for(bool keep:{false,true})for(auto device:{B::Copper_Dropper,B::Copper_Dispenser,B::Copper_Assembler}){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   std::vector<int> shots;int tick=0;
+   a.fire_actuator=[&](glm::ivec3,B,uint8_t){shots.push_back(tick);return true;};
+   auto put=[&](glm::ivec3 p,B t){
+    auto prev=w.blocks[key(p)];w.set(p,t);logic.notify_block_changed(p,t,0,a,prev);
+   };
+   put({36,10,10},device);
+   if(solid)w.set({35,10,10},B::Stone);
+   for(int x=30;x<36-int(solid);++x){
+    w.set({x,9,10},B::Stone);put({x,10,10},B::Copper_Wire);
+   }
+   logic.step(a);
+   for(;tick<18;tick++){
+    if(tick==0)put({29,10,10},B::Copper_Cell);
+    if(tick==8){
+     if(keep)put({31,11,10},B::Copper_Cell);
+     put({29,10,10},B::Air);put({29,10,10},B::Copper_Cell);
+     std::stringstream s;logic.save(s);Logic_Manager copy;
+     check(copy.load(s),"load an inter-tick wire interruption",total,passed);logic=std::move(copy);
+    }
+    logic.step(a);
+   }
+   check(keep?shots==std::vector<int>{4}:shots==std::vector<int>{4,12},
+         keep?"second source masks interrupted wire":"real wire interruption rearms a latched actuator",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  for(int first:{30,32})for(bool solid:{false,true})for(bool restore:{false,true}){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   auto put=[&](glm::ivec3 p,B t){
+    auto prev=w.blocks[key(p)];w.set(p,t);logic.notify_block_changed(p,t,0,a,prev);
+   };
+   for(int x:{30,32}){w.set({x,10,10},B::Piston,x==30?1:3);logic.track({x,10,10});}
+   if(solid)w.set({first,10,9},B::Stone);
+   for(int z=6;z<10-int(solid);++z){w.set({first,9,z},B::Stone);put({first,10,z},B::Copper_Wire);}
+   logic.step(a);
+   put({first,10,5},B::Copper_Cell);
+   put({first==30?33:29,10,10},B::Copper_Cell);
+   if(restore){
+    std::stringstream s;logic.save(s);Logic_Manager copy;
+    check(copy.load(s),"restore wire and direct piston race",total,passed);logic=std::move(copy);
+   }
+   logic.step(a);
+   check((a.meta(first,10,10)&Block_Meta::active_bit)&&!(a.meta(62-first,10,10)&Block_Meta::active_bit),
+         "earlier wire input wins against later direct piston activation",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  for(int id:{298,300,429,299,430})for(int mode=0;mode<5;++mode){
+   const B gate=static_cast<B>(id);const bool pair=id==299||id==430;
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   const glm::ivec3 lo{33,10,7},hi{33,11,7},input=pair?hi:lo;
+   w.set(lo,gate,1);if(pair)w.set(hi,gate,9);
+   std::vector<int> writes;bool reject=mode==3,consistent=true;
+   const auto normal=a.write;
+   a.write=[&](int x,int y,int z,B t,uint8_t m){
+    if(t==gate){if(reject)return;consistent&=!pair;writes.push_back(m);}
+    normal(x,y,z,t,m);
+   };
+   a.write_pair=[&](glm::ivec3 p,glm::ivec3 q,B t,uint8_t m,uint8_t n){
+    if(reject)return false;
+    consistent&=p==lo&&q==hi&&t==gate&&n==(m|8u);
+    auto old=w.blocks[key(p)],upper=w.blocks[key(q)];
+    writes.push_back(m);w.set(p,t,m);w.set(q,t,n);
+    logic.notify_block_changed(p,t,m,a,old);logic.notify_block_changed(q,t,n,a,upper);
+    return true;
+   };
+   auto put=[&](glm::ivec3 p,B t,uint8_t m=0){
+    auto prev=w.blocks[key(p)];w.set(p,t,m);logic.notify_block_changed(p,t,m,a,prev);
+   };
+   const auto obs=lo+glm::ivec3(0,0,1);
+   w.set(obs,B::Observer,0);logic.track(obs);
+   int x=32;
+   if(mode==1||mode==2){
+    if(mode==2)w.set({x--,input.y,7},B::Stone);
+    while(x>=29){w.set({x,input.y-1,7},B::Stone);put({x--,input.y,7},B::Copper_Wire);}
+   }
+   logic.step(a);
+   put({x,input.y,7},B::Copper_Cell);put({x,input.y,7},B::Air);
+   if(mode==4){put(input,B::Air);put(input,gate,pair?9:1);}
+   std::stringstream s;logic.save(s);Logic_Manager copy;
+   check(copy.load(s),"gate pulse roundtrip before execution",total,passed);logic=std::move(copy);
+   logic.step(a);
+   if(reject){
+    check(writes.empty()&&a.meta(33,10,7)==1,"rejected pulse preserves gate geometry",total,passed);
+    for(int tick=0;tick<4;++tick){
+     logic.step(a);
+     check(!(a.meta(obs.x,obs.y,obs.z)&Block_Meta::active_bit),"rejected gate writes do not wake observers",total,passed);
+    }
+    reject=false;logic.step(a);
+   }
+   check(consistent&&(mode==4?writes.empty():writes==std::vector<int>{21,1})&&a.meta(33,10,7)==1&&
+         (!pair||a.meta(33,11,7)==9),"gate and atomic door pair replay the pulse only on original block",total,passed);
+   // Replacing a single gate edits the watched block. Replacing only an
+   // upper half does not change the lower block watched by the observer.
+   const bool expected=mode!=4||!pair;
+   bool trace=true;
+   for(int tick=0;tick<6;++tick){
+    trace&=bool(a.meta(obs.x,obs.y,obs.z)&Block_Meta::active_bit)==(expected&&(tick==2||tick==3));
+    logic.step(a);
+   }
+   check(trace,"observer reports committed gate transitions and physical replacement exactly once",total,passed);
+  }
+ }
+ {
+  using B=Block_Types;
+  for(bool resume:{false,true})for(int mode=0;mode<4;++mode){
+   World w;w.loaded_chunks={{0,0,0},{1,0,0}};Logic_Manager logic;auto a=w.access();
+   auto put=[&](glm::ivec3 p,B t,uint8_t m=0){
+    auto old=w.blocks[key(p)];w.set(p,t,m);logic.notify_block_changed(p,t,m,a,old);
+   };
+   for(int x=26;x<=41;++x){w.set({x,9,10},B::Stone);put({x,10,10},B::Copper_Wire);}
+   for(int x:{29,33,40,41})put({x,10,11},B::Observer,0);
+   put({37,10,11},B::Observer,2);
+   if(mode)put({25,10,10},B::Copper_Cell);
+   if(mode==2)put({27,11,10},B::Copper_Cell);
+   if(mode==3)put({41,11,10},B::Copper_Cell);
+   for(int i=0;i<8;++i)logic.step(a);
+   if(mode)put({25,10,10},B::Air);
+   put({25,10,10},B::Copper_Cell);
+   if(!mode)put({25,10,10},B::Air);
+   if(resume){
+    std::stringstream s;logic.save(s);Logic_Manager copy;
+    check(copy.load(s),"restore pending transient wire observation",total,passed);logic=std::move(copy);
+   }
+   bool correct=true,quiet=true;
+   for(int tick=0;tick<8;++tick){
+    logic.step(a);
+    for(int x:{29,33,40})correct&=bool(a.meta(x,10,11)&Block_Meta::active_bit)==
+        (mode!=2&&(mode!=3||x!=40)&&(tick==2||tick==3));
+    quiet&=!(a.meta(41,10,11)&Block_Meta::active_bit)&&!(a.meta(37,10,11)&Block_Meta::active_bit);
+    if(!mode)quiet&=logic.wire_signal({33,10,10}).value_or(0)==0;
+   }
+   check(correct,"observer sees a transient wire rise or real interruption but ignores a masked edit",total,passed);
+   check(quiet,"no transient observation past attenuation limit, on a wrong face or stale wire level",total,passed);
+  }
  }
  if(std::getenv("OPTICRAFT_COPPER_SKIP_BENCH")){
   std::cout<<"RESULT "<<passed<<"/"<<total<<"\n";
@@ -3723,24 +4517,57 @@ int main(){
   using B=Block_Types;
   auto dispenser=Block_Entity::make(Block_Entity_Type::Copper_Dispenser);
   dispenser.slots[4]={B::Empty_Flask,1};
-  auto refuse=[](const Item_Stack&){return false;};
-  check(Dispenser_Flask::fill(dispenser,4,refuse)&&dispenser.slots[4].type==B::Water_Flask&&
+  namespace DF=Dispenser_Flask;
+  const auto plain=DF::plan(B::Empty_Flask,B::Water,1,Block_Shape::None);
+  const auto wet=DF::plan(B::Empty_Flask,B::Stone_Slab,Waterlogged::fill(0),Block_Shape::Slab);
+  const auto muddy=DF::plan(B::Water_Flask,B::Dirt,0,Block_Shape::None);
+  check(plain&&wet&&muddy&&plain->replacement==B::Air&&wet->replacement==B::Air&&muddy->replacement==B::Mud&&
+   !DF::plan(B::Empty_Flask,B::Stone_Slab,0,Block_Shape::Slab)&&
+   !DF::plan(B::Empty_Flask,Cauldron_Logic::block,3,Block_Shape::Cauldron)&&
+   !DF::plan(B::Empty_Flask,B::Lava,0,Block_Shape::None)&&
+   !DF::plan(B::Water_Flask,B::Grass,0,Block_Shape::None)&&
+   !DF::plan(B::Healing_Draught,B::Dirt,0,Block_Shape::None),
+   "Java 26.4.1 flask target matrix uses water fluid states, not cauldrons; only water wets dirt",total,passed);
+  auto refuse=[](const Item_Stack&,std::function<void()>&){return false;};
+  auto no_edit=[](B){return false;};
+  check(plain&&DF::commit(dispenser,4,*plain,refuse,no_edit)&&dispenser.slots[4].type==B::Water_Flask&&
    dispenser.slots[0].is_empty(),"Java 26.4 dispenser fills the only empty flask in place",total,passed);
   dispenser.slots[4]={B::Empty_Flask,2};
   dispenser.slots[0]={B::Water_Flask,1};
-  check(Dispenser_Flask::fill(dispenser,4,refuse)&&dispenser.slots[4].type==B::Empty_Flask&&
+  check(wet&&DF::commit(dispenser,4,*wet,refuse,no_edit)&&dispenser.slots[4].type==B::Empty_Flask&&
    dispenser.slots[4].count==1&&dispenser.slots[0].count==1&&dispenser.slots[1].type==B::Water_Flask,
    "Java 26.4 dispenser places a filled flask from a stack in the first free slot",total,passed);
   for(auto& slot:dispenser.slots)slot={B::Stone,64};
   dispenser.slots[4]={B::Empty_Flask,2};
   int drops=0;
-  const bool preserved=!Dispenser_Flask::fill(dispenser,4,refuse)&&dispenser.slots[4].count==2;
-  const bool filled=Dispenser_Flask::fill(dispenser,4,[&](const Item_Stack& item){
+  const auto prepare=[&](const Item_Stack& item,std::function<void()>& publish){
    if(item.type!=B::Water_Flask||item.count!=1||dispenser.slots[4].count!=2)return false;
-   ++drops;return true;
-  });
+   publish=[&]{++drops;};return true;
+  };
+  const bool preserved=plain&&!DF::commit(dispenser,4,*plain,refuse,no_edit)&&dispenser.slots[4].count==2;
+  const bool filled=plain&&DF::commit(dispenser,4,*plain,prepare,no_edit);
   check(preserved&&filled&&drops==1&&dispenser.slots[4].count==1,
    "full dispenser only removes a flask after its filled replacement is committed",total,passed);
+  dispenser.slots[4]={B::Water_Flask,2};
+  dispenser.slots[1]={B::Empty_Flask,5};
+  B block=B::Dirt;int edits=0;
+  auto wet_soil=[&](B converted){++edits;block=converted;return true;};
+  const bool blocked=muddy&&!DF::commit(dispenser,4,*muddy,refuse,no_edit)&&dispenser.slots[4].count==2&&dispenser.slots[1].count==5;
+  const bool merged=muddy&&DF::commit(dispenser,4,*muddy,refuse,wet_soil)&&dispenser.slots[4].count==1&&dispenser.slots[1].count==6;
+  check(blocked&&merged&&block==B::Mud&&edits==1,
+   "stacked mud conversion preserves inventory on edit refusal, then returns the empty bottle to a matching stack",total,passed);
+  dispenser.slots[4]={B::Water_Flask,2};
+  dispenser.slots[1].custom_name="test";
+  block=B::Dirt;edits=0;drops=0;
+  const auto empty_ejection=[&](const Item_Stack& item,std::function<void()>& publish){
+    if(item.type!=B::Empty_Flask)return false;
+    publish=[&]{if(block==B::Mud)++drops;};return true;
+  };
+  const bool no_room=muddy&&!DF::commit(dispenser,4,*muddy,refuse,wet_soil)&&edits==0&&block==B::Dirt&&dispenser.slots[4].count==2;
+  const bool edit_refused=muddy&&!DF::commit(dispenser,4,*muddy,empty_ejection,no_edit)&&drops==0&&dispenser.slots[4].count==2;
+  const bool completed=muddy&&DF::commit(dispenser,4,*muddy,empty_ejection,wet_soil)&&dispenser.slots[4].count==1;
+  check(no_room&&edit_refused&&completed&&block==B::Mud&&edits==1&&drops==1&&dispenser.slots[1].count==6,
+    "full dispenser reserves a mud flask remainder before edit and publishes once after successful edit",total,passed);
  }
 
  {

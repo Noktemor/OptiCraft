@@ -1,6 +1,42 @@
 {
   "smelting": [
     {
+      "input": "Stone Masonry",
+      "output": "Cracked Stone Masonry",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "River Silverfin",
+      "output": "Roast Silverfin",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Coast Copperfin",
+      "output": "Roast Copperfin",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Chorus Fruit",
+      "output": "Popped Chorus Fruit",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Nether Rock",
+      "output": "Nether Brick",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Nether Quartz",
+      "output": "Quartz Crystal",
+      "count": 1,
+      "time": 10
+    },
+    {
       "input": "Cobblestone",
       "output": "Stone",
       "count": 1,
@@ -279,6 +315,18 @@
     {
       "input": "Wet Sponge",
       "output": "Sponge",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Raw Rabbit",
+      "output": "Cooked Rabbit",
+      "count": 1,
+      "time": 10
+    },
+    {
+      "input": "Raw Mutton",
+      "output": "Cooked Mutton",
       "count": 1,
       "time": 10
     }

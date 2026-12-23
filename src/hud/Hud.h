@@ -1,6 +1,8 @@
 #ifndef OPTICRAFT_HUD_H
 #define OPTICRAFT_HUD_H
 
+namespace Beacon_Arrow {struct Body;}
+
 #include "hud/Crypt_Tracker.h"
 #include "rendering/Solar_Afterimage.h"
 #include "hud/Crypt_Menu.h"
@@ -183,6 +185,7 @@ struct Hud_Panel_Layout {
     // true — модель игрока рисуется 3D поверх рамки (Game), плоский силуэт не нужен.
     bool preview_model = false;
     // Листание страниц Creative: две кнопки и подпись между ними.
+    bool book_paper = false, book_sealed = false;
     bool category_tabs = false;
     int selected_category = 0;
     std::array<Hud_Inventory_Slot,7> category_icons{};
@@ -266,11 +269,12 @@ public:
                             int food, int max_food,
                             float air = 0.0f, float max_air = 0.0f);
     // Тонкая полоска под прицелом: прогресс ломания блока / поедания еды (fraction 0..1).
-    void draw_effect_status(int w,int h,std::span<const Effect_Slot> effects);
+    void draw_effect_status(int w,int h,std::span<const Effect_Slot> effects,unsigned burn_ticks=0);
     void draw_crypt_menu(int w,int h,const Crypt_Menu& menu,glm::vec2 cursor,const Texture_Atlas& atlas);
     void draw_fishing(int w,int h,const glm::mat4& view_projection,glm::vec3 bobber,float bite,bool offhand);
     void draw_crypt_tracker(int w,int h,const Crypt_Tracker& tracker);
     void draw_mob_name(int w,int h,const glm::mat4& vp,glm::vec3 anchor,const std::string& name);
+    bool draw_beacon_outline(int w,int h,const glm::mat4& vp,const Beacon_Arrow::Body& body,glm::vec3 offset);
     void draw_copper_signal(int w,int h,std::optional<int> signal);
     void draw_raised_shield(int w,int h,const Texture_Atlas& atlas,const glm::vec4& uv,bool offhand,float progress);
     void draw_item_use(int width,int height,const Texture_Atlas& atlas,const glm::vec4& uv,bool bow,float fraction);
@@ -292,7 +296,7 @@ public:
     // Сила виньетки 0..1 (0 — выключена). Задаётся уровнем из настроек.
     void set_vignette_strength(float strength) { m_vignette_strength = strength < 0.0f ? 0.0f : (strength > 1.0f ? 1.0f : strength); }
     float get_vignette_strength() const { return m_vignette_strength; }
-    void draw_underwater_overlay(int window_width, int window_height);
+    void draw_underwater_overlay(int window_width, int window_height, float opacity=.45f);
     void draw_solar_afterimage(int w, int h, const Solar_Afterimage::Visual& effect);
     void draw_pumpkin_mask(int w,int h);
     void draw_debug_overlay(int window_width, int window_height, const Hud_Debug_Stats& stats);

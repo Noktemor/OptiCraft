@@ -23,7 +23,7 @@ void VulkanSkyPipeline::initialize(VkPhysicalDevice physical,VkDevice device,VkR
     try{
         constexpr std::array<const char*,3> files{
             "assets/sky/sun_square.png","assets/sky/moon_square.png",
-            "assets/sky/clouds.png"};
+            "assets/sky/cloud_density.png"};
         constexpr std::array<std::array<uint8_t,4>,3> fallback{{
             {255,243,189,255},{205,211,225,255},{0,0,0,0}}};
         for(size_t i=0;i<files.size();++i){

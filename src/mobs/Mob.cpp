@@ -1,5 +1,9 @@
+#include "rendering/Beacon_Arrow_Outline.h"
+#include "mobs/Skeleton_Riding_Pose.h"
+#include "mobs/Bird_Riding_Pose.h"
 #include "mobs/Mob.h"
 #include "mobs/Boss_Motion.h"
+#include "mobs/Skeleton_Rise_Rig.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "utils/logging/Logger.h"
 #include <glm/gtc/matrix_transform.hpp>
@@ -181,6 +185,37 @@ int Mob::bone_index(const char* name) const {
     return -1;
 }
 
+bool Mob::set_spider_riding_pose(bool mounted) noexcept {
+    if(mounted==m_spider_riding_pose)return true;
+    if(mounted){
+        if(has_skeleton_override())return false;
+        for(std::size_t i=0;i<Skeleton_Riding_Pose::joints.size();++i){
+            m_spider_riding_joints[i]=bone_index(Skeleton_Riding_Pose::joints[i]);
+            if(m_spider_riding_joints[i]<0)return false;
+        }
+        // Bounds belong to the shared canonical art; do not first cache them in a seated pose.
+        glm::vec3 lo,hi;
+        try{(void)get_local_bounds(lo,hi);}catch(...){return false;}
+    }
+    m_spider_riding_pose=mounted;
+    return true;
+}
+
+bool Mob::set_bird_riding_pose(bool mounted) noexcept {
+    if(mounted==m_bird_riding_pose)return true;
+    if(mounted){
+        if(has_skeleton_override()||m_spider_riding_pose)return false;
+        for(std::size_t i=0;i<Bird_Riding_Pose::joints.size();++i){
+            m_bird_riding_joints[i]=bone_index(Bird_Riding_Pose::joints[i]);
+            if(m_bird_riding_joints[i]<0)return false;
+        }
+        glm::vec3 lo,hi;
+        try{(void)get_local_bounds(lo,hi);}catch(...){return false;}
+    }
+    m_bird_riding_pose=mounted;
+    return true;
+}
+
 void Mob::set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept {
     if(slot>=m_pose_offsets.size() || bone<0)return;
     m_pose_offsets[slot]={bone,rotation};
@@ -222,6 +257,58 @@ Boss_Motion_Rig& Mob_Model::boss_motion_rig() const {
     // только неизменяемые матрицы/снимки позы, а не этот объект.
     if (!m_boss_motion_rig) m_boss_motion_rig = std::make_shared<Boss_Motion_Rig>(*this);
     return *m_boss_motion_rig;
+}
+
+const Skeleton_Wake::Rise_Rig& Mob_Model::skeleton_rise_rig() const {
+    if(m_skeleton_rise_rig)return *m_skeleton_rise_rig;
+    const auto v=[](glm::vec3 x){return oa::Vec3{x.x,x.y,x.z};};
+    const auto q=[](glm::quat x){return oa::Quat{x.x,x.y,x.z,x.w};};
+    oa::Skeleton skeleton;
+    for(const auto& b:get_bones())
+        skeleton.bones.push_back({b.name,b.parent_index,{v(b.bind_translation),q(b.bind_rotation),v(b.bind_scale)},{}});
+    oa::Pose neutral;neutral.reset_to(skeleton);
+    if(const auto* idle=find_animation("Idle"))for(const auto& c:idle->channels){
+        if(c.bone_index<0||std::size_t(c.bone_index)>=neutral.local.size())continue;
+        auto& t=neutral.local[c.bone_index];
+        const auto& b=get_bones()[c.bone_index];
+        t.t=v(sample_vec3(c.translation_keys,0.f,b.bind_translation));
+        t.r=q(sample_quat(c.rotation_keys,0.f,b.bind_rotation));
+        t.s=v(sample_vec3(c.scale_keys,0.f,b.bind_scale));
+    }
+    std::vector<Skeleton_Wake::Body_Box> boxes;
+    for(const auto& part:get_hit_regions()){
+        if(part.bone_index<0||size_t(part.bone_index)>=get_bones().size())continue;
+        const auto& name=get_bones()[part.bone_index].name;
+        if(name=="Arrow_Prop"||name=="Bowstring_Pull"||name=="Bow")continue;
+        boxes.push_back({part.bone_index,{v(part.local_min),v(part.local_max)}});
+    }
+    m_skeleton_rise_rig=std::make_shared<Skeleton_Wake::Rise_Rig>(std::move(skeleton),std::move(neutral),std::move(boxes));
+    return *m_skeleton_rise_rig;
+}
+
+bool Mob::set_skeleton_rest(Skeleton_Wake::Rest pose){
+    if(!m_model||pose==Skeleton_Wake::Rest::None)return false;
+    const auto& rig=m_model->skeleton_rise_rig();
+    if(!rig.valid())return false;
+    m_skeleton_rest=pose;
+    m_skeleton_pose.reset();
+    const auto box=rig.rest_bounds(pose);
+    m_skeleton_lo={box.lo.x,box.lo.y,box.lo.z};
+    m_skeleton_hi={box.hi.x,box.hi.y,box.hi.z};
+    return true;
+}
+
+void Mob::set_skeleton_rise(float progress,const std::array<float,2>& ground,const std::array<float,3>& pickup){
+    if(!has_skeleton_override()||progress<=0.f)return;
+    if(!m_skeleton_pose)m_skeleton_pose=std::make_shared<oa::Pose>();
+    const auto box=m_model->skeleton_rise_rig().sample(m_skeleton_rest,progress,ground,*m_skeleton_pose,pickup);
+    m_skeleton_lo={box.lo.x,box.lo.y,box.lo.z};
+    m_skeleton_hi={box.hi.x,box.hi.y,box.hi.z};
+}
+
+void Mob::clear_skeleton_pose() noexcept{
+    m_skeleton_rest=Skeleton_Wake::Rest::None;
+    m_skeleton_pose.reset();
 }
 
 void Mob::enable_boss_motion(Boss_Motion_Profile profile) {
@@ -504,14 +591,17 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
     global_matrices.assign(bones.size(), glm::mat4(1.0f));
 
     thread_local oa::Pose boss_pose;
-    const bool use_boss_motion = m_boss_motion && clip && clip->name == m_current_animation;
+    const oa::Pose* skeleton_pose=has_skeleton_override()
+        ? (m_skeleton_pose?m_skeleton_pose.get():&m_model->skeleton_rise_rig().rest(m_skeleton_rest))
+        : nullptr;
+    const bool use_boss_motion = !skeleton_pose && m_boss_motion && clip && clip->name == m_current_animation;
     if (use_boss_motion) sample_boss_motion(*clip, time, boss_pose);
 
     // Канал клипа на кость за один проход по каналам (берётся ПЕРВЫЙ найденный, как и раньше):
     // вместо поиска по всем каналам для каждой кости — O(кости × каналы) -> O(каналы).
     thread_local std::vector<const Bone_Animation_Channel*> channel_of_bone;
-    if (!use_boss_motion) channel_of_bone.assign(bones.size(), nullptr);
-    if (clip && !use_boss_motion) {
+    if (!use_boss_motion&&!skeleton_pose) channel_of_bone.assign(bones.size(), nullptr);
+    if (clip && !use_boss_motion&&!skeleton_pose) {
         for (const Bone_Animation_Channel& channel : clip->channels) {
             if (channel.bone_index < 0 || static_cast<size_t>(channel.bone_index) >= bones.size()) continue;
             if (!channel_of_bone[channel.bone_index]) channel_of_bone[channel.bone_index] = &channel;
@@ -537,8 +627,8 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
         glm::quat rotation = bone.bind_rotation;
         glm::vec3 scale = bone.bind_scale;
 
-        if (use_boss_motion) {
-            const auto& local = boss_pose.local[bone_index];
+        if (use_boss_motion||skeleton_pose) {
+            const auto& local = (skeleton_pose?*skeleton_pose:boss_pose).local[bone_index];
             translation = {local.t.x, local.t.y, local.t.z};
             rotation = glm::quat{local.r.w, local.r.x, local.r.y, local.r.z};
             scale = {local.s.x, local.s.y, local.s.z};
@@ -551,6 +641,14 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
 
         for(size_t n=0;n<m_pose_offset_count;++n)
             if(m_pose_offsets[n].bone==bone_index)rotation=rotation*m_pose_offsets[n].rotation;
+        if(m_spider_riding_pose&&!skeleton_pose)
+            for(std::size_t i=0;i<m_spider_riding_joints.size();++i)
+                if(m_spider_riding_joints[i]==bone_index)
+                    rotation=Skeleton_Riding_Pose::limb_rotations()[i];
+        if(m_bird_riding_pose&&!skeleton_pose)
+            for(std::size_t i=0;i<m_bird_riding_joints.size();++i)
+                if(m_bird_riding_joints[i]==bone_index)
+                    rotation=Bird_Riding_Pose::limb_rotations()[i];
         if (capture) {
             auto& joint=capture->joints[bone_index];
             joint.translation={translation.x,translation.y,translation.z};
@@ -586,7 +684,21 @@ Mob::Scoped_GL_Entity_Sink::Scoped_GL_Entity_Sink(const GL_Entity_Sink& sink):pr
 Mob::Scoped_GL_Entity_Sink::~Scoped_GL_Entity_Sink(){glEntitySink=previous_;}
 
 void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const {
-    if (!is_loaded()) return;
+    if(!is_loaded())return;
+    const auto* clip=m_current_animation.empty()?nullptr:m_model->find_animation(m_current_animation);
+    render_pose(shader,view,projection,ambient_intensity,nullptr,clip,m_animation_time);
+}
+
+void Mob::render_at(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient,
+                    const glm::mat4& world,const std::string& clip_name,float time) const {
+    if(!is_loaded())return;
+    const auto* clip=m_model->find_animation(clip_name);
+    render_pose(shader,view,projection,ambient,&world,clip,clip?std::clamp(time,0.f,clip->duration):0.f);
+}
+
+void Mob::render_pose(const Shader& shader,const glm::mat4& view,const glm::mat4& projection,float ambient_intensity,
+                      const glm::mat4* world,const Animation_Clip* clip,float time) const {
+    const glm::mat4 model_matrix=world?*world:make_model_matrix(m_position,m_yaw_degrees);
 
     // Optional visual data must never make a previously valid draw fail.
     std::shared_ptr<OptiCraft::Vulkan::EntityAnimationSample> animation;
@@ -596,6 +708,15 @@ void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& p
             animation->position={m_position.x,m_position.y,m_position.z};
             animation->yaw=m_yaw_degrees;animation->roll=m_roll_degrees;
             animation->pivot=m_roll_pivot_y;animation->scale=m_scale;animation->pitch=m_pitch_degrees;
+            if(world){
+                const auto t=glm::vec3((*world)[3]);
+                const float scale=glm::length(glm::vec3((*world)[0]));
+                if(std::isfinite(scale)&&scale>1e-5f){
+                    const auto q=glm::normalize(glm::quat_cast(glm::mat3(*world)/scale));
+                    animation->position={t.x,t.y,t.z};animation->scale=scale;
+                    animation->quaternion_root=true;animation->root_rotation={q.w,q.x,q.y,q.z};
+                }
+            }
             if (!m_model->get_bones().empty()) {
                 animation->rig=m_model->visual_rig();
                 animation->joints.resize(m_model->get_bones().size());
@@ -603,11 +724,9 @@ void Mob::render(const Shader& shader, const glm::mat4& view, const glm::mat4& p
         } catch (const std::bad_alloc&) { animation.reset(); }
     }
     std::vector<glm::mat4> skin_matrices;
-    compute_bone_matrices(skin_matrices,animation.get());
+    compute_bone_matrices(skin_matrices,clip,time,animation.get());
     const bool has_skin = !skin_matrices.empty();
     if (!has_skin) skin_matrices.assign(1, glm::mat4(1.0f)); // шейдер всё равно ждёт непустой массив
-
-    const glm::mat4 model_matrix = make_model_matrix(m_position, m_yaw_degrees);
 
     if(entitySink){
         OptiCraft::Vulkan::EntityDraw draw;
@@ -654,6 +773,15 @@ bool valid_quat(const glm::quat& q) {
 }
 bool sample_root(const EntityAnimationSample& a,const EntityAnimationSample& b,float t,glm::mat4& result) {
     if (!finite3(a.position)||!finite3(b.position)) return false;
+    if(a.quaternion_root||b.quaternion_root){
+        if(!a.quaternion_root||!b.quaternion_root||!std::isfinite(a.scale)||!std::isfinite(b.scale))return false;
+        const auto qa=quat_of(a.root_rotation),qb=quat_of(b.root_rotation);
+        if(!valid_quat(qa)||!valid_quat(qb))return false;
+        const auto pos=glm::mix(vec3_of(a.position),vec3_of(b.position),t);
+        result=glm::translate(glm::mat4(1.f),pos)*glm::mat4_cast(glm::normalize(glm::slerp(qa,qb,t)));
+        result=glm::scale(result,glm::vec3(glm::mix(a.scale,b.scale,t)));
+        return true;
+    }
     for(float f:{a.yaw,a.roll,a.pivot,a.scale,a.pitch,b.yaw,b.roll,b.pivot,b.scale,b.pitch})
         if(!std::isfinite(f)) return false;
     const float yaw=shortest_angle(a.yaw,b.yaw,t),roll=shortest_angle(a.roll,b.roll,t);
@@ -806,6 +934,7 @@ std::array<Mob::GL_Armor_Box,5> Mob::capture_armor() const {
 
 bool Mob::get_local_bounds(glm::vec3& out_min, glm::vec3& out_max) const {
     if (!is_loaded()) return false;
+    if(has_skeleton_override()){out_min=m_skeleton_lo;out_max=m_skeleton_hi;return true;}
 
     if (!m_model->has_bounds()) {
         const std::vector<Mob_Vertex>& vertices = m_model->get_cpu_vertices();
@@ -851,6 +980,50 @@ bool Mob::get_local_bounds(glm::vec3& out_min, glm::vec3& out_max) const {
     out_min = m_model->get_bounds_min();
     out_max = m_model->get_bounds_max();
     return true;
+}
+
+std::shared_ptr<const Beacon_Arrow::Body> Mob::capture_beacon_body(float remaining) const {
+    if(!(remaining>0.f)||!is_loaded())return {};
+    try {
+        auto body=std::make_shared<Beacon_Arrow::Body>();
+        body->actor=m_visual_identity.get();body->remaining=remaining;
+        const auto model=make_model_matrix(m_position,m_yaw_degrees);
+        const auto append=[&](glm::vec3 low,glm::vec3 high,const glm::mat4& at){
+            if(body->count>=Beacon_Arrow::Body::cap||low.x>=high.x||low.y>=high.y||low.z>=high.z)return;
+            auto& part=body->parts[body->count++];
+            for(unsigned k=0;k<part.size();++k){
+                const glm::vec3 p(k&1u?high.x:low.x,k&2u?high.y:low.y,k&4u?high.z:low.z);
+                part[k]=glm::vec3(at*glm::vec4(p,1.f));
+            }
+        };
+        const auto& regions=m_model->get_hit_regions();
+        if(!regions.empty()){
+            std::vector<glm::mat4> pose;compute_bone_matrices(pose);
+            for(const auto& region:regions){
+                const auto i=static_cast<std::size_t>(region.bone_index);
+                if(i<pose.size())append(region.local_min,region.local_max,model*pose[i]*region.bind_joint_matrix);
+            }
+        }
+        if(body->count==0) {
+            glm::vec3 lo,hi;
+            if(get_local_bounds(lo,hi)) {
+                // Unrigged models use three actual geometry slices, not a global
+                // collision box or a marker for nearby entities.
+                const auto& vertices=m_model->get_cpu_vertices();
+                for(unsigned s=0;s<3;++s){
+                    const float y1=glm::mix(lo.y,hi.y,float(s)/3.f),y2=glm::mix(lo.y,hi.y,float(s+1)/3.f);
+                    glm::vec3 a(1.e9f),b(-1.e9f);
+                    for(const auto& vertex:vertices) {
+                        const auto p=vertex.position;
+                        if(p.y>=y1-.002f&&p.y<=y2+.002f){a=glm::min(a,p);b=glm::max(b,p);}
+                    }
+                    if(a.x<b.x&&a.z<b.z){a.y=y1;b.y=y2;append(a,b,model);}
+                }
+                if(body->count==0)append(lo,hi,model);
+            }
+        }
+        return body->count?body:nullptr;
+    }catch(const std::bad_alloc&){return {};}
 }
 
 Mob_Hit_Result Mob::raycast_body_part(const glm::vec3& origin, const glm::vec3& dir, float max_distance) const {

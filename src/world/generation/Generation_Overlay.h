@@ -8,6 +8,7 @@
 #include "world/generation/Gpu_Tree_Overlay_Catalog.h"
 #include "world/generation/Gpu_Tree_Coverage.h"
 #include "world/generation/Village_Territory_Window.h"
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -28,6 +29,7 @@ class Generation_Overlay {
     std::vector<Gpu_Tree_Overlay::Selection>* m_selections=nullptr;
     size_t m_native_candidates=0, m_native_candidate_words=0;
     Village_Territory_Window m_village_window;
+    const std::array<uint32_t,32>* m_dry_cave_columns=nullptr;
     static constexpr bool inside(int x, int y, int z) {
         return x >= 0 && x < 32 && y >= 0 && y < 32 && z >= 0 && z < 32;
     }
@@ -39,6 +41,15 @@ public:
                        std::vector<Gpu_Tree_Overlay::Instance>* trees=nullptr,
                        std::vector<Gpu_Tree_Overlay::Selection>* selections=nullptr,bool native_scene=false)
         : m_x(x), m_y(y), m_z(z), m_native_scene(native_scene),m_words(storage), m_trees(trees),m_selections(selections) { m_words.clear(); if(m_trees)m_trees->clear(); if(m_selections)m_selections->clear(); m_village_window.reset(x,z); }
+    // Absence is a proof only for the prepared current section and its
+    // own columns. External overhangs or a missing mask stay conservative.
+    void bind_dry_cave_columns(const std::array<uint32_t,32>* mask)noexcept{m_dry_cave_columns=mask;}
+    bool may_have_dry_cave(int x,int z)const noexcept{
+        if(!m_dry_cave_columns)return true;
+        const int64_t lx=int64_t(x)-int64_t(m_x)*32,lz=int64_t(z)-int64_t(m_z)*32;
+        if(lx<0||lx>=32||lz<0||lz>=32)return true;
+        return ((*m_dry_cave_columns)[size_t(lz)]&(uint32_t{1}<<lx))!=0;
+    }
     bool capture_native_scene(){
         if(!m_native_scene)return false;
         m_words.reserve(8192);
@@ -146,6 +157,11 @@ public:
 // Shared placement order for CPU and GPU finalization.
 template<class Generator>
 void collect_generation_overlay(const Generator& generator, Generation_Overlay& overlay) {
+    // Sediment is beneath surface decorations and structures in both paths.
+    if constexpr (requires { generator.place_clay_beds_in_chunk(overlay); })
+        generator.place_clay_beds_in_chunk(overlay);
+    if constexpr (requires { generator.place_sandstone_beds_in_chunk(overlay); })
+        generator.place_sandstone_beds_in_chunk(overlay);
     if(overlay.capture_native_scene()) {
         // Native GPU-сцена декораций не отменяет независимые подземные постройки.
         generator.place_dungeons_in_chunk(overlay);
@@ -153,6 +169,14 @@ void collect_generation_overlay(const Generator& generator, Generation_Overlay& 
         generator.place_temples_in_chunk(overlay);
         generator.place_oceans_in_chunk(overlay);
         generator.place_fortresses_in_chunk(overlay);
+        if constexpr (requires { generator.place_rift_shrines_in_chunk(overlay); })
+            generator.place_rift_shrines_in_chunk(overlay);
+        if constexpr (requires { generator.place_end_chorus_in_chunk(overlay); })
+            generator.place_end_chorus_in_chunk(overlay);
+        if constexpr (requires { generator.place_end_city_in_chunk(overlay); })
+            generator.place_end_city_in_chunk(overlay);
+        if constexpr (requires { generator.place_rift_pass_routes_in_chunk(overlay); })
+            generator.place_rift_pass_routes_in_chunk(overlay);
         if constexpr (requires { generator.place_nether_features_in_chunk(overlay); })
             generator.place_nether_features_in_chunk(overlay);
         if constexpr (requires { generator.place_nether_structures_in_chunk(overlay); })
@@ -172,6 +196,14 @@ void collect_generation_overlay(const Generator& generator, Generation_Overlay& 
     generator.place_temples_in_chunk(overlay);
     generator.place_oceans_in_chunk(overlay);
     generator.place_fortresses_in_chunk(overlay);
+    if constexpr (requires { generator.place_rift_shrines_in_chunk(overlay); })
+        generator.place_rift_shrines_in_chunk(overlay);
+    if constexpr (requires { generator.place_end_chorus_in_chunk(overlay); })
+        generator.place_end_chorus_in_chunk(overlay);
+    if constexpr (requires { generator.place_end_city_in_chunk(overlay); })
+        generator.place_end_city_in_chunk(overlay);
+    if constexpr (requires { generator.place_rift_pass_routes_in_chunk(overlay); })
+        generator.place_rift_pass_routes_in_chunk(overlay);
     if constexpr (requires { generator.place_nether_features_in_chunk(overlay); })
         generator.place_nether_features_in_chunk(overlay);
     if constexpr (requires { generator.place_nether_structures_in_chunk(overlay); })

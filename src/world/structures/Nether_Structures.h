@@ -15,13 +15,14 @@ inline constexpr int inset=96;
 inline constexpr int half_extent=34;
 inline constexpr int max_height=28;
 
-enum class Kind : uint8_t { Citadel, Bastion, Ossuary };
+enum class Kind : uint8_t { Citadel, Bastion, Ossuary, Waystation };
 struct Site {int x=0,y=0,z=0;uint32_t layout_seed=0;Kind kind=Kind::Citadel;};
 inline int floor_div(int x,int d){return Dungeon_Regions::floor_div(x,d);}
 inline uint64_t hash(uint32_t seed,int cx,int cz,uint64_t salt){return Dungeon_Regions::region_hash(seed,cx,cz,salt);}
-inline std::optional<Site> site(uint32_t seed,int cx,int cz){
+inline std::optional<Site> site(uint32_t seed,int cx,int cz, bool waystation=false){
     // One potential location per cell, with enough margins to avoid overlap.
-    if(hash(seed,cx,cz,0x4e45544852454701ull)%100u>=68u)return std::nullopt;
+    const auto selector=hash(seed,cx,cz,0x4e45544852454701ull)%100u;
+    if(waystation?(selector<68u||selector>=94u):(selector>=68u))return std::nullopt;
     const int64_t ox=int64_t(cx)*cell_size,oz=int64_t(cz)*cell_size;
     if(ox<std::numeric_limits<int>::min()+1024||oz<std::numeric_limits<int>::min()+1024||
        ox>std::numeric_limits<int>::max()-1024||oz>std::numeric_limits<int>::max()-1024)return std::nullopt;
@@ -31,6 +32,33 @@ inline std::optional<Site> site(uint32_t seed,int cx,int cz){
     // Fortress platforms sit near the navigable central lava cavern altitudes.
     const int y=66+int(hash(seed,cx,cz,0x4e45544852454704ull)%35u);
     return Site{x,y,z,uint32_t(hash(seed,cx,cz,0x4e45544852454705ull)),Kind::Citadel};
+}
+// Small waystations only use unused cells. Search a bounded slice of the
+// actual solid terrain and reject any site without a walkable natural ledge.
+template<class Read>
+std::optional<Site> anchor_waystation(Site s,Read&& read){
+    using B=Block_Types;
+    if(std::abs(int64_t(s.x))<=48&&std::abs(int64_t(s.z))<=48)return {};
+    auto solid=[](B b){return b!=B::Air&&b!=B::Lava&&b!=B::Water;};
+    for(int y=98;y>=56;--y){
+        if(!solid(read(s.x,y,s.z+7))||read(s.x,y+1,s.z+7)!=B::Air||
+           read(s.x,y+2,s.z+7)!=B::Air||!solid(read(s.x,y-3,s.z)))continue;
+        bool ledge=true;
+        for(int x:{-1,1}){
+            if(!solid(read(s.x+x,y,s.z+7))||read(s.x+x,y+1,s.z+7)!=B::Air||
+               read(s.x+x,y+2,s.z+7)!=B::Air){ledge=false;break;}
+        }
+        // Continue past the doorstep so the door does not open into a
+        // one-block-deep pocket surrounded by solid rock.
+        for(int z:{8,9}){
+            if(!ledge||!solid(read(s.x,y,s.z+z))||read(s.x,y+1,s.z+z)!=B::Air||
+               read(s.x,y+2,s.z+z)!=B::Air){ledge=false;break;}
+        }
+        if(!ledge||!solid(read(s.x-4,y-3,s.z-3))||!solid(read(s.x+4,y-3,s.z-3)))continue;
+        s.y=y;s.kind=Kind::Waystation;
+        return s;
+    }
+    return {};
 }
 inline Kind choose_kind(int biome,uint32_t layout_seed){
     if(biome==3)return Kind::Ossuary;
@@ -44,6 +72,7 @@ inline bool contains(const Site& s,int x,int y,int z){
 inline bool chest_at(const Site& s,int x,int y,int z){
     const int dx=x-s.x,dy=y-s.y,dz=z-s.z;
     if(s.kind==Kind::Ossuary)return false;
+    if(s.kind==Kind::Waystation)return dx==-3&&dy==1&&dz==-3;
     if(dx==0&&dy==2&&dz==0)return true;
     return s.kind==Kind::Bastion && dx==12&&dy==6&&dz==8;
 }
@@ -51,6 +80,24 @@ inline std::optional<Block_Types> block_at(const Site& s,int x,int y,int z){
     if(!contains(s,x,y,z))return std::nullopt;
     const int a=x-s.x,b=y-s.y,c=z-s.z;
     const int ax=std::abs(a),az=std::abs(c);
+    if(s.kind==Kind::Waystation){
+        using B=Block_Types;
+        if(ax>5||c<-5||c>6||b>7)return std::nullopt;
+        if(chest_at(s,x,y,z))return B::Chest;
+        if(b==0)return B::Basalt;
+        if(b<0){
+            if((ax==4&&(c==-3||c==3))||(ax==0&&az<=1))return B::Basalt;
+            return std::nullopt;
+        }
+        if(b==7)return ax==0&&c==5?std::optional<B>(B::Cave_Crystal):std::nullopt;
+        if(b==6&&ax<=4&&c>=-4&&c<=5)return B::Scoria;
+        if(b==5)return B::Basalt;
+        if(b==3&&ax==2&&c==6)return B::Nether_Ember;
+        if((ax==5||c==-5||c==6)&&!(c==6&&ax<=1&&b<=3))return B::Basalt;
+        if(b==1&&a==3&&c<=-2)return B::Blackglass;
+        if(b==2&&a==3&&c==-3)return B::Glow_Shard;
+        return B::Air;
+    }
     if(s.kind==Kind::Ossuary){
         // Huge wind-scoured spine and angled rib formations with empty gaps.
         // Built out of pale fossil blocks (not copied assets or silhouettes).
@@ -72,6 +119,12 @@ inline std::optional<Block_Types> block_at(const Site& s,int x,int y,int z){
         const bool inner=(ax<=12&&az<=8)&&(b==1||b==9||((ax==12||az==8)&&b>=2&&b<=8));
         const bool inner_door=az==8&&ax<=2&&b<=5;
         if(chest_at(s,x,y,z))return Block_Types::Chest;
+        // Beds along the sides of the hall; leave the center aisle and the
+        // entry open. Each crop has its own sand immediately underneath it.
+        if(ax>=5&&ax<=9&&(c==-4||c==4)){
+            if(b==1)return Block_Types::Soul_Sand;
+            if(b==2&&((ax+az+s.layout_seed)&3u)!=0u)return Block_Types::Nether_Wart_3;
+        }
         if(floor||support||towers||battlement || (wall&&!gate)||(inner&&!inner_door))return Block_Types::Blackglass;
         // Clear the entire habitable volume; even a rock-intersecting fortress is accessible.
         if(ax<=27&&az<=13&&b>=1&&b<=11)return Block_Types::Air;

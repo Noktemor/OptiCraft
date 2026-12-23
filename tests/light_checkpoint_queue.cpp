@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "utils/configs/Config_World.h"
+#include "world/lighting/Light_Local_Readiness.h"
 namespace glm {struct ivec3{int x=0,y=0,z=0;bool operator==(const ivec3&)const=default;};}
 struct Chunk_Key_Hash {size_t operator()(glm::ivec3 p)const noexcept {return uint32_t(p.x)*0x9e3779b1u ^ uint32_t(p.y)*0x85ebca6bu ^ uint32_t(p.z)*0xc2b2ae35u;}};
 namespace Light_Save_Certificate {
@@ -18,7 +19,8 @@ struct Receipt{std::atomic<uint8_t> channels{pending};};
 using Receipt_Ptr=std::shared_ptr<Receipt>;
 struct Halo{};struct Snapshot{std::shared_ptr<Halo> halo;};using Snapshot_Ptr=std::shared_ptr<const Snapshot>;
 }
-struct Chunk {glm::ivec3 p{};bool has_halo=false,modified=false;int get_chunk_x()const{return p.x;}int get_chunk_y()const{return p.y;}int get_chunk_z()const{return p.z;}bool needs_work_snapshot()const{return modified;}};
+namespace Mesh_Trace {inline bool on(){return false;}template<class P>void point(const char*,const P&,int64_t=0,int64_t=0,int64_t=0){}}
+struct Chunk {glm::ivec3 p{};bool has_halo=false,modified=false;uint64_t instance=1,blocks=1,dirty=1;uint64_t get_instance_id()const{return instance;}uint64_t get_blocks_version()const{return blocks;}uint64_t get_dirty_epoch()const{return dirty;}int get_chunk_x()const{return p.x;}int get_chunk_y()const{return p.y;}int get_chunk_z()const{return p.z;}bool needs_work_snapshot()const{return modified;}};
 struct World_Generator {struct Dimension{bool has_sky_light=true;} dim;const Dimension& get_dimension()const{return dim;}};
 struct Fake_Region{};
 struct Fake_World_File{std::shared_ptr<Fake_Region> open_region(int){return std::make_shared<Fake_Region>();}};
@@ -49,6 +51,7 @@ struct Light_System {
         uint8_t required;
         Light_Save_Certificate::Receipt_Ptr receipt;
         uint8_t attempts=0;
+        uint64_t instance=0,blocks=0,dirty=0;
     };
     std::optional<Checkpoint_In_Flight> m_light_checkpoint_inflight;
     std::list<Checkpoint_Request> m_light_checkpoint_queue;
@@ -57,6 +60,8 @@ struct Light_System {
     void note_light_checkpoint(glm::ivec3) noexcept;
     bool checkpoint_before_unload(const Chunk&,bool queued=false) noexcept;
     void advance_light_checkpoints(Checkpoint_Clock::time_point);
+    Light_Local_Readiness::Pair local{};
+    Light_Local_Readiness::Pair checkpoint_readiness(glm::ivec3)const noexcept{return local;}
     mutable unsigned probes=0;
     Light_Save_Certificate::Snapshot_Ptr capture_save_light(const Chunk& c,bool)const{++probes;if(!c.has_halo)return {};auto s=std::make_shared<Light_Save_Certificate::Snapshot>();s->halo=std::make_shared<Light_Save_Certificate::Halo>();m_save_halo=s->halo;return s;}
     void tick(){advance_light_checkpoints(Checkpoint_Clock::now());}
@@ -101,6 +106,35 @@ int main(){
         q.note_light_checkpoint(a);const auto before=q.probes;
         for(int i=0;i<30;++i){q.expire();q.tick();}
         check(q.probes-before==4&&q.m_light_checkpoint_queue.empty(),"unavailable capture retires after bounded probes");
+    }
+    {
+        Chunk_Manager test;Light_System q{test};test.chunks[b]={b,true};
+        q.note_light_checkpoint(b);q.tick();
+        check(q.m_light_checkpoint_inflight&&q.m_light_checkpoint_inflight->blocks==1,"receipt bound to submitted block revision");
+        // Simulate a changed revision even if its dirty note was evicted
+        // by the optional queue capacity before the writer replied.
+        ++test.chunks[b].blocks;++test.chunks[b].dirty;
+        test.io.complete(block_saved|sky_saved);q.tick();
+        check(test.io.submissions==2&&q.m_light_checkpoint_inflight&&q.m_light_checkpoint_inflight->blocks==2,
+            "durable old receipt re-arms current block/light revision");
+        ++test.chunks[b].instance;
+        test.io.complete(block_saved|sky_saved);q.tick();
+        check(test.io.submissions==3&&q.m_light_checkpoint_inflight&&q.m_light_checkpoint_inflight->instance==2,
+            "same coordinate new instance cannot consume old ready receipt");
+        test.io.complete(block_saved|sky_saved);q.tick();
+        check(!q.m_light_checkpoint_inflight&&q.m_light_checkpoint_queue.empty(),"matching current receipt retires target");
+    }
+    {
+        using S=Light_Local_Readiness::State;
+        Chunk_Manager test;Light_System q{test};test.chunks[b]={b,true};
+        q.local={S::Pending,S::Pending};q.note_light_checkpoint(b);q.tick();
+        check(!test.io.submissions&&q.m_light_checkpoint_pending.contains(b),"known pending both channels deferred without capture");
+        q.local={S::Pending,S::Ready};q.expire();q.tick();
+        check(test.io.submissions==1&&q.m_light_checkpoint_inflight,"ready sky proceeds despite pending block");
+        test.io.complete(block_saved|sky_saved);q.tick();
+        q.local={S::Unknown,S::Unknown};q.note_light_checkpoint(b);q.tick();
+        check(test.io.submissions==2,"unknown locality retains exact writer proof");
+        test.io.complete(block_saved|sky_saved);q.tick();
     }
     // Capacity remains bounded under exploration.
     for(int i=0;i<3000;++i)l.note_light_checkpoint({100+i,1,100});

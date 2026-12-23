@@ -1,18 +1,49 @@
+#include "world/storage/Silk_Text.h"
+#include "entities/items/Item_Name.h"
 #include "world/storage/Coffer_Payload.h"
 //
 // Created by noktemor on 26.08.2026.
 //
 
 #include "entities/player/Inventory.h"
+#include "world/enchanting/Spark_Repair.h"
 #include "world/storage/Inventory_Codec.h"
 #include "entities/player/Item_Stack_Transfer.h"
 #include "world/crafting/Recipe.h"
+#include "world/survey/Survey_Copy.h"
 #include "world/enchanting/Enchanting.h"
+#include "world/enchanting/Fading_Trace.h"
 #include <algorithm>
 #include <array>
 #include <sstream>
 #include <cctype>
 #include <iomanip>
+
+int Inventory::equipped_tide_tread() const {
+    const Item_Stack& boots=m_armor[3];
+    const auto kind=Enchanting::Kind::Tide_Tread;
+    const int rank=Enchanting::level(boots,kind);
+    return rank&&Enchanting::valid_registered_ranks(boots)&&boots.damage>=0&&
+        boots.damage<effective_max_durability(boots)?rank:0;
+}
+
+bool Inventory::selected_ember_trail() const {
+    const auto& bow=m_hotbar[static_cast<std::size_t>(m_selected_index)];
+    return bow.type==Block_Types::Bow&&Enchanting::level(bow,Enchanting::Kind::Ember_Trail)==1&&
+           Enchanting::valid_registered_ranks(bow)&&bow.damage>=0&&bow.damage<effective_max_durability(bow);
+}
+
+bool Inventory::plain_bow_arrow(const Item_Stack& shot) noexcept {
+    return Item_Stack_Transfer::same(shot,Item_Stack{Block_Types::Arrow,1});
+}
+
+bool Inventory::selected_second_flight() const {
+    const auto& bow=m_hotbar[static_cast<std::size_t>(m_selected_index)];
+    const auto mode=Enchanting::Kind::Second_Flight;
+    return bow.type==Block_Types::Bow&&Enchanting::level(bow,mode)==1&&
+        !Enchanting::conflicts(mode,bow)&&Enchanting::valid_registered_ranks(bow)&&
+        bow.damage>=0&&bow.damage<effective_max_durability(bow);
+}
 
 namespace {
     bool includes_any(const std::string& s, std::initializer_list<const char*> tokens) {
@@ -247,8 +278,7 @@ bool Inventory::prepare_craft_grid(const std::array<Block_Types,k_craft_size>& t
         for(std::size_t k=0;k<k_panel_slot_count;++k){
             auto* slot=get_panel_slot_mutable(k);
             if(!slot||slot->type!=types[n]||slot->is_empty()||!slot->custom_name.empty()||slot->damage||
-               slot->enchant_durability||slot->enchant_efficiency||slot->enchant_fortune||slot->enchant_sharpness||
-               slot->enchant_protection||slot->enchant_looting||slot->enchant_feather_falling)continue;
+               Enchanting::has_rank_data(*slot)||slot->anvil_work||slot->book)continue;
             if(slot->count>std::count(sources.begin(),sources.begin()+n,slot)){sources[n]=slot;break;}
         }
         if(!sources[n])return false;
@@ -266,15 +296,20 @@ Item_Stack Inventory::get_craft_slot(size_t index) const {
     return index < k_craft_size ? m_craft_grid[index] : Item_Stack{};
 }
 
-Item_Stack Inventory::peek_craft_output() const {
+const Recipe* Inventory::matching_craft_recipe() const {
+    if(Survey_Copy::plan(m_craft_grid))return nullptr;
     std::array<Item_Stack, 9> grid{};
     grid[0] = m_craft_grid[0];
     grid[1] = m_craft_grid[1];
     grid[3] = m_craft_grid[2];
     grid[4] = m_craft_grid[3];
-    const Recipe* recipe = Recipe_Registry::get_instance().match(grid);
-    if (!recipe) return {};
-    return Item_Stack{recipe->output_type, recipe->output_count};
+    return Recipe_Registry::get_instance().match(grid);
+}
+
+Item_Stack Inventory::peek_craft_output() const {
+    if(const auto copy=Survey_Copy::plan(m_craft_grid))return m_craft_grid[copy->source];
+    const auto* recipe=matching_craft_recipe();
+    return recipe?Item_Stack{recipe->output_type,recipe->output_count}:Item_Stack{};
 }
 
 void Inventory::click_craft_slot(size_t index, bool right) {
@@ -284,15 +319,19 @@ void Inventory::click_craft_slot(size_t index, bool right) {
     else left_click_stack(m_craft_grid[index], m_carried);
 }
 
-void Inventory::click_craft_output() {
-    Item_Stack result = peek_craft_output();
+void Inventory::click_craft_output(Recipe_Craft_Notice notice) {
+    const auto copy=Survey_Copy::plan(m_craft_grid);
+    const auto* recipe=copy?nullptr:matching_craft_recipe();
+    Item_Stack result=copy?m_craft_grid[copy->source]:
+        recipe?Item_Stack{recipe->output_type,recipe->output_count}:Item_Stack{};
     if (result.is_empty() || result.count > max_stack_for(result.type)) return;
     if (!m_carried.is_empty() &&
         !(Item_Stack_Transfer::same(m_carried, result) &&
           m_carried.count + result.count <= max_stack_for(result.type))) {
         return;
     }
-    for (Item_Stack& cell : m_craft_grid) {
+    if(copy)m_craft_grid[copy->blank]={};
+    else for (Item_Stack& cell : m_craft_grid) {
         if (cell.is_empty()) continue;
         cell.count -= 1;
         if (cell.count <= 0) cell = Item_Stack{};
@@ -300,6 +339,7 @@ void Inventory::click_craft_output() {
     m_carried_infinite=false;
     if (m_carried.is_empty()) m_carried = std::move(result);
     else m_carried.count += result.count;
+    notice(recipe);
 }
 
 void Inventory::click_offhand(bool right) {
@@ -356,7 +396,7 @@ bool Inventory::equip_armor_from(Item_Stack& source) {
 }
 
 void Inventory::click_armor_slot(size_t index, bool right) {
-    if (index >= k_armor_count) return;
+    if (index >= k_armor_count || binding_armor_locked(index)) return;
     if (!fits_armor_slot(m_carried, index)) return;
     if(index==0&&m_carried.type==Block_Types::Carved_Pumpkin&&!m_carried.is_empty()){
         auto& worn=m_armor[index];
@@ -380,6 +420,113 @@ int Inventory::total_enchant_protection() const {
     int n = 0;
     for (const Item_Stack& piece : m_armor) if (!piece.is_empty()) n += piece.enchant_protection;
     return n;
+}
+
+namespace {
+int worn_ward_rank(const Item_Stack& piece,size_t slot,Enchanting::Kind kind) {
+    const int rank=Enchanting::level(piece,kind);
+    if(!rank||!Enchanting::valid_registered_ranks(piece))return 0;
+    const auto& p=get_block_props(piece.type);
+    return size_t(p.armor_slot)==slot+1&&p.armor_points>0&&piece.damage>=0&&
+           piece.damage<effective_max_durability(piece)?rank:0;
+}
+}
+
+bool Inventory::binding_armor_locked(size_t index) const {
+    return m_mode==Game_Mode::Survival&&index<m_armor.size()&&
+        worn_ward_rank(m_armor[index],index,Enchanting::Kind::Stone_Oath)==1;
+}
+
+unsigned Inventory::retire_fading_items_after_death() noexcept {
+    if (m_mode != Game_Mode::Survival) return 0;
+    unsigned count = 0;
+    for (auto& item : m_hotbar) count += Fading_Trace::erase_owned(item);
+    for (auto& item : m_storage) count += Fading_Trace::erase_owned(item);
+    for (auto& item : m_armor) count += Fading_Trace::erase_owned(item);
+    for (auto& item : m_amulets) count += Fading_Trace::erase_owned(item);
+    for (auto& item : m_craft_grid) count += Fading_Trace::erase_owned(item);
+    count += Fading_Trace::erase_owned(m_offhand);
+    count += Fading_Trace::erase_owned(m_pending_container_return);
+    if (!m_carried_infinite) count += Fading_Trace::erase_owned(m_carried);
+    return count;
+}
+
+Inventory::Binding_Death_Return Inventory::release_bound_armor_after_death(Binding_Death_Drops drops) noexcept {
+    if(m_mode!=Game_Mode::Survival)return {};
+    static_assert(std::is_nothrow_move_assignable_v<Item_Stack>);
+    std::array<Item_Stack*,k_armor_count> worn{},free{};
+    unsigned count=0,bag=0;
+    std::function<void()> commit;
+    try{
+        for(std::size_t i=0;i<m_armor.size();++i)
+            if(binding_armor_locked(i))worn[count++]=&m_armor[i];
+        if(!count)return {};
+        // An enchanted armor piece cannot stack. Prefer existing storage over
+        // the hotbar, and do not replace or touch any already-owned item.
+        for(auto* slots:{&m_storage,&m_hotbar})for(auto& item:*slots)
+            if(bag<count&&item.is_empty())free[bag++]=&item;
+        if(bag<count){
+            if(!drops.prepare)return {0,0,true};
+            std::array<Item_Stack,k_armor_count> overflow;
+            for(unsigned i=bag;i<count;++i)overflow[i-bag]=*worn[i];
+            if(!drops.prepare(drops.context,std::span<const Item_Stack>(overflow.data(),count-bag),commit)||!commit)
+                return {0,0,true};
+        }
+    }catch(...){return {0,0,true};}
+    // All fallible preparation is over; no other owner runs between these
+    // fixed-slot moves and publication of the already-reserved world drops.
+    for(unsigned i=0;i<bag;++i)*free[i]=std::move(*worn[i]);
+    for(unsigned i=0;i<count;++i)*worn[i]={};
+    if(commit)commit();
+    return {bag,count-bag,false};
+}
+
+int Inventory::armor_ward_points(Armor_Wards::Source source) const {
+    using K=Enchanting::Kind;
+    if(m_mode!=Game_Mode::Survival)return 0;
+    K kind=K::Invalid;
+    switch(source){
+        case Armor_Wards::Source::Fire:kind=K::Heat_Ward;break;
+        case Armor_Wards::Source::Projectile:kind=K::Shaft_Ward;break;
+        case Armor_Wards::Source::Blast:kind=K::Shock_Ward;break;
+    }
+    int epf=0;
+    for(size_t i=0;i<m_armor.size();++i)
+        epf+=Armor_Wards::epf_per_rank*worn_ward_rank(m_armor[i],i,kind);
+    return Armor_Wards::cap_epf(epf);
+}
+
+int Inventory::strongest_heat_ward() const {
+    if(m_mode!=Game_Mode::Survival)return 0;
+    int highest=0;
+    for(size_t i=0;i<m_armor.size();++i)
+        highest=std::max(highest,worn_ward_rank(m_armor[i],i,Enchanting::Kind::Heat_Ward));
+    return highest;
+}
+
+int Inventory::strongest_shock_ward() const {
+    if(m_mode!=Game_Mode::Survival)return 0;
+    int highest=0;
+    for(size_t i=0;i<m_armor.size();++i)
+        highest=std::max(highest,worn_ward_rank(m_armor[i],i,Enchanting::Kind::Shock_Ward));
+    return highest;
+}
+
+std::optional<Bristle_Ward::Choice> Inventory::strongest_bristle_ward() const {
+    if(m_mode!=Game_Mode::Survival)return {};
+    std::array<int,k_armor_count> ranks{};
+    for(size_t i=0;i<m_armor.size();++i)
+        ranks[i]=worn_ward_rank(m_armor[i],i,Enchanting::Kind::Bristle_Ward);
+    return Bristle_Ward::strongest(ranks);
+}
+
+void Inventory::wear_bristle_ward(std::size_t slot) {
+    if(m_mode!=Game_Mode::Survival||slot>=m_armor.size())return;
+    auto& piece=m_armor[slot];
+    if(!worn_ward_rank(piece,slot,Enchanting::Kind::Bristle_Ward))return;
+    const auto limit=effective_max_durability(piece);
+    if(limit-piece.damage<=Bristle_Ward::extra_wear)piece={};
+    else piece.damage+=Bristle_Ward::extra_wear;
 }
 
 int Inventory::armor_points() const {
@@ -577,6 +724,13 @@ bool Inventory::add_resource(Block_Types type, int amount) {
     return try_add(type, amount) > 0;
 }
 
+Item_Stack* Inventory::plain_owned_fuel(Block_Types fuel) noexcept {
+    const Item_Stack plain{fuel,1};
+    for(auto* slots:{&m_hotbar,&m_storage})for(auto& slot:*slots)
+        if(!slot.is_empty()&&slot.type==fuel&&Item_Stack_Transfer::same(slot,plain))return &slot;
+    return nullptr;
+}
+
 bool Inventory::has_resource(Block_Types type, int amount) const {
     if (amount <= 0) return true;
     int total = 0;
@@ -599,15 +753,25 @@ Inventory::Exchange_Result Inventory::exchange_resources(Block_Types cost, int c
                                                           Block_Types result, int result_count,
                                                           Exchange_Observer observer, void* context,bool selected_only,
                                                           Exchange_Commit world_edit,void* world_context) {
+    return exchange_resources(cost,cost_count,Item_Stack{result,result_count},
+                              observer,context,selected_only,world_edit,world_context);
+}
+
+Inventory::Exchange_Result Inventory::exchange_resources(Block_Types cost,int cost_count,
+                                                          const Item_Stack& output,
+                                                          Exchange_Observer observer,void* context,bool selected_only,
+                                                          Exchange_Commit world_edit,void* world_context) {
     using R = Exchange_Result;
     static_assert(std::is_nothrow_move_assignable_v<Item_Stack>);
+    const auto result=output.type;
+    const auto result_count=output.count;
     const auto valid = [](Block_Types type) {
         const auto id = static_cast<Block_ID>(type);
         return type != Block_Types::Air && id < Block_Registry::get_instance().id_capacity() &&
                !Block_Registry::get_instance().is_reserved(id) && !get_block_props(type).name.empty();
     };
-    if (cost_count <= 0 || result_count <= 0 || !valid(cost) || !valid(result)) return R::Invalid;
-    const Item_Stack output{result, result_count};
+    if (cost_count <= 0 || result_count <= 0 || !valid(cost) || !valid(result) ||
+        !valid_survey_ref(output) || !output.custom_name.empty()) return R::Invalid;
     const int limit = max_stack_for(result);
     struct Edit { Item_Stack* slot; int count; bool replace; };
     std::array<Edit, k_panel_slot_count> plan{};
@@ -709,6 +873,22 @@ void Inventory::add_xp(int amount) {
     m_experience=static_cast<int>(std::min<int64_t>(2000000000LL,static_cast<int64_t>(m_experience)+amount));
 }
 
+void Inventory::collect_experience_orb(int amount) {
+    if(amount<=0)return;
+    if(m_mode==Game_Mode::Survival) {
+        const auto eligible=[](const Item_Stack& slot) {
+            return slot.enchant_mending==1 && slot.damage>0 && valid_mending(slot);
+        };
+        Item_Stack* repair=nullptr;
+        auto& selected=m_hotbar[static_cast<size_t>(m_selected_index)];
+        if(eligible(selected))repair=&selected;
+        else if(eligible(m_offhand))repair=&m_offhand;
+        else for(auto& worn:m_armor)if(eligible(worn)){repair=&worn;break;}
+        if(repair)amount=Spark_Repair::repair_one(repair->damage,amount);
+    }
+    add_xp(amount);
+}
+
 bool Inventory::spend_levels(int levels) noexcept {
     if (levels < 0) return false;
     if (levels == 0) return true;
@@ -732,36 +912,42 @@ std::string Inventory::serialize() const {
     out << "sel " << m_selected_index << "\n";
     out << "xp " << m_experience << "\n";
     auto write_extra = [&](char group, size_t i, const Item_Stack& stack) {
+        if(!valid_anvil_work(stack))throw std::runtime_error("Invalid inventory anvil work");
+        if(stack.anvil_work)out<<"anvil_work "<<group<<' '<<i<<" 1 "<<unsigned(stack.anvil_work)<<'\n';
         if(stack.survey_id)out<<"survey "<<group<<' '<<i<<' '<<stack.survey_id<<'\n';
         if(!stack.custom_name.empty())out<<"name "<<group<<" "<<i<<" "<<std::quoted(sanitize_item_name(stack.custom_name))<<"\n";
-        if (stack.enchant_efficiency || stack.enchant_fortune || stack.enchant_sharpness ||
-            stack.enchant_protection || stack.enchant_looting || stack.enchant_feather_falling)
-            out << "ench " << group << " " << i << " " << stack.enchant_efficiency << " "
-                << stack.enchant_fortune << " " << stack.enchant_sharpness << " "
-                << stack.enchant_protection << " " << stack.enchant_looting << " "
-                << stack.enchant_feather_falling << "\n";
+        const auto ranks=Enchanting::rank_rows(stack);
+        if(!ranks)throw std::runtime_error("Invalid inventory enchantment ranks");
+        if(ranks->count){
+            out<<"ench2 "<<group<<' '<<i<<' ';
+            Silk_Text::write_rank_rows(out,*ranks);
+            out<<'\n';
+        }
     };
     for (size_t i = 0; i < m_hotbar.size(); ++i) {
         if (m_hotbar[i].is_empty()) continue;
+        if((m_hotbar[i].book||m_hotbar[i].coffer)&&(Enchanting::has_rank_data(m_hotbar[i])||m_hotbar[i].anvil_work))
+            throw std::runtime_error("Invalid ranks on inventory payload");
+        if(m_hotbar[i].book){out<<"player_book h "<<i<<' '<<static_cast<unsigned>(m_hotbar[i].type)<<' ';Silk_Text::write_book_hex(out,m_hotbar[i]);out<<'\n';continue;}
         if(m_hotbar[i].coffer){out<<"coffer h "<<i<<' ';Coffer_Payload::write_hex(out,m_hotbar[i]);out<<'\n';continue;}
         out << "h " << i << " " << static_cast<int>(m_hotbar[i].type) << " " << m_hotbar[i].count << "\n";
         if (m_hotbar[i].damage > 0) out << "hd " << i << " " << m_hotbar[i].damage << "\n";
-        if (m_hotbar[i].enchant_durability > 0) out << "he " << i << " " << m_hotbar[i].enchant_durability << "\n";
         write_extra('h',i,m_hotbar[i]);
     }
     for (size_t i = 0; i < m_storage.size(); ++i) {
         if (m_storage[i].is_empty()) continue;
+        if((m_storage[i].book||m_storage[i].coffer)&&(Enchanting::has_rank_data(m_storage[i])||m_storage[i].anvil_work))
+            throw std::runtime_error("Invalid ranks on inventory payload");
+        if(m_storage[i].book){out<<"player_book s "<<i<<' '<<static_cast<unsigned>(m_storage[i].type)<<' ';Silk_Text::write_book_hex(out,m_storage[i]);out<<'\n';continue;}
         if(m_storage[i].coffer){out<<"coffer s "<<i<<' ';Coffer_Payload::write_hex(out,m_storage[i]);out<<'\n';continue;}
         out << "s " << i << " " << static_cast<int>(m_storage[i].type) << " " << m_storage[i].count << "\n";
         if (m_storage[i].damage > 0) out << "sd " << i << " " << m_storage[i].damage << "\n";
-        if (m_storage[i].enchant_durability > 0) out << "se " << i << " " << m_storage[i].enchant_durability << "\n";
         write_extra('s',i,m_storage[i]);
     }
     for (size_t i = 0; i < m_armor.size(); ++i) {
         if (m_armor[i].is_empty()) continue;
         out << "a " << i << " " << static_cast<int>(m_armor[i].type) << "\n";
         if (m_armor[i].damage > 0) out << "ad " << i << " " << m_armor[i].damage << "\n";
-        if (m_armor[i].enchant_durability > 0) out << "ae " << i << " " << m_armor[i].enchant_durability << "\n";
         write_extra('a',i,m_armor[i]);
     }
     // Сетка и реальные курсоры принадлежат игроку, а не графическому окну.
@@ -773,28 +959,83 @@ std::string Inventory::serialize() const {
     auto write_return = [&](size_t index, const Item_Stack& v) {
         if (v.is_empty()) return;
         out << "ui_return " << index << ' ' << static_cast<int>(v.type) << ' ' << v.count
-            << ' ' << v.damage << ' ' << v.enchant_durability << ' ' << v.enchant_efficiency
-            << ' ' << v.enchant_fortune << ' ' << v.enchant_sharpness << ' ' << v.enchant_protection
-            << ' ' << v.enchant_looting << ' ' << v.enchant_feather_falling
-            << ' ' << std::quoted(sanitize_item_name(v.custom_name));
+            << ' ' << v.damage << " 0 0 0 0 0 0 0 " << std::quoted(sanitize_item_name(v.custom_name));
         if(v.coffer){out<<' ';Coffer_Payload::write_hex(out,v);}
         if(v.survey_id)out<<' '<<v.survey_id;
+        Silk_Text::write_suffix(out,v);
         out<<'\n';
     };
     for (size_t i=0; i<k_craft_size; ++i) write_return(i,m_craft_grid[i]);
     if (!m_carried_infinite) write_return(k_craft_size,m_carried);
     write_return(k_craft_size+1,m_pending_container_return);
     write_return(k_craft_size+2,m_offhand);
+    if(!out)throw std::runtime_error("Invalid inventory item state");
     return out.str();
 }
 
 void Inventory::deserialize(const std::string& text) {
     m_offhand={};
     m_amulets={};
-    std::istringstream in(text);
-    std::string tag;
-    while (in >> tag) {
-        if(tag=="coffer"){
+    struct Pending_Ranks {
+        Enchanting::Rank_List list{};
+        uint8_t work=0;
+        bool seen=false,legacy=false,invalid=false,work_seen=false,work_invalid=false;
+        bool count_clamped=false;
+    };
+    std::array<Pending_Ranks,k_hotbar_size+k_storage_size+k_armor_count+k_amulet_count> pending{};
+    auto slot_key=[&](char group,size_t index)->std::optional<size_t>{
+        if(group=='h'&&index<m_hotbar.size())return index;
+        if(group=='s'&&index<m_storage.size())return k_hotbar_size+index;
+        if(group=='a'&&index<m_armor.size())return k_hotbar_size+k_storage_size+index;
+        if(group=='m'&&index<m_amulets.size())return k_hotbar_size+k_storage_size+k_armor_count+index;
+        return {};
+    };
+    std::istringstream lines(text);
+    std::string line;
+    while(std::getline(lines,line)){
+        std::istringstream in(line);
+        std::string tag;if(!(in>>tag))continue;
+        if(tag=="anvil_work"){
+            char group;size_t index;
+            if(!(in>>group>>index))continue;
+            const auto key=slot_key(group,index);if(!key)continue;
+            auto& row=pending[*key];
+            if(row.work_seen){row.work_invalid=true;continue;}
+            row.work_seen=true;
+            if(!Silk_Text::read_anvil_work(in,row.work)){row.work_invalid=true;continue;}
+            in>>std::ws;if(!in.eof())row.work_invalid=true;
+            continue;
+        }
+        if(tag=="ench2"){
+            char group;size_t index;
+            if(!(in>>group>>index))continue;
+            const auto key=slot_key(group,index);if(!key)continue;
+            auto& row=pending[*key];
+            if(row.seen){row.invalid=true;continue;}
+            row.seen=true;
+            if(!Silk_Text::read_rank_rows(in,row.list)){row.invalid=true;continue;}
+            in>>std::ws;if(!in.eof())row.invalid=true;
+            continue;
+        }
+        if(tag=="he"||tag=="se"||tag=="ae"||tag=="ench"||tag=="silk"||tag=="mend"||
+           tag=="bowforce"||tag=="watercall"||tag=="sweep"||tag=="depth"||tag=="frost"||tag=="breath"){
+            std::istringstream check(line);
+            std::string kind;check>>kind;
+            char group='?';size_t index=0;
+            if(kind=="he"||kind=="se"||kind=="ae")group=kind[0];
+            else check>>group;
+            if(check>>index)if(const auto key=slot_key(group,index);key)pending[*key].legacy=true;
+        }
+        if(tag=="player_book"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char where;size_t index;unsigned id;std::string hex;
+            if(!(row>>where>>index>>id>>std::setw(2*Player_Book::max_bytes+1)>>hex)||id>=k_max_block_types)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack v{static_cast<Block_Types>(id),1};
+            if(!Silk_Text::read_book_hex(hex,v))continue;
+            if(where=='h'&&index<m_hotbar.size())m_hotbar[index]=std::move(v);
+            if(where=='s'&&index<m_storage.size())m_storage[index]=std::move(v);
+        } else if(tag=="coffer"){
             std::string rest;std::getline(in,rest);std::istringstream row(rest);char where;size_t index;
             Item_Stack v{Block_Types::Rift_Coffer,1};
             if(!(row>>where>>index)||!Coffer_Payload::read_token(row,v))continue;
@@ -814,7 +1055,8 @@ void Inventory::deserialize(const std::string& text) {
                     row>>std::ws;
                     if(v.type==k_filled_survey_map){
                         if(!(row>>v.survey_id)||!valid_survey_ref(v))continue;
-                    }else if(!row.eof()&&!Coffer_Payload::read_token(row,v))continue;
+                    }else if(!row.eof()&&!Silk_Text::starts_suffix(row.peek())&&!Coffer_Payload::read_token(row,v))continue;
+                    if(!Silk_Text::read_suffix(row,v))continue;
                     row>>std::ws;if(!row.eof())continue;
                     if (v.count>max_stack_for(v.type)) continue;
                     v.custom_name=sanitize_item_name(v.custom_name);
@@ -856,11 +1098,120 @@ void Inventory::deserialize(const std::string& text) {
                 if(group=='s'&&i<m_storage.size())dest=&m_storage[i];
                 if(group=='a'&&i<m_armor.size())dest=&m_armor[i];
                 if(group=='m'&&i<m_amulets.size())dest=&m_amulets[i];
-                if(dest&&!dest->is_empty()&&max_stack_for(dest->type)==1)dest->custom_name=sanitize_item_name(name);
+                if(dest&&!dest->is_empty()&&(max_stack_for(dest->type)==1||
+                    (!pending[*slot_key(group,i)].count_clamped&&Item_Name::ordinary_stack(*dest))))
+                    dest->custom_name=sanitize_item_name(name);
+            }
+        } else if(tag=="mend"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level!=1)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(group=='a'&&index<m_armor.size())dest=&m_armor[index];
+            if(dest&&!dest->is_empty()){
+                const int previous=dest->enchant_mending;
+                dest->enchant_mending=1;
+                if(!valid_mending(*dest))dest->enchant_mending=previous;
+            }
+        } else if(tag=="bowforce"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level<1||level>5)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(dest){
+                const int previous=dest->enchant_bow_force;
+                dest->enchant_bow_force=level;
+                if(!valid_bow_force(*dest))dest->enchant_bow_force=previous;
+            }
+        } else if(tag=="watercall"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level<1||level>3)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(dest){
+                const int previous=dest->enchant_water_call;
+                dest->enchant_water_call=level;
+                if(!valid_water_call(*dest))dest->enchant_water_call=previous;
+            }
+        } else if(tag=="sweep"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level<1||level>3)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(dest){
+                const int previous=dest->enchant_sweep;
+                dest->enchant_sweep=level;
+                if(!valid_sweep(*dest))dest->enchant_sweep=previous;
+            }
+        } else if(tag=="depth"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level!=1)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(group=='a'&&index<m_armor.size())dest=&m_armor[index];
+            if(dest){
+                const int previous=dest->enchant_depth_grip;
+                dest->enchant_depth_grip=1;
+                if(!valid_depth_grip(*dest))dest->enchant_depth_grip=previous;
+            }
+        } else if(tag=="frost"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level<1||level>2)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(group=='a'&&index<m_armor.size())dest=&m_armor[index];
+            if(dest&&!dest->is_empty()){
+                int previous=dest->enchant_frost_step;
+                dest->enchant_frost_step=level;
+                if(!valid_frost_step(*dest))dest->enchant_frost_step=previous;
+            }
+        } else if(tag=="breath"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;int level;
+            if(!(row>>group>>index>>level)||level<1||level>3)continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(group=='a'&&index<m_armor.size())dest=&m_armor[index];
+            if(dest&&!dest->is_empty()){
+                const int previous=dest->enchant_deep_breath;
+                dest->enchant_deep_breath=level;
+                if(!valid_deep_breath(*dest))dest->enchant_deep_breath=previous;
+            }
+        } else if(tag=="silk"){
+            std::string rest;std::getline(in,rest);std::istringstream row(rest);
+            char group;size_t index;
+            if(!(row>>group>>index))continue;
+            row>>std::ws;if(!row.eof())continue;
+            Item_Stack* dest=nullptr;
+            if(group=='h'&&index<m_hotbar.size())dest=&m_hotbar[index];
+            if(group=='s'&&index<m_storage.size())dest=&m_storage[index];
+            if(dest&&!dest->is_empty()){
+                dest->enchant_silk_touch=1;
+                if(!valid_silk_touch(*dest))dest->enchant_silk_touch=0;
             }
         } else if (tag == "ench") {
             char group='h'; size_t i=0;int e=0,f=0,sh=0,p=0,l=0,ff=0;
-            in >> group >> i >> e >> f >> sh >> p >> l >> ff;
+            if(!(in>>group>>i>>e>>f>>sh>>p>>l>>ff))continue;
             Item_Stack* dest = nullptr;
             if (group=='h' && i<m_hotbar.size()) dest=&m_hotbar[i];
             if (group=='s' && i<m_storage.size()) dest=&m_storage[i];
@@ -868,6 +1219,7 @@ void Inventory::deserialize(const std::string& text) {
             if (group=='m' && i<m_amulets.size()) dest=&m_amulets[i];
             if (dest && !dest->is_empty()) {
                 dest->enchant_efficiency=std::clamp(e,0,5);dest->enchant_fortune=std::clamp(f,0,3);
+                if(dest->enchant_fortune)dest->enchant_silk_touch=0;
                 dest->enchant_sharpness=std::clamp(sh,0,5);dest->enchant_protection=std::clamp(p,0,5);
                 dest->enchant_looting=std::clamp(l,0,3);dest->enchant_feather_falling=std::clamp(ff,0,4);
             }
@@ -878,7 +1230,11 @@ void Inventory::deserialize(const std::string& text) {
             size_t i = 0; int id = 0, count = 0; in >> i >> id >> count;
             std::vector<Item_Stack>& list = tag == "h" ? m_hotbar : m_storage;
             if (i < list.size() && id > 0 && id < static_cast<int>(k_max_block_types) && count > 0) {
-                list[i] = Item_Stack{static_cast<Block_Types>(id), std::min(count, max_stack_for(static_cast<Block_Types>(id)))};
+                const auto type=static_cast<Block_Types>(id);
+                const int limit=max_stack_for(type);
+                // Preserve the legacy clamp; do not grant a label to an oversized source row.
+                pending[*slot_key(tag[0],i)].count_clamped=count>limit;
+                list[i]=Item_Stack{type,std::min(count,limit)};
             }
         } else if (tag == "amulet") {
             size_t index{};
@@ -916,8 +1272,36 @@ void Inventory::deserialize(const std::string& text) {
             std::string rest; std::getline(in, rest);
         }
     }
-    for(auto& slot:m_hotbar)if(!valid_survey_ref(slot))slot={};
-    for(auto& slot:m_storage)if(!valid_survey_ref(slot))slot={};
+    auto restore_ranks=[&](char group,auto& slots){
+        for(size_t i=0;i<slots.size();++i){
+            const auto& row=pending[*slot_key(group,i)];
+            if(row.seen&&!row.invalid&&!row.legacy&&!slots[i].is_empty())
+                (void)Enchanting::restore_rank_rows(slots[i],{row.list.rows.data(),row.list.count});
+            if(row.work_seen&&!row.work_invalid&&!slots[i].is_empty()){
+                const auto previous=slots[i].anvil_work;
+                slots[i].anvil_work=row.work;
+                if(!valid_anvil_work(slots[i]))slots[i].anvil_work=previous;
+            }
+        }
+    };
+    restore_ranks('h',m_hotbar);
+    restore_ranks('s',m_storage);
+    restore_ranks('a',m_armor);
+    restore_ranks('m',m_amulets);
+    const auto sanitize_special_enchantments=[](Item_Stack& slot){
+        if(!valid_mending(slot))slot.enchant_mending=0;
+        if(!valid_depth_grip(slot))slot.enchant_depth_grip=0;
+        if(!valid_bow_force(slot))slot.enchant_bow_force=0;
+        if(!valid_water_call(slot))slot.enchant_water_call=0;
+        if(!valid_sweep(slot))slot.enchant_sweep=0;
+        // A legacy damage or enchantment row may follow the name.
+        if(!slot.custom_name.empty()&&max_stack_for(slot.type)>1&&!Item_Name::ordinary_stack(slot))slot.custom_name.clear();
+    };
+    for(auto& slot:m_hotbar)sanitize_special_enchantments(slot);
+    for(auto& slot:m_storage)sanitize_special_enchantments(slot);
+    for(auto& slot:m_armor)sanitize_special_enchantments(slot);
+    for(auto& slot:m_hotbar)if(!valid_survey_ref(slot)||!valid_book_payload(slot))slot={};
+    for(auto& slot:m_storage)if(!valid_survey_ref(slot)||!valid_book_payload(slot))slot={};
 
 }
 
@@ -946,14 +1330,22 @@ void Inventory::quick_move_craft_slot(size_t index) {
     if (cell.count <= 0) cell = Item_Stack{};
 }
 
-void Inventory::quick_craft_output() {
+void Inventory::quick_craft_output(Recipe_Craft_Notice notice) {
     for (int guard = 0; guard < 64; ++guard) {
-        const Item_Stack result = peek_craft_output();
+        const auto copy=Survey_Copy::plan(m_craft_grid);
+        const auto* recipe=copy?nullptr:matching_craft_recipe();
+        const Item_Stack result=copy?m_craft_grid[copy->source]:
+            recipe?Item_Stack{recipe->output_type,recipe->output_count}:Item_Stack{};
         if (result.is_empty()) return;
         if (!try_add_stack_exact(result)) return;
+        if(copy) {
+            m_craft_grid[copy->blank]={};
+            continue;
+        }
         for (Item_Stack& cell : m_craft_grid) {
             if (cell.is_empty()) continue;
             if (--cell.count <= 0) cell = Item_Stack{};
         }
+        notice(recipe);
     }
 }

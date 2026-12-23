@@ -221,7 +221,21 @@ static void reclamation_tests(){
 }
 template<class Budget> static void frame_sample(Budget& b,double ms){if constexpr(requires{b.observeFrame(ms);})b.observeFrame(ms);}
 template<class Budget> static uint32_t transfer_limit(Budget& b,uint32_t cap){if constexpr(requires{b.transferLimit(cap);})return b.transferLimit(cap);else return cap;}
+template<class Budget> static void refinement_budget_tests(){
+    if constexpr(requires(Budget b){b.refinementBudget();}){
+        Budget refine;refine.reset(8,64);
+        test(refine.refinementBudget()==24,"refinement has bounded initial burst");
+        for(int i=0;i<4;++i)refine.observeFrame(60.0);
+        refine.sample(2.0,12,true);refine.sample(1.5,12,false);
+        test(refine.budget()<=2&&refine.refinementBudget()>=35&&refine.refinementBudget()<=36,"device-cost refinement independent of unrelated frame pressure");
+        refine.sample(12.0,12,true);
+        test(refine.refinementBudget()==6&&refine.budget()<=2,"slow count reduces refinement immediately");
+        refine.sample(.1,256,true);
+        test(refine.refinementBudget()<=64,"refinement stays within configured ceiling");
+    }
+}
 static void frame_budget_tests(){
+    refinement_budget_tests<MeshWorkBudget>();
     MeshWorkBudget b;b.reset(16,32);
     test(b.budget()==16&&transfer_limit(b,8)==8,"healthy GPU frame keeps original work budget");
     frame_sample(b,24);test(b.budget()==16,"single slow GPU frame does not throttle");
@@ -312,6 +326,27 @@ int main(){
 #endif
     {Fixture x;auto f=x.record();x.r.endFrame(f);test(d.submits==1 && d.presents==1 && x.r.framesPresented()==1 && x.r.frameSlot_==1 && !x.r.frameOpen_,"normal submit/present advances exactly once");}
     {Fixture x;d.poll[0]=VK_NOT_READY;test(!x.r.frameSlotReady(),"ordinary unsignalled fence is not fatal");d.poll[0]=VK_SUCCESS;test(x.r.frameSlotReady(),"ordinary fence can become ready");}
+#ifdef FRAME_EARLY_READBACK
+    {Fixture x;auto f=x.record();x.r.endFrame(f);auto next=x.record();
+        x.r.frames_[0].submission.submitted(VulkanSubmissionFence::Clock::now());
+        d.poll[0]=VK_NOT_READY;const auto before=d.polls;
+        const auto reset=d.resets, submits=d.submits;
+        test(x.r.completedFrameSlots(next,1)==2 && d.polls==before+1 &&
+             d.resets==reset && d.submits==submits && x.r.frames_[0].submission.pending(),
+             "early poll does not wait or retire an unsignalled producer");
+        d.poll[0]=VK_SUCCESS;
+        test(x.r.completedFrameSlots(next,1)==3 && !x.r.frames_[0].submission.pending()&&d.resets==reset,
+             "early poll signals readback only after driver fence success");
+        const auto after=d.polls;
+        test(x.r.completedFrameSlots(next,0)==2 && d.polls==after,
+             "unrequested slots are not polled");}
+    {Fixture x;auto f=x.record();x.r.endFrame(f);auto next=x.record();
+        d.poll[0]=VK_ERROR_DEVICE_LOST;
+        test(throws([&]{x.r.completedFrameSlots(next,1);})&&x.r.deviceLost(),
+             "early poll device loss does not authorize readback");}
+    {Fixture x;VulkanFrameRuntime::Frame f;test(throws([&]{x.r.completedFrameSlots(f,1);})&&d.polls==0,
+             "early poll requires actual open owner frame");}
+#endif
     {Fixture x;d.acquire=VK_TIMEOUT;VulkanFrameRuntime::Frame f;test(!x.r.beginFrame(f)&&!x.r.frameOpen_,"acquire timeout is retryable");d.acquire=VK_SUCCESS;test(x.r.beginFrame(f),"retry acquisition succeeds");}
     for(int phase=0;phase<3;++phase){Fixture x;auto f=x.record();
         if(phase==0)d.end=VK_ERROR_OUT_OF_HOST_MEMORY;

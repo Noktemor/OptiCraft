@@ -104,23 +104,43 @@ bool internalFace(ShapeRange r,ShapeBox box,uint face) {
     }
     return false;
 }
+// Semantic liquid ID only: foliage material is still sampled for the sprite.
+uint mediumId(uint id){return id>=182u && id<=188u ? 7u : id;}
+uint mediumAt(MiscSlot s,ivec3 p){return mediumId(blockAt(s,p));}
+bool loggedShape(uint shape,uint meta){
+    return (meta&128u)!=0u&&(shape==1u||shape==2u||shape==6u||shape==7u||shape==12u);
+}
+bool loggedAt(MiscSlot s,ivec3 p,uint id){
+    const uint shape=materials[id].shape;
+    return (shape==1u||shape==2u||shape==6u||shape==7u||shape==12u)&&(metaAt(s,p)&128u)!=0u;
+}
+bool waterAt(MiscSlot s,ivec3 p){
+    const uint id=blockAt(s,p);
+    return mediumId(id)==7u||loggedAt(s,p,id);
+}
+bool joinsAbove(MiscSlot s,ivec3 p,uint self){
+    const ivec3 above=p+ivec3(0,1,0);
+    return self==7u?waterAt(s,above):mediumAt(s,above)==self;
+}
 bool exposed(MiscSlot s,ivec3 p,uint self,uint face,uint kind) {
     uint adjacent=blockAt(s,p+DIRS[face]);
     if(adjacent==0u)return true;
     uint flags=materials[adjacent].flags;
     if(kind==K_ALPHA) return adjacent!=self && (flags&K_OCCLUDES)==0u;
-    if(kind==K_LIQUID) return adjacent!=self && (flags&K_OCCLUDES)==0u;
+    if(kind==K_LIQUID) return mediumId(adjacent)!=self && (flags&K_OCCLUDES)==0u && !(self==7u&&loggedAt(s,p+DIRS[face],adjacent));
     return (flags&K_OCCLUDES)==0u;
 }
-uint liquidHeightMeta(uint meta){
+// Match OpenGL's free 7/8 waterline and retain full-height vertical joins.
+const int WATER_FREE_Y64=56;
+const uint WATER_FREE_U16=(uint(WATER_FREE_Y64)*65535u+32u)/64u;
+uint liquidHeightMeta(uint id,uint meta){
     uint level=meta&7u;
-    // Same liquid level convention as the working OpenGL liquid mesher.
-    return ((meta&8u)!=0u||level==0u)?65535u:uint((8u-level)*65535u/9u);
+    return ((meta&8u)!=0u||level==0u)?(id==7u?WATER_FREE_U16:65535u):((8u-level)*65535u/9u);
 }
 uint liquidColumnHeight(MiscSlot s,ivec3 p,uint self){
-    if(blockAt(s,p)!=self)return 0u;
-    if(blockAt(s,p+ivec3(0,1,0))==self)return 65535u;
-    return liquidHeightMeta(metaAt(s,p));
+    if(mediumAt(s,p)!=self)return 0u;
+    if(joinsAbove(s,p,self))return 65535u;
+    return liquidHeightMeta(self,metaAt(s,p));
 }
 void liquidCornerHeights(MiscSlot s,ivec3 p,uint self,out uvec4 heights){
     // A separable [1,3,3,1] filter covers a two-voxel approach to a river
@@ -129,24 +149,35 @@ void liquidCornerHeights(MiscSlot s,ivec3 p,uint self,out uvec4 heights){
     // stencil for all adjacent water cells, so no sub-voxel seams can form.
     uint sampleHeight[25];
     uint sampleValid[25];
+    bool sampleJoinsAbove[25];
     for(int z=0;z<5;++z)for(int x=0;x<5;++x){
         ivec3 q=p+ivec3(x-2,0,z-2);
-        uint block=blockAt(s,q);
+        const uint raw=blockAt(s,q);
+        const uint block=mediumId(raw);
         uint i=uint(z*5+x);
         sampleValid[i]=0u;
         sampleHeight[i]=0u;
-        if(block==self){
+        sampleJoinsAbove[i]=false;
+        const bool logged=self==7u&&loggedAt(s,q,raw);
+        if(logged){
+            const uint shape=materials[raw].shape;
+            // Water under a top-half slab/stair doesn't contribute to
+            // its high neighbour's free surface.
+            if((shape==1u||shape==2u)&&(metaAt(s,q)&32u)!=0u)continue;
+        }
+        if(block==self||logged){
             sampleValid[i]=1u;
-            sampleHeight[i]=blockAt(s,q+ivec3(0,1,0))==self ?
-                65535u : liquidHeightMeta(metaAt(s,q));
-        }else if(block==0u && blockAt(s,q+ivec3(0,-1,0))==self){
+            sampleJoinsAbove[i]=joinsAbove(s,q,self);
+            sampleHeight[i]=sampleJoinsAbove[i]?65535u:
+                (logged?WATER_FREE_U16:liquidHeightMeta(self,metaAt(s,q)));
+        }else if(block==0u && mediumAt(s,q+ivec3(0,-1,0))==self){
             // A one-block drop is a legitimate spill only if its rim touches
             // water at THIS Y level. Never bend a shoreline merely because
             // some lower, disconnected water happens to be two cells away.
-            bool rim=blockAt(s,q+ivec3(-1,0,0))==self ||
-                     blockAt(s,q+ivec3( 1,0,0))==self ||
-                     blockAt(s,q+ivec3(0,0,-1))==self ||
-                     blockAt(s,q+ivec3(0,0, 1))==self;
+            bool rim=mediumAt(s,q+ivec3(-1,0,0))==self ||
+                     mediumAt(s,q+ivec3( 1,0,0))==self ||
+                     mediumAt(s,q+ivec3(0,0,-1))==self ||
+                     mediumAt(s,q+ivec3(0,0, 1))==self;
             if(rim)sampleValid[i]=1u;
         }
         // Solid banks and unrelated liquids are excluded, not treated as
@@ -155,6 +186,15 @@ void liquidCornerHeights(MiscSlot s,ivec3 p,uint self,out uvec4 heights){
     const uint kernel[4]=uint[4](1u,3u,3u,1u);
     for(int corner=0;corner<4;++corner){
         int cx=corner&1,cz=corner>>1;
+        // Pin any corner actually touched by the next voxel up. Averaging
+        // the shaft with a shallow fan or the spill rim creates see-through
+        // gaps, as the upper voxel still starts on the integer Y plane.
+        int center=(cz+1)*5+cx+1;
+        if(sampleJoinsAbove[center]||sampleJoinsAbove[center+1]||
+           sampleJoinsAbove[center+5]||sampleJoinsAbove[center+6]){
+            heights[corner]=65535u;
+            continue;
+        }
         uint sum=0u,weight=0u;
         for(int z=0;z<4;++z)for(int x=0;x<4;++x){
             uint i=uint((z+cz)*5+x+cx);
@@ -181,6 +221,39 @@ void add(uint job, MiscSlot s,uint slot,uint id,uint index,uint meta,uint kind,
     quads[outIndex+1u]=uvec4(blo,bhi,h0 | (h1<<16u),h2 | (h3<<16u));
 #endif
 }
+uint packPoint(ivec3 p){return uint(p.x|(p.y<<7)|(p.z<<14));}
+bool freePart(ivec3 position,ShapeRange r){
+    const uvec3 p=uvec3(position);
+    for(uint i=0u;i<r.count;++i){
+        ShapeBox b=shapeBoxes[r.first+i];
+        const uvec3 lo=uvec3(coord(b.lo,0u),coord(b.lo,1u),coord(b.lo,2u));
+        const uvec3 hi=uvec3(coord(b.hi,0u),coord(b.hi,1u),coord(b.hi,2u));
+        if(all(greaterThanEqual(p,lo))&&all(lessThan(p,hi)))return false;
+    }
+    return true;
+}
+void emitLogged(uint job,uint slot,MiscSlot s,uint index,ivec3 p,uint shape,uint meta,ShapeRange r){
+    const bool upper=(meta&32u)!=0u;
+    const bool cut=shape==1u||shape==2u;
+    const int count=cut?4:1;
+    const int waterline=waterAt(s,p+ivec3(0,1,0))?64:WATER_FREE_Y64;
+    for(int i=0;i<count;++i){
+        const ivec3 lo=cut?ivec3((i&1)*32,upper?0:32,(i>>1)*32):ivec3(0);
+        ivec3 hi=cut?lo+ivec3(32):ivec3(64);
+        if(cut&&!freePart((lo+hi)/2,r))continue;
+        const bool atTop=hi.y==64;
+        if(atTop)hi.y=waterline;
+        for(uint f=0u;f<6u;++f){
+            const uint axis=f>>1u;
+            const bool pos=(f&1u)==0u;
+            const int border=pos?hi[axis]:lo[axis];
+            if(border!=0&&border!=64&&!(axis==1u&&pos&&atTop))continue;
+            if(!exposed(s,p,7u,f,K_LIQUID))continue;
+            // Bit 27 marks fixed coordinates, not interpolated flow heights.
+            add(job,s,slot,7u,index,0u,K_LIQUID,f|(1u<<27u),packPoint(lo),packPoint(hi),0u,0u,0u,0u);
+        }
+    }
+}
 void meshCell(uint job, uint slot, MiscSlot s, uint index) {
     ivec3 p=ivec3(int(index&31u),int(index>>10u),int((index>>5u)&31u));
     uint id=blockAt(s,p); if(id==0u)return;
@@ -192,7 +265,10 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
     if(kind==K_FLORA){
         add(job,s,slot,id,index,meta,kind,6u,0u,FULL,0u,0u,0u,0u);
         add(job,s,slot,id,index,meta,kind,7u,0u,FULL,0u,0u,0u,0u);
-    }else if(kind==K_SHAPED){
+        if(mediumId(id)==id)return;
+        id=mediumId(id);kind=K_LIQUID;
+    }
+    if(kind==K_SHAPED){
         uint shapeMeta=meta;
         // Neighbor-dependent stair corners/connectivity are resolved on GPU.
         if(mat.shape==2u){
@@ -203,13 +279,14 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
             else if(facing==3u)dir=DIRS[1];
             uint l=(facing+3u)&3u, r=(facing+1u)&3u;
             uint front=blockAt(s,p+dir), back=blockAt(s,p-dir);
-            if((materials[front].flags&K_SHAPED)!=0u && materials[front].shape==2u){
-                uint adj=metaAt(s,p+dir)&3u;
+            const uint fm=metaAt(s,p+dir), bm=metaAt(s,p-dir);
+            if((materials[front].flags&K_SHAPED)!=0u && materials[front].shape==2u && ((fm^meta)&32u)==0u){
+                uint adj=fm&3u;
                 if(adj==l)shapeMeta=(meta&224u)|facing|(1u<<2u);
                 else if(adj==r)shapeMeta=(meta&224u)|facing|(1u<<2u)|(1u<<4u);
             }
-            if(shapeMeta==meta && (materials[back].flags&K_SHAPED)!=0u && materials[back].shape==2u){
-                uint adj=metaAt(s,p-dir)&3u;
+            if(shapeMeta==meta && (materials[back].flags&K_SHAPED)!=0u && materials[back].shape==2u && ((bm^meta)&32u)==0u){
+                uint adj=bm&3u;
                 if(adj==l)shapeMeta=(meta&224u)|facing|(2u<<2u);
                 else if(adj==r)shapeMeta=(meta&224u)|facing|(2u<<2u)|(1u<<4u);
             }
@@ -269,12 +346,12 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                     // Подъём допускается только по грани полного блока без перекрытия сверху.
                     up=(hm.flags&K_SHAPED)!=0u && hm.shape==5u &&
                         (metaAt(s,high)&7u)==0u &&
-                        (nm.flags&K_OCCLUDES)!=0u && nm.shape==0u &&
-                        !((materials[above].flags&K_OCCLUDES)!=0u && materials[above].shape==0u);
+                        (((nm.flags&K_OCCLUDES)!=0u || neighbor==42u) || neighbor==260u || (neighbor>=784u && neighbor<=799u)) && nm.shape==0u &&
+                        !(((materials[above].flags&K_OCCLUDES)!=0u || above==42u) && materials[above].shape==0u);
                     down=(lm.flags&K_SHAPED)!=0u && lm.shape==5u &&
                         (metaAt(s,low)&7u)==0u &&
-                        (materials[below].flags&K_OCCLUDES)!=0u && materials[below].shape==0u &&
-                        !((nm.flags&K_OCCLUDES)!=0u && nm.shape==0u);
+                        (((materials[below].flags&K_OCCLUDES)!=0u || below==42u) || below==260u || (below>=784u && below<=799u)) && materials[below].shape==0u &&
+                        !(((nm.flags&K_OCCLUDES)!=0u || neighbor==42u) && nm.shape==0u);
                 }
                 const bool diode=neighbor==163u||neighbor==164u||neighbor==680u;
                 bool component=((nm.flags&K_SHAPED)!=0u&&(nm.shape==4u||nm.shape==11u))||
@@ -284,7 +361,7 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                     if(diode)component=all(equal(step,floorDirs[neighborMount&3u]))||
                         all(equal(step,-floorDirs[neighborMount&3u]));
                     else if(neighbor==511u)component=neighborMount<4u&&d==neighborMount;
-                    else if(neighbor==683u)component=true;
+                    else if(neighbor==1281u||neighbor==427u||neighbor==683u||neighbor==927u||neighbor==973u||(neighbor>=978u&&neighbor<=980u)||neighbor==983u)component=true;
                 }
                 if(direct||up||down||component)arms|=1u<<d;
                 if(up)rising|=1u<<d;
@@ -333,7 +410,9 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
             fullDoor=blockAt(s,other)==id&&((metaAt(s,other)^meta)&15u)==8u;
             if(fullDoor&&upper)return;
         }
-        ShapeRange r=shapeRanges[mat.shape*256u+shapeMeta];
+        const bool logged=loggedShape(mat.shape,meta);
+        ShapeRange r=shapeRanges[mat.shape*256u+(logged?(shapeMeta&127u):shapeMeta)];
+        if(logged)emitLogged(job,slot,s,index,p,mat.shape,meta,r);
         for(uint b=0u;b<r.count;b++){
             ShapeBox box=shapeBoxes[r.first+b];
             for(uint face=0u;face<6u;face++){
@@ -363,6 +442,19 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
         // about an edge's smoothed water height. Evaluate the boundary itself
         // before suppressing a same-ID interior face.
         bool atHorizontalEdge=p.x==0||p.x==31||p.z==0||p.z==31;
+        // Missing pages are not proof of open air: don't draw a vertical
+        // curtain at the streaming edge of a contiguous, full-source ocean.
+        // Known neighbor air and real falling/flowing water keep their sides.
+        if(id==7u && (meta&15u)==0u && atHorizontalEdge &&
+           (waterAt(s,p+ivec3(0,-1,0))||waterAt(s,p+ivec3(0,1,0)))){
+            for(uint f=0u;f<6u;++f){
+                if(f==2u||f==3u)continue;
+                ivec3 next=p+DIRS[f];
+                if(outsideAxes(next)!=0u && offsetOf(s,next,false)<0 &&
+                   waterAt(s,p-DIRS[f]))
+                    visible&=~(1u<<f);
+            }
+        }
         if(visible==0u && !atHorizontalEdge)return;
         uvec4 heights;
         liquidCornerHeights(s,p,id,heights);
@@ -377,7 +469,7 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                 bool boundary=(face==0u&&p.x==31)||(face==1u&&p.x==0)||
                     (face==4u&&p.z==31)||(face==5u&&p.z==0);
                 if(!boundary || !voxelIndirect(s.origin.w) ||
-                   blockAt(s,p+DIRS[face])!=id)continue;
+                   mediumAt(s,p+DIRS[face])!=id)continue;
                 ivec3 neighborPos=p+DIRS[face];
                 int nextSlot=offsetOf(s,neighborPos,false);
                 if(nextSlot<0 || uint(nextSlot)>=uint(slots.length()))continue;
@@ -406,7 +498,7 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
             // bits of the packed box endpoints, without growing the quad ABI.
             if((visible&(1u<<face))!=0u && face!=2u && face!=3u){
                 ivec3 next=p+DIRS[face];
-                if(blockAt(s,next)==0u && blockAt(s,next+ivec3(0,-1,0))==id){
+                if(blockAt(s,next)==0u && mediumAt(s,next+ivec3(0,-1,0))==id){
                     uvec4 lower;
                     liquidCornerHeights(s,next+ivec3(0,-1,0),id,lower);
                     uint first,second;

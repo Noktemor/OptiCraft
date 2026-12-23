@@ -1,3 +1,6 @@
+#include "utils/profiling/Mesh_Trace.h"
+#include "utils/profiling/Save_Phase_Trace.h"
+#include "rendering/Frustum.h"
 #include "utils/profiling/Profiler.h"
 #include "core/game/Game.h"
 
@@ -14,6 +17,7 @@
 #include "utils/logging/Logger.h"
 #include "utils/text/Localization.h"
 #include "world/storage/Atomic_File.h"
+#include "world/storage/Anchor_Vault_Save.h"
 #include "world/storage/Region_File.h"
 #include <algorithm>
 #include <chrono>
@@ -21,6 +25,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <future>
 #include <glm/gtc/matrix_transform.hpp>
 #include <optional>
@@ -95,12 +100,13 @@ void Game::teardown_world() {
     m_world_frame_last_tick = UINT64_MAX;
     m_minimap.reset();m_minimap_entities.clear();
     m_expedition.reset();
-    m_advancements.reset();
+    m_advancements.reset();m_recipe_knowledge.reset();
+    m_advancement_glide.reset();
     m_rail_carts.reset();
     m_row_boats.reset();
     m_armor_stands.reset();
     m_item_frames.reset();
-    m_sign_edit.reset();m_sign_text.reset();
+    m_sign_edit.reset();m_sign_text.reset();m_book_edit.reset();m_frost_step_anchor.reset();m_frost_step_level=0;
     m_crypts.reset();m_crypt_search.reset();
     close_crypt_menu();m_crypt_atlas_entry=1;
     m_minimap_gpu_tiles.reset();
@@ -122,9 +128,14 @@ void Game::teardown_world() {
     if (m_player_ptr && m_inventory_ptr && m_camera_ptr && m_mobs.is_riding())
         apply_mob_result(m_mobs.dismount(false, mob_view(), Mob_Blocked_Fn()));
     if (m_inventory_ptr && is_container_open()) close_container();
+    m_anchor_vault={};
+    m_anchor_vault_ready=false;
+    m_anchor_vault_dirty=false;
     m_chat.reset();
+    m_pending_bed_respawn.reset();
     m_portal_transit.clear();
     m_fire.clear();
+    m_player_burn.clear();
     m_tnt.clear();
     m_falling_blocks.clear();
     m_fishing_line.reset();
@@ -132,7 +143,9 @@ void Game::teardown_world() {
     m_deferred_break_effects.clear();
     m_portal_links.clear();
     m_mobs.clear();
+    m_bristle_ward_gate.reset();
     m_solar_afterimage = {};
+    m_lightning.reset();
     m_potion_clouds.clear();
     m_potion_clouds_dirty=false;
     m_pending_portal_companions = {};
@@ -159,6 +172,7 @@ void Game::process_autosave() {
     using Clock = World_Autosave::Clock;
     const auto now = Clock::now();
     if (!m_world_session.open()) {
+        if(m_chunk_manager_ptr)m_chunk_manager_ptr->set_autosave_preparation(false);
         (void)m_world_session.autosave().ready(now,m_world_session.generation(),false,false);
         return;
     }
@@ -171,11 +185,20 @@ void Game::process_autosave() {
     }
     // Диагностический WAL сохраняет синхронные границы. Панели и курсор
     // автосохранение не закрывает и не перемещает.
+    if(m_chunk_manager_ptr){
+        const bool prepare_allowed=is_world_loaded()&&!m_options.diagnostic_wal_enabled&&m_is_running&&
+            !m_window_ptr->should_close()&&m_application_ptr->is_playing()&&
+            !m_world_session.transition().pending()&&!m_world_session.reload_incomplete();
+        m_chunk_manager_ptr->set_autosave_preparation(m_world_session.autosave().preparation_due(
+            now,m_world_session.generation(),prepare_allowed,m_world_session.checkpoint().background_pending()));
+    }
     if (!m_world_session.autosave().ready(now, m_world_session.generation(), is_world_loaded() && !m_options.diagnostic_wal_enabled,
                           m_world_session.checkpoint().background_pending())) return;
     if (!m_is_running || m_window_ptr->should_close() || !m_application_ptr->is_playing() ||
         m_world_session.transition().pending() || m_world_session.reload_incomplete()) return;
+    Save_Phase_Trace::Timer preCapture("org_save_pre_capture",1);
     if (!park_simulation_for_lifecycle()) return;
+    preCapture.mark(1);
     const double started = glfwGetTime();
     if (m_world_session.transition().pending() || m_world_session.reload_incomplete() ||
         !m_pending_portal_companions.empty() || inventory_panel_open() || is_container_open() || m_carrier_cargo ||
@@ -187,13 +210,17 @@ void Game::process_autosave() {
     m_world_session.autosave().capture_finished(Clock::now(), accepted, pause);
     if (accepted) {
         LOG_INFO("Autosave: immutable snapshot queued; gameplay may resume (capture ms="+std::to_string(pause*1000.)+")");
+    } else if(m_world_session.autosave().capture_deferred()){
+        LOG_INFO("Autosave: region busy; deferred briefly (capture ms="+std::to_string(pause*1000.)+")");
     } else LOG_ERROR("Autosave: capture not accepted; retry scheduled");
 }
 
 bool Game::save_world() { return save_world_impl(Save_Mode::Blocking); }
 
 bool Game::save_world_impl(Save_Mode mode) {
+    Save_Phase_Trace::Timer saveTrace("org_save_front_phase",mode==Save_Mode::Background);
     if (!park_simulation_for_lifecycle()) return false;
+    saveTrace.mark(1);
     if (!m_world_session.open()) return !is_world_loaded();
     validate_world_container();
     if(!recover_detached_container_cursor()){
@@ -201,6 +228,7 @@ bool Game::save_world_impl(Save_Mode mode) {
         return false;
     }
     if (m_world_event_delivery_failed || m_tick.has_ready_events()) return false;
+    sync_rift_watch_victory();
     if (mode == Save_Mode::Blocking) m_world_session.checkpoint().wait_background();
     // Never publish a work tree with a half-reloaded dimension or pets in transit.
     if (m_world_session.reload_incomplete()) return false;
@@ -214,10 +242,13 @@ bool Game::save_world_impl(Save_Mode mode) {
     if (!m_logic.flush_piston_effects()) {
         LOG_ERROR("Game::save_world: piston effects pending; checkpoint cancelled");return false;
     }
-    // Close procedural admission before draining either producer. Already accepted
-    // writes still drain; fresh generation keeps publishing chunks without caching.
-    // RAII reopens admission on every early return and exception, after commit.
-    const auto procedural_pause = m_chunk_manager_ptr->pause_procedural_writes();
+    // Close optional admission before draining either producer. Background
+    // capture sheds reproducible queued caches, not authoritative writes;
+    // manual saves retain the original drain. In-flight IO is never interrupted.
+    // RAII reopens admission on all exits, after capture/commit.
+    saveTrace.mark(2);
+    const auto procedural_pause = m_chunk_manager_ptr->pause_procedural_writes(mode==Save_Mode::Background);
+    saveTrace.mark(3);
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     // Save runs between frames. Drain accepted GPU disk transactions BEFORE
     // the CPU flush/checkpoint, not during detach after publication.
@@ -227,6 +258,7 @@ bool Game::save_world_impl(Save_Mode mode) {
         if(!gpu_saved){LOG_ERROR("Game::save_world: GPU persistence failed; world transition cancelled");return false;}
     }
 #endif
+    saveTrace.mark(4);
     // Handle frontend-facing container changes only on the frontend. Automatic
     // saves already require an empty cursor and no open inventory/container.
     if (mode == Save_Mode::Blocking) {
@@ -234,43 +266,140 @@ bool Game::save_world_impl(Save_Mode mode) {
         if (is_container_open()) close_container();
         publish_panel_state();
         if (is_container_open()) return false;
-        return write_checkpoint_payload(mode);
+        const bool saved=write_checkpoint_payload(mode);
+        saveTrace.mark(5,saved);
+        return saved;
     }
     // Simulation is parked and the graphics backend has been handed back.
     // Lend the CPU persistence phase exclusive access to the live world. The
     // frontend only delivers platform events and retains raw input, never
     // draws, advances the world, or runs its close/transition logic here.
-    auto capture=std::async(std::launch::async,[this, mode] { return write_checkpoint_payload(mode); });
+    Save_Phase_Trace::Timer captureTrace("org_save_capture_dispatch",1);
+    auto captureTask=[this,mode]{return write_checkpoint_payload(mode);};
+    const bool persistent=m_autosave_capture_lane.available();
+    auto capture=persistent?m_autosave_capture_lane.submit(std::move(captureTask)):
+        std::async(std::launch::async,std::move(captureTask));
+    // Unlike an async future, a packaged_task future does not join on
+    // destruction. Keep exclusive parked-world ownership even if event
+    // delivery throws or capture completion exits exceptionally.
+    struct Join_Capture {
+        std::future<bool>& future;
+        ~Join_Capture(){if(future.valid())future.wait();}
+    } joinCapture{capture};
+    captureTrace.mark(1,persistent);
     while (capture.wait_for(std::chrono::milliseconds(2))!=std::future_status::ready) {
         m_window_ptr->poll_events();
     }
-    return capture.get();
+    const bool saved=capture.get();
+    captureTrace.mark(2,saved);
+    saveTrace.mark(5,saved);
+    return saved;
 }
 
 bool Game::write_checkpoint_payload(Save_Mode mode) {
-    if (!m_chunk_manager_ptr->save_all()) {
+    Save_Phase_Trace::Timer saveTrace("org_save_payload_phase",mode==Save_Mode::Background);
+    // This thread exclusively captures the parked world's private work
+    // tree. Background publication syncs its immutable stage, not each
+    // intermediate file. Blocking saves keep the original durability path.
+    const Atomic_File::Deferred_Work_Staging workStaging(
+        m_world_session.checkpoint().working(),mode==Save_Mode::Background);
+    saveTrace.mark(1);
+    std::shared_ptr<Checkpoint_Chunk_Overlay> chunk_overlay;
+    const char* overlay_flag=std::getenv("OPTICRAFT_AUTOSAVE_CHUNK_OVERLAY");
+    bool checkpoint_busy=false;
+    const char* try_flag=std::getenv("OPTICRAFT_AUTOSAVE_REGION_TRY");
+    const bool overlay_enabled=mode==Save_Mode::Background&&(!overlay_flag||overlay_flag[0]!='0');
+    const bool may_defer=overlay_enabled&&(!try_flag||try_flag[0]!='0')&&
+        m_world_session.autosave().opportunistic_checkpoint();
+    if (!m_chunk_manager_ptr->save_all(overlay_enabled?&chunk_overlay:nullptr,
+                                      may_defer?&checkpoint_busy:nullptr)) {
+        if(checkpoint_busy){
+            m_world_session.autosave().note_checkpoint_busy();
+            Mesh_Trace::event("org_save_region_busy",2);
+            return false;
+        }
         LOG_ERROR("Game::save_world: chunk commit failed; world transition cancelled");
         return false;
     }
 
+    saveTrace.mark(2);
     m_world_session.settings().generation_folder = m_generation_folder;
     m_world_session.settings().game_mode = m_game_mode == Game_Mode::Survival ? "survival" : (m_spectator ? "spectator" : "creative");
     m_world_session.settings().last_played = World_Catalog::now_string();
-    const glm::vec3 p = m_player_ptr->get_position();
+    // An interrupted bed search saves a valid fallback, not a dead body or
+    // an unchecked destination. The independent bed anchor remains recorded.
+    const glm::vec3 p=m_pending_bed_respawn?m_spawn_position:m_player_ptr->get_position();
     m_world_session.settings().has_player_position = true;
     m_world_session.settings().player_x = p.x;
     m_world_session.settings().player_y = p.y;
     m_world_session.settings().player_z = p.z;
     m_world_session.settings().player_effects=m_player_ptr->effects().serialize();
     m_world_session.settings().player_absorption=m_player_ptr->absorption_snapshot();
+    m_world_session.settings().player_burn_v1=m_game_mode==Game_Mode::Survival&&m_player_ptr->is_alive()
+        ?m_player_burn.pack():0;
     m_world_session.settings().celestial_progress=m_mobs.celestial_progress().encode();
+    if(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().storm_raid_v1)
+        m_world_session.settings().storm_raid=m_mobs.storm_raid_state();
+    if(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().bird_raids_v1)
+        m_world_session.settings().bird_raid_last_day=std::max(m_world_session.settings().bird_raid_last_day,m_mobs.bird_raid_last_day());
+    if(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().web_riders_v1)
+        m_world_session.settings().web_rider_last_day=std::max(m_world_session.settings().web_rider_last_day,
+            m_mobs.web_rider_last_day());
     m_world_session.settings().enchant_seed=m_enchant_seed;
     m_dimension_positions[m_world_session.settings().dimension] = p;
-    bool ok = save_dimension_positions();
+    std::optional<Checkpoint_Sidecar_Capture::File> positions_override;
+    static const bool memoryPositions=[]{
+        const char* v=std::getenv("OPTICRAFT_AUTOSAVE_POSITION_CAPTURE");return !v||v[0]!='0';
+    }();
+    // Travel positions are always regenerated from the authoritative map,
+    // including every blocking save. Only world-open reads the published
+    // snapshot; a background save need not rewrite the private work leaf.
+    if(mode==Save_Mode::Background&&memoryPositions)try{
+        std::ostringstream out;write_dimension_positions(out);
+        if(out){
+            const auto bytes=out.str();
+            if(bytes.size()<=Checkpoint_Sidecar_Capture::position_override_limit){
+                positions_override=Checkpoint_Sidecar_Capture::File{"dimension_positions.txt",
+                    std::vector<char>(bytes.begin(),bytes.end()),{}};
+                if(Mesh_Trace::on())Mesh_Trace::event("org_save_position_capture",bytes.size());
+            }
+        }
+    }catch(...){positions_override.reset();}
+    bool ok = positions_override.has_value()||save_dimension_positions();
+    saveTrace.mark(3);
+    std::vector<Checkpoint_Sidecar_Capture::File> sidecar_overrides;
+    size_t deferredBytes=0;
+    static const bool memorySidecars=[]{
+        const char* v=std::getenv("OPTICRAFT_AUTOSAVE_SIDECAR_MEMORY");return !v||v[0]!='0';
+    }();
+    bool captureSidecars=mode==Save_Mode::Background&&memorySidecars;
+    if(captureSidecars)try{sidecar_overrides.reserve(Checkpoint_Sidecar_Capture::deferred_entry_limit);}
+    catch(...){captureSidecars=false;}
     const auto snapshot = [&](const std::filesystem::path& path, auto&& write) {
+        // Only allowlisted files are regenerated unconditionally on blocking
+        // save. Inactive dimensions were written before their owner switched.
+        std::filesystem::path relative;
+        bool eligible=false;
+        if(captureSidecars&&sidecar_overrides.size()<Checkpoint_Sidecar_Capture::deferred_entry_limit)try{
+            relative=path.lexically_relative(m_world_session.checkpoint().working());
+            eligible=Checkpoint_Sidecar_Capture::valid_deferred_sidecar_path(relative);
+        }catch(...){}
+        std::optional<std::vector<char>> captured;
+        const bool written=Atomic_File::replace(path,write,true,eligible?&captured:nullptr,
+            Checkpoint_Sidecar_Capture::deferred_capture_limit-deferredBytes);
+        if(written&&captured){
+            deferredBytes+=captured->size();
+            sidecar_overrides.push_back({std::move(relative),std::move(*captured),{}});
+        }
         // Always try the other files as well, but never report partial success as a full save.
-        ok = Atomic_File::replace(path, write) && ok;
+        ok=written&&ok;
     };
+    if(m_recipe_knowledge.dirty()) {
+        const bool written=Atomic_File::replace(m_world_session.file().get_path().parent_path() / Recipe_Knowledge::filename,
+            [&](std::ostream& out){m_recipe_knowledge.write(out);});
+        if(written)m_recipe_knowledge.snapshot_written();
+        ok=written&&ok;
+    }
     if(m_advancements.dirty()) {
         const bool written=Atomic_File::replace(m_world_session.file().get_path().parent_path() / "advancements.txt",
             [&](std::ostream& out){m_advancements.write(out);});
@@ -350,7 +479,22 @@ bool Game::write_checkpoint_payload(Save_Mode mode) {
     if (mode == Save_Mode::Blocking && m_carrier_cargo) close_container();
     snapshot(dimension_data_file("pets"), [&](std::ostream& out){ m_mobs.save_pets(out); });
     snapshot(dimension_data_file("bosses"), [&](std::ostream& out){ m_mobs.save_bosses(out); });
-    snapshot(dimension_data_file("wild_mobs"), [&](std::ostream& out){ m_mobs.save_wild(out); });
+    snapshot(dimension_data_file("wild_mobs"), [&](std::ostream& out){
+        if(Mesh_Trace::on()){
+            const auto begin=std::chrono::steady_clock::now();
+            m_mobs.save_wild(out);
+            Mesh_Trace::event("org_save_wild_rows",
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count());
+        }else m_mobs.save_wild(out);
+    });
+    if(m_mobs.village_watch_needs_snapshot())
+        snapshot(dimension_data_file("village_watch"),[&](std::ostream& out){m_mobs.save_village_watch(out);});
+    if(m_mobs.marsh_huts_need_snapshot())
+        snapshot(dimension_data_file("marsh_huts"),[&](std::ostream& out){m_mobs.save_marsh_huts(out);});
+    if(m_world_session.settings().dimension=="overworld"&&m_mobs.cold_families().needs_snapshot())
+        snapshot(m_world_session.file().get_path().parent_path()/Cold_Family_Save::filename,[&](std::ostream& out){
+            if(!m_mobs.cold_families().save(out))out.setstate(std::ios::failbit);
+        });
     snapshot(dimension_data_file("carriers"), [&](std::ostream& out){ m_mobs.save_carriers(out); });
     if (m_world_session.settings().dimension == "overworld") {
         snapshot(dimension_data_file("villagers"), [&](std::ostream& out){ out << m_villages.serialize(); });
@@ -361,18 +505,60 @@ bool Game::write_checkpoint_payload(Save_Mode mode) {
         m_inventory_ptr->drop_carried_into_inventory();
         snapshot(m_world_session.file().get_path().parent_path() / "inventory.txt", [&](std::ostream& out){ out << m_inventory_ptr->serialize(); });
     }
+    if(m_anchor_vault_dirty){
+        // A failed vault write blocks publication of both sides of the transfer.
+        const bool written=m_anchor_vault_ready&&Atomic_File::replace(
+            m_world_session.file().get_path().parent_path()/"anchor_vault.bin",
+            [&](std::ostream& out){if(!Anchor_Vault_Save::write(out,m_anchor_vault.slots))out.setstate(std::ios::failbit);});
+        if(written)m_anchor_vault_dirty=false;
+        ok=written&&ok;
+    }
     if (m_crops_ptr) snapshot(dimension_data_file("crops"), [&](std::ostream& out){ out << m_crops_ptr->serialize(); });
     if (m_saplings_ptr) snapshot(dimension_data_file("saplings"), [&](std::ostream& out){ out << m_saplings_ptr->serialize(); });
     // All gameplay writers target the working tree; only a complete snapshot is published.
+    saveTrace.mark(4);
     if (!ok || !m_world_session.file().save(m_world_session.settings())) return false;
-    m_minimap.flush_tiles(true);
+    saveTrace.mark(5);
+    std::optional<Checkpoint_Sidecar_Capture::File> map_override;
+    if(mode==Save_Mode::Background&&Minimap_Tile_Bytes::checkpoint_enabled()){
+        try{
+            if(auto map=m_minimap.capture_checkpoint_tiles()){
+                const auto relative=map->path.lexically_relative(m_world_session.checkpoint().working());
+                if(Minimap_Tile_Bytes::valid_relative(relative)){
+                    Mesh_Trace::event("org_save_minimap_capture",map->bytes.size());
+                    map_override=Checkpoint_Sidecar_Capture::File{relative,std::move(map->bytes),{}};
+                }else m_minimap.flush_tiles(true);
+            }
+        }catch(...){m_minimap.flush_tiles(true);}
+    }else m_minimap.flush_tiles(true);
     m_diagnostic_wal.reset(); // publication may be uncertain even when commit returns false
+    saveTrace.mark(6);
+    const bool opportunistic=may_defer&&bool(chunk_overlay);
     const bool checkpoint_accepted = mode == Save_Mode::Background
         ? m_world_session.file().capture_checkpoint([&](Checkpoint_Region_Sources regions) {
-            return m_world_session.checkpoint().start_background(std::move(regions));
-        })
+            Save_Phase_Trace::Timer stageTrace("org_save_start_background",1);
+            const auto count=regions.size();
+            const bool started=chunk_overlay&&chunk_overlay->size()?
+                m_world_session.checkpoint().start_background(std::move(regions),std::move(map_override),
+                    std::move(positions_override),std::move(sidecar_overrides),
+                    [snapshot=std::move(chunk_overlay)](const std::filesystem::path& stage){return snapshot->apply(stage);}):
+                !sidecar_overrides.empty()?
+                m_world_session.checkpoint().start_background(std::move(regions),std::move(map_override),std::move(positions_override),std::move(sidecar_overrides)):
+                positions_override?
+                m_world_session.checkpoint().start_background(std::move(regions),std::move(map_override),std::move(positions_override)):
+                map_override?m_world_session.checkpoint().start_background(std::move(regions),std::move(map_override)):
+                m_world_session.checkpoint().start_background(std::move(regions));
+            stageTrace.mark(1,count,started);
+            return started;
+        },opportunistic?&checkpoint_busy:nullptr)
         : m_world_session.file().checkpoint([&]{ return m_world_session.checkpoint().commit(); });
+    saveTrace.mark(7,checkpoint_accepted);
     if (!checkpoint_accepted) {
+        if(checkpoint_busy){
+            m_world_session.autosave().note_checkpoint_busy();
+            Mesh_Trace::event("org_save_region_busy",1);
+            return false;
+        }
         LOG_ERROR("Game::save_world: world checkpoint not confirmed");
         return false;
     }
@@ -447,6 +633,8 @@ bool Game::load_world(const std::string& dir) {
 
 void Game::activate_world_payload(Prepared_World_Data prepared) {
     const auto& st=m_world_session.settings();
+    m_weather.bind_world(st.seed);
+    m_lightning.reset();
     m_diagnostic_wal.reset();
     load_dimension_positions();
     m_generation_folder=st.generation_folder;
@@ -455,6 +643,8 @@ void Game::activate_world_payload(Prepared_World_Data prepared) {
     m_dropped_items_ptr=std::move(prepared.drops);
     m_deferred_break_effects=std::move(prepared.breaks);
     m_mobs.install_prepared_pets(std::move(prepared.pets));
+    if(!m_recipe_knowledge.open(m_world_session.file().get_path().parent_path() / Recipe_Knowledge::filename))
+        LOG_ERROR("Recipe journal is invalid; keeping the previous file unchanged.");
     if(!m_advancements.open(m_world_session.file().get_path().parent_path() / "advancements.txt"))
         LOG_ERROR("Advancements ledger is invalid; keeping the previous file unchanged.");
     if(!m_expedition.open(m_world_session.file().get_path().parent_path() / "expedition.txt"))
@@ -472,12 +662,28 @@ void Game::activate_world_payload(Prepared_World_Data prepared) {
         }else if(ec)m_survey_available=false;
         if(!m_survey_available)LOG_ERROR("Survey maps invalid; leaving original file unchanged");
     }
+    // Activated once per world, not per dimension. Missing is the legacy
+    // empty state. A corrupt data file remains unchanged and cannot be opened.
+    m_anchor_vault=Block_Entity::make(Block_Entity_Type::Anchor_Vault);
+    m_anchor_vault_dirty=false;
+    {
+        const auto path=m_world_session.file().get_path().parent_path()/"anchor_vault.bin";
+        std::error_code ec;
+        const bool present=fs::exists(path,ec);
+        m_anchor_vault_ready=!ec;
+        if(m_anchor_vault_ready&&present){
+            std::ifstream in(path,std::ios::binary);
+            m_anchor_vault_ready=in&&Anchor_Vault_Save::read(in,m_anchor_vault.slots);
+        }
+        if(!m_anchor_vault_ready)LOG_ERROR("Anchor Vault data unavailable; keeping the file unchanged");
+    }
     glm::vec3 saved(st.player_x, st.player_y, st.player_z);
     setup_world_objects(st.has_player_position ? &saved : nullptr,std::move(prepared.bosses));
     m_tnt=std::move(prepared.fuses);
     m_potion_clouds=std::move(prepared.clouds);
     m_potion_clouds_dirty=false;
     m_loading_world = true;
+    m_loading_handoff_pending=false;
     // A load may occur in the middle of a frontend frame. Do not apply the
     // previous world's frame delta to the new scheduler, or count load time.
     m_sim_frame_delta=0.;
@@ -491,6 +697,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     m_chunk_manager_ptr->set_block_change_listener([this](glm::ivec3 p,auto previous){block_change_tick_notice(p,previous);});
     m_chunk_manager_ptr->set_gpu_generation_cpu_radius(get_cpu_interaction_radius());
     m_chunk_manager_ptr->set_vulkan_primary(m_window_ptr->is_vulkan());
+    m_chunk_manager_ptr->set_surface_proxy_fade_allowed(m_options.chunk_fade_seconds<=0.f);
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if(m_vulkan_game_mirror)m_chunk_manager_ptr->set_vulkan_worldgen(&m_vulkan_game_mirror->worldgenRuntime());
 #endif
@@ -500,6 +707,21 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
                                                          dimension_from_name(m_world_session.settings().dimension));
         generator->set_biome(biome_from_name(m_world_session.settings().biome));
         generator->set_generation_algorithm(m_world_session.settings().generation_algorithm);
+        generator->set_hydrology_revision(m_world_session.settings().hydrology_revision);
+        generator->set_classic_landmarks(m_world_session.settings().classic_landmarks);
+        generator->set_heathwatch_landmarks(m_world_session.settings().heathwatch_landmarks);
+        generator->set_stone_borer_nests(m_world_session.settings().stone_borer_nests);
+        generator->set_rift_shrines(m_world_session.settings().rift_shrines);
+        generator->set_rift_well_rooms(m_world_session.settings().rift_well_rooms);
+        generator->set_jungle_shrine_puzzles(m_world_session.settings().jungle_shrine_puzzles);
+        generator->set_ocean_salvage_halls(m_world_session.settings().ocean_salvage_halls);
+        generator->set_bastion_foundry(m_world_session.settings().bastion_foundry);
+        generator->set_rift_pass_routes(m_world_session.settings().rift_pass_routes);
+        generator->set_village_night_watch(m_world_session.settings().village_night_watch);
+        generator->set_marsh_hut_residents(m_world_session.settings().marsh_hut_residents);
+        generator->set_snow_refuges(m_world_session.settings().snow_refuges);
+        generator->set_desert_cisterns(m_world_session.settings().desert_cisterns);
+        generator->set_mine_broods(m_world_session.settings().mine_broods);
         m_world_generator = std::move(generator);
     }
     m_mobs.set_biome_lookup([this](int x, int y, int z) { return m_world_generator->get_biome_name(x, y, z); });
@@ -526,6 +748,8 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
 
     m_player_ptr = std::make_unique<Player>();
     m_player_ptr->restore_absorption(m_world_session.settings().player_absorption);
+    m_player_burn=m_game_mode==Game_Mode::Survival
+        ?Player_Burn::State::unpack(m_world_session.settings().player_burn_v1):Player_Burn::State{};
     m_mobs.celestial_progress().restore(m_world_session.settings().celestial_progress);
     if(!m_world_session.settings().player_effects.empty()&&!m_player_ptr->effects().deserialize(m_world_session.settings().player_effects)) LOG_ERROR("Invalid player effect snapshot");
     m_inventory_ptr = std::make_unique<Inventory>();
@@ -533,6 +757,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
         auto& game=*static_cast<Game*>(owner);
         if(game.m_game_mode!=Game_Mode::Survival||game.m_spectator||!game.m_inventory_ptr||
            !game.m_inventory_ptr->consume_held(k_life_charm_item))return false;
+        game.m_player_burn.clear();
         try {
             game.m_audio.play(Audio::Sound::Crystal,{},.85f,4,true);
             game.push_chat_message(tr("life_charm.saved"));
@@ -566,12 +791,28 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     m_logic_scan_timer = 0;
     // Физические предметы загружены до начала построения мира.
     m_container_session = Container_Session{};
+    m_pack_cargo.reset();
     m_world_container.clear();
+    m_chest_lids={};
     m_enchant_seed = m_world_session.settings().enchant_seed;
     m_chat.clear_log();
     m_mobs.reset_timers();
     load_villagers();
     {std::ifstream wild(dimension_data_file("wild_mobs"));if(wild)m_mobs.load_wild(wild);}
+    m_mobs.open_village_watch(m_world_session.settings().village_night_watch&&
+                             m_world_session.settings().generation_algorithm==9u&&
+                             m_world_session.settings().dimension=="overworld",dimension_data_file("village_watch"));
+    m_mobs.open_marsh_huts(m_world_session.settings().marsh_hut_residents&&m_world_session.settings().classic_landmarks&&
+                          m_world_session.settings().generation_algorithm==9u&&
+                          m_world_session.settings().dimension=="overworld",dimension_data_file("marsh_huts"));
+    m_mobs.open_storm_raid(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().storm_raid_v1,
+        m_world_session.settings().seed,m_world_session.settings().storm_raid);
+    m_mobs.open_bird_raids(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().bird_raids_v1,
+        m_world_session.settings().seed,m_world_session.settings().bird_raid_last_day);
+    m_mobs.open_web_riders(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().web_riders_v1,
+        m_world_session.settings().seed,m_world_session.settings().web_rider_last_day);
+    m_mobs.cold_families().open(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().cold_families_v1,
+        m_world_session.file().get_path().parent_path()/Cold_Family_Save::filename);
     m_mobs.install_prepared_bosses(std::move(loaded_bosses));
     {std::ifstream carriers(dimension_data_file("carriers"));if(carriers)m_mobs.load_carriers(carriers);}
     load_rail_carts();
@@ -582,6 +823,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     m_tick.reset();
     m_simulation_tps.invalidate();
     m_player_actions.reset_for_world();
+    m_festival_lights.reset();
     (void)m_input_ptr->latch_tick_input(false);
     // Цикл принадлежит измерению: там, где время не идёт (Fixed), оно заморожено на своей отметке,
     // иначе — идёт и восстанавливается из world.json.
@@ -616,11 +858,13 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     reset_player_interpolation();
 
     m_chunk_manager_ptr->set_world_generator(m_world_generator);
+    m_chunk_manager_ptr->set_rift_equipment_rewards(m_world_session.settings().rift_equipment_rewards);
     m_chunk_manager_ptr->set_texture_atlas(m_renderer_ptr->get_texture_atlas());
     m_chunk_manager_ptr->set_world_storage(m_world_session.file(), m_world_generator->get_storage_key());
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if(m_vulkan_game_mirror)m_vulkan_graphics_world.invokeOwner([this]{
         m_vulkan_game_mirror->attachWorld(*m_chunk_manager_ptr);
+        m_chunk_manager_ptr->set_far_loading_mesh_sink(m_vulkan_game_mirror->loadingFarMeshSink());
         const auto capacity=m_vulkan_game_mirror->cpuMirrorCapacity();
         m_vulkan_chunk_feed.setTrackedBudget(capacity);
         m_vulkan_chunk_capture.set_capacity(capacity);
@@ -630,6 +874,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     m_vulkan_feed_source_generation=m_vulkan_feed_lifecycle.generation();
 #endif
     apply_render_distances();
+    if(m_camera_ptr){const auto look=m_camera_ptr->get_front();m_chunk_manager_ptr->set_surface_view_direction(look.x,look.z);}
     m_chunk_manager_ptr->update_player_position(start.x, start.y, start.z);
 }
 
@@ -652,12 +897,96 @@ float Game::get_world_load_progress() const {
     return static_cast<float>(have) / 27.0f;
 }
 
-void Game::pump_world_loading() {
-    if (!m_chunk_manager_ptr) return;
+bool Game::far_horizon_loading_ready() const {
+    if(m_chunk_manager_ptr&&!m_chunk_manager_ptr->far_horizon_ready())return false;
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+    if(m_vulkan_game_mirror&&!m_vulkan_game_mirror->farPrewarmReady())return false;
+#endif
+    return true;
+}
+
+bool Game::publish_loading_handoff(){
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_LOADING_FRAME_HANDOFF");return !v||v[0]!='0';}();
+    m_loading_handoff_pending=true;
+    if(!enabled||!m_window_ptr||!m_window_ptr->is_vulkan()||!m_chunk_manager_ptr)return true;
+    const auto expected=m_chunk_manager_ptr->far_horizon_snapshot();
+    if(!expected)return true;
+    // During loading the frontend owns the parked simulation. The original
+    // initialization snapshot can predate the overview; do not expose it as
+    // the first playable image. Publish the same immutable source and mask
+    // that the loading gate just accepted, before starting gameplay input.
+    if(!m_simulation_worker.quiescent()||!m_camera_ptr||!m_player_ptr)return false;
+    const auto previous=m_render_frame.acquire();
+    const bool already=previous&&previous->game&&previous->game->far_horizon==expected;
+    if(!already)publish_frame_view();
+    const auto current=m_render_frame.acquire();
+    const bool ready=current&&current->game&&current->game->far_horizon==expected;
+    if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_handoff_frame",ready,already,expected->coveredColumns,expected->cells.size());
+    return ready;
+}
+bool Game::pump_world_loading() {
+    if (!m_chunk_manager_ptr) return false;
     // update_player_position() already collects completed chunk and mesh jobs. Calling the
     // collectors here as well doubled main-thread chunk insertion during the loading screen.
     const glm::vec3 p = m_player_ptr->get_position();
+    const auto* prebuild=std::getenv("OPTICRAFT_MESH_LOADING_WARM");
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+    // Start immutable visual meshing before chunk insertion/registration
+    // monopolizes the loading frame. No physical readiness gate is changed.
+    static const bool earlyHorizon=[]{const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_EARLY_LOADING_POLL");return !v||v[0]!='0';}();
+    if(earlyHorizon&&(!prebuild||prebuild[0]!='0')&&m_simulation_worker.quiescent()&&m_vulkan_game_mirror&&
+       m_camera_ptr&&m_world_generator&&m_window_ptr&&m_window_ptr->get_width()>0&&m_window_ptr->get_height()>0&&
+       m_chunk_manager_ptr->collect_far_horizon_loading()){
+        auto horizon=m_chunk_manager_ptr->far_horizon_snapshot();
+        if(horizon&&Mesh_Trace::on())Mesh_Trace::event("org_far_loading_early_poll",horizon->coveredColumns,horizon->cells.size(),horizon->centerX,horizon->centerZ);
+        m_vulkan_game_mirror->prewarmFarHorizon(std::move(horizon));
+    }
+#endif
+    if(m_camera_ptr){const auto look=m_camera_ptr->get_front();m_chunk_manager_ptr->set_surface_view_direction(look.x,look.z);}
     m_chunk_manager_ptr->update_player_position(p.x, p.y, p.z);
+    // The same world/renderer owner is parked during loading. Use the
+    // retained payloads that ordinary frames already consume; don't alter
+    // readback validation, loading progress, collision, or the view radius.
+    if((prebuild && prebuild[0]=='0') || !m_simulation_worker.quiescent() ||
+       !m_camera_ptr || !m_world_generator || !m_window_ptr ||
+       m_window_ptr->get_width()<=0 || m_window_ptr->get_height()<=0)return false;
+    const auto eye=current_player_pose().eye();
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+    if(m_vulkan_game_mirror){
+        m_vulkan_game_mirror->prewarmFarHorizon(m_chunk_manager_ptr->far_horizon_snapshot());
+        if(m_vulkan_game_mirror->pendingUploads()>=16)return false;
+        const auto& residents=m_chunk_manager_ptr->get_vulkan_resident_chunks();
+        if(residents.empty())return false;
+        const auto target=m_chunk_manager_ptr->get_chunk_coords_for_world(
+            int(std::floor(eye.x)),int(std::floor(eye.y)),int(std::floor(eye.z)));
+        const auto rev=OptiCraft::Vulkan::drainVulkanFeedLifecycle(m_vulkan_feed_lifecycle,m_vulkan_chunk_feed);
+        const auto epoch=m_chunk_manager_ptr->vulkan_resident_epoch();
+        const int32_t dim=static_cast<int32_t>(m_world_generator->get_dimension_id());
+        auto frame=m_vulkan_chunk_capture.exchange().acquire();
+        if(!frame || frame->chunkSetEpoch!=epoch || frame->feedRevision!=rev ||
+           m_vulkan_chunk_capture.needs_refresh(Chunk::dirty_event_count(),Chunk::interactive_event_count())){
+            m_vulkan_chunk_capture.publish(*m_chunk_manager_ptr,residents,eye,
+                {dim,m_world_session.generation(),epoch,m_tick.total_ticks(),rev,false});
+            frame=m_vulkan_chunk_capture.exchange().acquire();
+        }
+        if(frame && frame->feedRevision==rev &&
+           frame->worldGeneration==m_vulkan_feed_lifecycle.generation() && !frame->chunks.empty()){
+            Mesh_Trace::event("vk_while_loading",frame->chunks.size());
+            m_vulkan_chunk_feed.setPriorityCenter({target.x,target.y,target.z});
+            m_vulkan_chunk_feed.acceptPreparedFrame(*frame,dim,4);
+        }
+        return false;
+    }
+#endif
+    if(!m_renderer_ptr || m_window_ptr->is_vulkan())return false;
+    const auto front=m_camera_ptr->get_front();
+    const float aspect=float(m_window_ptr->get_width())/float(m_window_ptr->get_height());
+    const auto vp=m_camera_ptr->get_projection_matrix(aspect)*glm::lookAt(eye,eye+front,m_camera_ptr->get_up());
+    const Frustum frustum(vp);
+    const auto chunks=m_chunk_manager_ptr->get_renderable_chunks(&frustum,&eye,m_options.flora_distance,false);
+    const bool ready=m_renderer_ptr->prebuild_loading_meshes(chunks,m_renderer_ptr->chunk_cache_revision(),eye);
+    const char* handoff=std::getenv("OPTICRAFT_GL_MESH_HANDOFF");
+    return ready && (!handoff || handoff[0]!='0');
 }
 
 void Game::reload_world(const std::string& generation_folder,Prepared_World_Data prepared) {
@@ -681,10 +1010,12 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     m_ui_actions.reset_session();
     m_anvil_name_input.cancel();
     m_simulation_commands.reset_world(); // changing dimension invalidates queued commands
+    m_advancement_glide.reset();
     if (m_input_ptr) m_input_ptr->reset_tick_input();
     m_tick.reset();
     m_simulation_tps.invalidate();
     m_player_actions.reset_for_world();
+    m_festival_lights.reset();
     m_minimap_gpu_tiles.reset();
     m_vulkan_feed_lifecycle.resetWorld();
     if (m_renderer_ptr) m_renderer_ptr->reset_chunk_cache();
@@ -722,7 +1053,9 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     if(is_container_open())close_container();
     if(m_mobs.is_riding())apply_mob_result(m_mobs.dismount(false,mob_view(),Mob_Blocked_Fn{}));
     m_mobs.clear();
+    m_bristle_ward_gate.reset();
     m_solar_afterimage = {};
+    m_lightning.reset();
     m_potion_clouds.clear();
     m_potion_clouds_dirty=false;
     m_deferred_break_effects=std::move(prepared.breaks);
@@ -730,6 +1063,20 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     load_villagers();
     m_mobs.install_prepared_pets(std::move(prepared.pets));
     {std::ifstream wild(dimension_data_file("wild_mobs"));if(wild)m_mobs.load_wild(wild);}
+    m_mobs.open_village_watch(m_world_session.settings().village_night_watch&&
+                             m_world_session.settings().generation_algorithm==9u&&
+                             m_world_session.settings().dimension=="overworld",dimension_data_file("village_watch"));
+    m_mobs.open_marsh_huts(m_world_session.settings().marsh_hut_residents&&m_world_session.settings().classic_landmarks&&
+                          m_world_session.settings().generation_algorithm==9u&&
+                          m_world_session.settings().dimension=="overworld",dimension_data_file("marsh_huts"));
+    m_mobs.open_storm_raid(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().storm_raid_v1,
+        m_world_session.settings().seed,m_world_session.settings().storm_raid);
+    m_mobs.open_bird_raids(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().bird_raids_v1,
+        m_world_session.settings().seed,m_world_session.settings().bird_raid_last_day);
+    m_mobs.open_web_riders(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().web_riders_v1,
+        m_world_session.settings().seed,m_world_session.settings().web_rider_last_day);
+    m_mobs.cold_families().open(m_world_session.settings().dimension=="overworld"&&m_world_session.settings().cold_families_v1,
+        m_world_session.file().get_path().parent_path()/Cold_Family_Save::filename);
     m_mobs.install_prepared_bosses(std::move(prepared.bosses));
     {std::ifstream carriers(dimension_data_file("carriers"));if(carriers)m_mobs.load_carriers(carriers);}
     load_rail_carts();
@@ -777,6 +1124,21 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
                                                          dimension_from_name(m_world_session.settings().dimension));
         generator->set_biome(biome_from_name(m_world_session.settings().biome));
         generator->set_generation_algorithm(m_world_session.settings().generation_algorithm);
+        generator->set_hydrology_revision(m_world_session.settings().hydrology_revision);
+        generator->set_classic_landmarks(m_world_session.settings().classic_landmarks);
+        generator->set_heathwatch_landmarks(m_world_session.settings().heathwatch_landmarks);
+        generator->set_stone_borer_nests(m_world_session.settings().stone_borer_nests);
+        generator->set_rift_shrines(m_world_session.settings().rift_shrines);
+        generator->set_rift_well_rooms(m_world_session.settings().rift_well_rooms);
+        generator->set_jungle_shrine_puzzles(m_world_session.settings().jungle_shrine_puzzles);
+        generator->set_ocean_salvage_halls(m_world_session.settings().ocean_salvage_halls);
+        generator->set_bastion_foundry(m_world_session.settings().bastion_foundry);
+        generator->set_rift_pass_routes(m_world_session.settings().rift_pass_routes);
+        generator->set_village_night_watch(m_world_session.settings().village_night_watch);
+        generator->set_marsh_hut_residents(m_world_session.settings().marsh_hut_residents);
+        generator->set_snow_refuges(m_world_session.settings().snow_refuges);
+        generator->set_desert_cisterns(m_world_session.settings().desert_cisterns);
+        generator->set_mine_broods(m_world_session.settings().mine_broods);
         m_world_generator = std::move(generator);
     }
     m_mobs.set_biome_lookup([this](int x, int y, int z) { return m_world_generator->get_biome_name(x, y, z); });
@@ -784,6 +1146,7 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
         m_simulation_backend_policy.graphics_owned_legacy_worldgen());
     m_chunk_manager_ptr->set_block_change_listener([this](glm::ivec3 p,auto previous){block_change_tick_notice(p,previous);});
     m_chunk_manager_ptr->set_vulkan_primary(m_window_ptr->is_vulkan());
+    m_chunk_manager_ptr->set_surface_proxy_fade_allowed(m_options.chunk_fade_seconds<=0.f);
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if(m_vulkan_game_mirror)m_chunk_manager_ptr->set_vulkan_worldgen(&m_vulkan_game_mirror->worldgenRuntime());
 #endif
@@ -793,6 +1156,7 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     m_chunk_manager_ptr->set_gpu_generation_cpu_radius(get_cpu_interaction_radius());
     apply_vertical_distance();
     m_chunk_manager_ptr->set_world_generator(m_world_generator);
+    m_chunk_manager_ptr->set_rift_equipment_rewards(m_world_session.settings().rift_equipment_rewards);
     m_chunk_manager_ptr->set_texture_atlas(m_renderer_ptr->get_texture_atlas());
     m_chunk_manager_ptr->set_world_storage(m_world_session.file(), m_world_generator->get_storage_key());
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
@@ -834,6 +1198,7 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     // entire regional hydrology solve despite the column worker itself being asynchronous.
     m_world_generator->prewarm_generation_region_for_chunk(player_cx, player_cz);
 
+    if(m_camera_ptr){const auto look=m_camera_ptr->get_front();m_chunk_manager_ptr->set_surface_view_direction(look.x,look.z);}
     m_chunk_manager_ptr->update_player_position(
         static_cast<float>(spawn_x),
         static_cast<float>(spawn_y),

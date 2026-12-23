@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
+#include <utility>
 
 namespace {
 constexpr int W=129,H=16;
@@ -24,12 +25,15 @@ int roll(uint32_t& state,int count){return int(random(state)%uint32_t(count));}
 struct Builder {
     std::vector<uint16_t> voxels=std::vector<uint16_t>(W*H*W,untouched);
     Mine_Layout result;
+    std::vector<Mine_Block> lights; // tiny list of authored lantern candidates, including overwritten ones
     uint32_t seed;
     explicit Builder(uint32_t s):seed(s){}
     static constexpr size_t index(int x,int y,int z){return (size_t(y)*W+size_t(z))*W+size_t(x);}
     void set(int x,int y,int z,Block_Types type){
-        if(x>=0 && x<W && z>=0 && z<W && y>=0 && y<H)
+        if(x>=0 && x<W && z>=0 && z<W && y>=0 && y<H){
             voxels[index(x,y,z)]=uint16_t(type);
+            if(type==lantern)lights.push_back({x,y,z,type});
+        }
     }
     void slice_x(int x,int z,int floor_y){
         for(int dz=-2;dz<=2;++dz){
@@ -90,6 +94,36 @@ struct Builder {
             }
         }
     }
+    uint16_t final_id(int x,int y,int z) const {
+        auto id=voxels[index(x,y,z)];
+        if(id==uint16_t(Block_Types::Air)&&(y==result.lower_y+1||y==result.upper_y+1)&&
+           x>0&&x<W-1&&z>0&&z<W-1&&voxels[index(x,y-1,z)]==uint16_t(wood)&&
+           (voxels[index(x-1,y,z)]==uint16_t(beam)||voxels[index(x+1,y,z)]==uint16_t(beam)||
+            voxels[index(x,y,z-1)]==uint16_t(beam)||voxels[index(x,y,z+1)]==uint16_t(beam))){
+            const auto h=Dungeon_Regions::mix(uint64_t(seed)^0x636f6277656273ull^uint64_t(index(x,y,z)));
+            if((h&15u)==0u)id=uint16_t(Web_Contact::block);
+        }
+        return id;
+    }
+    bool brood_has_approach(int x,int y,int z) const {
+        if(x<=0||x>=W-1||z<=0||z>=W-1||y<=0||y>=H-1)return false;
+        for(const auto& [dx,dz]:std::array<std::pair<int,int>,4>{{{1,0},{-1,0},{0,1},{0,-1}}}){
+            const int a=x+dx,b=z+dz;
+            const auto base=voxels[index(a,y-1,b)];
+            if((base==uint16_t(wood)||base==uint16_t(Block_Types::Stone))&&
+               final_id(a,y,b)==uint16_t(Block_Types::Air)&&
+               voxels[index(a,y+1,b)]==uint16_t(Block_Types::Air))return true;
+        }
+        return false;
+    }
+    bool outside_lantern_glow(int x,int y,int z) const {
+        // Conservative even for level-15 emitters: reserve an extra step for
+        // an adjacent approach. Real propagated light is still checked at spawn.
+        return std::none_of(lights.begin(),lights.end(),[&](const Mine_Block& light){
+            return std::abs(x-light.x)+std::abs(y-light.y)+std::abs(z-light.z)<10 &&
+                   voxels[index(light.x,light.y,light.z)]==uint16_t(lantern);
+        });
+    }
     Mine_Layout finalize(){
         // Late horizontal galleries may cross earlier alcoves. The final
         // treasure marker must always survive the complete topology pass.
@@ -97,18 +131,25 @@ struct Builder {
         result.blocks.reserve(33000);
         constexpr int T=Mine_Layout::tile_size;
         constexpr int C=Mine_Layout::tile_count;
+        uint64_t brood_priority=0;
         for(int tz=0;tz<C;++tz)for(int tx=0;tx<C;++tx){
             result.tile_offsets[std::size_t(tz*C+tx)]=uint32_t(result.blocks.size());
             for(int y=0;y<H;++y)
                 for(int z=tz*T;z<std::min(W,(tz+1)*T);++z)
                     for(int x=tx*T;x<std::min(W,(tx+1)*T);++x){
-                        auto id=voxels[index(x,y,z)];
-                        if(id==uint16_t(Block_Types::Air)&&(y==result.lower_y+1||y==result.upper_y+1)&&
-                           x>0&&x<W-1&&z>0&&z<W-1&&voxels[index(x,y-1,z)]==uint16_t(wood)&&
-                           (voxels[index(x-1,y,z)]==uint16_t(beam)||voxels[index(x+1,y,z)]==uint16_t(beam)||
-                            voxels[index(x,y,z-1)]==uint16_t(beam)||voxels[index(x,y,z+1)]==uint16_t(beam))){
-                            const auto h=Dungeon_Regions::mix(uint64_t(seed)^0x636f6277656273ull^uint64_t(index(x,y,z)));
-                            if((h&15u)==0u)id=uint16_t(Web_Contact::block);
+                        const auto id=final_id(x,y,z);
+                        if(id==uint16_t(Web_Contact::block)&&brood_has_approach(x,y,z)){
+                            // Independent site-only ranking; layout RNG and old emission stay intact.
+                            // Prefer a naturally dark gallery (lower first); if all are lit,
+                            // its normal lantern can still be taken down by the player.
+                            const uint64_t lit=uint64_t(!outside_lantern_glow(x,y,z))<<63u;
+                            const uint64_t upper=uint64_t(y!=result.lower_y+1)<<62u;
+                            const uint64_t priority=lit|upper|(Dungeon_Regions::mix(uint64_t(seed)^
+                                0x42524f4f44574542ull^uint64_t(index(x,y,z)))>>2u);
+                            if(!result.brood_web||priority<brood_priority){
+                                result.brood_web=Mine_Block{x,y,z,Web_Contact::block};
+                                brood_priority=priority;
+                            }
                         }
                         if(id!=untouched)result.blocks.push_back({x,y,z,static_cast<Block_Types>(id)});
                     }

@@ -1,3 +1,4 @@
+#include "world/fluids/Waterlogged.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -5,6 +6,7 @@
 #include "utils/configs/Config_World.h"
 #include "world/chunks/Chunk.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "world/lighting/Light_Saved_Roofs.h"
 #include "world/blocks/Block_Types.h"
 #include "world/blocks/Block_Shapes.h"
 #include "math/Math_Helpers.h"
@@ -18,6 +20,7 @@
 #include <limits>
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <memory>
 #include <array>
 #include <map>
@@ -137,14 +140,24 @@ void Chunk_Block_Grid::assign_flat(const Block_ID* flat) {
             used.clear();
         }
     } reset{slot_of,slots};
-    for (size_t i = 0; i < voxel_count; ++i) {
-        const Block_ID id = flat[i];
-        if (slot_of[id] == 0xFFFFFFFFu) {
+    static const bool bulkRuns=[]{
+        const char* v=std::getenv("OPTICRAFT_GRID_ASSIGN_RUNS");return !v||v[0]!='0';
+    }();
+    const auto countId=[&](Block_ID id,uint16_t count){
+        if(slot_of[id]==0xFFFFFFFFu){
             slots.push_back({id,0});
-            slot_of[id] = static_cast<uint32_t>(slots.size()-1);
+            slot_of[id]=static_cast<uint32_t>(slots.size()-1);
         }
-        ++slots[slot_of[id]].count;
-    }
+        slots[slot_of[id]].count+=count;
+    };
+    if(bulkRuns){
+        constexpr size_t group=16;static_assert(voxel_count%group==0);
+        for(size_t i=0;i<voxel_count;i+=group){
+            if(std::memcmp(flat+i,flat+i+1,(group-1)*sizeof(Block_ID))==0)
+                countId(flat[i],group);
+            else for(size_t k=0;k<group;++k)countId(flat[i+k],1);
+        }
+    }else for(size_t i=0;i<voxel_count;++i)countId(flat[i],1);
     const uint8_t bits = bits_for_palette(slots.size());
     const size_t word_count = bits ? voxel_count / (64u / bits) : 0;
     m_palette.reserve(slots.size());
@@ -168,7 +181,10 @@ void Chunk_Block_Grid::assign_flat(const Block_ID* flat) {
         for(size_t w=0;w<word_count;++w){
             uint64_t packed=0;
             const Block_ID* src=flat+w*per_word;
-            for(size_t k=0;k<per_word;++k)packed|=uint64_t(slot_of[src[k]])<<(k*Bits);
+            if(bulkRuns&&std::memcmp(src,src+1,(per_word-1)*sizeof(Block_ID))==0){
+                constexpr uint64_t repeated=UINT64_MAX/((uint64_t{1}<<Bits)-1);
+                packed=uint64_t(slot_of[src[0]])*repeated;
+            }else for(size_t k=0;k<per_word;++k)packed|=uint64_t(slot_of[src[k]])<<(k*Bits);
             m_words[w]=packed;
         }
     };
@@ -186,6 +202,37 @@ void Chunk_Block_Grid::unpack(Block_ID* out) const {
         std::fill_n(out, voxel_count, m_palette[0]);
         return;
     }
+    static const bool fast=[]{
+        const char* v=std::getenv("OPTICRAFT_GRID_FAST_UNPACK");return !v||v[0]!='0';
+    }();
+    if(fast){
+        const auto decode=[&]<unsigned Bits,bool dense>(){
+            constexpr size_t per=64/Bits;
+            constexpr uint64_t mask=(uint64_t{1}<<Bits)-1,repeated=UINT64_MAX/mask;
+            const Block_ID* palette=m_palette.data();
+            for(size_t w=0;w<voxel_count/per;++w){
+                uint64_t word;
+                if constexpr(dense)word=m_words[w];else word=word_at(w);
+                auto* target=out+w*per;
+                if constexpr(Bits<=8){
+                    const auto code=word&mask;
+                    if(word==code*repeated){std::fill_n(target,per,palette[code]);continue;}
+                }
+                for(size_t k=0;k<per;++k,word>>=Bits)target[k]=palette[word&mask];
+            }
+        };
+        const auto dispatch=[&]<unsigned Bits>(){
+            if(m_word_dict)decode.template operator()<Bits,false>();
+            else decode.template operator()<Bits,true>();
+        };
+        switch(m_bits){
+          case 1:dispatch.template operator()<1>();return;
+          case 2:dispatch.template operator()<2>();return;
+          case 4:dispatch.template operator()<4>();return;
+          case 8:dispatch.template operator()<8>();return;
+          case 16:dispatch.template operator()<16>();return;
+        }
+    }
     const size_t per_word = static_cast<size_t>(1) << m_word_shift;
     size_t i = 0;
     for(size_t w=0;w<voxel_count/per_word;++w){
@@ -195,6 +242,142 @@ void Chunk_Block_Grid::unpack(Block_ID* out) const {
             word>>=m_bits;
         }
     }
+}
+
+bool Chunk_Block_Grid::project_opaque_tops(std::span<const uint8_t> map,std::span<int8_t> tops,
+        const std::array<uint16_t,Config::chunk_height>& counts)const noexcept {
+    constexpr size_t cols=Config::chunk_size*Config::chunk_size;
+    static_assert(cols==1024&&Config::chunk_height==32);
+    if(map.size()<m_palette.size()||tops.size()!=cols)return false;
+    std::fill(tops.begin(),tops.end(),int8_t(-1));
+    if(!m_bits){if(map[0]&2)std::fill(tops.begin(),tops.end(),int8_t(Config::chunk_height-1));return true;}
+    static const bool bitProjection=[]{
+        const char* v=std::getenv("OPTICRAFT_GRID_OPAQUE_BIT_PROJECTION");return !v||v[0]!='0';
+    }();
+    const auto scan=[&]<unsigned Bits,bool dense>(){
+        constexpr size_t per=64/Bits;
+        constexpr uint64_t codeMask=(uint64_t{1}<<Bits)-1,repeated=UINT64_MAX/codeMask;
+        constexpr uint64_t pendingMask=[](){if constexpr(per==64)return UINT64_MAX;else return (uint64_t{1}<<per)-1;}();
+        constexpr uint64_t lanes=0x5555555555555555ull;
+        std::array<uint64_t,4> opaque{};
+        if constexpr(Bits<=2)if(bitProjection){
+            for(size_t i=0;i<std::min(m_palette.size(),size_t{1}<<Bits);++i)
+                opaque[i]=(map[i]&2)?(Bits==1?UINT64_MAX:lanes):0;
+        }
+        std::array<uint64_t,3> minority{};
+        size_t minorityCount=0;
+        bool minorityOpaque=false;
+        if constexpr(Bits==4)if(bitProjection){
+            size_t solids=0;
+            for(size_t i=0;i<m_palette.size();++i)solids+=bool(map[i]&2);
+            minorityOpaque=solids<=m_palette.size()-solids;
+            for(size_t i=0;i<m_palette.size();++i)if(bool(map[i]&2)==minorityOpaque){
+                if(minorityCount<minority.size())minority[minorityCount]=i*repeated;
+                ++minorityCount;
+            }
+        }
+        std::array<uint64_t,cols/64> unresolved;unresolved.fill(UINT64_MAX);
+        size_t remaining=cols;
+        for(int y=Config::chunk_height-1;y>=0&&remaining;--y){
+            if(!counts[y])continue;
+            const size_t row=size_t(y)*cols/per;
+            for(size_t w=0;w<cols/per;++w){
+                const size_t base=w*per,index=base>>6,offset=base&63;
+                const uint64_t pending=(unresolved[index]>>offset)&pendingMask;
+                if(!pending)continue;
+                uint64_t word;
+                if constexpr(dense)word=m_words[row+w];else word=word_at(row+w);
+                const uint64_t code=word&codeMask;
+                uint64_t found=0;
+                if(word==code*repeated){if(map[code]&2)found=pending;}
+                else{
+                    const auto scalar=[&]{
+                        auto bits=pending;
+                        while(bits){const unsigned at=std::countr_zero(bits);bits&=bits-1;
+                            if(map[(word>>(at*Bits))&codeMask]&2)found|=uint64_t{1}<<at;}
+                    };
+                    if constexpr(Bits==1){
+                        if(bitProjection)found=((~word&opaque[0])|(word&opaque[1]))&pending;
+                        else scalar();
+                    }else if constexpr(Bits==2){
+                        if(bitProjection){
+                            const uint64_t lo=word&lanes,hi=(word>>1)&lanes;
+                            uint64_t value=((~lo&~hi&opaque[0])|(lo&~hi&opaque[1])|
+                                            (~lo&hi&opaque[2])|(lo&hi&opaque[3]));
+                            // Gather the even bit positions into 32 consecutive column bits.
+                            value=(value|(value>>1))&0x3333333333333333ull;
+                            value=(value|(value>>2))&0x0f0f0f0f0f0f0f0full;
+                            value=(value|(value>>4))&0x00ff00ff00ff00ffull;
+                            value=(value|(value>>8))&0x0000ffff0000ffffull;
+                            value=(value|(value>>16))&0x00000000ffffffffull;
+                            found=value&pending;
+                        }else scalar();
+                    }else if constexpr(Bits==4){
+                        if(bitProjection&&minorityCount<=minority.size()){
+                            const auto match=[&](uint64_t pattern){
+                                const uint64_t v=word^pattern;
+                                return ~(v|(v>>1)|(v>>2)|(v>>3))&0x1111111111111111ull;
+                            };
+                            uint64_t value=0;
+                            if(minorityCount>0)value=match(minority[0]);
+                            if(minorityCount>1)value|=match(minority[1]);
+                            if(minorityCount>2)value|=match(minority[2]);
+                            if(!minorityOpaque)value=(~value)&0x1111111111111111ull;
+                            value=(value|(value>>3))&0x0303030303030303ull;
+                            value=(value|(value>>6))&0x000f000f000f000full;
+                            value=(value|(value>>12))&0x000000ff000000ffull;
+                            value=(value|(value>>24))&0x000000000000ffffull;
+                            found=value&pending;
+                        }else scalar();
+                    }else scalar();
+                }
+                if(!found)continue;
+                unresolved[index]&=~(found<<offset);remaining-=std::popcount(found);
+                if(bitProjection&&found==pendingMask)std::fill_n(tops.data()+base,per,int8_t(y));
+                else while(found){const unsigned at=std::countr_zero(found);found&=found-1;tops[base+at]=int8_t(y);}
+                if(!remaining)break;
+            }
+        }
+    };
+    const auto dispatch=[&]<unsigned Bits>(){if(m_word_dict)scan.template operator()<Bits,false>();else scan.template operator()<Bits,true>();};
+    switch(m_bits){
+        case 1:dispatch.template operator()<1>();break;case 2:dispatch.template operator()<2>();break;
+        case 4:dispatch.template operator()<4>();break;case 8:dispatch.template operator()<8>();break;
+        case 16:dispatch.template operator()<16>();break;default:return false;
+    }
+    return true;
+}
+
+bool Chunk_Block_Grid::unpack_palette_bytes(std::span<const uint8_t> map,std::span<uint8_t> out) const noexcept {
+    if(map.size()<m_palette.size()||out.size()!=voxel_count)return false;
+    if(!m_bits){std::fill_n(out.data(),voxel_count,map[0]);return true;}
+    const auto decode=[&]<unsigned Bits,bool dense>(){
+        constexpr size_t per=64/Bits;
+        constexpr uint64_t mask=(uint64_t{1}<<Bits)-1,repeated=UINT64_MAX/mask;
+        const auto* paletteBytes=map.data();
+        for(size_t w=0;w<voxel_count/per;++w){
+            uint64_t word;
+            if constexpr(dense)word=m_words[w];else word=word_at(w);
+            auto* target=out.data()+w*per;
+            if constexpr(Bits<=8){
+                const auto code=word&mask;
+                if(word==code*repeated){std::fill_n(target,per,paletteBytes[code]);continue;}
+            }
+            for(size_t k=0;k<per;++k,word>>=Bits)target[k]=paletteBytes[word&mask];
+        }
+    };
+    const auto dispatch=[&]<unsigned Bits>(){
+        if(m_word_dict)decode.template operator()<Bits,false>();else decode.template operator()<Bits,true>();
+    };
+    switch(m_bits){
+      case 1:dispatch.template operator()<1>();break;
+      case 2:dispatch.template operator()<2>();break;
+      case 4:dispatch.template operator()<4>();break;
+      case 8:dispatch.template operator()<8>();break;
+      case 16:dispatch.template operator()<16>();break;
+      default:return false;
+    }
+    return true;
 }
 
 void Chunk_Block_Grid::copy_palette_words(std::vector<uint64_t>& out) const {
@@ -265,7 +448,42 @@ void Chunk_Block_Grid::compress_readmostly(){
     static thread_local Scratch work;
     work.slot.fill(UINT16_MAX);
     size_t count=0;
-    for(size_t i=0;i<m_words.size();++i){
+    static const bool groupShortcut=[]{const char* v=std::getenv("OPTICRAFT_GRID_COMPRESS_GROUPS");return !v||v[0]!='0';}();
+    const size_t groups=(m_words.size()+63)/64;
+    // A few cheap endpoint probes avoid adding the group scan to dense,
+    // high-entropy chunks. An unproven group always follows the old path.
+    const bool uniformGroups=groupShortcut&&m_words.size()>=128&&
+        (m_words.front()==m_words[63]||m_words.back()==m_words[m_words.size()-64]||
+         m_words[m_words.size()/2]==m_words[m_words.size()/2+63]);
+    std::array<uint16_t,voxel_count/4/64> commonGroups;
+    if(uniformGroups)commonGroups.fill(UINT16_MAX);
+    const auto lookup=[&](uint64_t word)->uint16_t{
+        uint64_t key=word;key^=key>>33;key*=0xff51afd7ed558ccdull;key^=key>>33;
+        size_t j=key&(work.slot.size()-1);
+        while(work.slot[j]!=UINT16_MAX && work.dictionary[work.slot[j]]!=word)
+            j=(j+1)&(work.slot.size()-1);
+        if(work.slot[j]==UINT16_MAX){
+            if(count==work.dictionary.size())return UINT16_MAX;
+            work.dictionary[count]=word;
+            work.slot[j]=uint16_t(count++);
+        }
+        return work.slot[j];
+    };
+    if(uniformGroups){
+        for(size_t g=0;g<groups;++g){
+            const size_t first=g*64,last=std::min(first+64,m_words.size());
+            const auto* words=m_words.data()+first;
+            if(last-first==1||std::memcmp(words,words+1,(last-first-1)*sizeof(uint64_t))==0){
+                const auto code=lookup(*words);if(code==UINT16_MAX)return;
+                std::fill_n(work.index.data()+first,last-first,code);
+                commonGroups[g]=code;
+            }else for(size_t i=first;i<last;++i){
+                const auto code=lookup(m_words[i]);if(code==UINT16_MAX)return;
+                work.index[i]=code;
+            }
+        }
+    }else for(size_t i=0;i<m_words.size();++i){
+        // Keep the original tight hash loop for high-entropy inputs.
         const uint64_t word=m_words[i];
         uint64_t key=word;key^=key>>33;key*=0xff51afd7ed558ccdull;key^=key>>33;
         size_t j=key&(work.slot.size()-1);
@@ -279,12 +497,16 @@ void Chunk_Block_Grid::compress_readmostly(){
         work.index[i]=work.slot[j];
     }
     const unsigned bits=count<=2?1u:count<=4?2u:count<=16?4u:count<=256?8u:16u;
-    const size_t groups=(m_words.size()+63)/64;
     const size_t dense_words=count+(m_words.size()*bits+63)/64;
     std::array<uint64_t,(voxel_count/4/64)*2> masks;
     size_t exceptions=0;
     for(size_t g=0;g<groups;++g){
         const size_t first=g*64,last=std::min(first+64,m_words.size());
+        if(uniformGroups&&commonGroups[g]!=UINT16_MAX){
+            masks[g*2]=0;
+            masks[g*2+1]=(uint64_t(commonGroups[g])<<32)|exceptions;
+            continue;
+        }
         // Per-group common value (majority candidate). A sparse exception
         // stream keeps random access through a bitmap and a prefix rank.
         uint16_t common=work.index[first];
@@ -411,6 +633,46 @@ void pack_opaque_tops(Chunk_Height_Map& out,const Block_ID* flat,const bool* tra
     }
     out.assign(top);
 }
+bool grid_direct_heightmap_enabled()noexcept{
+    static const bool enabled=[]{const char* v=std::getenv("OPTICRAFT_GRID_DIRECT_HEIGHTMAP");return !v||v[0]!='0';}();
+    return enabled;
+}
+// Stable per-palette byte projection: bit0 is occupancy, bit1 opaque.
+// Common palettes fit in stack scratch, unknown IDs retain legacy path.
+std::array<uint8_t,Chunk_Block_Grid::voxel_count>& grid_heightmap_scratch()noexcept{
+    static thread_local std::array<uint8_t,Chunk_Block_Grid::voxel_count> scratch;
+    return scratch;
+}
+bool grid_heightmap_palette(const Chunk_Block_Grid& grid,std::array<uint8_t,256>& bytes){
+    if(!grid_direct_heightmap_enabled()||grid.palette().size()>256)return false;
+    const auto& r=Block_Registry::get_instance();
+    const auto* transparent=r.sky_transparent_table();
+    const auto air=static_cast<Block_ID>(Block_Types::Air);
+    for(size_t i=0;i<grid.palette().size();++i){
+        const auto id=grid.palette()[i];
+        if(size_t(id)>=r.id_capacity())return false;
+        bytes[i]=uint8_t((id!=air?1:0)|(!transparent[id]?2:0));
+    }
+    return true;
+}
+bool grid_heightmap_bytes(const Chunk_Block_Grid& grid,std::span<uint8_t> out){
+    std::array<uint8_t,256> bytes{};
+    return grid_heightmap_palette(grid,bytes)&&grid.unpack_palette_bytes(bytes,out);
+}
+void pack_opaque_tops_bytes(Chunk_Height_Map& out,const uint8_t* flags,
+                            const std::array<uint16_t,Config::chunk_height>& counts){
+    constexpr size_t cols=Chunk_Height_Map::count;
+    std::array<int8_t,cols> top;top.fill(-1);
+    size_t remaining=cols;
+    for(int y=Config::chunk_height-1;y>=0&&remaining;--y){
+        if(!counts[y])continue;
+        const auto* row=flags+size_t(y)*cols;
+        for(size_t i=0;i<cols;++i)if(top[i]<0&&(row[i]&2)){
+            top[i]=int8_t(y);--remaining;
+        }
+    }
+    out.assign(top);
+}
 }
 
 void Chunk::recalculate_metadata() {
@@ -425,6 +687,17 @@ void Chunk::recalculate_metadata() {
         return;
     }
 
+    auto& heightFlags=grid_heightmap_scratch();
+    if(grid_heightmap_bytes(m_blocks,heightFlags)){
+        constexpr int layer=Config::chunk_size*Config::chunk_size;
+        for(int y=0;y<Config::chunk_height;++y){
+            const auto* row=heightFlags.data()+size_t(y)*layer;int count=0;
+            for(int i=0;i<layer;++i)count+=row[i]&1;
+            m_layer_block_count[y]=uint16_t(count);
+        }
+        pack_opaque_tops_bytes(m_column_top_opaque,heightFlags.data(),m_layer_block_count);
+        return;
+    }
     static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
     m_blocks.unpack(flat.data());
     const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
@@ -449,6 +722,12 @@ void Chunk::recalculate_column_heightmap() {
         return;
     }
 
+    std::array<uint8_t,256> paletteFlags{};
+    std::array<int8_t,Chunk_Height_Map::count> tops;
+    if(grid_heightmap_palette(m_blocks,paletteFlags)&&m_blocks.project_opaque_tops(paletteFlags,tops,m_layer_block_count)){
+        m_column_top_opaque.assign(tops);
+        return;
+    }
     static thread_local std::array<Block_ID, Chunk_Block_Grid::voxel_count> flat;
     m_blocks.unpack(flat.data());
     const bool* sky_transparent = Block_Registry::get_instance().sky_transparent_table();
@@ -472,7 +751,8 @@ void Chunk::generate_blocks() {
     finish_generation(false);
 }
 
-void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precomputed) {
+void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precomputed,
+                              const std::array<uint32_t,32>* dry_cave_columns) {
     invalidate_optical_proof();
     if (!m_world_generator) return;
 
@@ -486,6 +766,7 @@ void Chunk::finish_generation(bool already_known_air, bool layer_metadata_precom
 
     static thread_local std::vector<uint32_t> overlay_words;
     Generation_Overlay overlay(m_chunk_x, m_chunk_y, m_chunk_z, overlay_words);
+    overlay.bind_dry_cave_columns(dry_cave_columns);
     collect_generation_overlay(*m_world_generator, overlay);
 
     // This is a private, unpublished chunk. Defer heightmap and dirty work to
@@ -678,7 +959,7 @@ namespace {
                 m.occludes[i] = (m.greedy[i] && !p.is_transparent) ? 1 : 0;
                 if (i != 0) {
                     m.kinds[i] = static_cast<uint8_t>((m.greedy[i] ? kKindSolid : 0) | (shaped ? kKindShaped : 0) |
-                                                      (flora ? kKindFlora : 0) | (liquid ? kKindLiquid : 0));
+                                                      (flora ? kKindFlora : 0) | ((liquid || Waterlogged::aquatic(static_cast<Block_Types>(i))) ? kKindLiquid : 0));
                 }
                 m.flags[i] = (m.greedy[i] ? kFlagGreedy : 0u) | (p.is_transparent ? kFlagTransparent : 0u) |
                              (p.uses_meta ? kFlagUsesMeta : 0u) | (m.cull_same[i] ? kFlagCullSame : 0u) |
@@ -977,78 +1258,69 @@ namespace {
             return tab.occludes[S.blocks[base + static_cast<size_t>(local)]] == 0;
         };
 
-        std::fill(S.section_seen.begin(), S.section_seen.end(), static_cast<uint8_t>(0));
-        int raw_count = 0;
-        for (int seed = 0; seed < kCells; ++seed) {
-            if (S.section_seen[seed]) continue;
-            S.section_seen[seed] = 1;
-            if (!passable(seed)) continue;
-
-            const uint16_t id = static_cast<uint16_t>(raw_count++);
-            S.section_comp[seed] = id;
-            size_t top = 0;
-            S.section_stack[top++] = static_cast<uint16_t>(seed);
-            while (top > 0) {
-                const int li = S.section_stack[--top];
-                const int x = li % kN;
-                const int z = (li / kN) % kN;
-                const int ly = li / kLayerCells;
-                const auto visit = [&](int next) {
-                    if (S.section_seen[next]) return;
-                    S.section_seen[next] = 1;
-                    if (!passable(next)) return;
-                    S.section_comp[next] = id;
-                    S.section_stack[top++] = static_cast<uint16_t>(next);
-                };
-                if (x > 0) visit(li - 1);
-                if (x < kN - 1) visit(li + 1);
-                if (z > 0) visit(li - kN);
-                if (z < kN - 1) visit(li + kN);
-                if (ly > 0) visit(li - kLayerCells);
-                if (ly < kSecH - 1) visit(li + kLayerCells);
-            }
-        }
-
-        // Граничные позиции -> клетка секции -> компонента -> номер граничной компоненты.
+        static_assert(kN==32);
+        static constexpr auto boundary=[] {
+            std::array<int,Section_Boundary::kCount> out{};
+            for(int f=0;f<6;++f)
+                for(int q=0;q<Section_Boundary::kFaceWords[f]*64;++q){
+                    int x=0,y=0,z=0;
+                    if(f<2){x=f==0?kN-1:0; z=q/kSecH;y=q%kSecH;}
+                    else if(f<4){y=f==2?kSecH-1:0;z=q/kN;x=q%kN;}
+                    else{z=f==4?kN-1:0;x=q/kSecH;y=q%kSecH;}
+                    out[Section_Boundary::kBase[f]+q]=(y*kN+z)*kN+x;
+                }
+            return out;
+        }();
         Section_Connectivity out;
-        std::fill(S.section_final.begin(), S.section_final.begin() + raw_count, static_cast<uint16_t>(0xFFFF));
-        int comp_count = 0;
-        int passable_boundary = 0;
-        for (int p = 0; p < Section_Boundary::kCount; ++p) {
-            const int f = Section_Boundary::face_of(p);
-            const int q = p - Section_Boundary::kBase[f];
-            int lx = 0, ly = 0, lz = 0;
-            switch (f) {
-                case 0: lx = kN - 1; lz = q / kSecH; ly = q % kSecH; break;  // +X: (z, y)
-                case 1: lx = 0;      lz = q / kSecH; ly = q % kSecH; break;  // -X
-                case 2: ly = kSecH - 1; lz = q / kN; lx = q % kN; break;     // +Y: (z, x)
-                case 3: ly = 0;         lz = q / kN; lx = q % kN; break;     // -Y
-                case 4: lz = kN - 1; lx = q / kSecH; ly = q % kSecH; break;  // +Z: (x, y)
-                default: lz = 0;     lx = q / kSecH; ly = q % kSecH; break;  // -Z
-            }
-            const int li = (ly * kN + lz) * kN + lx;
-            if (!passable(li)) {
-                S.boundary_label[p] = Section_Boundary::kNoComp;
-                continue;
-            }
-            ++passable_boundary;
-            const uint16_t raw = S.section_comp[li];
-            if (S.section_final[raw] == 0xFFFF) {
-                S.section_final[raw] = static_cast<uint16_t>(comp_count++);
-            }
-            S.boundary_label[p] = static_cast<uint8_t>(S.section_final[raw]);
+        int passable_boundary=0;
+        for(const int li:boundary)passable_boundary+=passable(li);
+        if(passable_boundary==0){out.kind=Section_Connectivity::Kind::Closed;return out;}
+        // An entirely passable cuboid shell is a single connected component.
+        // Interior cavities cannot change the boundary result.
+        if(passable_boundary==Section_Boundary::kCount){out.kind=Section_Connectivity::Kind::Open;return out;}
+        std::array<uint32_t,kSecH*kN> todo{};
+        for(int r=0;r<kSecH*kN;++r){
+            uint32_t mask=0;
+            for(int x=0;x<kN;++x)mask |= uint32_t(passable(r*kN+x))<<x;
+            todo[r]=mask;
         }
-
-        if (passable_boundary == 0) {
-            out.kind = Section_Connectivity::Kind::Closed;
-            return out;
-        }
-        // Одна компонента на всю границу, все её позиции проходимы: секция видна насквозь. Слишком много
-        // компонент (больше 255) тоже сводим к Open: это грубее, но безопасно (лишние секции, а не пропуски).
-        if (comp_count > Section_Boundary::kMaxComps ||
-            (comp_count == 1 && passable_boundary == Section_Boundary::kCount)) {
-            out.kind = Section_Connectivity::Kind::Open;
-            return out;
+        struct Run {uint32_t mask;int row;};
+        // Store one run, not individual voxels. Each voxel is marked only once.
+        static thread_local std::array<Run,kCells> stack;
+        constexpr uint16_t unseen=0xffffu;
+        std::fill_n(S.section_comp.data(),kCells,unseen);
+        int comp_count=0;
+        for(int p=0;p<Section_Boundary::kCount;++p){
+            const int li=boundary[p];
+            if(!passable(li)){S.boundary_label[p]=Section_Boundary::kNoComp;continue;}
+            if(S.section_comp[li]==unseen){
+                if(comp_count==Section_Boundary::kMaxComps){out.kind=Section_Connectivity::Kind::Open;return out;}
+                const auto id=static_cast<uint16_t>(comp_count++);
+                size_t top=0;
+                const auto prefix=[](int n){return n==32?~0u:(1u<<n)-1u;};
+                const auto add=[&](int r,uint32_t incoming){
+                    while(const auto overlap=todo[r]&incoming){
+                        const auto seed=uint32_t{1}<<std::countr_zero(overlap);
+                        const uint32_t blocked=~todo[r];
+                        const int first=32-std::countl_zero(blocked&(seed-1u));
+                        const int last=std::countr_zero(blocked&~(seed-1u));
+                        const uint32_t run=prefix(last)&~prefix(first);
+                        todo[r]&=~run;
+                        std::fill(S.section_comp.begin()+r*kN+first,S.section_comp.begin()+r*kN+last,id);
+                        stack[top++]={run,r};
+                    }
+                };
+                add(li/kN,1u<<(li%kN));
+                while(top){
+                    const auto [mask,row]=stack[--top];
+                    const int z=row%kN,y=row/kN;
+                    if(z>0)add(row-1,mask);
+                    if(z+1<kN)add(row+1,mask);
+                    if(y>0)add(row-kN,mask);
+                    if(y+1<kSecH)add(row+kN,mask);
+                }
+            }
+            S.boundary_label[p]=static_cast<uint8_t>(S.section_comp[li]);
         }
 
         // Маски по граням: компонента грани — запись с номером и смещением маски; маски идут в порядке записей.
@@ -1123,6 +1395,12 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
         section_kinds[section] |= tab.kinds[id];
         if(i/kLayer%Config::chunk_section_height==Config::chunk_section_height-1&&
            ((tab.flags[id]>>kFlagShapeShift)&63u)==uint32_t(Block_Shape::Door))tall_shape[section]=true;
+    }
+    for(const auto word:blocks.packed_meta_entries()){
+        if((Chunk_MetaWord::value(word)&Waterlogged::bit)==0)continue;
+        const auto i=Chunk_MetaWord::index(word);
+        if(Waterlogged::supports(props_table()[S.blocks[i]]->shape))
+            section_kinds[i/(kLayer*Config::chunk_section_height)] |= kKindLiquid;
     }
     for (int s = 0; s < Config::chunk_section_count; ++s) {
         Chunk_Section_Range& range = meshes.sections[s];
@@ -1530,7 +1808,9 @@ void Chunk::set_meta(int x, int y, int z, uint8_t value) {
     mark_section_mesh_dirty(y);
     // Метаданные (например, направление печи или состояние блока) тоже являются
     // частью сохранения чанка: не сбрасываем этот флаг до записи в Region_File.
+    const bool newSnapshot=!needs_work_snapshot();
     mark_modified();
+    if(newSnapshot&&m_chunk_manager)m_chunk_manager->note_work_snapshot_dirty(*this);
 }
 
 bool Chunk::set_block(int x, int y, int z, Block_Types type) {
@@ -1612,7 +1892,9 @@ bool Chunk::set_block(int x, int y, int z, Block_Types type) {
     if (!fully_hidden_replacement) mark_section_mesh_dirty(y);
     // Любая игровая правка блока делает чанк кандидатом на сохранение при выгрузке,
     // Chunk_Manager::save_all() или очистке/смене мира.
+    const bool newSnapshot=!needs_work_snapshot();
     mark_modified();
+    if(newSnapshot&&m_chunk_manager)m_chunk_manager->note_work_snapshot_dirty(*this);
     return !fully_hidden_replacement;
 }
 
@@ -1646,3 +1928,30 @@ glm::vec3 Chunk::get_world_position(int local_x, int local_y, int local_z) const
     );
 }
 
+
+
+Chunk_Residency::ResidentMemory Chunk::resident_memory()const noexcept{
+    using namespace Chunk_Residency;
+    ResidentMemory p;
+    p.owned[size_t(HeapKind::Blocks)]=m_blocks.owned_capacity_bytes();
+    p.owned[size_t(HeapKind::Light)]=m_block_light.heap_capacity_bytes();
+    p.owned[size_t(HeapKind::Height)]=m_column_top_opaque.heap_bytes();
+    if(m_resolved_light_candidate)p.owned[size_t(HeapKind::Proof)]+=sizeof(*m_resolved_light_candidate);
+    if(m_resolved_sky_candidate)p.owned[size_t(HeapKind::Proof)]+=sizeof(*m_resolved_sky_candidate)+
+        m_resolved_sky_candidate->stamp.optics.capacity()*sizeof(Resolved_Sky_Proof::Digest);
+    p.shared[0]=m_blocks.shared_word_capacity();
+    p.shared[1]=m_blocks.initial_sky_capacity();
+    if(m_meshes){
+        size_t bytes=sizeof(*m_meshes)+m_meshes->gpu_words.capacity()*sizeof(uint32_t);
+        for(const auto& section:m_meshes->sections)
+            bytes+=section.conn.face_comps.capacity()*sizeof(Section_Connectivity::Face_Comp)+
+                   section.conn.masks.capacity()*sizeof(uint64_t);
+        p.shared[2]={m_meshes.get(),bytes,HeapKind::Mesh};
+    }
+    if(m_worker_roofs){
+        size_t bytes=sizeof(*m_worker_roofs)+m_worker_roofs->layers.capacity()*sizeof(m_worker_roofs->layers[0]);
+        for(const auto& layer:m_worker_roofs->layers)bytes+=layer.tops.heap_bytes();
+        p.shared[3]={m_worker_roofs.get(),bytes,HeapKind::Proof};
+    }
+    return p;
+}

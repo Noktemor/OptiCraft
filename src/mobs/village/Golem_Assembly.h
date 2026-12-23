@@ -3,6 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <optional>
+#include <cstdlib>
 #include <span>
 #include <glm/vec3.hpp>
 
@@ -29,7 +30,8 @@ std::optional<Pattern> match(glm::ivec3 head,Read&& read) {
     return {};
 }
 template<class Read,class Floor,class Occupied>
-bool room(const Pattern& shape,Read&& read,Floor&& floor,Occupied&& occupied) {
+bool room(const Pattern& shape,Read&& read,Floor&& floor,Occupied&& occupied,
+          std::optional<glm::ivec3> outlet={}) {
     const auto below=read(shape.foot-glm::ivec3(0,1,0));
     if(!below||!floor(*below))return false;
     // The narrow guardian fits one column, but placing its head still needs
@@ -40,9 +42,16 @@ bool room(const Pattern& shape,Read&& read,Floor&& floor,Occupied&& occupied) {
         const auto p=shape.foot+glm::ivec3(dx,dy,dz);
         if(occupied(p))return false;
         if(std::find(inputs.begin(),inputs.end(),p)!=inputs.end())continue;
+        if(outlet==p)continue;
         if(read(p)!=Block_Types::Air)return false;
     }
     return true;
+}
+// Horizontal dispensers share the top edge of the clearance box.
+inline glm::vec3 side_offset(glm::ivec3 head,glm::ivec3 source,float width) {
+    const auto delta=head-source;
+    if(delta.y!=0||std::abs(delta.x)+std::abs(delta.z)!=1)return {};
+    return glm::vec3(delta)*(std::max(0.f,(width-1.f)*.5f)+.01f);
 }
 constexpr bool can_target_builder(bool player_built) noexcept {return !player_built;}
 }

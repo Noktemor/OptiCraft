@@ -10,6 +10,15 @@ layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
 #define MESH_COUNT_CACHE
 #include "voxel_row_runs.glsl"
 void main(){
+    if(useBitRows() && dispatchParams.fastBasePlusOne==3u){
+        uint job=dispatchParams.firstJob+gl_WorkGroupID.y;
+        uint slot=slotIndices[job];
+        if(slot==0xffffffffu)return;
+        ChunkSlot chunk=slots[slot];
+        if(coarseChunk(chunk)||(uint(chunk.origin.w)&4u)!=0u)return;
+        classifyBitRows(chunk,job,gl_WorkGroupID.x,gl_LocalInvocationID.x);
+        return;
+    }
     // Count-only mode: 8 groups cover the 16^3 aligned cells, once per job.
     if(dispatchParams.fastBasePlusOne==1u && useCoarseCache()){
         uint job=dispatchParams.firstJob+gl_WorkGroupID.y;

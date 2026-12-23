@@ -1,6 +1,7 @@
 #include "mobs/village/Golem_Assembly.h"
 #include <cassert>
 #include <map>
+#include <glm/geometric.hpp>
 #include <tuple>
 int main(){
     using namespace Golem_Assembly;
@@ -21,6 +22,12 @@ int main(){
         assert(!room(*shape,read,solid,[&](glm::ivec3 p){return p==foot+axis;}));
         const auto corner=head+axis;
         blocks[key(corner)]=B::Stone;assert(!room(*shape,read,solid,no));
+        blocks[key(corner)]=B::Copper_Dispenser;
+        const auto shift=side_offset(head,corner,1.2f);
+        assert(glm::dot(shift,glm::vec3(-axis))>.1f);
+        assert(room(*shape,read,solid,no,corner));
+        assert(!room(*shape,read,solid,[&](glm::ivec3 p){return p==corner;},corner));
+        assert(side_offset(head,head+glm::ivec3(0,1,0),1.2f)==glm::vec3(0.f));
         blocks.erase(key(corner));missing=corner;assert(!room(*shape,read,solid,no));
         missing=support;assert(!room(*shape,read,solid,no));missing.reset();
         blocks[key(middle-axis)]=B::Air;assert(!match(head,read));

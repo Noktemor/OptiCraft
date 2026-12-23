@@ -14,9 +14,9 @@ def ordered(x,*ks):
 checks={
  'proof only after successful commit':ordered(r,'bool Region_File::write_recovery_batch','flush_locked()) return false','entry.recovery_snapshot = entry.recovery_encoded'),
  'normal writes revoke proof':ordered(r,'bool Region_File::write_locked','invalidate_recovery_snapshot(key)','compress_rle'),
- 'owner denies pending CPU writes':ordered(io,'bool Chunk_IO::confirm_recovery_snapshot','m_pending.count','recovery_snapshot_cached'),
+ 'owner denies pending CPU writes':ordered(io,'Region_File::Admission Chunk_IO::try_admission','std::try_to_lock','m_pending.count','return region->try_admission'),
  'CPU acquisition revokes proof':ordered(c,'bool Chunk_Manager::register_arrived_chunk','m_chunks.insert_or_assign','invalidate_recovery_snapshot','arrived->mark_modified()'),
- 'restore claim checks explicit source proof':ordered(c,'bool Chunk_Manager::promotion_eligible','else if(restore)','confirm_recovery_snapshot','else if(!m_chunk_io->confirm_unsaved'),
+ 'restore claim checks explicit source proof':ordered(c,'bool Chunk_Manager::promotion_eligible','else if(restore)','confirm_recovery_snapshot','else if(!m_chunk_io->try_confirm_unsaved'),
  'restore request carries exact shared region':ordered(c,'void Chunk_Manager::offer_gpu_generation','confirm_recovery_snapshot','claim_gpu_chunk(position,dimension,restore)','restore?region:nullptr'),
  'worker read skips procedural generation':ordered(q,'if(r.recovery_region){','readGpuRecoverySnapshot','continue;','prepare_owned_gpu_input'),
  'restore not batched with generator requests':'!first->request.recovery_region && !s.request.recovery_region' in q,
@@ -25,7 +25,7 @@ checks={
  'new source carries durable ownership receipt': 'ClaimedGpuChunk{&manager_,*owner,r.claim,true}' in p,
  'disk path respects exclusive slot protection':ordered(s,'VulkanChunkStreamGpu::submitOwnedDiskSnapshot','owned_.contains(key)','planner_->hasPendingChange(key)','owned_.emplace','planner_->submit','owned_.erase(key)'),
  'recovery batch writer marks exact records':'region->write_recovery_batch(keys,blocks)' in j,
- 'failed restore proof triggers CPU rescan':ordered(c,'bool Chunk_Manager::cancel_gpu_chunk_claim','if(restore && !m_chunk_io->confirm_recovery_snapshot','m_column_backlog_generation=0'),
+ 'failed restore proof triggers CPU rescan':ordered(c,'bool Chunk_Manager::cancel_gpu_chunk_claim','if(restore && !m_chunk_io->try_confirm_recovery_snapshot','m_column_backlog_generation=0'),
 }
 for k,v in checks.items(): print(('PASS ' if v else 'FAIL ')+k)
 print(f'{sum(checks.values())}/{len(checks)}');raise SystemExit(not all(checks.values()))

@@ -15,6 +15,7 @@
 #include "utils/configs/Config_World.h"
 #include "utils/logging/Logger.h"
 #include "world/blocks/Block_Interaction.h"
+#include "world/enchanting/Bow_Force.h"
 #include "world/chunks/Chunk_Manager.h"
 
 #include <algorithm>
@@ -117,15 +118,28 @@ bool Player_Actions::step_held_item(const Input& input, const Held& hand, Actor 
         const bool survival=input.survival;
         const float speed=held==B::Bow?30.f*bow_power:(held==B::Snowball||held==B::Egg)?18.f:held==B::Rift_Crystal?20.f:Config::potion_throw_speed;
         const auto front=input.forward;
-        auto publish=[&](const Item_Stack& shot){
-            return actor.drops.spawn_thrown(shot,eye,front*speed+glm::vec3(0,held==B::Bow?0.f:1.5f,0),
-                false,held==B::Bow?std::max(1.f,6.f*bow_power):0.f);
+        const int draw_level=held==B::Bow&&survival?actor.inventory.selected_bow_force():0;
+        const float arrow_damage=held==B::Bow?Bow_Force::arrow_damage(bow_power,draw_level):0.f;
+        const bool ember=held==B::Bow&&survival&&actor.inventory.selected_ember_trail();
+        bool retained_shot=false;
+        auto publish=[&](const Item_Stack& shot,bool retained=false){
+            const bool ok=actor.drops.spawn_thrown(shot,eye,front*speed+glm::vec3(0,held==B::Bow?0.f:1.5f,0),
+                false,arrow_damage,false,false,Rime_Archer::Arrow_Mark::None,
+                retained?Arrow_Recovery::No_Item:Arrow_Recovery::Normal,
+                ember?Ember_Arrow::Shot::Player_Bow:Ember_Arrow::Shot::None);
+            if(ok)retained_shot=retained;
+            return ok;
         };
         const bool committed=held==B::Bow
-            ?actor.inventory.use_first_ammo_after_commit(B::Bow,B::Arrow,Arrow_Ammo::arrow,publish)
+            ?actor.inventory.use_bow_ammo_after_commit(Arrow_Ammo::arrow,publish)
             :actor.inventory.use_selected_after_commit(held,[&]{return publish(Item_Stack{held,1});});
         if(committed){
             m_next_projectile_tick=input.tick+(held==B::Bow?10:5);
+            if(held==B::Bow&&std::getenv("OPTICRAFT_CMDFILE"))try{
+                LOG_INFO("[Strong Draw] Bow released level="+std::to_string(draw_level)
+                    +" draw="+std::to_string(bow_power)+" raw="+std::to_string(arrow_damage));
+                if(retained_shot)LOG_INFO("[Second Flight] Arrow template retained");
+            }catch(...) {}
             if(survival&&held==B::Bow&&actor.inventory.damage_selected_tool(1))
                 actor.audio.play(Audio::Sound::ToolBreak,{},.8f,3,true);
             actor.audio.play(Audio::Sound::Throw,eye,.8f,2);

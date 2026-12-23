@@ -15,6 +15,7 @@
 
 #include "world/chunks/Chunk.h"
 #include "world/storage/Region_File.h"
+#include "world/storage/Checkpoint_Chunk_Overlay.h"
 #include "world/lighting/Light_Save_Certificate.h"
 
 #include <atomic>
@@ -53,10 +54,19 @@ public:
     bool enqueue_write(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
                        const Chunk_Block_Grid& blocks);
 
+    enum class Live_Write_State : uint8_t { Pending, Durable, Superseded, Failed };
+    struct Live_Write_Receipt {
+        std::atomic<Live_Write_State> state{Live_Write_State::Pending};
+    };
+    using Live_Write_Receipt_Ptr=std::shared_ptr<Live_Write_Receipt>;
     // Simulation path: the optional immutable light snapshot is already computed.
-    // A rejected certificate never prevents saving authored blocks.
+    // A rejected certificate never prevents saving authored blocks. An optional
+    // receipt acknowledges this exact accepted snapshot after its region flush,
+    // or marks it superseded when a later snapshot takes ownership.
+    // Receipts are single-use; a rejected admission never takes ownership.
     bool enqueue_live_write(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
-        const Chunk_Block_Grid& blocks, Light_Save_Certificate::Snapshot_Ptr light);
+        const Chunk_Block_Grid& blocks, Light_Save_Certificate::Snapshot_Ptr light,bool nonblocking=false,
+        Live_Write_Receipt_Ptr receipt={});
 
     // One optional checkpoint slot. It is not an authored pending write and
     // never becomes a source of block data for readers.
@@ -67,32 +77,48 @@ public:
     // отклоняются, но публикация сгенерированного чанка продолжается.
     bool enqueue_procedural_write(const std::shared_ptr<Region_File>& region,
                                   const Region_File::Key& key, const Chunk_Block_Grid& blocks,
-                                  Initial_Sky_Cache::Snapshot initial_sky = {});
+                                  Initial_Sky_Cache::Snapshot initial_sky = {},bool nonblocking=false);
     class Procedural_Write_Pause {
         Chunk_IO& io_;
-        explicit Procedural_Write_Pause(Chunk_IO& io) : io_(io) {
-            std::lock_guard lock(io_.m_mutex);
-            ++io_.m_procedural_pauses;
-        }
+        const bool discard_optional_;
+        explicit Procedural_Write_Pause(Chunk_IO& io,bool discard_optional);
         friend class Chunk_IO;
     public:
         Procedural_Write_Pause(const Procedural_Write_Pause&) = delete;
         Procedural_Write_Pause& operator=(const Procedural_Write_Pause&) = delete;
-        ~Procedural_Write_Pause() {
-            std::lock_guard lock(io_.m_mutex);
-            --io_.m_procedural_pauses;
-        }
+        ~Procedural_Write_Pause();
     };
-    [[nodiscard]] Procedural_Write_Pause pause_procedural_writes() {
-        return Procedural_Write_Pause(*this);
+    // Blocking/manual checkpoint preserves previously admitted optional writes.
+    // Background capture may abandon reproducible, not-yet-started cache work.
+    [[nodiscard]] Procedural_Write_Pause pause_procedural_writes(bool discard_optional=false) {
+        return Procedural_Write_Pause(*this,discard_optional);
     }
 
     // Known saved/pending OR storage unavailable; false only for confirmed absence.
     bool has_saved(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
+    Region_File::Admission try_admission(const std::shared_ptr<Region_File>& region,const Region_File::Key& key);
+    uint64_t visual_author_epoch()const noexcept{return m_visual_author_epoch.load(std::memory_order_acquire);}
+    // Proof is owned by one immutable ordered record list, never reused for another list.
+    std::optional<uint64_t> try_visual_records_mask(const std::shared_ptr<Region_File>& region,
+        std::span<const Chunk_Residency::Visual_Record> records,uint64_t& authorProof,uint64_t& authorMask);
+    Chunk_Residency::Visual_Validation try_visual_records(const std::shared_ptr<Region_File>& region,
+        std::span<const Chunk_Residency::Visual_Record> records,uint64_t* authorProof=nullptr);
+    bool try_has_saved(const std::shared_ptr<Region_File>& region,const Region_File::Key& key){
+        return region&&try_admission(region,key)!=Region_File::Admission::Absent;
+    }
+    bool try_confirm_unsaved(const std::shared_ptr<Region_File>& region,const Region_File::Key& key){
+        return try_admission(region,key)==Region_File::Admission::Absent;
+    }
+    bool try_confirm_recovery_snapshot(const std::shared_ptr<Region_File>& region,const Region_File::Key& key){
+        return try_admission(region,key)==Region_File::Admission::Recovery;
+    }
     // Unlike !has_saved, unavailable/unopened storage is not an absence proof.
     // Caller must already exclude new producers for this key.
     bool confirm_recovery_snapshot(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
     bool confirm_unsaved(const std::shared_ptr<Region_File>& region, const Region_File::Key& key);
+    bool try_confirm_unsaved_column(const std::shared_ptr<Region_File>& region,int x,int z,int min_y,int max_y);
+    // Visual-only, not a procedural generation/promotion admission proof.
+    bool try_confirm_visual_column(const std::shared_ptr<Region_File>& region,int x,int z,int min_y,int max_y);
 
     // Owner revalidation after worker handoff. No disk lock, wait or IO.
     bool try_light_optics(const std::shared_ptr<Region_File>& region,
@@ -124,10 +150,13 @@ public:
     void read_batch(const std::shared_ptr<Region_File>& region,
                     const std::vector<Region_File::Key>& keys, std::vector<uint32_t>& stages,
                     std::vector<Resolved_Block_Light_Cache::Snapshot>* resolved=nullptr,
-                    std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky=nullptr);
+                    std::vector<Resolved_Sky_Light_Cache::Snapshot>* sky=nullptr,
+                    std::vector<uint8_t>* procedural_cache=nullptr);
 
     // Ждёт текущую очередь и одну попытку повтора ошибок; false — есть несохранённые снимки.
     bool drain();
+    // Parked owner captures only latest mandatory snapshots; leaves queue untouched.
+    bool capture_pending_checkpoint(const std::filesystem::path& root,Checkpoint_Chunk_Overlay& out,bool* busy=nullptr);
 
 private:
     struct Write_Item {
@@ -139,6 +168,7 @@ private:
         Light_Save_Certificate::Snapshot_Ptr live_light;
         Light_Save_Certificate::Encoded certified;
         bool certification_done = false;
+        Live_Write_Receipt_Ptr receipt;
     };
 
     struct Pending_Key {
@@ -161,7 +191,8 @@ private:
     bool enqueue_write_impl(const std::shared_ptr<Region_File>& region, const Region_File::Key& key,
                             const Chunk_Block_Grid& blocks, bool procedural,
                             Initial_Sky_Cache::Snapshot initial_sky = {}, bool live_write=false,
-                            Light_Save_Certificate::Snapshot_Ptr live_light={});
+                            Light_Save_Certificate::Snapshot_Ptr live_light={},bool nonblocking=false,
+                            Live_Write_Receipt_Ptr receipt={});
     void writer_loop();
     static uint64_t pack(uint32_t tag, uint32_t index) {
         return (static_cast<uint64_t>(tag) << 32) | index;
@@ -192,7 +223,12 @@ private:
     std::vector<Write_Item> m_failed; // latest uncommitted snapshots retain their write stages
     std::vector<uint32_t> m_read_free; // dedicated read reserve, protected by m_stage_wait_mutex
     size_t m_procedural_pauses = 0; // protected by m_mutex
+    std::atomic<size_t> m_discard_optional_pauses{0}; // writer checks between groups, never interrupts IO
+    void discard_queued_optional_locked(size_t& dropped,bool& light_dropped);
+    size_t m_procedural_stages=0; // includes queued, failed and in-flight cache writes
+    bool procedural_capacity_locked()const noexcept;
     bool m_retry_failed = false;
+    std::atomic<uint64_t> m_visual_author_epoch{1}; // before potentially authored queue mutation
     uint64_t m_write_admission_epoch = 0; // queue mutex, for two-phase disk proof
     struct Pending_Value {
         uint32_t stage;

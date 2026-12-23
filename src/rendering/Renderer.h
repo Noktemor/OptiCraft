@@ -14,10 +14,13 @@
 #include <map>
 #include <cstdint>
 #include <vector>
+#include <span>
+#include "world/decoration/Wall_Map_Visual.h"
 #include <memory>
 #include <unordered_map>
 #include <glm/glm.hpp>
 #include "rendering/Shader.h"
+#include "rendering/weather/Wet_Surface.h"
 #include "rendering/Chunk_Cache_Inbox.h"
 #include "world/chunks/Chunk.h"
 #include "world/chunks/Chunk_Manager.h"
@@ -35,11 +38,14 @@ private:
     Shader* m_occlusion_shader_ptr = nullptr;
     Shader* m_mob_shader_ptr = nullptr;
     Shader* m_item_shader_ptr = nullptr;
+    glm::vec4 m_water_fog{0};
     Texture m_sun_texture;
     Texture m_moon_texture;
     Texture m_cloud_texture;
     unsigned int m_item_vao = 0;
     unsigned int m_item_vbo = 0;
+    unsigned int m_wall_map_texture = 0;
+    Wall_Map_Visual::Upload_Slots m_wall_map_upload;
     size_t m_item_vbo_capacity = 0; // в вершинах
     unsigned int m_sky_quad_vao = 0;
     unsigned int m_sky_quad_vbo = 0;
@@ -177,6 +183,7 @@ private:
     void submit_gpu_batch(const std::vector<const Renderable_Chunk*>& batch);
     // Дозагрузка чанков кадра и GPU-driven culling: CPU передаёт только кандидатов/AABB,
     // compute shader на видеокарте строит visibility masks и indirect draw/task-команды.
+    void prepare_gpu_residency(const std::vector<const Renderable_Chunk*>& opaque_order, bool loading=false);
     void prepare_gpu_frame(const std::vector<const Renderable_Chunk*>& opaque_order,
                            bool spectator, const glm::vec3& camera_position,
                            const glm::mat4& view_projection);
@@ -463,7 +470,7 @@ private:
     size_t m_gpu_order_capacity = 0;        // записей
     size_t m_gpu_cmd_capacity = 0;          // команд
     size_t m_gpu_cmd_meta_capacity_bytes = 0;
-    struct Gpu_Cull_Stats_Readback { unsigned int buffer = 0; GLsync fence = nullptr; bool pending = false; bool fence_failure_logged = false; };
+    struct Gpu_Cull_Stats_Readback { uint64_t trace_frame=0; unsigned int buffer = 0; GLsync fence = nullptr; bool pending = false; bool fence_failure_logged = false; };
     std::array<Gpu_Cull_Stats_Readback, 3> m_gpu_cull_stats_readbacks{};
     size_t m_gpu_cull_stats_write = 0;
     uint64_t m_gpu_readback_serial = 0; // never reset on world/cache changes
@@ -604,7 +611,12 @@ public:
     bool initialize(const std::string& blocks_atlas_name = "blocks_main");
 
     void clear_screen(float r, float g, float b, float a = 1.0f);
+    void set_water_fog(const glm::vec4& water) {m_water_fog=water;}
 
+    // During world loading, run the same nonblocking GPU mesher without
+    // drawing terrain or touching the simulation/collision gate.
+    bool prebuild_loading_meshes(const std::vector<Renderable_Chunk>& chunks,
+                                 uint64_t cache_revision,glm::vec3 eye);
     void render_chunks(const std::vector<Renderable_Chunk>& chunks,
                        std::uint64_t cache_revision,
                        const glm::mat4& view,
@@ -616,7 +628,10 @@ public:
                        glm::vec3 fog_color = glm::vec3(0.55f, 0.75f, 0.95f),
                        glm::vec3 sun_direction = glm::vec3(0.35f, 0.85f, 0.25f),
                        bool enable_fog = true,
-                       glm::vec4 solar_light = glm::vec4(0.f));
+                       glm::vec4 solar_light = glm::vec4(0.f),
+                       glm::vec2 cloud_frame = glm::vec2(0.f),
+                       const Wet_Surface::Frame& wet = {},
+                       std::span<const glm::ivec4> chest_clip = {});
 
     // Рисует солнце и луну как billboard-диски в небе (процедурный шейдер, без текстуры —
     // см. assets/shaders/sky_object_*.glsl). Вызывать ДО render_chunks — рисуется без записи
@@ -634,7 +649,8 @@ public:
                   float moon_darkness,
                   float animation_time,
                   float sky_brightness,
-                  float cloudiness);
+                  float cloudiness,
+                  float lightning_flash = 0.f);
 
     // Выпавшие предметы (см. entities/Dropped_Item.h): вершины уже в мировых координатах,
     // пересобираются каждый кадр (предметы крутятся), поэтому VBO динамический.
@@ -643,7 +659,8 @@ public:
                               const glm::mat4& projection,
                               float ambient_intensity,
                               const glm::vec3& light_viewer=glm::vec3(0),
-                              const glm::vec4& held_light=glm::vec4(0));
+                              const glm::vec4& held_light=glm::vec4(0),bool translucent=false,
+                              std::span<const Wall_Map_Visual::Tile_Ptr> wall_maps={});
 
     // Шейдер мобов (skinning) — см. assets/shaders/mob_vertex.glsl / mob_fragment.glsl
     // и src/mobs/Mob.cpp. Нужен вызывающему коду (Game), чтобы передать его в Mob::render().

@@ -1,3 +1,6 @@
+#include "rendering/Beacon_Arrow_Outline.h"
+#include "rendering/Lightning_Bolt_Visual.h"
+#include "utils/profiling/Mesh_Trace.h"
 #include "utils/profiling/Profiler.h"
 #include "core/game/Game.h"
 #include "world/blocks/Sign_Visual.h"
@@ -5,6 +8,9 @@
 
 #include "mobs/Effect_Particles.h"
 #include "rendering/Torch_Particles.h"
+#include "rendering/Mob_Fire_Visual.h"
+#include "physics/Liquid_Physics.h"
+#include "rendering/atlas/Atlas_Registry.h"
 #include "utils/configs/Config_Camera.h"
 #include "utils/configs/Config_Capture.h"
 #include "utils/configs/Config_Effects.h"
@@ -19,6 +25,8 @@
 #include "world/decoration/Item_Frame_Mesh.h"
 #include "world/logic/Copper_Wire_Visual.h"
 #include "world/structures/Beacon_Mesh.h"
+#include "entities/effects/Festival_Light_Visual.h"
+#include "rendering/Heathwatch_Rune_Visual.h"
 #include "world/transport/Rail_Cart_Mesh.h"
 #include <algorithm>
 #include <chrono>
@@ -63,7 +71,8 @@ bool Game::is_camera_underwater(const glm::vec3& eye) const {
         static_cast<int>(std::floor(eye.y)),
         static_cast<int>(std::floor(eye.z))
     );
-    return get_block_props(block).state == Block_State::Liquid;
+    return get_block_props(block).state == Block_State::Liquid ||
+           Liquid_Physics::point_in_water(*m_chunk_manager_ptr,eye);
 }
 
 void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
@@ -76,6 +85,12 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     if (!render_frame) return;
     const auto& frame_view = render_frame->game;
     if (!frame_view) return;
+    if(m_loading_handoff_pending){
+        m_loading_handoff_pending=false;
+        if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_handoff_render",
+            bool(frame_view->far_horizon),frame_view->far_horizon?frame_view->far_horizon->coveredColumns:0,
+            frame_view->far_horizon?frame_view->far_horizon->cells.size():0,bool(frame_view->far_saved));
+    }
     const auto& player_frame = frame_view->player;
     if(render_panels) {
         const auto& ui=frame_view->ui;
@@ -91,7 +106,11 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     glm::vec3 sky_color = env.sky_color;
     const float vkDaylight=env.daylight;
     if(vulkan && env.overworld)sky_color*=glm::mix(0.37f,1.0f,vkDaylight);
-    if (!vulkan) m_renderer_ptr->clear_screen(sky_color.r, sky_color.g, sky_color.b);
+    if (!vulkan) {
+        m_renderer_ptr->set_water_fog(env.water_fog);
+        const auto background=env.water_fog.w>0.f?glm::vec3(env.water_fog):sky_color;
+        m_renderer_ptr->clear_screen(background.r,background.g,background.b);
+    }
 
     const float aspect_ratio = static_cast<float>(m_window_ptr->get_width()) /
                                static_cast<float>(m_window_ptr->get_height());
@@ -114,7 +133,22 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     const glm::vec3 camera_front=m_camera_ptr->get_front(),
                     camera_up=m_camera_ptr->get_up(), camera_right=m_camera_ptr->get_right();
     const auto view=glm::lookAt(camera_position,camera_position+camera_front,camera_up);
-    const auto projection=m_camera_ptr->get_projection_matrix(aspect_ratio);
+    const auto projection=frame_view->far_horizon?
+        glm::perspective(glm::radians(m_camera_ptr->get_fov()),aspect_ratio,m_camera_ptr->get_near_clip(),
+                         std::max(m_camera_ptr->get_far_clip(),Chunk_Residency::far_horizon_projection)):
+        m_camera_ptr->get_projection_matrix(aspect_ratio);
+    m_rain_mesh.clear();
+    if(!frame_view->rain_columns.empty()&&!(render_frame->entities&&render_frame->entities->camera_underwater)){
+        const double seconds=std::chrono::duration<double>(render_now.time_since_epoch()).count();
+        Rain_Visual::append_mesh(m_rain_mesh,frame_view->rain_columns,camera_position,camera_right,
+            std::fmod(seconds,36000.0),env.daylight);
+    }
+    // Dust shares the existing depth-tested, translucent rain batch; rooms
+    // without sampled torch-lit air publish no vertices.
+    Cave_Dust::append(m_rain_mesh,frame_view->cave_dust,camera_position,camera_right,camera_up);
+    Cave_Drips::append(m_rain_mesh,frame_view->cave_drips,camera_position,camera_right);
+    Crown_Flecks::append(m_rain_mesh,frame_view->crown_flecks,camera_position,camera_right,camera_up);
+    Shore_Fireflies::append(m_rain_mesh,frame_view->shore_fireflies,camera_position,camera_right,camera_up);
     // Both backends acquire retained world data; OpenGL receives immutable
     // mesh versions and Vulkan receives coordinate-only membership.
     const auto& world_frame = render_frame->world;
@@ -159,7 +193,10 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
            chunk_source->worldGeneration==world_frame->world_generation &&
            chunk_source->chunkSetEpoch==world_frame->chunk_set_epoch &&
            chunk_source->worldGeneration==m_vulkan_feed_lifecycle.generation())
-            m_vulkan_chunk_feed.acceptPreparedFrame(*chunk_source,env.dimension_id,packets);
+            {
+                if(Mesh_Trace::on())Mesh_Trace::event("vk_feed",chunk_source->chunks.size(),packets);
+                m_vulkan_chunk_feed.acceptPreparedFrame(*chunk_source,env.dimension_id,packets);
+            }
     }
     const auto heldBlock=static_cast<Block_Types>(player_frame.selected_block);
     const auto emission=Block_Registry::get_instance().get_properties(heldBlock).light_emission;
@@ -168,14 +205,21 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     const glm::vec4 objectHeldLight{heldLight[0],heldLight[1],heldLight[2],heldLight[3]};
     // Publish daylight and night vision once; both backends apply the same
     // sky scaling while the block channel stays independent of time.
-    const float worldLightAmbient=terrain_ambient(
+    float worldLightAmbient=terrain_ambient(
         env.ambient*(env.overworld?glm::mix(0.32f,1.0f,env.daylight):1.0f),player_frame.night_vision_floor);
+    // Negative codes carry a render-only dimension bounce without adding a
+    // Vulkan push constant. The existing positive night-vision tiers take priority.
+    if(player_frame.night_vision_floor<=0.f && (env.nether || env.end))
+        worldLightAmbient=-(env.end?4.f:2.f)-std::clamp(worldLightAmbient,0.f,1.f);
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
     if (m_vulkan_game_mirror) {
+        m_vulkan_game_mirror->submitSurfacePreview(frame_view->surface_preview);
+        m_vulkan_game_mirror->submitFarHorizon(frame_view->far_horizon,env.visual_distance,frame_view->far_horizon_window);
+        m_vulkan_game_mirror->submitFarSaved(frame_view->far_saved);
         m_vulkan_game_mirror->setWorld(projection * view,sky_color,camera_position,
             worldLightAmbient,
-            Visual_Render_Distance::fog_end(env.visual_distance,frame_view->far_clip),
-            env.overworld?env.sun_direction:glm::vec3(0.0f),heldLight);
+            frame_view->far_horizon?frame_view->far_clip*.94f:Visual_Render_Distance::fog_end(env.visual_distance,frame_view->far_clip),
+            env.overworld?env.sun_direction:glm::vec3(0.0f),heldLight,env.water_fog);
         // Point lights are captured by the world owner, not probed from the
         // Chunk_Manager while Vulkan prepares a frame.
         static const std::vector<Chunk_Manager::Visual_Block_Light> empty_world_lights;
@@ -187,6 +231,7 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
             localLights[i].colorIntensity=nearby[i].color_intensity;
         }
         m_vulkan_game_mirror->setSceneLights({localLights.data(),lightCount});
+        m_vulkan_game_mirror->setWetSurface(frame_view->wet_surface);
         constexpr float strengths[Config::vignette_level_count]={0.0f,0.17f,0.34f,0.55f};
         m_vulkan_game_mirror->setPostSettings(m_options.aa_mode,m_options.film_grain*Config::film_grain_max_amplitude);
         m_vulkan_game_mirror->setVignetteStrength(strengths[std::clamp(m_options.vignette_level,0,Config::vignette_level_count-1)]);
@@ -198,7 +243,7 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
                 env.moon_illumination,
                 float(frame_view->simulation_tick)*0.05f,
                 env.daylight,
-                env.cloudiness);
+                env.cloudiness,env.lightning_flash);
         }
         // Liquids animate even where there are no sun or moon draw calls.
         m_vulkan_game_mirror->setSceneTime(float(frame_view->simulation_tick)*.05f);
@@ -207,6 +252,51 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     }
 #endif
     m_dropped_items_mesh.clear();
+    // Replace only the resident cells that actually added animated geometry.
+    // A closed chest takes the unmodified terrain path, with no dynamic mesh.
+    std::array<glm::ivec4,4> chest_cells{};
+    size_t chest_count=0;
+    std::vector<Chunk_Vertex> opaque_accessories;
+    const auto topBlocked=[](const Chest_Lid_Visual::Pose& pose) {
+        const auto type=pose.neighbors[Block_Face::pos_y].type;
+        // Keep the existing ability to inspect inventory below a solid block.
+        // Only visual motion is stopped; the lid cannot clip through the roof.
+        return type!=Block_Types::Air && get_block_props(type).is_solid;
+    };
+    std::array<bool,4> moving{};
+    for(size_t i=0;i<frame_view->chest_lid_count;++i) {
+        const auto& pose=frame_view->chest_lids[i];
+        bool blocked=topBlocked(pose);
+        if(!blocked&&Chest_Visual::joined(pose.meta)){
+            const auto axis=Chest_Visual::along_x(Chest_Visual::facing(pose.meta))?0:2;
+            auto paired=pose.cell;
+            paired[axis]+=Chest_Visual::half(pose.meta)?-1:1;
+            // A double lid is one assembly; an obstruction on either half
+            // stops both regardless of the inventory half selected.
+            for(size_t j=0;j<frame_view->chest_lid_count;++j)
+                if(frame_view->chest_lids[j].cell==paired)
+                    blocked|=topBlocked(frame_view->chest_lids[j]);
+        }
+        moving[i]=!blocked&&Chest_Lid_Visual::openness(pose,entity_alpha)>0.f;
+    }
+    for(size_t i=0;i<frame_view->chest_lid_count;++i)if(moving[i]){
+        auto pose=frame_view->chest_lids[i];
+        // A neighboring closed chest may have lost a hidden face against this
+        // cube too. Restore it unless that neighbor is itself being replaced.
+        for(size_t j=0;j<frame_view->chest_lid_count;++j)if(i!=j&&moving[j]){
+            const auto offset=frame_view->chest_lids[j].cell-pose.cell;
+            for(size_t f=0;f<Chest_Lid_Visual::direction.size();++f)
+                if(offset==Chest_Lid_Visual::direction[f])pose.neighbors[f]={};
+        }
+        if(Chest_Lid_Visual::append(opaque_accessories,pose,entity_alpha))
+            chest_cells[chest_count++]={pose.cell,static_cast<int>(pose.type)};
+    }
+    for(const auto& armor:frame_view->horse_barding)
+        Horse_Barding_Visual::append(opaque_accessories,armor,entity_alpha);
+    const std::span<const glm::ivec4> chest_clip(chest_cells.data(),chest_count);
+#if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
+    if(m_vulkan_game_mirror)m_vulkan_game_mirror->setChestClip(chest_clip);
+#endif
     // The copper overlay is a simulation-owned tick snapshot. No live
     // Logic_Manager or Chunk_Manager access is allowed during rendering.
     const uint64_t copper_tick=entity_frame?entity_frame->simulation_tick:0;
@@ -234,10 +324,45 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     const float particle_seconds=(float(frame_view->simulation_tick%120000u)+entity_alpha)*.05f;
     for(const auto& torch:frame_view->torch_flames)
         Torch_Particles::append(m_dropped_items_mesh,torch,camera_right,camera_up,particle_seconds);
+    if(frame_view->lightning){
+        const auto& bolt=*frame_view->lightning;
+        Lightning_Bolt_Visual::append(m_dropped_items_mesh,bolt.impact,bolt.shape_seed,bolt.strength,camera_position,camera_right);
+    }
+    for(const auto& light:frame_view->festival_lights.flights())
+        Festival_Light_Visual::append(m_dropped_items_mesh,light,frame_view->simulation_tick,entity_alpha,
+                                     camera_position,camera_right,camera_up);
+    if(entity_frame){
+        unsigned used=0;
+        for(const auto& e:entity_frame->mob_effects)if(e.heathwatch_mark!=Heathwatch_Weaver::Mark::None){
+            const auto d=e.feet-camera_position;
+            if(glm::dot(d,d)>46.f*46.f)continue;
+            Heathwatch_Rune_Visual::append(m_dropped_items_mesh,e.feet,e.height,e.heathwatch_mark,camera_position,particle_seconds,e.radius);
+            if(++used==Heathwatch_Rune_Visual::budget)break;
+        }
+    }
+    if(entity_frame&&std::ranges::any_of(entity_frame->mob_effects,[](const auto& e){return e.daylight_fire;})){
+        if(const auto* atlas=Atlas_Registry::get_instance().get_atlas("blocks_main")){
+            std::array<glm::vec4,Mob_Fire_Visual::frames> tiles{};
+            bool any=false;
+            for(unsigned i=0;i<tiles.size();++i)if(atlas->has_sprite(Mob_Fire_Visual::names[i])){
+                tiles[i]=atlas->get_uv_coords(Mob_Fire_Visual::names[i]);any=true;
+            }
+            if(any){
+                unsigned used=0;
+                for(const auto& source:entity_frame->mob_effects)if(source.daylight_fire){
+                    const auto distance=source.feet-camera_position;
+                    if(glm::dot(distance,distance)>64.f*64.f)continue;
+                    Mob_Fire_Visual::append(m_dropped_items_mesh,source.feet,source.height,source.radius*2.f,
+                        camera_position,camera_right,particle_seconds,tiles);
+                    if(++used==Mob_Fire_Visual::budget)break;
+                }
+            }
+        }
+    }
     Effect_Particles effect_particles(m_dropped_items_mesh,view,float(frame_view->simulation_tick%120000u)*.05f);
     if (!vulkan) {
 
-    if (!env.nether && !env.end) {
+    if (!env.nether && !env.end && env.water_fog.w<=0.f) {
         m_renderer_ptr->draw_sky(
             camera_position,
             camera_right,
@@ -251,14 +376,19 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
             env.moon_darkness,
             float(frame_view->simulation_tick) * 0.05f,
             env.daylight,
-            env.cloudiness
+            env.cloudiness,env.lightning_flash
         );
     }
 
     // Мобы рисуются между непрозрачным миром и водой (см. before_liquid в Renderer::render_chunks),
     // чтобы вода закрывала их, когда они под поверхностью.
-    const auto draw_mobs = [this, &view, &projection,&effect_particles,&player_frame,&env,&entity_frame,&frame_view,&player_model_offset,&camera_position,&objectHeldLight,worldLightAmbient,entity_alpha]() {
+    const auto draw_mobs = [this, &view, &projection,&effect_particles,&player_frame,&env,&entity_frame,&frame_view,&player_model_offset,&camera_position,&objectHeldLight,&opaque_accessories,worldLightAmbient,entity_alpha]() {
+        if(!opaque_accessories.empty())
+            m_renderer_ptr->render_dropped_items(opaque_accessories,view,projection,
+                worldLightAmbient,camera_position,objectHeldLight);
         if (Shader* mob_shader = m_renderer_ptr->get_mob_shader()) {
+            mob_shader->use();
+            mob_shader->set_vec4("water_fog",env.water_fog);
             if(entity_frame) {
                 for(const auto& draw:entity_frame->gl_mob_draws) {
                     Mob::render_gl_draw(draw,*mob_shader,view,projection,worldLightAmbient,nullptr,entity_alpha,camera_position,objectHeldLight);
@@ -271,6 +401,9 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
                 const auto transform=glm::translate(glm::mat4(1.f),player_model_offset)*frame_view->player_model->world.transform;
                 Mob::render_gl_draw(frame_view->player_model->world,*mob_shader,view,projection,worldLightAmbient,&transform,1.f,camera_position,objectHeldLight);
             }
+            // The same program serves inventory previews, which are never underwater.
+            mob_shader->use();
+            mob_shader->set_vec4("water_fog",glm::vec4(0.f));
         }
     };
     glm::vec4 solar_light(0.f);
@@ -283,13 +416,15 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     m_renderer_ptr->render_chunks(renderable, world_frame ? world_frame->gl_cache_revision : 0, view, projection,
                                   worldLightAmbient, player_frame.spectator, draw_mobs,
                                   camera_position, sky_color,
-                                  env.overworld?env.sun_direction:glm::vec3(0), true, solar_light);
+                                  env.overworld?env.sun_direction:glm::vec3(0), true, solar_light,
+                                  {float(frame_view->simulation_tick)*.05f,env.overworld?env.cloudiness:0.f},frame_view->wet_surface,chest_clip);
 
     // Выпавшие предметы: одна динамическая геометрия на все, тем же атласом, что и блоки.
     if (entity_frame)
         Dropped_Item_Manager::build_visual_mesh(m_dropped_items_mesh, entity_frame->dropped_items,entity_alpha);
     m_renderer_ptr->render_dropped_items(m_dropped_items_mesh,view,projection,
-                    worldLightAmbient,camera_position,objectHeldLight);
+                    worldLightAmbient,camera_position,objectHeldLight,false,frame_view->wall_map_tiles);
+    m_renderer_ptr->render_dropped_items(m_rain_mesh,view,projection,worldLightAmbient,camera_position,{},true);
 
     } // legacy GL world, entities and dropped-item passes
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)
@@ -317,14 +452,16 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
         }
         if (entity_frame)
             Dropped_Item_Manager::build_visual_mesh(m_dropped_items_mesh,entity_frame->dropped_items,entity_alpha);
-        m_vulkan_game_mirror->submitItems(m_dropped_items_mesh);
+        m_dropped_items_mesh.insert(m_dropped_items_mesh.end(),opaque_accessories.begin(),opaque_accessories.end());
+        m_vulkan_game_mirror->submitItems(m_dropped_items_mesh,frame_view->wall_map_tiles);
+        m_vulkan_game_mirror->submitRain(m_rain_mesh);
     }
 #endif
 
     // Подводный фильтр рисуется ДО виньетки, чтобы затемнение краёв ложилось
     // поверх синевы, а не наоборот.
-    if (entity_frame && entity_frame->camera_underwater) {
-        m_hud_ptr->draw_underwater_overlay(m_window_ptr->get_width(), m_window_ptr->get_height());
+    if (env.water_fog.w!=0.f) {
+        m_hud_ptr->draw_underwater_overlay(m_window_ptr->get_width(),m_window_ptr->get_height(),env.water_fog.w>0.f?.10f:.45f);
     }
 
     m_hud_ptr->draw_vignette(m_window_ptr->get_width(), m_window_ptr->get_height());
@@ -383,6 +520,24 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
         }
     }
     if (show_gameplay_hud) {
+        if(entity_frame&&frame_view->player.alive&&player_frame.survival){
+            unsigned shown=0;
+            for(const auto& e:entity_frame->mob_effects){
+                if(!e.beacon_body)continue;
+                const auto id=e.beacon_body->actor;
+                glm::vec3 offset(0.f);
+                const auto sample=[&](const auto& list){
+                    const auto item=std::ranges::find_if(list,[&](const auto& d){return d.motion.id==id;});
+                    if(item==list.end())return false;
+                    const auto p=item->motion.offset_at(entity_alpha);
+                    offset={p[0],p[1],p[2]};
+                    return true;
+                };
+                if(!sample(entity_frame->gl_mob_draws))sample(entity_frame->mob_draws);
+                if(m_hud_ptr->draw_beacon_outline(m_window_ptr->get_width(),m_window_ptr->get_height(),projection*view,*e.beacon_body,offset)&&
+                   ++shown>=Beacon_Arrow::max_markers_per_view)break;
+            }
+        }
         if(minimap && minimap->map) {
             if(!minimap->labels.empty()) m_hud_ptr->draw_waypoint_labels(m_window_ptr->get_width(),m_window_ptr->get_height(),projection*view,render_pose.feet,minimap->labels);
             m_hud_ptr->draw_minimap(m_window_ptr->get_width(),m_window_ptr->get_height(),*minimap->map);
@@ -407,7 +562,8 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
             m_hud_ptr->draw_crypt_tracker(m_window_ptr->get_width(),m_window_ptr->get_height(),*frame_view->crypt_tracker);
         m_hud_ptr->draw_crosshair(m_window_ptr->get_width(), m_window_ptr->get_height(),
                                   frame_view->target.hit.hit);
-        m_hud_ptr->draw_effect_status(m_window_ptr->get_width(),m_window_ptr->get_height(),player_frame.effects());
+        m_hud_ptr->draw_effect_status(m_window_ptr->get_width(),m_window_ptr->get_height(),
+                                      player_frame.effects(),player_frame.burn_ticks);
         if(frame_view->target.copper_signal.has_value())
             m_hud_ptr->draw_copper_signal(m_window_ptr->get_width(),m_window_ptr->get_height(),frame_view->target.copper_signal);
         if(player_frame.bow_charge>0.f||player_frame.drink_progress>0.f)m_hud_ptr->draw_action_progress(m_window_ptr->get_width(),m_window_ptr->get_height(),player_frame.bow_charge>0.f?player_frame.bow_charge:player_frame.drink_progress,glm::vec4(.35f,.75f,.95f,1.f));

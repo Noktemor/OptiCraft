@@ -81,6 +81,7 @@ public:
     using ReleaseNotice=std::function<void(uint32_t)>;
     StreamBatch take(uint32_t maxUploads,const Admission& admit={},const ReleaseNotice& onRelease={},bool interactiveOnly=false,bool nearbyFirst=false);
     [[nodiscard]] std::vector<uint32_t> liveSlotsSnapshot() const;
+    [[nodiscard]] std::vector<StreamResident> residentSnapshot() const;
     [[nodiscard]] std::optional<StreamResident> lookup(ChunkKey key) const;
     [[nodiscard]] std::optional<StreamResident> slotInfo(uint32_t slot) const;
     [[nodiscard]] uint32_t capacity() const noexcept { return maxResident_; }

@@ -56,7 +56,13 @@ int main(){
     Game_Player_Frame_Status status;
     check("default status has no effects and invisible body",status.effects().empty()&&!status.show_body());
     std::array<Effect_Slot,status_effect_count+1> source{};
-    for(unsigned i=0;i<source.size();++i)source[i]={static_cast<Status_Effect>(i%status_effect_count),float(i+1),int(i%4)};
+    for(unsigned i=0;i<source.size();++i){
+        const unsigned index=i%status_effect_count;
+        const auto effect=index<legacy_timed_status_count?static_cast<Status_Effect>(index):
+            index==legacy_timed_status_count?Status_Effect::Weakness:
+            index==legacy_timed_status_count+1?Status_Effect::Reef_Pressure:Status_Effect::Updraft;
+        source[i]={effect,float(i+1),(effect==Status_Effect::Reef_Pressure||effect==Status_Effect::Updraft)?0:int(i%4)};
+    }
     status.capture_effects(source);
     bool full=status.effects().size()==status_effect_count;
     for(unsigned i=0;i<status_effect_count;++i)full&=status.effects()[i].effect==source[i].effect&&status.effects()[i].remaining==source[i].remaining&&status.effects()[i].amplifier==source[i].amplifier;
@@ -82,8 +88,15 @@ int main(){
     stop.store(true,std::memory_order_release);for(auto& t:readers)t.join();
     check("4 readers, 20000 publications without mixed player state",!failed&&observations>0);
     check("last complete revision available",x.acquire()->simulation_tick==20000&&coherent(*x.acquire()));
+    // Crown alone is equipment; a dose keeps its timer without a second icon.
+    Game_Player_Frame_Status might_frame{};
+    const std::array<Effect_Slot,1> timed_might{{{Status_Effect::Strength,70.f,1}}};
+    might_frame.capture_effects(timed_might,true);
+    check("timed Strength suppresses duplicate crown label",might_frame.effects().size()==1&&might_frame.effects()[0].remaining==70.f&&might_frame.effects()[0].amplifier==1);
+    might_frame.capture_effects({},true);
+    check("crown-only Strength remains visible",might_frame.effects().size()==1&&might_frame.effects()[0].remaining<0.f);
 #else
-    for(const char* name:{"no snapshot before world publication","complete initial status","detached from mutable source","retained old snapshot unchanged","invalidation drops current","invalidation does not destroy retained status","new generation starts clean","default status has no effects and invisible body","bounded capture retains every supported effect","effect span owned by snapshot","empty capture clears visible effects","invisibility hides alive body","visible living body","dead body hidden","4 readers, 20000 publications without mixed player state","last complete revision available"}) check(name,false);
+    for(const char* name:{"no snapshot before world publication","complete initial status","detached from mutable source","retained old snapshot unchanged","invalidation drops current","invalidation does not destroy retained status","new generation starts clean","default status has no effects and invisible body","bounded capture retains every supported effect","effect span owned by snapshot","empty capture clears visible effects","invisibility hides alive body","visible living body","dead body hidden","4 readers, 20000 publications without mixed player state","last complete revision available","timed Strength suppresses duplicate crown label","crown-only Strength remains visible"}) check(name,false);
 #endif
     std::cout<<"RESULT "<<passed<<'/'<<total<<'\n';return passed!=total;
 }

@@ -18,6 +18,7 @@
 #include "mobs/Boss_Choreography.h"
 #include "mobs/Boss_State_Save.h"
 #include "mobs/Boss_Wave_Effect.h"
+#include "mobs/Rift_Watch.h"
 #include "mobs/Celestial_Death.h"
 
 class Chunk_Manager;
@@ -29,6 +30,7 @@ enum class Boss_Kind : uint8_t {
     Knight,
     Moon_Princess,
     Sun_Princess,
+    Rift_Watch,
     Count
 };
 
@@ -74,6 +76,7 @@ public:
     const std::string& name() const { return m_name; }
     const glm::vec3& get_position() const { return m_position; }
     float get_health() const { return m_health; }
+    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(get_max_health()),m_health+float(hp));}
     float get_max_health() const { return boss_stats(m_kind).max_health; }
     int active_parts() const;
     int max_active_parts() const {return m_kind==Boss_Kind::Moon_Princess && m_moon_daytime?8:4;}
@@ -97,11 +100,14 @@ public:
     Status_Effects& effects(){return m_effects;}
     const Status_Effects& effects() const{return m_effects;}
     bool is_dying() const { return m_dying; }
+    std::optional<Rift_Watch::Tell> rift_watch_tell() const noexcept;
     const std::optional<Player_Armor_View>& visible_armor() const {return m_visible_armor;}
     bool is_removable() const;
     bool death_loot_ready() const;
     void confirm_solar_blast();
     std::optional<Celestial_Death::Solar_Light> solar_death_light() const;
+
+    const Mob& beacon_visual() const noexcept {return m_mob;}
 
 private:
     struct Wind_Blade {
@@ -161,7 +167,7 @@ private:
     unsigned m_generic_combo_sequence = 0;
     unsigned m_generic_combo = 0;
     unsigned m_generic_hit_mask = 0;
-    glm::vec3 m_sun_focus{0.0f};
+    glm::vec3 m_sun_focus{0.0f},m_rift_focus{0.0f};
     int m_sun_active_hand = -1;
     int m_sun_aim_slot = -1;
     unsigned m_sun_contact_mask = 0;
@@ -189,6 +195,7 @@ private:
                      Chunk_Manager* chunks, Mob_Nav::System* navigation);
     void face_towards(const glm::vec3& target);
     Boss_Tick_Result update_stone_colossus(float dt, const Boss_Player_View& player, Chunk_Manager* chunks);
+    Boss_Tick_Result update_rift_watch(const Boss_Player_View&,Chunk_Manager*);
     Boss_Tick_Result update_shadow_stalker(float dt, const Boss_Player_View& player, Chunk_Manager* chunks);
     void cast_moon_blades(glm::vec3 target, glm::vec3 target_velocity, Chunk_Manager* chunks);
     void spawn_moon_blade(glm::vec3 origin, glm::vec3 direction, float scale, float speed, int damage);

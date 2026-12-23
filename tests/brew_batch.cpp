@@ -1,4 +1,8 @@
+#include "entities/player/Rotten_Flesh.h"
+#include "mobs/Classic_Hostile_Loot.h"
+#include "mobs/Spider_Eye_Loot.h"
 #include "world/crafting/Infusion.h"
+#include "entities/effects/Potion_Drink.h"
 #include "entities/effects/Lingering_Potion_Cloud.h"
 #include "entities/effects/Tipped_Arrow_Rules.h"
 #include "world/blocks/Block_Entity_Store.h"
@@ -13,7 +17,7 @@ using B=Block_Types;
 using E=Block_Entity_Type;
 namespace S=Block_Entity_Slots;
 Block_Registry::Block_Registry(){
-    m_properties.resize(1024);
+    m_properties.resize(1100);
     for(std::size_t i=1;i<m_properties.size();++i)m_properties[i].name="item"+std::to_string(i);
 }
 Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;}
@@ -63,7 +67,145 @@ int main(){
     restored.slots[S::infusion_reagent]={B::Glow_Shard,1};
     assert(!Infusion::tick(restored,20.f)&&restored.brew_charges==16&&restored.slots[S::infusion_reagent].count==1);
     assert(Infusion::batch_result(drink_variant(B::Potion_Speed),B::Rift_Crystal)==drink_variant(B::Potion_Speed_II));
+    assert(Infusion::batch_result(B::Alchemy_Base,B::Golden_Carrot)==drink_variant(B::Potion_Night));
+    assert(Infusion::reagent(B::Nether_Wart));
+    const auto dust=B::Glowstone_Dust;
+    assert(Infusion::reagent(dust));
+    assert(Infusion::batch_result(B::Healing_Draught,dust)==B::Healing_Draught_II);
+    assert(Infusion::batch_result(B::Harming_Splash,dust)==B::Harming_Splash_II);
+    assert(Infusion::batch_result(drink_variant(B::Potion_Poison),dust)==drink_variant(B::Potion_Poison_II));
+    assert(Infusion::batch_result(B::Potion_Jump,dust)==B::Potion_Jump_II);
+    assert(Infusion::batch_result(B::Potion_Regeneration,dust)==B::Potion_Regeneration_II);
+    assert(Infusion::batch_result(B::Potion_Speed,dust)==B::Potion_Speed_II);
+    assert(Infusion::batch_result(B::Potion_Night,dust)==B::Air);
+    assert(Infusion::batch_result(B::Alchemy_Base,dust)==B::Air);
+    assert(Infusion::batch_result(B::Healing_Draught_II,dust)==B::Air);
+    assert(Infusion::batch_result(extended_variant(B::Potion_Poison),dust)==B::Air);
+
+    assert(Infusion::batch_result(B::Water_Flask,B::Nether_Wart)==B::Alchemy_Base);
+    assert(Infusion::batch_result(B::Water_Flask,B::Nether_Ember)==B::Alchemy_Base);
+    assert(Infusion::batch_result(B::Alchemy_Base,B::Nether_Wart)==B::Air);
+
     assert(Infusion::batch_result(drink_variant(B::Potion_Speed_II),B::Glow_Shard)==B::Air);
+    {
+        const auto healing=*potion_of(B::Healing_Draught);
+        const auto strong=*potion_of(B::Healing_Splash_II);
+        assert(healing.instant()&&strong.instant()&&healing.duration==0.f);
+        assert(instant_health_delta(healing)==4&&instant_health_delta(healing,true)==-6);
+        assert(instant_health_delta(strong)==8&&instant_health_delta(strong,true)==-12);
+        assert(instant_health_delta(healing,false,.5f)==2&&instant_health_delta(strong,true,.5f)==-6);
+        assert(instant_health_delta(strong,true,0.f)==0);
+        assert(instant_health_delta(strong,false,std::numeric_limits<float>::quiet_NaN())==0);
+        assert(healing.effect!=Status_Effect::Regeneration);
+        assert(!is_potion(B::Glistering_Melon)&&!is_drinkable(B::Healing_Splash_II));
+        assert(drink_variant(B::Healing_Splash)==B::Healing_Draught);
+        assert(splash_variant(B::Healing_Draught_II)==B::Healing_Splash_II);
+        assert(lingering_variant(B::Healing_Splash_II)==B::Healing_Lingering_II);
+        assert(Infusion::batch_result(B::Healing_Draught_II,B::Glow_Shard)==B::Air);
+        assert(Infusion::reagent(B::Glistering_Melon));
+        assert(Infusion::batch_result(B::Healing_Splash,B::Glow_Shard)==B::Healing_Splash_II);
+
+        auto batch=Block_Entity::make(E::Infusion_Station);
+        batch.slots[S::infusion_fuel]={B::Cinder_Salt,1};
+        for(auto slot:S::infusion_vessels)batch.slots[slot]={B::Alchemy_Base,1};
+        const auto step=[&](B reagent,B result){
+            batch.slots[S::infusion_reagent]={reagent,1};
+            assert(!Infusion::tick(batch,.05f)&&Infusion::tick(batch,20.f));
+            assert(batch.slots[S::infusion_reagent].is_empty());
+            for(auto slot:S::infusion_vessels)assert(batch.slots[slot].type==result);
+        };
+        step(B::Glistering_Melon,B::Healing_Draught);
+        step(B::Glow_Shard,B::Healing_Draught_II);
+        step(B::Gunpowder,B::Healing_Splash_II);
+        assert(max_stack_for(B::Healing_Splash)==1&&max_stack_for(B::Healing_Draught)==1);
+
+        struct Patient{
+            Status_Effects status;
+            int hp=9;
+            bool is_alive()const{return hp>0;}
+            void heal(int n){hp=std::min(20,hp+n);}
+            void take_damage(int n){hp=std::max(0,hp-n);}
+            Status_Effects& effects(){return status;}
+        } patient;
+        patient.effects().apply(Status_Effect::Poison,5.f,0);
+        const auto original=patient.effects().serialize();
+        const auto success=[] {return true;};
+        assert(!Potion_Drink::consume(patient,B::Healing_Draught,[]{return false;}));
+        assert(!Potion_Drink::consume(patient,B::Healing_Splash,success));
+        assert(patient.hp==9&&patient.effects().serialize()==original);
+        assert(Potion_Drink::consume(patient,B::Healing_Draught,success)&&patient.hp==13);
+        assert(Potion_Drink::consume(patient,B::Healing_Draught_II,success)&&patient.hp==20);
+        assert(patient.effects().serialize()==original);
+        const auto harm=*potion_of(B::Harming_Draught);
+        const auto strong_harm=*potion_of(B::Harming_Splash_II);
+        assert(harm.instant()&&strong_harm.instant()&&harm.duration==0.f);
+        assert(instant_health_delta(harm)==-6&&instant_health_delta(harm,true)==4);
+        assert(instant_health_delta(strong_harm)==-12&&instant_health_delta(strong_harm,true)==8);
+        assert(instant_health_delta(strong_harm,false,.5f)==-6&&instant_health_delta(strong_harm,true,.5f)==4);
+        assert(instant_health_delta(strong_harm,false,0.f)==0);
+        assert(!Potion_Drink::consume(patient,B::Harming_Draught_II,[]{return false;})&&patient.hp==20);
+        assert(Potion_Drink::consume(patient,B::Harming_Draught,success,false)&&patient.hp==20);
+        assert(Potion_Drink::consume(patient,B::Harming_Draught_II,success)&&patient.hp==8);
+        assert(Potion_Drink::consume(patient,B::Harming_Draught_II,success)&&patient.hp==0);
+        assert(patient.effects().serialize()==original);
+        patient.effects().apply(Status_Effect::Instant_Damage,5.f,0);
+        assert(patient.effects().serialize()==original);
+        assert(!Potion_Drink::consume(patient,B::Healing_Draught,success)&&patient.hp==0);
+
+        const auto eye=B::Fermented_Spider_Eye;
+        assert(Infusion::reagent(eye)&&Infusion::reagent(B::Spider_Eye));
+        assert(Infusion::batch_result(B::Alchemy_Base,B::Spider_Eye)==drink_variant(B::Potion_Poison));
+        assert(Infusion::batch_result(B::Water_Flask,eye)==B::Weakness_Draught);
+        assert(Infusion::batch_result(B::Water_Flask,B::Spider_Eye)==B::Air);
+        assert(Infusion::batch_result(B::Healing_Draught,eye)==B::Harming_Draught);
+        assert(Infusion::batch_result(B::Healing_Splash_II,eye)==B::Harming_Splash_II);
+        assert(Infusion::batch_result(drink_variant(B::Potion_Poison_II),eye)==B::Harming_Draught_II);
+        assert(Infusion::batch_result(extended_variant(B::Potion_Poison),eye)==B::Harming_Splash);
+        assert(Infusion::batch_result(B::Harming_Draught_II,B::Glow_Shard)==B::Air);
+        assert(lingering_variant(B::Harming_Splash_II)==B::Harming_Lingering_II);
+        assert(max_stack_for(B::Harming_Draught)==1&&max_stack_for(B::Harming_Splash_II)==1);
+
+        for(auto slot:S::infusion_vessels)batch.slots[slot]={B::Alchemy_Base,1};
+        step(B::Spider_Eye,drink_variant(B::Potion_Poison));
+        step(eye,B::Harming_Draught);
+        step(B::Glow_Shard,B::Harming_Draught_II);
+        step(B::Gunpowder,B::Harming_Splash_II);
+        step(Infusion::glass,B::Harming_Draught_II);
+        for(int i=-1;i<=1;++i){
+            auto min=[&](int lo,int){return lo==-1?i:lo;};
+            auto max=[&](int lo,int hi){return lo==-1?i:hi;};
+            assert(Spider_Eye_Loot::count(min,0)==std::max(0,i));
+            assert(Spider_Eye_Loot::count(max,3)==i+3);
+        }
+    }
+    {
+        using namespace Classic_Hostile_Loot;
+        int successes=0;
+        for(int i=0;i<100;++i)successes+=Rotten_Flesh::causes_hunger(i);
+        assert(successes==80);
+        int calls=0;
+        auto below=[&](int lo,int hi){++calls;return hi==9999?249:lo;};
+        assert(zombie_rare(below,0,false)==B::Air&&calls==0);
+        assert(zombie_rare(below,0,true)==B::Iron_Ingot&&calls==2);
+        auto at=[&](int lo,int hi){return hi==9999?250:lo+1;};
+        assert(zombie_rare(at,0,true)==B::Air&&zombie_rare(at,1,true)==B::Carrot);
+        auto max_pick=[](int lo,int hi){return hi==9999?549:hi;};
+        auto end=[](int lo,int hi){return hi==9999?550:hi;};
+        assert(zombie_rare(max_pick,3,true)==B::Potato&&zombie_rare(end,3,true)==B::Air);
+        assert(count([](int lo,int){return lo;},3)==0&&count([](int,int hi){return hi;},3)==5);
+
+        Status_Effects hunger;
+        assert(hunger.deserialize("1 0 0 0 1 4 10 0")&&hunger.has(Status_Effect::Poison));
+        hunger.apply(Status_Effect::Hunger,30.f,0);
+        assert(std::abs(hunger.hunger_exhaustion(40.f)-3.f)<.0001f);
+        assert(hunger.hunger_exhaustion(std::numeric_limits<float>::quiet_NaN())==0);
+        Status_Effects restored_hunger;
+        assert(restored_hunger.deserialize(hunger.serialize())&&restored_hunger.has(Status_Effect::Hunger));
+        restored_hunger.update(29.f);
+        assert(std::abs(restored_hunger.hunger_exhaustion(2.f)-.1f)<.0001f);
+        restored_hunger.update(1.f);
+        assert(!restored_hunger.has(Status_Effect::Hunger)&&restored_hunger.hunger_exhaustion(1.f)==0.f);
+    }
     {
         auto preheated=Block_Entity::make(E::Infusion_Station);
         preheated.slots[S::infusion_fuel]={B::Cinder_Salt,1};

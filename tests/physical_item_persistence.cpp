@@ -100,7 +100,7 @@ static std::FILE* cookie_scratch(){
 }
 #endif
 #endif
-Block_Registry::Block_Registry(){m_properties.resize(1024);m_properties[302].shape=Block_Shape::Button;for(auto t:{B::Stone,B::Chest,B::Experience_Orb,B::Arrow,B::Rift_Coffer,static_cast<B>(302)}){auto& p=m_properties[static_cast<unsigned>(t)];p.name="registered";p.drop_id=-1;p.drop_count=1;p.drop_count_max=1;p.drop_chance=1.f;}}
+Block_Registry::Block_Registry(){m_properties.resize(1024);m_properties[302].shape=Block_Shape::Button;m_properties[unsigned(B::Bow)].max_durability=1024;for(auto t:{B::Stone,B::Chest,B::Experience_Orb,B::Arrow,B::Rift_Coffer,B::Bow,static_cast<B>(302)}){auto& p=m_properties[static_cast<unsigned>(t)];p.name="registered";p.drop_id=-1;p.drop_count=1;p.drop_count_max=1;p.drop_chance=1.f;}}
 Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;}
 bool Block_Registry::is_reserved(Block_ID) const{return false;}
 const Block_Properties& Block_Registry::get_properties(B t)const{return m_properties.at(static_cast<unsigned>(t));}
@@ -153,14 +153,15 @@ int main(){int passed=0,total=0;auto check=[&](bool b,const char* name){++total;
  for(int i=1;i<300;++i)check(m.spawn_thrown({B::Arrow,1},{0,1,0},{1,0,0}),"projectile admission");
  check(!m.spawn_thrown({B::Arrow,1},{0,1,0},{1,0,0}),"projectile-only cap");
  check(m.size()==1327,"no eviction at projectile cap");
- Item_Stack named{B::Stone,31,7,1,2,3,4,5,6,7,"special \"quoted\" name \\ path"};
+ Item_Stack named{B::Bow,1,7,1};named.custom_name="special \"quoted\" name \\ path";
+ named.enchant_mending=1;named.enchant_bow_force=5;
  m.spawn(named,{-12.123456f,55.25f,400.33f},{.125f,-3.25f,1.75f},.712345f);
  m.spawn_experience({2,4,6},11);
  auto snapshot=[](const Dropped_Item_Manager& d){std::ostringstream out;d.save(out);return out.str();};
  auto text=snapshot(m);check(text.starts_with("OC_DROPS 1 1030\n"),"only loot and XP saved");
  Dropped_Item_Manager loaded;std::istringstream in(text);check(loaded.load(in),"load snapshot");
  check(loaded.size()==1030,"projectiles not re-created");check(snapshot(loaded)==text,"exact serialized roundtrip");
- const auto& n=loaded.get_items()[1027];check(n.stack.custom_name==named.custom_name&&n.stack.damage==7&&n.stack.count==31&&n.stack.enchant_feather_falling==7,"complete metadata");
+ const auto& n=loaded.get_items()[1027];check(n.stack.custom_name==named.custom_name&&n.stack.damage==7&&n.stack.count==1&&n.stack.enchant_durability==1&&n.stack.enchant_mending==1&&n.stack.enchant_bow_force==5,"complete metadata");
  check(n.position==m.get_items()[1327].position&&n.velocity==m.get_items()[1327].velocity&&n.pickup_delay==m.get_items()[1327].pickup_delay&&n.phase==m.get_items()[1327].phase,"float state exact");
  check(loaded.get_items()[1028].experience+loaded.get_items()[1029].experience==11,"XP roundtrip");
  // Rest proofs describe live chunk instances, never persistent game state.
@@ -203,7 +204,7 @@ int main(){int passed=0,total=0;auto check=[&](bool b,const char* name){++total;
  std::cout<<"QUIET_ACTIVE_PROBES "<<probes<<" LOADED_KEYS "<<enumerated<<" OLD_ACTIVE_VISITS_LOWER_BOUND "<<20*sleeping.size()<<'\n';
  resident_keys.push_back({-1,0,0});resident_keys.push_back({1,0,0});
  check(refresh(sleeping)&&sleeping.get_items().size()==102&&sleeping.dormant_size()==9900,"wake two chunks including negative coordinate");
- bool exact=false;for(const auto& item:sleeping.get_items())if(item.stack.custom_name==named.custom_name)exact=item.stack.count==31&&item.stack.damage==7&&item.position.x==-.125f;
+ bool exact=false;for(const auto& item:sleeping.get_items())if(item.stack.custom_name==named.custom_name)exact=item.stack.count==named.count&&item.stack.damage==7&&item.stack.enchant_bow_force==5&&item.position.x==-.125f;
  check(exact,"wake retains exact metadata and position");
  resident_keys={{0,0,0}};check(refresh(sleeping)&&sleeping.get_items().size()==1,"park again without duplication");
  const auto stored=snapshot(sleeping);Dropped_Item_Manager reload;std::istringstream saved(stored);

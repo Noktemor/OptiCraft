@@ -1,6 +1,7 @@
 #pragma once
 #include "world/blocks/Block_Entity.h"
 #include "world/blocks/Record_Player.h"
+#include "world/logic/Book_Shelf.h"
 #include "world/crafting/Infusion.h"
 #include "world/crafting/Smelting.h"
 #include <algorithm>
@@ -143,8 +144,17 @@ inline bool insert_infusion(Item_Stack& source,Block_Entity& dst,Infusion_Face f
     }
     return false;
 }
+inline bool push_shelf(Block_Entity& src,Block_Entity& dst){
+    if(src.type!=Block_Entity_Type::Hopper||dst.type!=Block_Entity_Type::Scribe_Shelf||dst.slots.size()!=6)return false;
+    for(auto& item:src.slots)if(Book_Shelf::accepts(item)){
+        for(size_t i=0;i<6;++i)if(dst.slots[i].is_empty())return insert_one(item,dst,i,i+1);
+        return false;
+    }
+    return false;
+}
 inline bool push(Block_Entity& src,Block_Entity& dst,bool from_above,const Smelting_Registry& recipes) {
     if(&src==&dst||src.type!=Block_Entity_Type::Hopper)return false;
+    if(dst.type==Block_Entity_Type::Scribe_Shelf)return push_shelf(src,dst);
     for(auto& s:src.slots){
         if(s.is_empty())continue;
         if(dst.type==Block_Entity_Type::Copper_Assembler){if(insert_assembler(s,dst))return true;}
@@ -169,6 +179,10 @@ inline bool push_paired_chest(Block_Entity& src,Block_Entity& first,Block_Entity
 }
 inline bool pull(Block_Entity& src,Block_Entity& dst) {
     if(&src==&dst||dst.type!=Block_Entity_Type::Hopper)return false;
+    if(src.type==Block_Entity_Type::Scribe_Shelf){
+        for(auto& book:src.slots)if(Book_Shelf::accepts(book)&&insert_one(book,dst,0,dst.slots.size()))return true;
+        return false;
+    }
     if(storage(src.type)){for(auto& s:src.slots)if(insert_one(s,dst,0,dst.slots.size()))return true;}
     else if(src.type==Block_Entity_Type::Record_Player){
         if(Record_Player::comparator_output(src)>0&&!Record_Player::playing(src))

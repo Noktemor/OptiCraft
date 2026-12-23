@@ -1,3 +1,4 @@
+#include "world/fluids/Waterlogged.h"
 //
 // Created by noktemor on 28.03.2026.
 //
@@ -166,11 +167,12 @@ void Block_Registry::build_fast_tables() {
         m_transparent_flat[id] = props.is_transparent;
         const bool is_liquid = props.state == Block_State::Liquid;
         m_sky_transparent_flat[id] = props.is_transparent || is_liquid;
-        m_is_liquid_flat[id] = is_liquid ? 1u : 0u;
-        m_fluid_passable_flat[id] = (!props.is_solid && !is_liquid &&
+        const bool aquatic=Waterlogged::aquatic(static_cast<Block_Types>(id));
+        m_is_liquid_flat[id] = (is_liquid||aquatic) ? 1u : 0u;
+        m_fluid_passable_flat[id] = (!props.is_solid && !is_liquid && !aquatic &&
             id != static_cast<Block_ID>(Block_Types::Nether_Portal) &&
             id != static_cast<Block_ID>(Block_Types::End_Portal)) ? 1u : 0u;
-        m_fluid_tick_delay_flat[id] = static_cast<uint16_t>(std::clamp(props.fluid_tick_delay, 1, 65535));
+        m_fluid_tick_delay_flat[id] = static_cast<uint16_t>(std::clamp(aquatic?m_properties[static_cast<size_t>(Block_Types::Water)].fluid_tick_delay:props.fluid_tick_delay, 1, 65535));
         // light_emission в Block_Properties — int (0..max_light_level), а таблица — uint8_t,
         // чтобы обе плоские таблицы весили ровно 256 байт и лежали в кэше одинаково дёшево;
         // диапазон освещения никогда не подойдёт к 255, так что сужение безопасно.
@@ -505,6 +507,11 @@ void Block_Registry::load_from_file(const std::string& path) {
                 else if (sh == "bell") properties.shape = Block_Shape::Bell;
                 else if (sh == "grindstone") properties.shape = Block_Shape::Grindstone;
                 else if (sh == "lectern") properties.shape = Block_Shape::Lectern;
+                else if (sh.size()==12&&sh.compare(0,10,"cocoa_pod_")==0&&
+                         sh[10]>='0'&&sh[10]<='1'&&sh[11]>='0'&&sh[11]<='9'){
+                    const int variant=(sh[10]-'0')*10+(sh[11]-'0');
+                    if(variant<12)properties.shape=static_cast<Block_Shape>(int(Block_Shape::CocoaFirst)+variant);
+                }
                 else if (sh == "torch") properties.shape = Block_Shape::TorchPost;
                 else if (sh == "copper_torch") properties.shape = Block_Shape::CopperTorchPost;
                 else if (sh == "lever") properties.shape = Block_Shape::LeverPost;

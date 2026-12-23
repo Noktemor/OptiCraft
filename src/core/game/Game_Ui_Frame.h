@@ -6,27 +6,27 @@
 #include <cstdint>
 // Только значения для отрисовки, без указателей на живой контейнер.
 struct Game_Panel_Frame {
-    enum class Kind { Inventory, Container, Trade, Sign };
+    enum class Kind { Inventory, Container, Trade, Sign, Book };
     Kind kind = Kind::Inventory;
     Hud_Panel_Layout layout;
     std::vector<Hud_Inventory_Slot> slots;
     std::string title;
     std::optional<Hud_Inventory_Slot> carried;
-    std::uint64_t generation = 0, anvil_token = 0;
-    bool anvil_can_edit=false, anvil_editing=false, inventory_dragging=false;
-    std::uint32_t enchant_seed = 0;
+    std::uint64_t generation = 0, anvil_token = 0, survey_enlarge_token = 0;
+    bool anvil_can_edit=false, anvil_editing=false, inventory_dragging=false, workbench_recipes=false;
+    std::uint32_t enchant_seed = 0, enchant_shelf_mask = 0;
     std::array<Enchanting::Offer,3> enchant_offers{};
 };
 // Графический владелец запоминает только действительно показанную панель.
 struct Game_Panel_Display {
     std::optional<Game_Panel_Frame::Kind> kind;
-    std::uint64_t generation=0;
+    std::uint64_t generation=0, survey_enlarge_token=0;
     int width=0,height=0;
-    bool anvil_can_edit=false, anvil_editing=false, inventory_dragging=false;
-    void clear() noexcept {kind.reset();anvil_can_edit=anvil_editing=inventory_dragging=false;}
+    bool anvil_can_edit=false, anvil_editing=false, inventory_dragging=false, workbench_recipes=false;
+    void clear() noexcept {kind.reset();survey_enlarge_token=0;anvil_can_edit=anvil_editing=inventory_dragging=workbench_recipes=false;}
     void presented(const Game_Panel_Frame& panel,int w,int h) noexcept {
-        kind=panel.kind;generation=panel.generation;width=w;height=h;
-        anvil_can_edit=panel.anvil_can_edit;anvil_editing=panel.anvil_editing;inventory_dragging=panel.inventory_dragging;
+        kind=panel.kind;generation=panel.generation;survey_enlarge_token=panel.survey_enlarge_token;width=w;height=h;
+        anvil_can_edit=panel.anvil_can_edit;anvil_editing=panel.anvil_editing;inventory_dragging=panel.inventory_dragging;workbench_recipes=panel.workbench_recipes;
     }
     [[nodiscard]] bool accepts(bool inventory,std::uint64_t current,int w,int h) const noexcept {
         return kind && (*kind==Game_Panel_Frame::Kind::Inventory)==inventory &&

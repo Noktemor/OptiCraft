@@ -15,6 +15,7 @@
 #include "utils/text/Localization.h"
 #include "world/portals/Portal_Ignition.h"
 #include "world/portals/Portal_Placement.h"
+#include "world/portals/Rift_Lens_Guide.h"
 #include "world/storage/Atomic_File.h"
 #include "world/storage/Region_File.h"
 #include <algorithm>
@@ -73,6 +74,7 @@ void Game::load_dimension_fire() {
     std::ifstream fires(dimension_data_file("fires"));
     if (fires) m_fire.load(fires);
     m_fire_damage_timer = 0.f;
+    m_fire_ward_credit.reset();
 }
 
 void Game::remember_touched_nether_portal(const glm::ivec3& cell) {
@@ -109,13 +111,14 @@ void Game::load_dimension_positions() {
     }
 }
 
+void Game::write_dimension_positions(std::ostream& out) const {
+    out << std::setprecision(std::numeric_limits<float>::max_digits10);
+    for (const auto& [name, pos] : m_dimension_positions)
+        out << std::quoted(name) << ' ' << pos.x << ' ' << pos.y << ' ' << pos.z << '\n';
+}
 bool Game::save_dimension_positions() const {
     const auto final = m_world_session.file().get_path().parent_path() / "dimension_positions.txt";
-    return Atomic_File::replace(final, [&](std::ostream& out) {
-        out << std::setprecision(std::numeric_limits<float>::max_digits10);
-        for (const auto& [name, pos] : m_dimension_positions)
-            out << std::quoted(name) << ' ' << pos.x << ' ' << pos.y << ' ' << pos.z << '\n';
-    });
+    return Atomic_File::replace(final,[&](std::ostream& out){write_dimension_positions(out);},false);
 }
 
 bool Game::switch_dimension(const std::string& requested_name, bool via_portal) {
@@ -131,7 +134,7 @@ bool Game::recover_dimension_source() {
     // Не вызываем close_world(): частично подключённое назначение нельзя
     // публиковать. Хранилище восстановит исходный снимок под той же блокировкой.
     teardown_world();
-    auto source=m_world_session.restore_source(World_Catalog::generation_algorithm);
+    auto source=m_world_session.restore_source(m_world_session.settings().generation_algorithm);
     if (!source) return false;
     auto payload=prepare_world_data(source->file,source->settings.dimension);
     if (!payload) return false;
@@ -247,6 +250,7 @@ Dimension_Transition::Result Game::perform_dimension_switch(const std::string& r
     // anchors and admin jumps instead restore their exact recorded position.
     const glm::vec3 landing = end_exit ? m_spawn_position :
         (linked || restore_saved) ? intended : m_player_ptr->get_position();
+    if(m_block_interaction_ptr)m_block_interaction_ptr->clear_coffer_gas();
     teleport_player(landing);
     m_pending_companion_landing=landing;
     m_mobs.place_portal_companions(m_pending_portal_companions,landing,*m_chunk_manager_ptr);
@@ -272,6 +276,9 @@ Dimension_Transition::Result Game::perform_dimension_switch(const std::string& r
                                       glm::ivec3(glm::floor(landing)));
     }
     m_world_session.finish_dimension_reload();
+    // Same-world saves retain remaining time; an actual successful realm
+    // attachment retires only the lift before the destination snapshot.
+    m_player_ptr->effects().clear_updraft();
     if(via_portal&&name=="nether")award_advancement(Advancements::Id::Nether);
     if(via_portal&&name=="end")award_advancement(Advancements::Id::Rift);
     bool landing_saved=false;
@@ -404,12 +411,55 @@ bool Game::activate_nether_frame(const glm::ivec3& start,bool along_z) {
         false, [&] { return m_chunk_manager_ptr->set_structure_blocks_world(writes,changed); });
 }
 
+void Game::request_rift_lens() {
+    if(!m_world_generator||m_world_generator->get_dimension_id()!=Dimension_Id::Overworld)return;
+    if(!m_world_session.settings().rift_shrines){
+        push_chat_message(tr("rift.lens.no_signal"));
+        return;
+    }
+    auto& pending=m_rift_lens_request;
+    if(pending.result.valid())return; // a repeated click never launches another worker
+    const auto p=m_player_ptr->get_position();
+    if(!std::isfinite(p.x)||!std::isfinite(p.z)||std::abs(p.x)>1.e7f||std::abs(p.z)>1.e7f)return;
+    const int x=int(std::floor(p.x)),z=int(std::floor(p.z));
+    const auto world=m_world_generator;
+    try {
+        auto result=std::async(std::launch::async,[world,x,z]{return world->locate_rift_shrine(x,z);});
+        pending={world,m_world_session.generation(),std::move(result)};
+    }catch(...){
+        push_chat_message(tr("rift.lens.no_signal"));
+        return;
+    }
+    push_chat_message(tr("rift.lens.seeking"));
+}
+
+void Game::poll_rift_lens() {
+    auto& pending=m_rift_lens_request;
+    if(!pending.result.valid()||pending.result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+    std::optional<glm::ivec3> entry;
+    try {entry=pending.result.get();} catch(...) {}
+    const bool current=pending.world&&m_world_generator==pending.world&&
+        pending.generation==m_world_session.generation()&&m_player_ptr&&m_player_ptr->is_alive()&&
+        !m_spectator&&m_game_mode==Game_Mode::Survival;
+    pending.world.reset();
+    if(!current)return;
+    if(!entry){push_chat_message(tr("rift.lens.no_signal"));return;}
+    const auto instruction=Rift_Lens_Guide::read(m_player_ptr->get_position(),*entry);
+    if(instruction.nearby)push_chat_message(tr(instruction.key));
+    else push_chat_message(tr("rift.lens.notice",{tr(instruction.key),std::to_string(instruction.distance)}));
+    if(std::getenv("OPTICRAFT_CMDFILE"))try {
+        LOG_INFO("[Rift Lens] Guided to "+std::to_string(entry->x)+" "+std::to_string(entry->y)+" "+
+                 std::to_string(entry->z));
+    }catch(...){}
+}
+
 // 12 side frames are mandatory; the four corners are optional (legacy 16-frame
 // structures remain valid). Consume an eye only when its own frame was filled.
 bool Game::insert_ender_eye(const glm::ivec3& clicked) {
     if(!m_chunk_manager_ptr) return false;
     auto read=[this](glm::ivec3 p){return portal_resident_block(*m_chunk_manager_ptr,p);};
     if(read(clicked)!=Block_Types::End_Portal_Frame) return false;
+    const auto frame_meta=m_chunk_manager_ptr->get_block_meta_world(clicked.x,clicked.y,clicked.z);
     auto filled_read=[&](glm::ivec3 p)->std::optional<Block_Types>{
         if(p==clicked) return Block_Types::End_Portal_Frame_Filled;
         return read(p);
@@ -427,15 +477,17 @@ bool Game::insert_ender_eye(const glm::ivec3& clicked) {
         }
         std::vector<glm::ivec3> changed;
         changed.reserve(writes.size());
+        std::vector<uint8_t> metadata(writes.size(),0);
+        metadata[0]=frame_meta; // preserve the last lens's facing in the same transaction
         if (!m_portal_links.remember_with_edit(m_world_session.settings().dimension, center, false, true,
-                [&] { return m_chunk_manager_ptr->set_structure_blocks_world(writes,changed); })) return false;
+                [&] { return m_chunk_manager_ptr->set_structure_blocks_world(writes,changed,nullptr,&metadata); })) return false;
         // Feedback must not turn a committed eye insertion into a failed action.
         try { push_chat_message("Rift portal activated"); } catch (const std::bad_alloc&) {}
         return true;
     }
     // Filling an existing solid frame does not remove support. Avoid the generic
     // command route, which can allocate in falling-block notification after commit.
-    return m_chunk_manager_ptr->set_block_world(clicked.x,clicked.y,clicked.z,Block_Types::End_Portal_Frame_Filled);
+    return m_chunk_manager_ptr->set_block_world(clicked.x,clicked.y,clicked.z,Block_Types::End_Portal_Frame_Filled,frame_meta);
 }
 
 // Legacy saves can have active portals created before portal_sites.txt existed.

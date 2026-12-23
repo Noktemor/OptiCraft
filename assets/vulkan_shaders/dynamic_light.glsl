@@ -70,45 +70,241 @@ vec4 cinematicSky(vec3 ray,vec3 sun){
     return vec4((gradient*a*(1.0-light)+tint*light)/max(alpha,1e-6),alpha);
 }
 // CINEMATIC_SKY_END
+
+// DAYLIGHT_PROFILE_BEGIN
+// An angular gradient, not a screen overlay: match the distant scene tint
+// to the same sky ray. Let the weather-adjusted clear color remain visible.
+vec4 daylightProfile(vec3 ray,vec3 sun){
+    if(sun.y<=.16 || dot(sun,sun)<.01)return vec4(0.0);
+    float day=smoothstep(.16,.52,sun.y);
+    float y=ray.y;
+    float elevation=smoothstep(.02,.78,y);
+    float rim=(1.0-elevation)*smoothstep(-.19,.01,y);
+    float sunward=smoothstep(-.18,.88,dot(ray,sun));
+    vec3 horizon=mix(vec3(.74,.86,.90),vec3(.91,.88,.76),sunward*.64);
+    vec3 upper=vec3(.28,.56,.84);
+    return vec4(mix(horizon,upper,elevation),day*(.48*rim+.75*elevation));
+}
+// DAYLIGHT_PROFILE_END
+vec3 profileDisplayToLinear(vec3 c){
+    return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));
+}
 vec3 atmosphericFogColor(vec3 base,vec3 delta,vec3 sun,float fogAmount){
-    // No angular evaluation for unfogged fragments, daytime, night or non-solar dimensions.
-    if(fogAmount<=0.0 || dot(sun,sun)<.01 || cinematicTwilight(sun.y)<=0.0)return base;
+    if(fogAmount<=0.0 || dot(sun,sun)<.01)return base;
+    if(sun.y>.16){
+        vec4 day=daylightProfile(cinematicUnit(delta),sun);
+        base=mix(base,profileDisplayToLinear(day.rgb),day.a);
+    }
     vec4 scattering=cinematicSky(delta,sun);
     return mix(base,scattering.rgb,scattering.a);
 }
+// WATER_OPTICS_BEGIN
+// Preserve the first half-block, then absorb red and scatter toward the
+// medium color. Objects and terrain share the same visibility curve.
+vec3 waterOptics(vec3 lit,vec3 medium,float range,float reach){
+    float d=clamp((range-.55)/max(1.0,reach-.55),0.0,1.0);
+    float transmittance=(1.0-d)*(1.0-d);
+    vec3 spectrum=mix(vec3(.45,.82,1.0),vec3(1.0),1.0-d);
+    return mix(medium,lit*spectrum,transmittance);
+}
+// WATER_OPTICS_END
+
 // Minecraft lightmap response (level is normalized from the stored 0..15).
 // Source: Mojang assets/minecraft/shaders/core/lightmap.fsh, get_brightness.
 float voxelLightBrightness(float level){
     level=clamp(level,0.0,1.0);
     return level/(4.0-3.0*level);
 }
-vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
-    // Vanilla-style face shading, independent of sun direction and camera range.
+#include "local_light_chroma.glsl"
+// SUNLIT_VOXELS_BEGIN
+vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,float soft,float solarOcclusion){
     float face=n.y>0.5?1.0:(n.y<-.5?.5:(abs(n.x)>.5?.6:.8));
-    float skyBrightness=voxelLightBrightness(sky)*ambient;
+    float skyBrightness=voxelLightBrightness(sky)*dimensionSkyAmbient(ambient);
     float blockBrightness=voxelLightBrightness(block);
-    // Skylight and emitted light are separate additive lightmap channels.
-    // No directional sunlight term: indirect sky levels already encode cover.
     vec3 skyColor=vec3(.94,.97,1.0);
     if(dot(sun,sun)<.01)skyColor=vec3(1.0);
-    vec3 color=vec3(.03)+skyColor*skyBrightness+vec3(1.0,.85,.65)*blockBrightness;
-    return clamp(color,0.0,1.0)*face;
+    else if(sun.y>-.04 && sky>.70){
+        // The packed sky channel is authoritative. It gates the visual
+        // sunlight; enclosed caves and emissive block lights stay unchanged.
+        float openSky=smoothstep(.70,.94,sky);
+        float lit=clamp(dot(n,sun),0.0,1.0);
+        float warm=smoothstep(-.04,.16,sun.y)*(1.0-smoothstep(.24,.57,sun.y));
+        float daylight=smoothstep(.01,.34,sun.y);
+        float warmth=openSky*warm*mix(.32,1.0,lit);
+        skyColor=mix(skyColor,vec3(1.20,1.04,.83),warmth);
+        face=mix(face,face*(.94+.19*lit),openSky*daylight*.72);
+    }
+    vec3 color=vec3(.03)+skyColor*(skyBrightness*(1.0-solarOcclusion))+localLightChroma(sky,block)*blockBrightness;
+    return clamp(color+dimensionBounce(ambient,skyBrightness,blockBrightness),0.0,1.0)*face;
 }
-vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
+// SUNLIT_VOXELS_END
+vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft,float solarOcclusion){
     // Visual-only floor: preserve normal daylight, torch color and actual world light.
-    if(ambient<2.0)return atmosphericLightBase(sky,block,ambient,n,sun,soft);
+    if(ambient<2.0)return atmosphericLightBase(sky,block,ambient,n,sun,soft,solarOcclusion);
     float strength=ambient>=4.0?.72:.48;
     float original=ambient-(ambient>=4.0?4.0:2.0);
     float hemi=mix(.78+.22*max(n.y,0.0),.90,soft*.65);
-    return max(atmosphericLightBase(sky,block,original,n,sun,soft),vec3(strength*hemi));
+    return max(atmosphericLightBase(sky,block,original,n,sun,soft,solarOcclusion),vec3(strength*hemi));
+}
+vec3 atmosphericLight(float sky,float block,float ambient,vec3 n,vec3 sun,float soft){
+    return atmosphericLight(sky,block,ambient,n,sun,soft,0.0);
 }
 // ATMOSPHERIC_LIGHT_END
+
+// DISTANT_RAIN_BEGIN
+// A soft world-space shower cell, sheared slightly with elevation. Its
+// support never touches the lattice edges, so there is no tile seam.
+float showerDensity(vec3 p,float seconds){
+    vec2 uv=(p.xz+vec2(70.0,18.0)+seconds*vec2(.31,-.12)
+             -(p.y-80.0)*vec2(.105,-.055))/156.0;
+    vec2 id=floor(uv);
+    vec2 offset=fract(vec2(dot(id,vec2(.75488,.56984)),dot(id,vec2(.43858,.91439))));
+    vec2 center=mix(vec2(.43),vec2(.57),offset);
+    vec2 q=(fract(uv)-center)/vec2(.28,.34);
+    float body=1.0-smoothstep(.10,1.0,dot(q,q));
+    float base=1.0-smoothstep(127.0,174.0,p.y);
+    float bands=.84+.16*cos(q.x*7.0+q.y*2.1);
+    return body*base*bands;
+}
+float distantRain(vec3 eye,vec3 ray,float reach,vec3 sun,float seconds,float cloudiness){
+    // Weather only supplies permission to render this optical effect. It
+    // neither creates near-player particles nor changes the world's weather.
+    if(cloudiness<=.31 || reach<=44.0 || sun.y<=.02)return 0.0;
+    float daylight=smoothstep(.02,.32,sun.y);
+    float weather=smoothstep(.31,.70,cloudiness);
+    float wet=0.0;
+    // Fixed optical sample distances keep the air along a sky ray continuous
+    // with the shorter ray to terrain. Each sample enters gradually.
+    for(int i=0;i<4;++i){
+        float d=54.0+26.0*float(i);
+        float path=smoothstep(d-10.0,d+14.0,reach);
+        if(path>0.0)wet+=path*showerDensity(eye+ray*d,seconds);
+    }
+    return weather*daylight*(1.0-exp2(-.94*wet));
+}
+vec3 distantRainTint(){return vec3(.54,.60,.65);}
+// DISTANT_RAIN_END
+
+// CINEMATIC_MIST_BEGIN
+float mistHash(vec2 p){
+    vec3 q=fract(vec3(p.xyx)*.1031);
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float mistNoise(vec2 p){
+    vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
+    return mix(mix(mistHash(i),mistHash(i+vec2(1,0)),f.x),
+               mix(mistHash(i+vec2(0,1)),mistHash(i+vec2(1,1)),f.x),f.y);
+}
+float waterMorningMist(vec3 p,vec3 eye,vec3 sun){
+    if(sun.x<=0.0 || eye.y<p.y || sun.y<=-.12 || sun.y>=.40)return 0.0;
+    float morning=smoothstep(-.12,.03,sun.y)*(1.0-smoothstep(.12,.40,sun.y));
+    vec2 delta=p.xz-eye.xz;
+    float range=length(delta);
+    if(range<=8.0)return 0.0;
+    float grazing=1.0-smoothstep(.06,.65,(eye.y-p.y)/max(range,1.0));
+    float density=mix(.60,1.0,mistNoise(p.xz*.035));
+    float distanceFade=smoothstep(8.0,100.0,range);
+    return clamp(morning*distanceFade*mix(.25,.91,grazing)*density,0.0,1.0);
+}
+// CINEMATIC_MIST_END
+
+// SURFACE_RIPPLE_BEGIN
+// Small coherent value noise perturbs two travelling crests. All coordinates
+// are world XZ: the pattern neither follows the camera nor restarts per tile.
+float waterRippleHash(ivec2 cell){
+    uvec2 k=uvec2(cell);
+    uint h=(k.x*1664525u+1013904223u)^(k.y*2246822519u);
+    h=(h^(h>>16u))*2246822519u;
+    return float((h^(h>>13u))&65535u)/65535.0;
+}
+vec3 waterSurfaceRipple(vec2 p,float time,float range){
+    float fade=1.0-smoothstep(23.0,62.0,range);
+    if(fade<=0.0)return vec3(0.0);
+    vec2 q=p*.37+vec2(.19,-.13)*time;
+    ivec2 i=ivec2(floor(q));vec2 f=fract(q);f=f*f*(3.0-2.0*f);
+    float n=mix(mix(waterRippleHash(i),waterRippleHash(i+ivec2(1,0)),f.x),
+                mix(waterRippleHash(i+ivec2(0,1)),waterRippleHash(i+ivec2(1,1)),f.x),f.y)-.5;
+    const vec2 a=vec2(.87,.49),b=vec2(-.52,.85);
+    vec2 phase=vec2(dot(p,a)*2.55,dot(p,b)*3.02)+vec2(-1.75,1.19)*time+n*vec2(4.25,-3.50);
+    vec2 slope=cos(phase);
+    vec2 warp=a*slope.x*.116+b*slope.y*.081;
+    float crest=dot(sin(phase),vec2(.60,.40));
+    return vec3(warp,crest)*fade;
+}
+// SURFACE_RIPPLE_END
+
+// WATER_SUN_GLINT_BEGIN
+// Optical ripples only. World-space phase is identical on shared edges;
+// none of this changes a vertex, flow, alpha or depth write.
+vec3 waterSunGlint(vec3 eyeDelta,vec3 sun,float sky,float ambient,vec2 ripples){
+    float r2=dot(eyeDelta,eyeDelta);
+    if(r2<.001 || r2>=4096.0 || eyeDelta.y>=0.0 || sun.y<=.025 || sky<=.55)
+        return vec3(0.0);
+    // Night-vision tiers share the same packed ambient values in both renderers.
+    float daylight=ambient-(ambient>=4.0?4.0:(ambient>=2.0?2.0:0.0));
+    float exposure=smoothstep(.14,.62,daylight)*smoothstep(.55,.93,sky);
+    float distanceFade=1.0-smoothstep(1156.0,4096.0,r2);
+    float sunFade=smoothstep(.025,.19,sun.y);
+    if(exposure*distanceFade*sunFade<=.001)return vec3(0.0);
+    vec3 view=-eyeDelta*inversesqrt(r2);
+    vec3 waterNormal=normalize(vec3(ripples.x,1.0,ripples.y));
+    vec3 halfDirection=normalize(view+sun);
+    float h=max(dot(waterNormal,halfDirection),0.0);
+    float square=h*h;
+    float h4=square*square;
+    float h8=h4*h4;
+    float h16=h8*h8;
+    float h32=h16*h16;
+    // A low lobe under a smaller highlight keeps the ripple readable without
+    // flattening the original pixels into a constant white stripe.
+    float fresnel=1.0-clamp(view.y,0.0,1.0);
+    fresnel*=fresnel;
+    float light=(.045*h8+(.23+.20*fresnel)*h32)*exposure*distanceFade*sunFade;
+    vec3 tint=mix(vec3(1.0,.67,.37),vec3(.84,.94,1.0),smoothstep(.16,.57,sun.y));
+    return tint*light;
+}
+// WATER_SUN_GLINT_END
+
+// LOWLAND_MIST_BEGIN
+// Overworld sea level (World_Generator::sea_level). This is a lowland layer,
+// not a blanket over the camera: raised terrain and enclosed faces stay clear.
+float lowlandDawnMist(float height,float range,float sky,vec3 sun){
+    const float seaLevel=63.0;
+    if(range<=20.0 || height>=seaLevel+47.0 || sky<=0.88 || sun.x<=0.0 || sun.y<=0.0 || sun.y>=0.54)
+        return 0.0;
+    float morning=smoothstep(.00,.14,sun.y)*(1.0-smoothstep(.23,.54,sun.y));
+    float heightWeight=(1.0-smoothstep(seaLevel+8.0,seaLevel+47.0,height));
+    float depth=smoothstep(20.0,114.0,range);
+    return .64*morning*heightWeight*depth*smoothstep(.88,.99,sky);
+}
+// LOWLAND_MIST_END
+
+// CAVE_DEPTH_BEGIN
+// Scatter only light that is already present: an unlit cave stays unlit.
+// Sky-lit faces, night vision, and dimensions with no daylight use the old path.
+vec3 caveDepth(vec3 surface,vec3 delta,float range,float sky,float block,float ambient,vec3 sun){
+    if(range<=28.0 || sky>=.40 || block<=0.0 || ambient>=2.0 || dot(sun,sun)<.1)return surface;
+    float depth=smoothstep(28.0,70.0,range)*(1.0-smoothstep(.07,.40,sky));
+    float lowAir=1.0-smoothstep(-1.2,4.0,delta.y);
+    float energy=smoothstep(.03,.52,block);
+    float luma=dot(surface,vec3(.2126,.7152,.0722));
+    vec3 scattered=luma*vec3(.53,.94,1.47)
+        +vec3(.022,.036,.056)*energy*smoothstep(.015,.10,luma);
+    return mix(surface,scattered,depth*(.76+.23*lowAir));
+}
+// CAVE_DEPTH_END
+
 
 #ifdef SCENE_LIGHT_SET
 struct SceneLight {vec4 centerRadius;vec4 colorIntensity;};
 layout(std430,set=SCENE_LIGHT_SET,binding=0) readonly buffer SceneLights {
     uvec4 sceneCount;
     SceneLight sceneLights[16];
+    float sceneCloudiness;
+    float sceneFarWaterRange; // existing std430 padding, zero when no far surface
+    ivec4 wetParams;
+    ivec4 wetTops[64];
 };
 vec3 sceneSolarLighting(vec3 p,vec3 n) {
     if(sceneCount.x==0u||sceneLights[0].colorIntensity.w>=0.0)return vec3(0.0);

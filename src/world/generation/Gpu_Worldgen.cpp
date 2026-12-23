@@ -1,3 +1,4 @@
+#include "world/generation/Gpu_Ridge_Levels.h"
 #include "world/generation/Gpu_Worldgen.h"
 #include "world/generation/World_Generator.h"
 #include "world/generation/Gpu_Fp32_Material.h"
@@ -107,7 +108,7 @@ bool Gpu_Worldgen::initialize(const World_Generator& generator) {
         sizeof(tables.starts), GL_STATIC_DRAW);
     m_column_buffer = make_buffer(4, nullptr,
         Config::chunk_size * Config::chunk_size * sizeof(Gpu_Fp32_Material::Column), GL_STREAM_DRAW);
-    m_levels_buffer = make_buffer(5, nullptr, 9 * sizeof(int), GL_STREAM_DRAW);
+    m_levels_buffer = make_buffer(5, nullptr, Gpu_Ridge_Levels::capacity * sizeof(int), GL_STREAM_DRAW);
     m_output_buffer = make_buffer(6, nullptr,
         9 * Config::chunk_size * Config::chunk_size * Config::chunk_height * sizeof(uint32_t),
         GL_STREAM_READ);
@@ -119,7 +120,7 @@ bool Gpu_Worldgen::initialize(const World_Generator& generator) {
         return false;
     }
     m_initialized = true;
-    LOG_INFO("GPU worldgen: unified FP32 OpenSimplex2S material backend initialized");
+    LOG_INFO("GPU worldgen: material compute initialized (legacy, fixed, FP32 and Ridge V6)");
     return true;
 }
 
@@ -136,7 +137,13 @@ bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chun
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_column_buffer);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(compact), compact.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_levels_buffer);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, chunk_ys.size() * sizeof(int), chunk_ys.data());
+    if(generator.uses_layered_ridge()){
+        Gpu_Ridge_Levels::Packet packet;
+        if(!packet.pack(chunk_ys,generator.ridge_ore_seed(),uint32_t(Biome_Id::Forest),uint32_t(Biome_Id::Badlands))){
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER,0); return false;
+        }
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER,0,packet.count*sizeof(int32_t),packet.words.data());
+    }else glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, chunk_ys.size() * sizeof(int), chunk_ys.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     for (int i = 0; i < 4; ++i) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, m_static_buffers[i]);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_column_buffer);
@@ -150,7 +157,7 @@ bool Gpu_Worldgen::start(const World_Generator& generator, int chunk_x, int chun
     set_i("uChunkX", chunk_x);
     set_i("uChunkZ", chunk_z);
     set_i("uChunkCount", static_cast<int>(chunk_ys.size()));
-    set_i("uGenerationAlgorithm", int(generator.get_generation_algorithm()));
+    set_i("uGenerationAlgorithm", int(Gpu_Ridge_Levels::shader_contract_version(generator.get_generation_algorithm())));
     if(const GLint loc=glGetUniformLocation(m_program,"uWorldSeed");loc>=0)
         glUniform1ui(loc,generator.get_seed());
     set_i("uWorldMinY", Config::world_min_y);

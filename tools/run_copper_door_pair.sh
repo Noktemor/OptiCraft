@@ -33,6 +33,13 @@ public:
  Block_Entity* get_block_entity(int,int,int);
  void ensure_hopper(glm::ivec3);
  void update_hoppers(const std::function<bool(glm::ivec3)>&);
+ struct Hopper_Composter {};
+ void update_hoppers(const std::function<bool(glm::ivec3)>&,
+                     const std::function<bool(glm::ivec3,Block_Entity&)>&,
+                     const Hopper_Composter&,
+                     const std::function<void(glm::ivec3)>&);
+
+
  template<class Visitor>void for_each_loaded_chunk_position(Visitor&&) const {}
 };
 CPP

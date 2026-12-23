@@ -84,7 +84,7 @@ std::vector<World_Info> list_worlds() {
         if (metadata.empty()) continue;
         World_File file(metadata);
         World_Settings st;
-        if (!file.load(st) || st.generation_algorithm != generation_algorithm) continue;
+        if (!file.load(st) || !(st.generation_algorithm>=6u && st.generation_algorithm<=generation_algorithm)) continue;
         Item item;
         item.info.dir = dir;
         item.info.name = st.name;
@@ -113,11 +113,36 @@ std::optional<std::string> create_world(const std::string& name, const std::stri
     World_Settings st;
     st.name = clean;
     st.generation_folder = generation_folder;
-    if (!find_dimension_info(dimension)) { error = "Unknown dimension: " + dimension; return std::nullopt; }
+    const auto* dim = find_dimension_info(dimension);
+    if (!dim) { error = "Unknown dimension: " + dimension; return std::nullopt; }
     st.dimension = dimension;
     st.biome = biome;
     st.seed = seed_from_text(trim(seed_text));
     st.generation_algorithm = generation_algorithm;
+    st.hydrology_revision = 2; // new worlds only; saved revision is immutable
+    st.classic_landmarks = true;
+    st.heathwatch_landmarks = true;
+    st.rift_equipment_rewards = true;
+    st.rift_shrines = true;
+    st.rift_well_rooms = true;
+    st.cold_families_v1 = true;
+    st.web_riders_v1 = st.generation_algorithm==9u && dim->id==Dimension_Id::Overworld &&
+        dim->ground && dim->terrain==Terrain_Mode::Noise;
+    st.ocean_salvage_halls=st.web_riders_v1; // same fresh V9 Noise Overworld gate
+    st.bastion_foundry=st.generation_algorithm==9u&&st.classic_landmarks&&
+        (st.web_riders_v1||dim->id==Dimension_Id::Nether);
+    st.rift_pass_routes=st.generation_algorithm==9u&&st.classic_landmarks&&
+        (st.web_riders_v1||dim->id==Dimension_Id::End||dim->id==Dimension_Id::Nether);
+    st.village_night_watch=st.web_riders_v1&&dim->villages;
+    st.marsh_hut_residents=st.web_riders_v1&&st.classic_landmarks;
+    st.bird_raids_v1=st.web_riders_v1;
+    st.storm_raid_v1=st.web_riders_v1;
+    st.jungle_shrine_puzzles = true;
+    st.snow_refuges = true;
+    st.desert_cisterns = true;
+    st.mine_broods = st.generation_algorithm == 9u && st.classic_landmarks &&
+        dim->id == Dimension_Id::Overworld && dim->ground && dim->terrain == Terrain_Mode::Noise;
+    st.stone_borer_nests = true;
     st.game_mode = survival ? "survival" : "creative";
     st.last_played = now_string();
 

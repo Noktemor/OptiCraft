@@ -26,10 +26,19 @@ inline void fill(Block_Entity& entity,uint32_t seed,int x,int y,int z){
         const int quantity=type==Block_Types::Rare_Mineral?1:1+int((h>>15)%6u);
         entity.slots[std::size_t((start+i*7)%int(Block_Entity_Slots::chest))]=Item_Stack{type,quantity};
     }
-    const auto pumpkin=Dungeon_Regions::mix(h^0x70756d706b696e73ull);
-    const auto melon=Dungeon_Regions::mix(h^0x6d656c6f6e736565ull);
-    if(pumpkin%3u==0u)entity.slots[(start+count*7)%27]=Item_Stack{Block_Types::Pumpkin_Seeds,1+int((pumpkin>>12u)%3u)};
-    if(melon%3u==0u)entity.slots[(start+(count+1)*7)%27]=Item_Stack{Block_Types::Melon_Seeds,1+int((melon>>12u)%3u)};
+    // Java 1.12.2's supply pool makes 2–4 independent weighted draws.
+    // Each crop seed is weight 10 in an 83-weight pool and comes in stacks of
+    // 2–4. Non-seed draws are left to OptiCraft's own supply table above.
+    constexpr std::array<Block_Types,3> seeds{Block_Types::Melon_Seeds,
+        Block_Types::Pumpkin_Seeds,Block_Types::Beetroot_Seeds};
+    uint64_t crops=Dungeon_Regions::mix(h^0x6d696e6553656564ull);
+    const int rolls=2+int(crops%3u);
+    for(int i=0;i<rolls;++i){
+        crops=Dungeon_Regions::mix(crops);
+        const unsigned pick=unsigned(crops%83u);
+        if(pick<30u)entity.slots[(start+(count+i)*7)%Block_Entity_Slots::chest]=
+            Item_Stack{seeds[pick/10u],2+int((crops>>16u)%3u)};
+    }
 }
 }
 #endif

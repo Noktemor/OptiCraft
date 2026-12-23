@@ -28,7 +28,8 @@ void barrier(VkCommandBuffer cmd,VkPipelineStageFlags from,VkAccessFlags a,
 VulkanMiscMesher::~VulkanMiscMesher(){shutdown();}
 void VulkanMiscMesher::initialize(VkPhysicalDevice physical,VkDevice device,
    const GpuMiscBuffers& b,std::span<const uint32_t> countSpv,
-   std::span<const uint32_t> emitSpv){
+   std::span<const uint32_t> emitSpv,VkPipelineCache cache,
+   const VulkanMiscMesher* sharedProgramsFrom){
     if(device_ || !device || !physical)throw std::invalid_argument("invalid Vulkan device");
     VkPhysicalDeviceProperties props{};vkGetPhysicalDeviceProperties(physical,&props);
     if(props.limits.maxComputeWorkGroupCount[0]<512 ||
@@ -61,7 +62,15 @@ void VulkanMiscMesher::initialize(VkPhysicalDevice physical,VkDevice device,
         }
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         dl.bindingCount=uint32_t(bindings.size());dl.pBindings=bindings.data();
-        check(vkCreateDescriptorSetLayout(device_,&dl,nullptr,&layout_),"descriptor set layout");
+        if(sharedProgramsFrom){
+            if(sharedProgramsFrom->device_!=device_||!sharedProgramsFrom->programs_)
+                throw std::invalid_argument("VulkanMiscMesher: incompatible shared programs");
+            programs_=sharedProgramsFrom->programs_;
+        }else{
+            programs_=std::make_shared<Programs>();programs_->device=device_;
+            check(vkCreateDescriptorSetLayout(device_,&dl,nullptr,&programs_->descriptors),"descriptor set layout");
+        }
+        layout_=programs_->descriptors;
         VkDescriptorPoolSize sz{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,11*FrameVoxelDescriptors::kFrames};
         VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pc.poolSizeCount=1;pc.pPoolSizes=&sz;pc.maxSets=FrameVoxelDescriptors::kFrames;
@@ -83,22 +92,25 @@ void VulkanMiscMesher::initialize(VkPhysicalDevice physical,VkDevice device,
             for(auto& w:writes)w.dstSet=set;
             vkUpdateDescriptorSets(device_,uint32_t(writes.size()),writes.data(),0,nullptr);
         }
-        VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT,0,16};
-        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pl.setLayoutCount=1;pl.pSetLayouts=&layout_;pl.pushConstantRangeCount=1;
-        pl.pPushConstantRanges=&push;
-        check(vkCreatePipelineLayout(device_,&pl,nullptr,&pipelineLayout_),"pipeline layout");
-        const std::array<std::span<const uint32_t>,2> programs{countSpv,emitSpv};
-        for(size_t i=0;i<2;i++){
-            VkShaderModule sh=module(device_,programs[i]);
-            VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;stage.module=sh;stage.pName="main";
-            VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            cp.stage=stage;cp.layout=pipelineLayout_;
-            VkResult res=vkCreateComputePipelines(device_,VK_NULL_HANDLE,1,&cp,nullptr,&pipelines_[i]);
-            vkDestroyShaderModule(device_,sh,nullptr);
-            check(res,"compute pipeline");
+        if(!sharedProgramsFrom){
+            VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT,0,16};
+            VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pl.setLayoutCount=1;pl.pSetLayouts=&layout_;pl.pushConstantRangeCount=1;
+            pl.pPushConstantRanges=&push;
+            check(vkCreatePipelineLayout(device_,&pl,nullptr,&programs_->layout),"pipeline layout");
+            const std::array<std::span<const uint32_t>,2> programs{countSpv,emitSpv};
+            for(size_t i=0;i<2;i++){
+                VkShaderModule sh=module(device_,programs[i]);
+                VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+                stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;stage.module=sh;stage.pName="main";
+                VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                cp.stage=stage;cp.layout=programs_->layout;
+                VkResult res=vkCreateComputePipelines(device_,cache,1,&cp,nullptr,&programs_->pipelines[i]);
+                vkDestroyShaderModule(device_,sh,nullptr);
+                check(res,"compute pipeline");
+            }
         }
+        pipelineLayout_=programs_->layout;pipelines_=programs_->pipelines;
     }catch(...){shutdown();throw;}
 }
 void VulkanMiscMesher::record(VkCommandBuffer cmd,uint32_t jobs,VkPipeline pipeline,std::span<const uint8_t> kinds,uint32_t fastBase,uint32_t fastCapacity)const{
@@ -136,10 +148,9 @@ void VulkanMiscMesher::recordFastEmit(VkCommandBuffer cmd,uint32_t jobs,std::spa
 }
 void VulkanMiscMesher::shutdown(){
     if(!device_)return;
-    for(auto& p:pipelines_) {if(p)vkDestroyPipeline(device_,p,nullptr);p=VK_NULL_HANDLE;}
-    if(pipelineLayout_)vkDestroyPipelineLayout(device_,pipelineLayout_,nullptr);
+    pipelines_.fill(VK_NULL_HANDLE);
     if(pool_)vkDestroyDescriptorPool(device_,pool_,nullptr);
-    if(layout_)vkDestroyDescriptorSetLayout(device_,layout_,nullptr);
+    programs_.reset();
     pipelineLayout_=VK_NULL_HANDLE;pool_=VK_NULL_HANDLE;layout_=VK_NULL_HANDLE;
     set_=VK_NULL_HANDLE;frameDescriptors_.reset();device_=VK_NULL_HANDLE;maxJobs_=0;
 }

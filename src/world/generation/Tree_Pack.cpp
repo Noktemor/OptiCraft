@@ -1,4 +1,6 @@
 #include "world/generation/Tree_Pack.h"
+#include "world/crafting/Cocoa_Pods.h"
+#include <algorithm>
 
 #include <cstddef>
 #include <cstdlib>
@@ -123,6 +125,30 @@ Tree_Pack::Tree_Pack() {
             const std::size_t p = static_cast<std::size_t>(offset) + n * k_block_bytes;
             dest.push_back(Block{i16(bytes, p), i16(bytes, p + 2), i16(bytes, p + 4),
                                  static_cast<Block_Types>(u16(bytes, p + 6))});
+        }
+    }
+    // Attach mature pods to a subset of the jungle templates used by both
+    // the CPU and the native GPU catalog. A pod only occupies an empty slot
+    // next to an existing trunk voxel. Existing tree voxels remain unchanged.
+    auto& jungle=decoded[static_cast<int>(Tree_Type::Jungle)];
+    for(unsigned variant=0;variant<jungle.size();++variant){
+        if(variant%3u!=0u)continue;
+        auto& blocks=jungle[variant];
+        if(blocks.empty())continue;
+        const auto trunk=std::find_if(blocks.begin(),blocks.end(),[](const Block& t){
+            return t.x==0&&t.z==0&&t.y>=2&&t.y<=5&&t.type==Block_Types::Jungle_Log;
+        });
+        if(trunk==blocks.end())continue;
+        const auto h=trunk->y;
+        for(unsigned rot=0;rot<4;++rot){
+            const unsigned side=(variant+rot)&3u;
+            const auto delta=Cocoa_Pods::directions[side];
+            if(std::any_of(blocks.begin(),blocks.end(),[&](const Block& t){
+                return t.x==delta.x&&t.y==h&&t.z==delta.z;
+            }))continue;
+            blocks.push_back(Block{static_cast<int16_t>(delta.x),h,static_cast<int16_t>(delta.z),
+                                   Cocoa_Pods::block(Cocoa_Pods::mature_age,side)});
+            break;
         }
     }
     m_templates = std::move(decoded);

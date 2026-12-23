@@ -1,6 +1,6 @@
 #pragma once
 #include "world/generation/RidgeNoise.hpp"
-#include "world/generation/Ore_Heights_Ridge.h"
+#include "world/generation/Ridge_Ore_Row.h"
 #include "world/generation/Gpu_Fp32_Material.h"
 #include <glm/glm.hpp>
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
@@ -205,6 +205,9 @@ public:
         return true;
     }
     void useRidgeNoise(bool enabled) noexcept {ridge_noise_=enabled;}
+    uint32_t ridgeOreSeed() const noexcept {
+        return (uint32_t(permutation[0]) | (uint32_t(permutation[1])<<11u)) ^ 0x1d116e29u;
+    }
     bool canPairMaterials() const noexcept {
         if(ridge_noise_)return false;
 #ifdef OC_WORLDGEN_AVX2
@@ -258,30 +261,9 @@ public:
     }
     uint32_t layeredRidgeMaterialCpu(int x,int y,int z,int depth,bool badlands,bool forest,
                                      const std::array<uint32_t,10>& ids)const {
-        const auto stone=ids[depth>=250?1:0];
-        if(y<Config::world_min_y || y>Config::world_max_y)return stone;
-        const auto& bands=Ridge_Ore_Heights::profiles[std::size_t(y-Config::world_min_y)];
         const auto seed=uint32_t(permutation[0])|(uint32_t(permutation[1])<<11u);
-        const oc::noise::RidgeNoise noise{seed^0x1d116e29u};
-        const auto content=[&](float frequency,float dx,float dy,float dz){
-            return noise.noise3(float(x)*frequency+dx,float(y)*frequency+dy,float(z)*frequency+dz)*0.5f+0.5f;
-        };
-        const float gold=badlands?bands.badlands_gold:bands.gold;
-        const bool mossy=forest && depth<90;
-        // Main field is shared by iron, precious ores and mossy stone.
-        // Different veins remain spatially coherent at all chunk borders.
-        const bool need_core=bands.iron<2.f || gold<2.f || bands.diamond<2.f || bands.rare<2.f || mossy;
-        const float core=need_core ? content(0.11f,0.f,0.f,0.f) : 0.5f;
-        if(core>bands.rare)return ids[2];
-        if(core>bands.diamond)return ids[3];
-        // Use the opposite tail so overlapping diamond and gold bands do not
-        // erase gold. It costs no extra noise sample.
-        if(1.f-core>gold)return ids[4];
-        if(bands.copper<2.f && content(0.13f,31.7f,-4.2f,9.9f)>bands.copper)return ids[5];
-        if(bands.lapis<2.f && content(0.13f,43.1f,-12.3f,7.4f)>bands.lapis)return ids[6];
-        if(bands.coal<2.f && content(0.13f,-17.3f,12.6f,5.1f)>bands.coal)return ids[7];
-        if(core>bands.iron)return ids[8];
-        return mossy && core>0.68855f ? ids[9] : stone;
+        return Ridge_Ore_Heights::layeredMaterial(seed^0x1d116e29u,
+            x,y,z,depth,badlands,forest,ids);
     }
     uint32_t materialCpu(int x,int y,int z,int depth,uint32_t biome,const std::array<uint32_t,10>& ids)const {
         if(ridge_noise_)return ridgeMaterialCpu(x,y,z,depth,biome,ids);

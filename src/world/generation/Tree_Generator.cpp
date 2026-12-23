@@ -1,4 +1,5 @@
 #include "world/generation/Tree_Generator.h"
+#include "world/crafting/Cocoa_Pods.h"
 #include "world/generation/Tree_Pack.h"
 
 #include <algorithm>
@@ -226,6 +227,14 @@ void Tree_Generator::place_jungle_tree(int x, int y, int z, Block_Setter setter,
     disk(setter, x - 2, y + h - 2, z, 2, Block_Types::Jungle_Leaves);
     disk(setter, x, y + h - 1, z + 2, 2, Block_Types::Jungle_Leaves);
     setter(x, y + h + 1, z, Block_Types::Jungle_Leaves);
+    // The procedural fallback still supplies cocoa when tree assets are
+    // disabled. Do not consume the caller's tree randomness.
+    const auto roll=uint32_t(x)*0x9e3779b1u^uint32_t(z)*0x85ebca77u;
+    if((roll>>8u)%3u==0u){
+        const unsigned side=roll&3u;
+        const auto delta=Cocoa_Pods::directions[side];
+        setter(x+delta.x,y+2,z+delta.z,Cocoa_Pods::block(Cocoa_Pods::mature_age,side));
+    }
 }
 
 // Acacia: intentionally bent trunk and a flat umbrella crown.

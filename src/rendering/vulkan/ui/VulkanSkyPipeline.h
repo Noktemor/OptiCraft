@@ -12,7 +12,7 @@ struct alignas(16) SkyScreenBodies {
     std::array<float,4> sun{};  // NDC center xy, projected ellipse radius xy
     std::array<float,4> moon{};
     std::array<float,4> phases{}; // sun horizon, sun darkness, moon horizon, moon illumination
-    std::array<float,4> extra{};  // x moon darkness, y twilight enabled, z night blend, w cloudiness
+    std::array<float,4> extra{};  // x moon darkness, y daylight flag + fractional flash mix, z night blend, w cloudiness
     std::array<float,4> rayCenter{}, rayX{}, rayY{}, sunDirection{};
 };
 static_assert(sizeof(SkyScreenBodies)==128);
@@ -21,6 +21,9 @@ public:
     ~VulkanSkyPipeline(){shutdown();}
     void initialize(VkPhysicalDevice,VkDevice,VkRenderPass,std::span<const uint32_t> vert,std::span<const uint32_t> frag);
     void recreate(VkRenderPass,std::span<const uint32_t> vert,std::span<const uint32_t> frag);
+    VkDescriptorImageInfo cloudMask()const noexcept{
+        return {textures_[2].sampler(),textures_[2].view(),VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
     void recordUpload(VkCommandBuffer);
     void releaseStagingAfterCompletion();
     void draw(const VulkanFrameRuntime::Frame&,const SkyScreenBodies&)const;

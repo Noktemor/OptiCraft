@@ -23,13 +23,20 @@
 #include "mobs/Death_Admission.h"
 #include "entities/effects/Status_Effects.h"
 #include <random>
+#include <memory>
+#include <optional>
+#include <vector>
 #include "entities/animals/ai/Horse_AI.h"
 #include "mobs/Mob.h"
 #include "mobs/navigation/Navigation_System.h"
 #include "entities/animals/Breeding.h"
+#include "entities/animals/Equine_Kind.h"
 #include "physics/Liquid_Physics.h"
 #include "world/blocks/Block_Types.h"
+#include "entities/animals/Horse_Barding.h"
 class Chunk_Manager;
+struct Block_Entity;
+struct Item_Stack;
 
 // Что лошадь должна знать об игроке, когда на ней НЕ сидят (страх/слежение за хозяином).
 struct Horse_Context {
@@ -40,6 +47,10 @@ struct Horse_Context {
     bool prey_valid = false;
     glm::vec3 prey_min{0.0f};   // хитбокс паука
     glm::vec3 prey_max{0.0f};
+    bool caravan_active=false; // Active with no goal means wait, never wander.
+    std::optional<glm::vec3> caravan_goal;
+    float caravan_ride_cap=0.f; // Only owner-validated ridden caravan leader.
+
 };
 
 // Ввод всадника, уже переведённый Game в «язык лошади».
@@ -63,7 +74,24 @@ struct Horse_Attack_Result {
 class Horse {
 public:
     std::string custom_name; // пусто, пока не применена бирка
-    Horse(std::string name, const glm::vec3& spawn_position);
+    Horse(std::string name, const glm::vec3& spawn_position,bool pack_donkey=false);
+    Horse(std::string name, const glm::vec3& spawn_position,Equine::Kind kind);
+    bool load_equine_model();
+    Equine::Kind equine_kind()const noexcept{return m_equine_kind;}
+    bool is_pack_donkey()const noexcept{return m_equine_kind==Equine::Kind::Donkey;}
+    bool is_mule()const noexcept{return m_equine_kind==Equine::Kind::Mule;}
+    bool is_pack_animal()const noexcept{return Equine::carries_pack(m_equine_kind);}
+    Equine::Parent breeding_parent()const noexcept {
+        return {m_equine_kind,m_last_food,!m_dying&&m_breeding.in_love(),m_tamed,m_has_rider};
+    }
+    const std::shared_ptr<Block_Entity>& pack_cargo()const noexcept{return m_pack_cargo;}
+    bool can_attach_pack()const noexcept{
+        return is_pack_animal()&&m_tamed&&!m_dying&&!m_has_rider&&!is_baby()&&!m_pack_cargo;
+    }
+    bool attach_pack();
+    bool restore_pack(const std::vector<Item_Stack>& slots);
+    // Outstanding content belongs to this animal until a world drop is reserved.
+    void clear_pack_cargo()noexcept;
 
     bool load_model(const std::string& glb_path);
 
@@ -74,7 +102,7 @@ public:
     const glm::vec3& get_position() const { return m_mob.get_position(); }
     void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; if(slime){if(delta.x!=0)m_ride_velocity.x=(delta.x>0?20.f:-20.f);if(delta.z!=0)m_ride_velocity.z=(delta.z>0?20.f:-20.f);} }
     void relocate_for_portal(const glm::vec3& position) {
-        m_navigation_agent.reset();m_mob.set_position(position);m_on_ground=false;
+        m_navigation_agent.reset();m_mob.set_position(position);m_barding_before=position;m_on_ground=false;
         m_ride_velocity=glm::vec3(0);m_vertical_velocity=0;
     }
     const Horse_AI& get_ai() const { return m_ai; }
@@ -82,6 +110,18 @@ public:
     // --- Езда ------------------------------------------------------------------------
     bool has_rider() const { return m_has_rider; }
     bool is_tamed() const { return m_tamed; }
+    Block_Types barding() const noexcept {return m_barding;}
+    bool can_wear_barding() const noexcept {
+        return m_equine_kind==Equine::Kind::Horse&&m_tamed&&!is_baby()&&!m_dying&&!m_has_rider&&m_barding==Block_Types::Air;
+    }
+    bool equip_barding(Block_Types type) noexcept {
+        if(!can_wear_barding()||!Horse_Barding::is(type))return false;
+        m_barding=type;m_barding_before=get_position();return true;
+    }
+    // Called only by the simulation owner after a return/drop is committed or reserved.
+    void clear_barding() noexcept {m_barding=Block_Types::Air;}
+    glm::vec3 barding_before() const noexcept {return m_barding_before;}
+    float barding_roll() const noexcept {return m_roll;}
     void restore_tamed(float hp,float yaw,const Breeding_State& breeding,Block_Types last,Block_Types a,Block_Types b);
     bool is_drifting() const { return m_drifting; }
     bool is_sprinting() const { return m_sprinting; }
@@ -101,7 +141,7 @@ public:
     // --- Размножение и еда -----------------------------------------------------------
     // Лошади едят сырую конину, пшеницу и морковь.
     static bool accepts_food(Block_Types item) {
-        return item == Block_Types::Raw_Horse_Meat || item == Block_Types::Wheat || item == Block_Types::Carrot;
+        return item == Block_Types::Raw_Horse_Meat || item == Block_Types::Wheat || item == Block_Types::Carrot || item == Block_Types::Golden_Carrot;
     }
     Breeding_State& breeding() { return m_breeding; }
     const Breeding_State& breeding() const { return m_breeding; }
@@ -112,6 +152,7 @@ public:
     // Накормить. Запоминает ПОСЛЕДНЮЮ съеденную еду (см. get_last_food) и, если можно, запускает
     // «любовь». true — еда принята (Game списывает предмет).
     bool feed(Block_Types food);
+    bool force_breeding() noexcept;
     // Последняя съеденная лошадью еда (Air — ещё ничего не ела). Нужна, чтобы знать, из-за чего
     // лошадь размножилась: конины или другого доступного ей питания.
     Block_Types get_last_food() const { return m_last_food; }
@@ -133,9 +174,10 @@ public:
     }
     bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умерла.
-    bool take_drowning_damage(float amount);
+    bool take_drowning_damage(float amount,Death_Admission admission={});
     void restore_wild(float hp,float yaw,const Breeding_State& b,Block_Types last,Block_Types a,Block_Types c){restore_tamed(std::clamp(hp,.01f,Config::horse_max_health),yaw,b,last,a,c);m_tamed=false;m_taming_progress=0.f;}
     float get_health() const { return m_health; }
+    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(Config::horse_max_health),m_health+float(hp));}
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
     float get_taming_progress() const { return m_taming_progress; }
@@ -163,7 +205,11 @@ public:
     float get_attack_cooldown_remaining() const { return m_attack_cooldown * 0.05f; }
     // Удар, сделанный в последнем update() по добыче (паук). Забирается и сбрасывается.
     Horse_Attack_Result consume_attack() { Horse_Attack_Result r = m_pending_attack; m_pending_attack = {}; return r; }
-    bool is_removable() const { return m_dying && m_death_timer >= Config::horse_death_seconds; }
+    bool is_removable() const {
+        return m_dying && m_barding==Block_Types::Air && !m_pack_cargo && m_death_timer >= Config::horse_death_seconds;
+    }
+
+    const Mob& beacon_visual() const noexcept {return m_mob;}
 
 private:
     Horse_AI m_ai;
@@ -182,6 +228,12 @@ private:
     glm::vec3 m_knockback{0.0f};
     bool m_dying = false;
     float m_death_timer = 0.0f;
+    // Also holds custody of an equipped item after any lethal source until
+    // the owner has secured a drop; save_pets retains pending custody.
+    Block_Types m_barding=Block_Types::Air;
+    Equine::Kind m_equine_kind=Equine::Kind::Horse;
+    std::shared_ptr<Block_Entity> m_pack_cargo;
+    glm::vec3 m_barding_before{};
 
     Breeding_State m_breeding;
     Block_Types m_last_food = Block_Types::Air;
@@ -211,6 +263,7 @@ private:
     float m_roll = 0.0f;       // градусы, сглаженный наклон
     float m_hop_timer = 0.0f;
     bool m_nav_jump_requested = false;
+    bool m_caravan_motion=false,m_caravan_route_seen=false;
 
     // Блуждание.
     glm::vec3 m_wander_target{0.0f};
@@ -219,14 +272,15 @@ private:
 
     float rand01();
     float rand_range(float lo, float hi);
-    bool collides_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const;
+    bool collides_at(const glm::vec3& position, const Chunk_Manager& chunk_manager,bool require_resident=false) const;
 
     void update_perception(float dt, const Horse_Context& context);
     void update_free_motion(float dt, const Horse_Context& context, const Chunk_Manager& world, Mob_Nav::System* nav);
+    void update_caravan_motion(float dt,const Horse_Context& context,const Chunk_Manager& world,Mob_Nav::System* nav);
     void update_taming_motion(float dt);
-    void update_riding_motion(float dt, const Horse_Ride_Input& input);
+    void update_riding_motion(float dt, const Horse_Ride_Input& input,float caravan_cap=0.f);
     // Двигает по m_ride_velocity с коллизиями, гравитацией и прыжком через уступ в 1 блок.
-    void integrate(float dt, const Chunk_Manager& chunk_manager);
+    void integrate(float dt, const Chunk_Manager& chunk_manager,bool caravan_motion=false);
     void turn_towards(float target_yaw, float max_rate, float dt);
     void finish_taming();
     static const char* animation_name_for_state(Horse_State state);

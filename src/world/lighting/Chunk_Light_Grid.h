@@ -24,26 +24,40 @@ public:
 
 private:
     uint8_t m_uniform = 0;
+    bool m_coldSky=false; // in half-volume mode, true = packed sky, low nibble constant
     // Empty: one byte for the chunk. H bytes: one uniform value per Y
     // layer. One byte per X/Z column is a direct-sky cutoff with a
     // constant block-light nibble. Otherwise dense. Wire layouts are unchanged.
     std::vector<uint8_t> m_data;
     static constexpr size_t layer_bytes=Config::chunk_size*Config::chunk_size;
     static constexpr size_t layers=Config::chunk_height;
+    static constexpr size_t cold_bytes=byte_count/2;
     static_assert(layers<layer_bytes && layers<=255);
     bool layered() const noexcept {return m_data.size()==layers;}
     bool direct_sky() const noexcept {return m_data.size()==layer_bytes;}
+    bool cold_packed()const noexcept{return m_data.size()==cold_bytes;}
     uint8_t value_at(size_t i) const noexcept {
         const auto size=m_data.size();
         if(size==0)return m_uniform;
         if(size==byte_count)return m_data[i];
         if(size==layers)return m_data[i/layer_bytes];
+        if(size==cold_bytes){
+            const uint8_t nibble=(m_data[i>>1]>>((i&1)*4))&15u;
+            return uint8_t(m_uniform|(m_coldSky?nibble<<4:nibble));
+        }
         return uint8_t(m_uniform | (i/layer_bytes>=m_data[i%layer_bytes]?0xf0u:0u));
     }
     void unpack_direct_sky(uint8_t* out) const noexcept {
         const auto* heights=m_data.data();
         for(size_t y=0;y<layers;++y)
             Light_DOD::unpack_sky_plane(out+y*layer_bytes,heights,m_uniform,uint8_t(y),layer_bytes);
+    }
+    void unpack_cold(uint8_t* out)const noexcept{
+        for(size_t i=0;i<cold_bytes;++i){
+            const uint8_t p=m_data[i],a=p&15u,b=p>>4;
+            out[i*2]=uint8_t(m_uniform|(m_coldSky?a<<4:a));
+            out[i*2+1]=uint8_t(m_uniform|(m_coldSky?b<<4:b));
+        }
     }
     void ensure_dense() {
         if(m_data.empty())m_data.assign(byte_count,m_uniform);
@@ -55,6 +69,10 @@ private:
         }else if(direct_sky()){
             std::vector<uint8_t> dense(byte_count);
             unpack_direct_sky(dense.data());
+            m_data.swap(dense);
+        }else if(cold_packed()){
+            std::vector<uint8_t> dense(byte_count);
+            unpack_cold(dense.data());
             m_data.swap(dense);
         }
     }
@@ -107,13 +125,15 @@ public:
     // A constant block channel can coexist with nonuniform direct skylight.
     // -1 means the representation cannot cheaply certify a constant value.
     int constant_block_level() const noexcept {
-        return m_data.empty()||direct_sky() ? int(m_uniform&15u) : -1;
+        return m_data.empty()||direct_sky()||(cold_packed()&&m_coldSky) ? int(m_uniform&15u) : -1;
     }
     void read_block_row(int y,int z,uint8_t* out) const noexcept {
         constexpr size_t n=Config::chunk_size;
         if(m_data.size()==byte_count)
             Light_DOD::read_block_levels(out,m_data.data()+index(0,y,z),n);
-        else std::fill_n(out,n,uint8_t((layered()?m_data[y]:m_uniform)&15u));
+        else if(cold_packed()&&!m_coldSky){
+            const auto i=index(0,y,z);for(size_t x=0;x<n;++x)out[x]=value_at(i+x)&15u;
+        }else std::fill_n(out,n,uint8_t((layered()?m_data[y]:m_uniform)&15u));
     }
 
     uint8_t get_sky(int x, int y, int z) const {
@@ -207,6 +227,7 @@ public:
             }else {m_data.assign(cutoffs.begin(),cutoffs.end());m_uniform&=15u;}
             return true;
         }
+        if(cold_packed())ensure_dense(); // promotion to the hot dense edit path
         // Decode compact representations once, but do not materialize them if
         // the computed valid planes are identical to the stored light.
         std::array<uint8_t,layer_bytes> old_plane{},next{};
@@ -309,7 +330,10 @@ public:
     void assign_local_block_levels(std::span<const uint8_t,voxel_count> levels) {
         if(std::all_of(levels.begin(),levels.end(),[&](uint8_t v){return v==levels.front();})) {
             const auto value=levels.front();
-            if(m_data.empty()||direct_sky()){m_uniform=uint8_t((m_uniform&240u)|value);return;}
+            if(m_data.empty()||direct_sky()||(cold_packed()&&m_coldSky)){m_uniform=uint8_t((m_uniform&240u)|value);return;}
+            if(cold_packed()){
+                m_uniform=uint8_t((m_uniform&240u)|value);std::vector<uint8_t>().swap(m_data);return;
+            }
             for(auto& b:m_data)b=uint8_t((b&240u)|value);
         } else {
             ensure_dense();
@@ -329,11 +353,21 @@ public:
     }
 
     void clear_block() {
+        if(cold_packed()){
+            m_uniform&=0xf0u;
+            if(!m_coldSky)std::vector<uint8_t>().swap(m_data);
+            return;
+        }
         if (m_data.empty() || direct_sky()) { m_uniform &= 0xF0u; return; }
         for (auto& b : m_data) b &= 0xF0u;
     }
 
     void clear_sky() {
+        if(cold_packed()){
+            m_uniform&=15u;
+            if(m_coldSky)std::vector<uint8_t>().swap(m_data);
+            return;
+        }
         if (m_data.empty() || direct_sky()) {
             m_uniform &= 0x0Fu;
             std::vector<uint8_t>().swap(m_data);
@@ -353,6 +387,13 @@ public:
             m_uniform = next;
             if (changed_faces) changed_faces->fill(true);
             return true;
+        }
+        if(cold_packed()){
+            if(!m_coldSky){
+                if((m_uniform&240u)==sky_bits)return false;
+                m_uniform=sky_bits;if(changed_faces)changed_faces->fill(true);return true;
+            }
+            ensure_dense();
         }
         bool changed = false;
         if(layered()){
@@ -412,7 +453,7 @@ public:
     // Compact only lossless shapes. Most non-layered grids fail on the
     // first non-uniform plane and keep their original fast dense lookup.
     void compact() {
-        if (m_data.empty() || direct_sky()) return;
+        if (m_data.empty() || direct_sky() || cold_packed()) return;
         const uint8_t first=m_data[0];
         if(layered()){
             if(!std::all_of(m_data.begin(),m_data.end(),[&](uint8_t b){return b==first;}))return;
@@ -436,12 +477,50 @@ public:
         }
     }
 
+    // Opportunistic compression of a cold exact field. Hot writes retain the
+    // existing dense path: the first real mutation can materialize the grid.
+    // Wire payloads and GPU words are still the exact original packed bytes.
+    size_t compact_cold() {
+        if(m_data.size()!=byte_count)return 0;
+        const size_t before=m_data.capacity();
+        const uint8_t block=m_data[0]&15u,sky=m_data[0]&240u;
+        bool uniformBlock=true,uniformSky=true;
+        for(uint8_t v:m_data){
+            uniformBlock&=(v&15u)==block;uniformSky&=(v&240u)==sky;
+            if(!uniformBlock&&!uniformSky)return 0;
+        }
+        if(uniformBlock&&uniformSky){
+            m_uniform=uint8_t(block|sky);std::vector<uint8_t>().swap(m_data);return before;
+        }
+        if(uniformBlock){
+            std::array<uint8_t,layer_bytes> cutoffs;cutoffs.fill(uint8_t(layers));
+            bool exact=true;
+            for(size_t y=0;y<layers&&exact;++y)for(size_t c=0;c<layer_bytes;++c){
+                const uint8_t v=m_data[y*layer_bytes+c]&240u;
+                if(v==240u){if(cutoffs[c]==layers)cutoffs[c]=uint8_t(y);}
+                else if(v!=0||cutoffs[c]!=layers){exact=false;break;}
+            }
+            if(exact){
+                std::vector<uint8_t> packed(cutoffs.begin(),cutoffs.end());
+                m_uniform=block;m_data.swap(packed);return before-m_data.capacity();
+            }
+        }
+        std::vector<uint8_t> packed(cold_bytes);
+        for(size_t i=0;i<cold_bytes;++i){
+            const uint8_t a=m_data[i*2],b=m_data[i*2+1];
+            packed[i]=uniformBlock?uint8_t((a>>4)|(b&240u)):uint8_t((a&15u)|((b&15u)<<4));
+        }
+        m_uniform=uniformBlock?block:sky;m_coldSky=uniformBlock;m_data.swap(packed);
+        return before-m_data.capacity();
+    }
+
     // Flat y,z,x bytes for shader uploads and cross-owner snapshots.
     void unpack(uint8_t* out) const {
         if (m_data.empty()) std::memset(out,m_uniform,byte_count);
         else if(layered()){
             for(size_t y=0;y<layers;++y)std::memset(out+y*layer_bytes,m_data[y],layer_bytes);
         }else if(direct_sky())unpack_direct_sky(out);
+        else if(cold_packed())unpack_cold(out);
         else std::memcpy(out,m_data.data(),byte_count);
     }
 
@@ -471,6 +550,21 @@ public:
     // validity proof. Compact grids never need to expand for serialization.
     void encode_light_payload(std::vector<uint8_t>& out) const {
         enum : uint8_t { Uniform, Layers, Cutoffs, Dense, Runs };
+        if(cold_packed()){
+            // Use the original disk codec without allocating a dense temporary
+            // or changing the authoritative compact resident representation.
+            out.clear();out.reserve(3+byte_count);out.push_back(1);out.push_back(Dense);out.push_back(0);
+            size_t i=0;
+            while(i<byte_count){
+                const uint8_t value=value_at(i);size_t j=i+1;
+                while(j<byte_count&&j-i<65535&&value_at(j)==value)++j;
+                const size_t len=j-i;
+                if(out.size()+3>=3+byte_count){out.resize(3);break;}
+                out.push_back(value);out.push_back(uint8_t(len));out.push_back(uint8_t(len>>8));i=j;
+            }
+            if(i==byte_count){out[1]=Runs;return;}
+            out.resize(3+byte_count);unpack_cold(out.data()+3);return;
+        }
         const uint8_t kind=m_data.empty()?Uniform:layered()?Layers:direct_sky()?Cutoffs:Dense;
         out.clear();out.reserve(3+m_data.size());
         out.push_back(1);out.push_back(kind);
@@ -526,6 +620,7 @@ public:
     }
 
     bool is_uniform() const { return m_data.empty(); }
+    size_t heap_capacity_bytes()const noexcept{return m_data.capacity()*sizeof(uint8_t);}
     size_t memory_bytes() const { return m_data.size() + 1; }
     constexpr size_t size_bytes() const { return byte_count; }
 };

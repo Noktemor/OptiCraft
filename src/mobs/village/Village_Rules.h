@@ -78,7 +78,8 @@ inline std::optional<Home> find_home(Cell bed, const Read_Cell& read) {
     return Home{bed,door_at,entry,static_cast<int>(visited.size())};
 }
 
-enum class Profession : uint8_t { Unemployed, Farmer, Archer, Librarian, Hunter, Cook, Smith };
+enum class Profession : uint8_t { Unemployed, Farmer, Archer, Librarian, Hunter, Cook, Smith, Surveyor };
+inline constexpr uint16_t survey_desk_id=1175;
 inline const char* name(Profession p) {
     switch(p) {
         case Profession::Farmer:return "Farmer";
@@ -87,6 +88,7 @@ inline const char* name(Profession p) {
         case Profession::Hunter:return "Hunter";
         case Profession::Cook:return "Cook";
         case Profession::Smith:return "Smith";
+        case Profession::Surveyor:return "Surveyor";
         default:return "Villager";
     }
 }
@@ -99,6 +101,7 @@ inline Profession job_for_block(uint16_t b) {
         case 531:return Profession::Hunter;
         case 532:return Profession::Cook;
         case 534:return Profession::Smith;
+        case survey_desk_id:return Profession::Surveyor;
         default:return Profession::Unemployed;
     }
 }
@@ -111,6 +114,7 @@ inline std::array<Offer,3> offers(Profession p) {
         case Profession::Hunter:return {{{73,8,535,1},{75,8,535,1},{535,2,54,5}}};
         case Profession::Cook:return {{{53,12,535,1},{73,12,535,1},{535,2,74,5}}};
         case Profession::Smith:return {{{78,6,535,1},{535,4,95,1},{535,3,102,1}}};
+        case Profession::Surveyor:return {{{506,20,535,1},{410,12,535,1},{535,5,963,1}}};
         default:return {{{0,0,0,0},{0,0,0,0},{0,0,0,0}}};
     }
 }

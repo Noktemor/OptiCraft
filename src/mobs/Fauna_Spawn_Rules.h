@@ -5,6 +5,7 @@ namespace Fauna {
 inline bool marine(Biome_Id b){return b==Biome_Id::Ocean||b==Biome_Id::Cold_Ocean||b==Biome_Id::Warm_Ocean||b==Biome_Id::Coral_Reef;}
 inline bool fauna_biome(Aquatic::Kind k,Biome_Id b){
     using K=Aquatic::Kind;
+    if(k==K::Sporeback)return b==Biome_Id::Mushroom_Fields;
     if(k==K::SlimeJellyfish)return b==Biome_Id::Slime;
     // Дикие виды имеют отдельные природные ареалы; домашние виды не заменяют их.
     if(k==K::Wolf)return b==Biome_Id::Taiga||b==Biome_Id::Snowy_Taiga||b==Biome_Id::Forest||b==Biome_Id::Aspen_Grove;

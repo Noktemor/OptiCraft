@@ -116,6 +116,7 @@ public:
     const Mob_Equipment* equipment() const { return m_model.equipment(); }
     const glm::vec3& get_position() const { return m_position; }
     float get_health() const { return m_health; }
+    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(MAX_HEALTH),m_health+float(hp));}
     float get_health_percent() const { return m_health / MAX_HEALTH; }
     int get_phase() const { return m_phase; }
     Knight_State get_state() const { return m_state; }
@@ -129,6 +130,7 @@ public:
     Knight_Attack last_completed_attack() const { return static_cast<Knight_Attack>(m_previous_completed); }
     bool last_attack_connected() const { return m_previous_connected; }
     const std::optional<Player_Armor_View>& visible_armor() const {return m_visible_armor;}
+    bool sealed_challenge() const noexcept { return m_sealed_challenge; }
     bool is_dying() const { return m_dying; }
     bool is_removable() const { return m_dying && m_death_sequence.finished(); }
 
@@ -136,6 +138,8 @@ public:
     Mob_Hit_Result raycast_body_part(const glm::vec3& eye, const glm::vec3& direction, float reach) const {
         return m_model.raycast_body_part(eye, direction, reach);
     }
+
+    const Mob& beacon_visual() const noexcept {return m_model;}
 
 private:
     friend struct Knight_Combat_Replay;
@@ -227,6 +231,8 @@ private:
     void resolve_ground_wave(float dt,glm::vec3 old_position,float previous_yaw,
                              const Knight_Player_View& player,const Chunk_Manager& chunks,Knight_Tick_Result& result);
     bool m_dying = false;
+    friend class Mobs_Update;
+    bool m_sealed_challenge=false;
     std::string m_current_animation;
 
     // Долговременная память. Evidence растёт только после завершённого

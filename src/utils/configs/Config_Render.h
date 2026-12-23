@@ -6,9 +6,9 @@
 namespace Config {
     // Настройки графики по умолчанию (игрок меняет их в меню «Настройки»).
     // Длительность появления чанка, сек: диапазон для ползунка и значение по умолчанию.
-    constexpr float chunk_fade_seconds_min = 0.10f;
+    constexpr float chunk_fade_seconds_min = 0.0f;
     constexpr float chunk_fade_seconds_max = 0.50f;
-    constexpr float chunk_fade_seconds_default = 0.42f;
+    constexpr float chunk_fade_seconds_default = 0.0f;
     // Виньетка: уровни 0 (выкл), 1 (слабая), 2 (средняя, как раньше), 3 (сильная).
     constexpr int vignette_level_count = 4;
     constexpr int vignette_level_default = 2;

@@ -1,3 +1,4 @@
+#include "utils/profiling/Mesh_Trace.h"
 #include "rendering/vulkan/core/VulkanGameMirror.h"
 
 #include <glm/gtc/type_ptr.hpp>
@@ -6,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 #include "utils/configs/Config_Render.h"
 
@@ -50,10 +52,17 @@ void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& regis
         }
         config.streaming.uploadsPerFrame=8;
         config.meshing.batchLimit=16;
+        // Diagnostic override; the regular configuration remains 16.
+        if(const char* limit=std::getenv("OPTICRAFT_VULKAN_MESH_BATCH_LIMIT")){
+            char* end=nullptr;const auto n=std::strtoul(limit,&end,10);
+            if(end!=limit&&*end=='\0'&&n>=1&&n<=16)config.meshing.batchLimit=uint32_t(n);
+        }
         if(const char* batches=std::getenv("OPTICRAFT_VULKAN_MESH_BATCHES"))
             if(std::string_view(batches)=="1")config.meshing.activeBatches=1;
         if(const char* cache=std::getenv("OPTICRAFT_VULKAN_MESH_CACHE"))
             if(std::string_view(cache)=="0")config.meshing.opaqueCacheRects=0;
+        if(const char* bitRows=std::getenv("OPTICRAFT_VULKAN_BIT_ROWS"))
+            config.meshing.bitRows=std::string_view(bitRows)=="1";
         if(const char* coarse=std::getenv("OPTICRAFT_VULKAN_COARSE_CACHE"))
             if(std::string_view(coarse)=="0")config.meshing.coarseCache=false;
         if(const char* compact=std::getenv("OPTICRAFT_VULKAN_PLANE_COMPACTION"))
@@ -72,21 +81,30 @@ void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& regis
 }
 
 void VulkanGameMirror::beginGameFrame(){
-    ui_.clear();items_.clear();entities_.clear();pointLights_.clear();skyBodies_={};drawWorld_=false;clear_={0.1f,0.1f,0.1f,1.f};
+    ui_.clear();items_.clear();rain_.clear();wallMapTiles_.clear();entities_.clear();pointLights_.clear();wet_.params={};chestCount_=0;skyBodies_={};drawWorld_=false;clear_={0.1f,0.1f,0.1f,1.f};
 }
-void VulkanGameMirror::setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight){
+void VulkanGameMirror::setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight,const glm::vec4& waterFog){
     viewProjection_=gameOpenGlViewProjection;drawWorld_=true;clear_={sky.r,sky.g,sky.b,1.f};
-    worldView_.eyeAmbient={eye.x,eye.y,eye.z,std::clamp(ambient,0.f,5.f)};
+    // Preserve the negative, render-only ambient codes emitted by Game_Render.
+    worldView_.eyeAmbient={eye.x,eye.y,eye.z,std::clamp(ambient,-5.f,5.f)};
     fogEnd=std::max(1.f,fogEnd);
     worldView_.fogColorStart={sky.r,sky.g,sky.b,fogEnd*0.70f};
     worldView_.fogEnd={fogEnd,sunDirection.x,sunDirection.y,sunDirection.z};
+    if(waterFog.w>0.f){
+        // Fog start < 0 tags the medium without
+        // growing the 128-byte push constants shared by the world pipelines.
+        const auto linear=[](float c){return c<=.04045f?c/12.92f:std::pow((c+.055f)/1.055f,2.4f);};
+        worldView_.fogColorStart={linear(waterFog.r),linear(waterFog.g),linear(waterFog.b),-1.f};
+        worldView_.fogEnd[0]=waterFog.w;
+        clear_={worldView_.fogColorStart[0],worldView_.fogColorStart[1],worldView_.fogColorStart[2],1.f};
+    }
     worldView_.heldLight=heldLight;
 }
 void VulkanGameMirror::setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye,
         const glm::vec3& right,const glm::vec3& up,
         const glm::vec3& sun,const glm::vec3& moon,
         float sunDarkness,float moonDarkness,float moonIllumination,
-        float animationTime,float skyBrightness,float cloudiness){
+        float animationTime,float skyBrightness,float cloudiness,float lightning_flash){
     skyBodies_={};
     auto project=[&](const glm::vec3& direction,float radius,std::array<float,4>& screen)->float{
         // Same billboard distance/radius as the working OpenGL sky renderer.
@@ -108,7 +126,10 @@ void VulkanGameMirror::setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye
     skyBodies_.phases={sunVisible,glm::clamp(sunDarkness,0.0f,1.0f),
                        moonVisible,glm::clamp(moonIllumination,-1.0f,1.0f)};
     skyBodies_.extra[0]=glm::clamp(moonDarkness,0.0f,1.0f);
-    skyBodies_.extra[1]=(sun.y>-.28f && sun.y<.34f)?1.f:0.f;
+    const float flash=std::isfinite(lightning_flash) ? .18f * glm::clamp(lightning_flash,0.f,1.f) : 0.f;
+    // The integer flag stays unchanged (daylight above the horizon), and the
+    // fractional part carries the bounded flash without widening the ABI.
+    skyBodies_.extra[1]=(sun.y>-.28f?1.f:0.f)+flash;
     skyBodies_.extra[2]=glm::clamp(1.0f-skyBrightness,0.0f,1.0f);
     skyBodies_.extra[3]=glm::clamp(cloudiness,0.0f,1.0f);
     skyBodies_.sunDirection={sun.x,sun.y,sun.z,animationTime};
@@ -117,7 +138,7 @@ void VulkanGameMirror::setSkyBodies(const glm::mat4& gameVp,const glm::vec3& eye
         auto ray=[&](float x,float y){const auto q=inv*glm::vec4(x,-y,0.f,1.f);return glm::vec3(q)-eye*q.w;};
         const auto center=ray(0,0), dx=ray(1,0)-center,dy=ray(0,1)-center;
         skyBodies_.rayCenter={center.x,center.y,center.z,eye.x};
-        skyBodies_.rayX={dx.x,dx.y,dx.z,eye.z};skyBodies_.rayY={dy.x,dy.y,dy.z,0};
+        skyBodies_.rayX={dx.x,dx.y,dx.z,eye.z};skyBodies_.rayY={dy.x,dy.y,dy.z,eye.y};
     }
 }
 void VulkanGameMirror::setMenuClear(const glm::vec3& color){
@@ -136,8 +157,12 @@ void VulkanGameMirror::present(int framebufferWidth, int framebufferHeight, bool
     const float* data = glm::value_ptr(vp);
     const auto frustum = GpuFrustum::fromVulkanViewProjection(data);
     std::copy_n(data,16,worldView_.vp.begin());
-    scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,vignetteStrength_,fxaa_,grain_,skyBodies_,clear_,ui_,items_,entities_,pointLights_,floraDistance_,chunkFade_);
+    scene_.recordFrame(runtime_, frame, worldView_, frustum,drawWorld_,vignetteStrength_,fxaa_,grain_,skyBodies_,clear_,ui_,items_,entities_,pointLights_,floraDistance_,chunkFade_,rain_,wet_,{chestCells_.data(),chestCount_},wallMapTiles_);
+    const auto preceding=runtime_.framesPresented();
     runtime_.endFrame(frame);
+    scene_.ridgeHeightSubmitted(runtime_.submissionFence(frame.frameSlot));
+    if(Mesh_Trace::on() && drawWorld_ && runtime_.framesPresented()!=preceding)
+        Mesh_Trace::event("vk_present",Mesh_Trace::vkFrame.load(std::memory_order_relaxed));
 } catch (...) {
     // recordFrame may already have changed the CPU stream/mesh tables, even
     // when no queue submission happened. Never re-enter that scene; Game's

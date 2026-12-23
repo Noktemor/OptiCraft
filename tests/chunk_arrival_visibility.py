@@ -14,6 +14,7 @@ traversal=h[h.index('    template<class Visitor>\n    void for_each_loaded_chunk
 visible='bool chunk_visible(int cx,int cy,int cz) const noexcept {return m_chunk_arrival.visible({cx,cy,cz});}' if 'bool chunk_visible(' in h else ''
 source=r'''
 #include "world/chunks/Chunk_Arrival_Journal.h"
+#include "utils/profiling/Mesh_Trace.h"
 #include "world/chunks/Gpu_Promotion_Commit_Inbox.h"
 #include <glm/glm.hpp>
 #include <map>
@@ -26,7 +27,7 @@ source=r'''
 #include <cstdint>
 #include <new>
 #define OC_ZONE(x) ((void)0)
-struct Chunk {int dirty=0; bool modified=false; void mark_modified(){modified=true;} void set_chunk_manager(void*){} void set_texture_atlas(void*){} uint64_t get_mesh_version()const{return 0;} void mark_mesh_dirty(){++dirty;} };
+struct Chunk {bool has_blocks()const{return true;} int dirty=0; bool modified=false; void mark_modified(){modified=true;} void set_chunk_manager(void*){} void set_texture_atlas(void*){} uint64_t get_mesh_version()const{return 0;} void mark_mesh_dirty(){++dirty;} };
 using Chunk_Ptr=std::unique_ptr<Chunk>;
 struct Table {
  std::map<std::tuple<int,int,int>,Chunk_Ptr> values;
