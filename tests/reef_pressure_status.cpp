@@ -27,7 +27,7 @@ struct Milk_Inventory {
 int main(){
     static_assert(unsigned(E::Reef_Pressure)==15&&timed_status_effect_index(E::Reef_Pressure)==13);
     static_assert(unsigned(E::Weakness)==14&&timed_status_effect_index(E::Weakness)==12);
-    static_assert(status_effect_count==15&&!is_timed_status_effect(E::Instant_Health)&&!is_timed_status_effect(E::Instant_Damage));
+    static_assert(status_effect_count==16&&!is_timed_status_effect(E::Instant_Health)&&!is_timed_status_effect(E::Instant_Damage));
     assert(std::string_view(effect_name(E::Reef_Pressure))=="Depth Hum");
     for(unsigned id=0;id<legacy_timed_status_count;++id){
         const auto e=static_cast<E>(id);
@@ -44,7 +44,7 @@ int main(){
     assert(effects.has(E::Weakness)&&effects.amplifier(E::Weakness)==0&&!effects.has(E::Reef_Pressure));
     assert(effects.deserialize("1 0 0 0 4 1 17.5 1 12 6 2 14 8.5 0 6 20.25 0")&&effects.serialize()==legacy);
     assert(!effects.deserialize("1 0 0 0 2 12 6 0 12 6 0")&&effects.serialize()==legacy);
-    for(const char* forged:{"1 0 0 0 1 13 1 0","1 0 0 0 1 17 1 0","1 0 0 0 1 16 5 0","1 0 0 0 1 16 1 1","1 0 0 0 1 15 1 1",
+    for(const char* forged:{"1 0 0 0 1 13 1 0","1 0 0 0 1 18 1 0","1 0 0 0 1 16 5 0","1 0 0 0 1 16 1 1","1 0 0 0 1 15 1 1",
                             "1 0 0 0 1 15 1 3","1 0 0 0 1 15 1 -1","1 0 0 0 1 15 0 0",
                             "1 0 0 0 1 15 3601 0","1 0 0 0 1 15 inf 0","1 0 0 0 1 15 nan 0",
                             "1 0 0 0 1 15 1 0 junk","1 0 0 0 2 15 1 0 15 2 0"}){
@@ -70,9 +70,9 @@ int main(){
     assert(restored.has(E::Speed)&&restored.has(E::Weakness)&&restored.has(E::Water_Breathing));
 
     // Fill all timed slots, with one additional old retired row ignored.
-    std::string all="1 0 0 0 16";
+    std::string all="1 0 0 0 17";
     for(unsigned id=0;id<13;++id)all+=" "+std::to_string(id)+" 5 0";
-    all+=" 14 5 0 15 5 0 16 4 0";
+    all+=" 14 5 0 15 5 0 16 4 0 17 5 1";
     assert(restored.deserialize(all)&&restored.slots().size()==status_effect_count);
     Status_Effects roundtrip;assert(roundtrip.deserialize(restored.serialize())&&roundtrip.slots().size()==status_effect_count);
     Milk_Inventory milk;milk.full=true;

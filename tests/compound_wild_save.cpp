@@ -22,6 +22,31 @@ static std::string row(const Record& r,int version) {
     std::ostringstream out;write(out,r,version);assert(out);return out.str();
 }
 int main(){
+    for(unsigned grade=1;grade<=5;++grade){
+        Record horse;horse.group=Group::Horse;horse.kind=unsigned(Equine::Kind::Horse);
+        horse.position={1,64,2};horse.hp=20;horse.horse_jump=uint8_t(grade);
+        std::ostringstream bad;write(bad,horse,18);assert(!bad);
+        auto encoded=row(horse,19);std::ostringstream canonical;write_legacy_row(canonical,horse,19);assert(canonical.str()==encoded);Record result;std::istringstream input(encoded);
+        assert(read(input,result,19)&&result.horse_jump==grade);
+        Store store;std::istringstream file(std::string(v19_magic)+"\n"+encoded);store.load(file);
+        assert(store.count()==1&&store.has_horse_jump());
+        store.wake(horse.position,8.f,4,[&](const Record& r){assert(r.horse_jump==grade);return true;});
+        assert(store.count()==0&&!store.has_horse_jump());
+        horse.horse_jump=6;assert(!valid(horse));
+    }
+    for(unsigned traits=1;traits<=25;++traits){
+        Record horse;horse.group=Group::Horse;horse.kind=unsigned(Equine::Kind::Horse);
+        horse.position={1,64,2};horse.horse_jump=5;horse.horse_attributes=uint8_t(traits);
+        horse.hp=Equine_Attribute_Profile::maximum_health(Config::horse_max_health,traits);
+        std::ostringstream bad;write(bad,horse,19);assert(!bad);
+        const auto encoded=row(horse,20);std::ostringstream canonical;write_legacy_row(canonical,horse,20);assert(canonical.str()==encoded);
+        Record result;std::istringstream input(encoded);assert(read(input,result,20)&&result.horse_attributes==traits&&result.hp==horse.hp);
+        Store store;std::istringstream file(std::string(v20_magic)+"\n"+encoded);store.load(file);
+        assert(store.count()==1&&store.has_horse_attributes()&&store.has_horse_jump());
+        store.wake(horse.position,8.f,4,[&](const Record& r){assert(r.horse_attributes==traits);return true;});
+        assert(!store.has_horse_attributes()&&!store.has_horse_jump());
+        horse.hp+=1.f;assert(!valid(horse));
+    }
     auto mount=make(spider_kind_id,UINT64_MAX,20);
     auto rider=make(skeleton_kind_id,UINT64_MAX,90);
     auto orphan=make(skeleton_kind_id,4,-130);

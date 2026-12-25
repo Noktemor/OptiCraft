@@ -12,6 +12,11 @@
 namespace Villager_Curse {
 enum class Phase : uint8_t { Well=0, Cursed=1, Curing=2 };
 inline constexpr float cure_seconds=20.f;
+// OptiCraft difficulties: 0 easy, 1 normal, 2 hard. Only a lethal,
+// admitted zombie strike may call this decision.
+constexpr bool lethal_turn(int difficulty,bool normal_coin) noexcept {
+    return difficulty>=2||(difficulty==1&&normal_coin);
+}
 struct State {
     Phase phase=Phase::Well;
     float seconds=0.f; // Remaining time. Always zero outside Curing.

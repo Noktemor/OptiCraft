@@ -5,10 +5,20 @@
 #include <cstdint>
 #include <span>
 #include <glm/vec3.hpp>
+#include <optional>
+#include "world/blocks/Block_Types.h"
 
 // Transient presentation events, not entities or physics objects.
 namespace Festival_Light {
 enum class Tone : uint8_t { Amber, Azure, Ruby };
+inline constexpr std::optional<Tone> tone_for(Block_Types type) noexcept {
+    switch(type){
+        case Block_Types::Amber_Festival_Light:return Tone::Amber;
+        case Block_Types::Azure_Festival_Light:return Tone::Azure;
+        case Block_Types::Ruby_Festival_Light:return Tone::Ruby;
+        default:return std::nullopt;
+    }
+}
 struct Flight { glm::vec3 origin{}; uint64_t tick=0; Tone tone=Tone::Amber; };
 inline constexpr size_t capacity=6;
 inline constexpr uint64_t ascent_ticks=19,lifetime_ticks=50,rearm_ticks=4;
@@ -56,15 +66,15 @@ public:
     void reset() noexcept {m_live.count=0;m_has_last=false;m_has_step=false;}
     [[nodiscard]] const Frame& frame() const noexcept {return m_live;}
     template<class Clear,class Consume>
-    Result launch(Tone tone,glm::vec3 origin,uint64_t tick,Clear&& clear,Consume&& consume){
+    Result launch(Tone tone,glm::vec3 origin,uint64_t tick,Clear&& clear,Consume&& consume,bool automatic=false){
         prune(tick);
-        if(m_live.count==capacity||(m_has_last&&tick>=m_last&&tick-m_last<rearm_ticks))return Result::Busy;
+        if(m_live.count==capacity||(!automatic&&m_has_last&&tick>=m_last&&tick-m_last<rearm_ticks))return Result::Busy;
         if(!clear(origin))return Result::Blocked;
         // Fixed capacity was checked first; publication cannot allocate
         // or fail once the inventory confirms use of the selected stack.
         if(!consume())return Result::Aborted;
         m_live.entries[m_live.count++]={origin,tick,tone};
-        m_last=tick;m_has_last=true;
+        if(!automatic){m_last=tick;m_has_last=true;}
         return Result::Launched;
     }
     template<class On_Burst>

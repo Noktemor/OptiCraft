@@ -6,10 +6,9 @@
 //   2) приручение (сел на дикую — она брыкается; удержался или повезло — приручена),
 //   3) езда (Ridden): руль к направлению камеры, W/S — газ/тормоз, ПРОБЕЛ — прыжок, CTRL — ручник = дрифт.
 //
-// Модель horse.glb — статичная (без скелета и анимаций), поэтому «анимация» процедурная:
-// наклон корпуса в повороте/дрифте (Mob::set_roll_degrees), подпрыгивание от радости, падение
-// на бок при смерти. Если позже появится версия с клипами Idle/Walk/... — они подхватятся сами
-// (как у свиньи, см. animation_name_for_state).
+// Модели экипируемых лошадей, ослов и мулов имеют Idle/Walk/Eat/Sleep/Happy.
+// Сочленения шеи, ног и хвоста дополняют процедурные наклон корпуса, прыжки и падение при смерти.
+// Привязки попон и сумок остаются в координатах неподвижного корпуса.
 //
 // Horse НЕ знает про Player/Input: Game передаёт контекст (где игрок) и ввод всадника, а после
 // update() забирает get_seat_position() для игрока и флаг consume_throw_request() (сбросила ли
@@ -18,9 +17,15 @@
 #ifndef OPTICRAFT_HORSE_H
 #define OPTICRAFT_HORSE_H
 
+#include "entities/animals/Horse_Jump_Charge.h"
+#include "entities/animals/Equine_Jump_Profile.h"
+#include "entities/animals/Equine_Attribute_Profile.h"
+#include "entities/animals/Equine_Coat.h"
 #include "utils/configs/Config_Mobs.h"
 #include <glm/glm.hpp>
 #include "mobs/Death_Admission.h"
+#include "mobs/Motion_Death.h"
+#include "mobs/Animal_Lead.h"
 #include "entities/effects/Status_Effects.h"
 #include <random>
 #include <memory>
@@ -32,6 +37,7 @@
 #include "entities/animals/Breeding.h"
 #include "entities/animals/Equine_Kind.h"
 #include "physics/Liquid_Physics.h"
+#include "physics/Mob_Fall_Landing.h"
 #include "world/blocks/Block_Types.h"
 #include "entities/animals/Horse_Barding.h"
 class Chunk_Manager;
@@ -58,9 +64,11 @@ struct Horse_Ride_Input {
     glm::vec3 wish_dir{0.0f};  // горизонтальный единичный вектор желаемого курса; (0,0,0) — не рулить
     float throttle = 0.0f;     // +1 — W (газ), -1 — S (тормоз/задний ход)
     float vertical = 0.f; // continuous flight input for slime carriers
-    bool jump = false;         // пробел нажат В ЭТОМ кадре (фронт, не удержание) — прыжок
+    bool jump = false;         // фронт клавиши пробела
     bool handbrake = false;    // Ctrl, удержание — ручник: сцепление падает, лошадь скользит боком (дрифт)
     bool sprint_toggle = false; // Ctrl, короткий клик — переключить бег (фронт, не удержание)
+    bool jump_held=false;
+    bool controls_active=false;
 };
 
 // Результат удара лошади. Horse не знает, кого бьёт (Player/моб): Game применяет результат сам,
@@ -77,9 +85,26 @@ public:
     Horse(std::string name, const glm::vec3& spawn_position,bool pack_donkey=false);
     Horse(std::string name, const glm::vec3& spawn_position,Equine::Kind kind);
     bool load_equine_model();
+    uint8_t coat()const noexcept{return m_coat;}
+    uint8_t jump_grade()const noexcept{return m_jump_grade;}
+    uint8_t attribute_profile()const noexcept{return m_attribute_profile;}
+    float max_health()const noexcept{return Equine_Attribute_Profile::maximum_health(Config::horse_max_health,m_attribute_profile);}
+    bool set_attribute_profile(uint8_t profile,bool fresh=false)noexcept{
+        if(!Equine_Attribute_Profile::valid(profile)||(m_equine_kind==Equine::Kind::Storm&&profile))return false;
+        m_attribute_profile=profile;m_health=fresh?max_health():std::min(m_health,max_health());return true;
+    }
+    void randomize_attributes(){if(m_equine_kind!=Equine::Kind::Storm)set_attribute_profile(Equine_Attribute_Profile::sample(m_rng),true);}
+    bool set_jump_grade(uint8_t grade)noexcept{
+        if(!Equine_Jump_Profile::valid(grade)||(m_equine_kind==Equine::Kind::Storm&&grade))return false;
+        m_jump_grade=grade;return true;
+    }
+    void randomize_jump(){if(m_equine_kind!=Equine::Kind::Storm)m_jump_grade=Equine_Jump_Profile::sample(m_rng);}
+    bool set_coat(uint8_t coat) noexcept {if(!Equine_Coat::valid(coat)||(m_equine_kind!=Equine::Kind::Horse&&coat))return false;m_coat=coat;return true;}
+    void randomize_coat(){if(m_equine_kind==Equine::Kind::Horse)m_coat=Equine_Coat::sample(m_rng);}
     Equine::Kind equine_kind()const noexcept{return m_equine_kind;}
     bool is_pack_donkey()const noexcept{return m_equine_kind==Equine::Kind::Donkey;}
     bool is_mule()const noexcept{return m_equine_kind==Equine::Kind::Mule;}
+    bool is_storm()const noexcept{return m_equine_kind==Equine::Kind::Storm;}
     bool is_pack_animal()const noexcept{return Equine::carries_pack(m_equine_kind);}
     Equine::Parent breeding_parent()const noexcept {
         return {m_equine_kind,m_last_food,!m_dying&&m_breeding.in_love(),m_tamed,m_has_rider};
@@ -96,20 +121,38 @@ public:
     bool load_model(const std::string& glb_path);
 
     void update(float delta_time, const Chunk_Manager& chunk_manager,
-                const Horse_Context& context, const Horse_Ride_Input& ride_input, Mob_Nav::System* nav = nullptr);
+                const Horse_Context& context, const Horse_Ride_Input& ride_input, Mob_Nav::System* nav = nullptr, bool advance_age=true,bool defer_motion_death=false);
+    void tick_breeding(float dt);
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
-    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; if(slime){if(delta.x!=0)m_ride_velocity.x=(delta.x>0?20.f:-20.f);if(delta.z!=0)m_ride_velocity.z=(delta.z>0?20.f:-20.f);} }
+    // A snowball contact contributes only a small horizontal impulse.
+    // Do not clear fall history, rider jump state or vertical velocity.
+    void projectile_nudge(glm::vec3 velocity) noexcept {
+        m_knockback={velocity.x,0.f,velocity.z};
+        m_navigation_agent.reset();
+    }
+    void fishing_pull(glm::vec3 velocity) noexcept {
+        m_knockback={velocity.x,0.f,velocity.z};
+        m_vertical_velocity=std::max(m_vertical_velocity,velocity.y);
+        m_navigation_agent.reset();m_on_ground=false;m_fall.clear();m_rider_jump_origin.reset();
+    }
+    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; m_fall.clear(); m_rider_jump_origin.reset(); if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; if(slime){if(delta.x!=0)m_ride_velocity.x=(delta.x>0?20.f:-20.f);if(delta.z!=0)m_ride_velocity.z=(delta.z>0?20.f:-20.f);} }
     void relocate_for_portal(const glm::vec3& position) {
-        m_navigation_agent.reset();m_mob.set_position(position);m_barding_before=position;m_on_ground=false;
+        m_navigation_agent.reset();m_mob.set_position(position);m_barding_before=position;m_on_ground=false;m_fall.clear();m_rider_jump_origin.reset();
         m_ride_velocity=glm::vec3(0);m_vertical_velocity=0;
     }
     const Horse_AI& get_ai() const { return m_ai; }
 
     // --- Езда ------------------------------------------------------------------------
     bool has_rider() const { return m_has_rider; }
+    float jump_charge() const noexcept {return m_jump_charge.progress();}
     bool is_tamed() const { return m_tamed; }
+    bool saddled()const noexcept{return m_saddled;}
+    bool can_control_rider()const noexcept{return m_tamed&&(is_storm()||m_saddled);}
+    bool can_wear_saddle()const noexcept{return m_tamed&&!is_storm()&&!is_baby()&&!m_dying&&!m_has_rider&&!m_saddled;}
+    bool equip_saddle()noexcept{if(!can_wear_saddle())return false;m_saddled=true;m_barding_before=get_position();return true;}
+    void clear_saddle()noexcept{m_saddled=false;}
     Block_Types barding() const noexcept {return m_barding;}
     bool can_wear_barding() const noexcept {
         return m_equine_kind==Equine::Kind::Horse&&m_tamed&&!is_baby()&&!m_dying&&!m_has_rider&&m_barding==Block_Types::Air;
@@ -140,18 +183,23 @@ public:
 
     // --- Размножение и еда -----------------------------------------------------------
     // Лошади едят сырую конину, пшеницу и морковь.
-    static bool accepts_food(Block_Types item) {
-        return item == Block_Types::Raw_Horse_Meat || item == Block_Types::Wheat || item == Block_Types::Carrot || item == Block_Types::Golden_Carrot;
-    }
+    static bool accepts_food(Block_Types item);
     Breeding_State& breeding() { return m_breeding; }
     const Breeding_State& breeding() const { return m_breeding; }
     bool is_baby() const { return m_breeding.is_baby(); }
+    std::optional<glm::ivec3> take_farmland_impact() noexcept {return m_fall.take_farmland();}
     void seek_towards(const glm::vec3& target);
+    Animal_Lead::State leash;
+    void lead_goal(std::optional<glm::vec3> goal) {
+        if(bool(goal)!=bool(m_lead_goal))m_navigation_agent.reset();
+        m_lead_goal=goal;
+    }
     // Only free horses react; a ridden horse remains controllable by its rider.
     void on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill);
     // Накормить. Запоминает ПОСЛЕДНЮЮ съеденную еду (см. get_last_food) и, если можно, запускает
     // «любовь». true — еда принята (Game списывает предмет).
     bool feed(Block_Types food);
+    bool feed_hay() noexcept; // Nutrition only: never changes breeding provenance.
     bool force_breeding() noexcept;
     // Последняя съеденная лошадью еда (Air — ещё ничего не ела). Нужна, чтобы знать, из-за чего
     // лошадь размножилась: конины или другого доступного ей питания.
@@ -175,12 +223,13 @@ public:
     bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умерла.
     bool take_drowning_damage(float amount,Death_Admission admission={});
-    void restore_wild(float hp,float yaw,const Breeding_State& b,Block_Types last,Block_Types a,Block_Types c){restore_tamed(std::clamp(hp,.01f,Config::horse_max_health),yaw,b,last,a,c);m_tamed=false;m_taming_progress=0.f;}
+    void restore_wild(float hp,float yaw,const Breeding_State& b,Block_Types last,Block_Types a,Block_Types c){restore_tamed(std::clamp(hp,.01f,max_health()),yaw,b,last,a,c);m_tamed=false;m_taming_progress=0.f;}
     float get_health() const { return m_health; }
-    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(Config::horse_max_health),m_health+float(hp));}
+    void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(max_health(),m_health+float(hp));}
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
     float get_taming_progress() const { return m_taming_progress; }
+    float take_motion_death() noexcept{return m_motion_death.take();}
     bool is_dying() const { return m_dying; }
     bool kill() {
         if (m_dying) return false;
@@ -206,12 +255,13 @@ public:
     // Удар, сделанный в последнем update() по добыче (паук). Забирается и сбрасывается.
     Horse_Attack_Result consume_attack() { Horse_Attack_Result r = m_pending_attack; m_pending_attack = {}; return r; }
     bool is_removable() const {
-        return m_dying && m_barding==Block_Types::Air && !m_pack_cargo && m_death_timer >= Config::horse_death_seconds;
+        return m_dying && !m_saddled && m_barding==Block_Types::Air && !m_pack_cargo && !leash && m_death_timer >= Config::horse_death_seconds;
     }
 
     const Mob& beacon_visual() const noexcept {return m_mob;}
 
 private:
+    std::optional<glm::vec3> m_lead_goal;
     Horse_AI m_ai;
     Mob m_mob;
     Mob_Nav::Agent m_navigation_agent;
@@ -226,12 +276,14 @@ private:
     unsigned m_attack_cooldown = 0;
     float m_hurt_flash_timer = 0.0f;
     glm::vec3 m_knockback{0.0f};
+    Motion_Death m_motion_death;
     bool m_dying = false;
     float m_death_timer = 0.0f;
     // Also holds custody of an equipped item after any lethal source until
     // the owner has secured a drop; save_pets retains pending custody.
     Block_Types m_barding=Block_Types::Air;
     Equine::Kind m_equine_kind=Equine::Kind::Horse;
+    uint8_t m_coat=0,m_jump_grade=0,m_attribute_profile=0;
     std::shared_ptr<Block_Entity> m_pack_cargo;
     glm::vec3 m_barding_before{};
 
@@ -245,6 +297,7 @@ private:
 
     // Приручение.
     bool m_tamed = false;
+    bool m_saddled=false;
     bool m_has_rider = false;
     bool m_throw_request = false;
     float m_taming_progress = 0.0f; // 0..1, пока игрок держится
@@ -256,6 +309,9 @@ private:
     glm::vec3 m_ride_velocity{0.0f}; // горизонтальная скорость (XZ); общая и для ходьбы, и для езды
     float m_vertical_velocity = 0.0f;
     bool m_on_ground = false;
+    Horse_Jump_Charge::State m_jump_charge;
+    Mob_Fall::State m_fall;
+    std::optional<float> m_rider_jump_origin; // only an admitted controlled takeoff
     Liquid_Physics::Breath m_breath;   // лошадь плавает; воздух тратится, пока голова под водой
     bool m_drifting = false;
     bool m_sprinting = false;   // бег: включается кликом Ctrl, держится, пока зажат W

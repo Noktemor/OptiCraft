@@ -20,5 +20,5 @@ int main() {
         for(auto legacy:{"achievement.knight_seal.title","achievement.knight_crown.title"})
             assert(tr(legacy)==legacy);
     }
-    std::cout<<"PASS 18 visible achievement titles and details in English and Russian via live localization\n";
+    std::cout<<"PASS "<<Advancements::visible_ids.size()<<" visible achievement titles and details in English and Russian via live localization\n";
 }

@@ -3,6 +3,7 @@
 #endif
 
 #include "world/progression/Advancement_Ledger.h"
+#include "world/progression/Material_Advancements.h"
 #include "world/progression/Rift_Advancement.h"
 #include <cassert>
 #include <bit>
@@ -16,8 +17,8 @@
 
 namespace {
 using namespace Advancements;
-using Days=std::array<int,20>;
-constexpr std::array<std::size_t,4> width={11,13,14,20};
+using Days=std::array<int,Advancements::entries.size()>;
+constexpr std::array<std::size_t,7> width={11,13,14,20,23,29,31};
 std::string record(unsigned version,const Days& d) {
     std::ostringstream out;
     out<<"OPTICRAFT_ADVANCEMENTS "<<version<<'\n';
@@ -100,7 +101,7 @@ void progression_versions(){
     }
     assert(actual_new>0);
 
-    static_assert(visible_ids.size()==18&&visible_ids.back()==Id::Market_Supply&&
+    static_assert(visible_ids.size()==33&&visible_ids.back()==Id::Take_Aim&&
                   !visible(Id::Knight_Seal)&&!visible(Id::Knight_Crown));
     {
         Days old;old.fill(-1);old[0]=12;old[10]=15;old[18]=20;old[19]=21;
@@ -111,6 +112,59 @@ void progression_versions(){
                !archive.earn(Id::Knight_Seal,13)&&!archive.earn(Id::Knight_Crown,13)&&!archive.dirty());
         assert(archive.earn(Id::Market_Sale,22)&&archive.count()==3);
         old[16]=22;assert(snapshot(archive)==record(4,old));
+    }
+    // Independent material and sleep roots, retaining archived v4 rows.
+    for(unsigned mask=0;mask<8;++mask){
+        Days d;d.fill(-1);d[0]=1;d[18]=8;d[19]=9;
+        Ledger migrated;assert(load(migrated,record(4,d)));
+        constexpr std::array<Id,3> new_ids={Id::Iron,Id::Diamond,Id::Sleep};
+        for(unsigned i=0;i<new_ids.size();++i){
+            assert(migrated.eligible(new_ids[i]));
+            if(mask&(1u<<i)){
+                d[20+i]=int(10+i);
+                assert(migrated.earn(new_ids[i],d[20+i])&&!migrated.earn(new_ids[i],99));
+            }
+        }
+        assert(snapshot(migrated)==record(mask?5:4,d));
+        Ledger resumed;assert(load(resumed,snapshot(migrated)));same_state(resumed,d);
+        Ledger modern;assert(load(modern,record(5,d)));same_state(modern,d);
+        assert(snapshot(modern)==record(mask?5:4,d));
+        assert(!load(modern,record(5,d)+" garbage"));
+        assert(snapshot(modern)==record(mask?5:4,d));
+    }
+    // New material roots preserve v5 and all archived rows. All masks
+    // enumerate independent acquisition despite unrelated parent progress.
+    constexpr std::array v6_ids={Id::Cobblestone,Id::Stone_Pick,Id::Iron_Pick,
+        Id::Iron_Armor,Id::Diamond_Armor,Id::Lava_Bucket};
+    for(unsigned mask=0;mask<64;++mask){
+        Days d;d.fill(-1);d[0]=2;d[18]=6;d[19]=7;d[20]=8;d[22]=9;
+        Ledger migrated;assert(load(migrated,record(5,d)));
+        for(unsigned i=0;i<v6_ids.size();++i){
+            assert(migrated.eligible(v6_ids[i]));
+            if(mask&(1u<<i)){
+                d[23+i]=int(i)+10;
+                assert(migrated.earn(v6_ids[i],d[23+i])&&!migrated.earn(v6_ids[i],100));
+            }
+        }
+        assert(snapshot(migrated)==record(mask?6:5,d));
+        Ledger reopened;assert(load(reopened,snapshot(migrated)));same_state(reopened,d);
+        assert(load(reopened,record(6,d)));same_state(reopened,d);
+        assert(!load(reopened,record(6,d)+" garbage")&&snapshot(reopened)==record(mask?6:5,d));
+    }
+    {
+        using B=Block_Types;
+        constexpr std::array<std::pair<B,Id>,16> cases{{
+            {B::Iron_Ingot,Id::Iron},{B::Diamond,Id::Diamond},{B::Cobblestone,Id::Cobblestone},
+            {B(87),Id::Stone_Pick},{B(92),Id::Iron_Pick},{B::Iron_Helmet,Id::Iron_Armor},
+            {B::Iron_Chestplate,Id::Iron_Armor},{B::Iron_Leggings,Id::Iron_Armor},{B::Iron_Boots,Id::Iron_Armor},
+            {B::Diamond_Helmet,Id::Diamond_Armor},{B::Diamond_Chestplate,Id::Diamond_Armor},
+            {B::Diamond_Leggings,Id::Diamond_Armor},{B::Diamond_Boots,Id::Diamond_Armor},
+            {B::Lava_Bucket,Id::Lava_Bucket},{B::Water_Bucket,Id::Count},{B(82),Id::Count}
+        }};
+        for(size_t i=0;i<cases.size();++i)assert(Material::for_item(cases[i].first)==cases[i].second);
+        Ledger all;assert(Material::any_pending(all));
+        for(Id id:Material::ids)assert(all.earn(id,12));
+        assert(!Material::any_pending(all)&&all.count()==8);
     }
     Ledger author;
     assert(!author.eligible(Id::Knight_Seal)&&!author.eligible(Id::Knight_Crown)&&
@@ -162,6 +216,32 @@ int main(){
     using namespace Advancements;
     using namespace Rift_Advancement;
     progression_versions();
+    {Ledger l;assert(l.earn(Id::Tame_Animal,4)&&l.earn(Id::Breed_Animal,5));assert(!l.earn(Id::Tame_Animal,6));
+     const auto saved=snapshot(l);assert(saved.starts_with("OPTICRAFT_ADVANCEMENTS 7\n"));Ledger reopened;assert(load(reopened,saved)&&reopened.day(Id::Tame_Animal)==4&&reopened.day(Id::Breed_Animal)==5);}
+
+    {
+        Ledger a; using namespace Husbandry;
+        constexpr auto missing=bit(Species::Llama);
+        static_assert(required_count==14);
+        assert(!a.record_breeding(required)&&!a.eligible(Id::Breed_All));
+        assert(a.earn(Id::Breed_Animal,2));
+        assert(!a.record_breeding(all+1)&&a.record_breeding(required&~missing));
+        assert(a.bred_count()==13&&!a.record_breeding(required&~missing)&&!a.earn(Id::Breed_All,3));
+        assert(a.record_breeding(bit(Species::Axolotl))&&a.bred_count()==13);
+        Ledger b;const auto partial=snapshot(a);
+        assert(partial.starts_with("OPTICRAFT_ADVANCEMENTS 8\n")&&load(b,partial)&&!b.dirty());
+        assert(b.bred_mask()==(all&~missing)&&b.bred_count()==13);
+        assert(b.record_breeding(missing)&&b.eligible(Id::Breed_All)&&b.earn(Id::Breed_All,4));
+        assert(b.bred_count()==14&&!b.earn(Id::Breed_All,5));
+        const auto full=snapshot(b);Ledger c;
+        assert(load(c,full)&&c.day(Id::Breed_All)==4&&c.bred_mask()==all);
+        const auto mask_start=full.find_last_of('\n',full.size()-2)+1;
+        assert(!load(c,full.substr(0,mask_start)+"0\n")&&snapshot(c)==full);
+        assert(!load(c,full.substr(0,mask_start)+"32768\n")&&snapshot(c)==full);
+        assert(!load(c,full.substr(0,mask_start)+"32767x\n")&&snapshot(c)==full);
+        assert(!load(c,full+"extra")&&snapshot(c)==full);
+    }
+
     Ledger l;
     constexpr const char* old="OPTICRAFT_ADVANCEMENTS 1\n9 -1 3 -1 -1 -1 -1 -1 -1 -1 4 \n";
     std::istringstream one(old);
@@ -214,5 +294,5 @@ int main(){
     assert(!run.observe(true,.05f,std::numeric_limits<float>::infinity(),0.f));
     for(int i=0;i<39;++i)assert(!run.observe(true,.05f,0.f,.51f));
     assert(run.observe(true,.05f,0.f,.51f));
-    std::cout<<"PASS 18 active + 2 archived badge slots, exhaustive v1-v4 masks and old canonical bytes, append-only roots/children, fail-closed files, 96 Rift visit gates and flight policy\n";
+    std::cout<<"PASS 30 active + 2 archived badge slots, exhaustive v1-v4 masks and v5-v6 roots and old canonical bytes, append-only roots/children, fail-closed files, 96 Rift visit gates and flight policy\n";
 }

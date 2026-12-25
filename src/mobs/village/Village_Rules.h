@@ -1,6 +1,8 @@
 #pragma once
 // Village rules: geometry, job claims, trading and golem cap. No OpenGL dependencies.
 #include <array>
+#include <span>
+#include <limits>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -78,7 +80,7 @@ inline std::optional<Home> find_home(Cell bed, const Read_Cell& read) {
     return Home{bed,door_at,entry,static_cast<int>(visited.size())};
 }
 
-enum class Profession : uint8_t { Unemployed, Farmer, Archer, Librarian, Hunter, Cook, Smith, Surveyor };
+enum class Profession : uint8_t { Unemployed, Farmer, Archer, Librarian, Hunter, Cook, Smith, Surveyor, Cleric };
 inline constexpr uint16_t survey_desk_id=1175;
 inline const char* name(Profession p) {
     switch(p) {
@@ -89,6 +91,7 @@ inline const char* name(Profession p) {
         case Profession::Cook:return "Cook";
         case Profession::Smith:return "Smith";
         case Profession::Surveyor:return "Surveyor";
+        case Profession::Cleric:return "Cleric";
         default:return "Villager";
     }
 }
@@ -102,20 +105,67 @@ inline Profession job_for_block(uint16_t b) {
         case 532:return Profession::Cook;
         case 534:return Profession::Smith;
         case survey_desk_id:return Profession::Surveyor;
+        case 637:return Profession::Cleric; // existing infusion station
         default:return Profession::Unemployed;
     }
 }
-struct Offer { uint16_t cost=0;int cost_count=0;uint16_t result=0;int result_count=0; };
-inline std::array<Offer,3> offers(Profession p) {
-    switch(p) {
-        case Profession::Farmer:return {{{71,16,535,1},{72,20,535,1},{535,1,134,4}}};
-        case Profession::Archer:return {{{77,24,535,1},{535,2,108,1},{535,3,112,1}}};
-        case Profession::Librarian:return {{{507,4,535,1},{535,2,507,1},{503,12,535,1}}};
-        case Profession::Hunter:return {{{73,8,535,1},{75,8,535,1},{535,2,54,5}}};
-        case Profession::Cook:return {{{53,12,535,1},{73,12,535,1},{535,2,74,5}}};
-        case Profession::Smith:return {{{78,6,535,1},{535,4,95,1},{535,3,102,1}}};
-        case Profession::Surveyor:return {{{506,20,535,1},{410,12,535,1},{535,5,963,1}}};
-        default:return {{{0,0,0,0},{0,0,0,0},{0,0,0,0}}};
-    }
+// A candidate defines the exchange and the merchant's experience/stock,
+// not the experience orb awarded to the player.
+enum class Offer_Modifier:uint8_t { None, Book, Equipment, Dye, Tipped, Ocean_Map, Heathwatch_Map };
+inline constexpr bool chart_modifier(Offer_Modifier m)noexcept{return m==Offer_Modifier::Ocean_Map||m==Offer_Modifier::Heathwatch_Map;}
+struct Offer {
+    uint16_t cost=0;
+    int cost_count=0;
+    uint16_t result=0;
+    int result_count=0;
+    uint8_t max_uses=0;
+    uint8_t merchant_xp=0;
+    float price_multiplier=.05f;
+    uint16_t extra_cost=0;
+    uint8_t extra_count=0;
+    Offer_Modifier modifier=Offer_Modifier::None;
+    uint8_t modifier_min=0,modifier_max=0;
+};
+inline constexpr unsigned trade_offer_count=10;
+inline constexpr unsigned trade_rank_count=5;
+inline constexpr unsigned offers_per_rank=2;
+inline constexpr std::array<unsigned,trade_rank_count> rank_xp{0,10,70,150,250};
+inline constexpr uint64_t trade_mix(uint64_t x) noexcept {
+    x+=0x9e3779b97f4a7c15ULL;
+    x=(x^(x>>30))*0xbf58476d1ce4e5b9ULL;
+    x=(x^(x>>27))*0x94d049bb133111ebULL;
+    return x^(x>>31);
+}
+inline constexpr unsigned merchant_level(unsigned xp) noexcept {
+    return xp>=250?5:xp>=150?4:xp>=70?3:xp>=10?2:1;
+}
+// Catalog entries live separately from the village geometry and owner logic.
+// A stable rank slot addresses the chosen candidate; a one-entry pool exposes
+// only its first slot, never a duplicate.
+std::span<const Offer> career_pool(Profession p,unsigned rank) noexcept;
+inline std::span<const Offer> offers(Profession p) noexcept{return career_pool(p,1);}
+inline constexpr unsigned offer_rank(unsigned slot) noexcept{return slot/offers_per_rank+1;}
+inline unsigned offer_choice(Profession p,unsigned slot,uint64_t key) noexcept {
+    const auto pool=career_pool(p,offer_rank(slot));
+    const unsigned count=unsigned(pool.size());
+    if(!count||(slot%offers_per_rank&&count<2))return std::numeric_limits<unsigned>::max();
+    const auto rank=offer_rank(slot);
+    // The two previously empty cartographer rank slots now contain guaranteed maps.
+    // Existing compass/banner stock stays attached to the original first slot.
+    if(p==Profession::Surveyor&&(rank==3||rank==5)&&count==2)return slot%offers_per_rank;
+    const auto h=trade_mix(key^(uint64_t(p)<<32)^(uint64_t(rank)*0x9e3779b97f4a7c15ULL));
+    const unsigned first=h%count;
+    return slot%offers_per_rank==0?first:(first+1+unsigned((h>>32)%(count-1)))%count;
+}
+inline Offer offer_at(Profession p,unsigned slot,uint64_t key=0) noexcept {
+    if(slot>=trade_offer_count)return {};
+    const auto pool=career_pool(p,offer_rank(slot));
+    const auto choice=offer_choice(p,slot,key);
+    return choice<pool.size()?pool[choice]:Offer{};
+}
+// Map slots independently of the special chart IDs 703/704.
+constexpr int trade_output_id(unsigned slot) noexcept {return slot<3?700+int(slot):702+int(slot);}
+constexpr int trade_slot(int output) noexcept {
+    return output>=700&&output<703?output-700:output>=705&&output<702+int(trade_offer_count)?output-702:-1;
 }
 } // namespace Village

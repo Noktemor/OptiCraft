@@ -9,6 +9,7 @@ Block_Registry::Block_Registry(){
         m_properties[unsigned(b)].name="Known";
     m_properties[unsigned(Block_Types::Iron_Helmet)].max_durability=165;
     m_properties[unsigned(Block_Types::Solar_Clock)].uv_icon={.1f,.2f,.3f,.4f};
+    m_properties[unsigned(Block_Types::Leather_Helmet)].uv_icon={.41f,.42f,.43f,.44f};
 }
 Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;}
 const Block_Properties& Block_Registry::get_properties(Block_Types t)const{return m_properties.at(unsigned(t));}
@@ -17,6 +18,15 @@ bool Block_Registry::is_reserved(Block_ID)const{return false;}
 
 int main(){
     using B=Block_Types;
+    {
+        Item_Frame_Visual colored;colored.item=B::Leather_Helmet;colored.pigment=0x01123456u;
+        colored.item_uv=glm::vec4(.1f,.2f,.3f,.4f);
+        std::vector<Chunk_Vertex> mesh,ordinary;std::vector<Item_Tint_Range> ranges;
+        Item_Frame_Mesh::append(mesh,colored,&ranges);Item_Frame_Mesh::append(ordinary,colored);
+        assert(mesh.size()==12&&ordinary.size()==12&&ranges.size()==1&&ranges[0].first==6&&ranges[0].count==6&&ranges[0].pigment==colored.pigment);
+        assert(mesh[6].u==.1f&&ordinary[6].u==.41f);
+        for(size_t i=0;i<6;++i)assert(mesh[i].u==ordinary[i].u&&mesh[i].v==ordinary[i].v);
+    }
     Item_Frames frames;
     assert(frames.place({0,81,0},2)&&!frames.place({0,81,0},2));
     assert(!Item_Frames::face({0,1,0}));
@@ -66,7 +76,7 @@ int main(){
     const auto count=restored.audit({0,81,0},[](const auto&){return true;},[&](const auto&){++published;return true;});
     assert(published==2&&count==2&&restored.frames().empty());
     const glm::ivec3 wall(0,81,0);
-    assert(!restored.place(wall,2,4));
+    assert(!restored.place(wall,2,22));
     assert(restored.place(wall,2,1)&&!restored.place(wall,2));
     assert(restored.frames()[0].drop()==B::Wall_Art);
     assert(!restored.display(0,original)&&!restored.rotate(0));
@@ -82,7 +92,7 @@ int main(){
     assert(gallery.read(mixed)&&gallery.frames().size()==2);
     assert(gallery.frames()[0].art==1&&!gallery.frames()[1].art);
     assert(Coffer_Payload::equal(gallery.frames()[1].item,coffer));
-    for(auto invalid:{"0 81 0 2 0 4 -", "0 81 0 2 3 1 -", "0 81 0 2 0 1 0100"}){
+    for(auto invalid:{"0 81 0 2 0 22 -", "0 81 0 2 3 1 -", "0 81 0 2 0 1 0100"}){
         std::stringstream bad_art(std::string("OPTICRAFT_ITEM_FRAMES 2\n1\n")+invalid+"\n");
         assert(!gallery.read(bad_art)&&gallery.frames().size()==2);
     }
@@ -90,6 +100,41 @@ int main(){
     std::stringstream plain;gallery.write(plain);
     assert(plain.str().starts_with("OPTICRAFT_ITEM_FRAMES 1\n"));
 
+    Item_Frames wide;
+    assert(wide.place(wall,2,7));
+    assert(Item_Frames::art_width(wide.frames()[0].art)==2&&Item_Frames::art_height(wide.frames()[0].art)==2);
+    assert(wide.frames()[0].center()==glm::vec3(1,82,0.543f+.5f));
+    assert(wide.frames()[0].covers({1,82,0})&&!wide.frames()[0].covers({2,82,0}));
+    assert(!wide.place({1,82,0},2)&&!wide.place({1,80,0},2,7));
+    assert(wide.aim({1.5f,82.5f,3},{0,0,-1},3));
+    assert(!wide.aim({2.1f,82.5f,3},{0,0,-1},3));
+    for(int i=0;i<3;++i)assert(wide.next_art(0));
+    assert(wide.frames()[0].art==7);
+    std::stringstream large_save;wide.write(large_save);Item_Frames wide_copy;assert(wide_copy.read(large_save)&&wide_copy.frames()[0].covers({1,82,0}));
+    std::stringstream overlapping("OPTICRAFT_ITEM_FRAMES 2\n2\n0 81 0 2 0 7 -\n1 82 0 2 0 0 -\n");
+    assert(!wide_copy.read(overlapping)&&wide_copy.frames().size()==1);
+    Item_Frame_Visual wall_art{{0,0,0},{0,0,1},B::Air,0,15,7};std::vector<Chunk_Vertex> large_mesh;
+    Item_Frame_Mesh::append(large_mesh,wall_art);
+    assert(large_mesh.size()==6);
+    for(const auto& vertex:large_mesh)assert(std::abs(vertex.x-.96f)<.0001f||std::abs(vertex.x+.96f)<.0001f);
+    assert(wide.erase(0)&&wide.place(wall,2,4)&&wide.frames()[0].covers({1,81,0})&&!wide.frames()[0].covers({1,82,0}));
+
+    // Every new aspect, side, center click and full-footprint lifecycle.
+    for(uint8_t art:{uint8_t(10),uint8_t(13),uint8_t(16),uint8_t(19)})for(uint8_t side=0;side<4;++side){
+        Item_Frames f;
+        Item_Frames::Frame shape{wall,side,0,{},art};
+        const auto clicked=wall+shape.tangent()*int(Item_Frames::art_width(art)-1)+glm::ivec3(0,int(Item_Frames::art_height(art)-1),0);
+        const auto choice=f.find_art(clicked,side,false,[&](glm::ivec3 p){return shape.covers(p);});
+        assert(choice&&choice->anchor==wall&&choice->art==art);
+        const auto small=f.find_art(clicked,side,true,[&](glm::ivec3 p){return shape.covers(p);});
+        assert(small&&small->anchor==clicked&&small->art==1);
+        assert(f.place(choice->anchor,side,art)&&!f.can_place(clicked,side));
+        unsigned covered=0;assert(f.frames()[0].each_support([&](auto p){++covered;return f.frames()[0].covers(p);}));
+        assert(covered==Item_Frames::art_width(art)*Item_Frames::art_height(art));
+        for(int n=0;n<3;++n)assert(f.next_art(0));assert(f.frames()[0].art==art);
+        std::stringstream out;f.write(out);Item_Frames reload;
+        assert(reload.read(out)&&reload.frames()[0].covers(clicked)&&reload.frames()[0].art==art);
+    }
     Item_Frames clocks;
     assert(clocks.place(wall,2) && clocks.display(0,{B::Solar_Clock,1}) && clocks.rotate(0));
     std::stringstream stored;

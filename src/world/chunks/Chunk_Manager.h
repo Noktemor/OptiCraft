@@ -116,6 +116,9 @@ public:
 private:
     using Old_Block=std::pair<Block_Types,uint8_t>;
     std::function<void(glm::ivec3,std::optional<Old_Block>)> m_block_change_listener;
+    std::function<void(std::vector<glm::ivec3>,std::vector<glm::ivec3>)> m_attachment_arrival_listener;
+    std::function<void(glm::ivec3,Block_Types,uint8_t)> m_copper_arrival_listener;
+    void notify_attachment_arrival(const glm::ivec3& position,const Chunk& arriving);
     struct Pair_Edit_Cell {
         glm::ivec3 pos{}, chunk{}, local{};
         Block_Types old_type{}, new_type{};
@@ -469,6 +472,8 @@ private:
     void apply_chunk_arrival_stage(const glm::ivec3& position, size_t stage);
 
     Light_System m_light_system{*this};
+    unsigned m_cold_melt_cursor=0;
+    float m_cold_melt_elapsed=0.f;
 
     // Горизонтальная позиция игрока в чанках (x, z) — вертикальный столбец загружается
     // целиком (см. Config::world_height_chunks), поэтому раньше здесь Y не хранился. Теперь
@@ -678,6 +683,7 @@ private:
     // coalesce block-light changes into small 4^3 regions instead of performing
     // a 29^3 flood fill and a disk snapshot for each flowing lava cell.
     bool m_processing_fluid_ticks = false;
+    bool m_processing_granular_ticks = false;
     Chunk_Coord_Set m_fluid_save_pending;
     std::deque<glm::ivec3> m_fluid_save_queue;
     // Ставит/связывает/удаляет Block_Entity при постановке/поломке блока-контейнера —
@@ -760,8 +766,8 @@ public:
     bool is_chunk_loaded(int cx, int cy, int cz) const;
     bool precipitation_open_column(glm::ivec3 from,bool air_only=false);
     // Owner-only near weather snapshot. Unknown columns are not rendered.
-    std::optional<int> rain_visual_floor(int wx,int wz,int y_low,int y_top,bool* solid_surface=nullptr);
-    struct Beacon_Pulse {glm::ivec3 position; uint8_t tier,focus;};
+    std::optional<int> rain_visual_floor(int wx,int wz,int y_low,int y_top,bool* solid_surface=nullptr,bool* snow_surface=nullptr);
+    struct Beacon_Pulse {glm::ivec3 position; uint8_t tier,focus; bool upgrade=false,regeneration=false;};
     int expedition_beacon_level(glm::ivec3 position);
     void nearby_expedition_beacons(glm::vec3 player,std::vector<Beacon_Pulse>& pulses);
     // Queue missing regional generation data without blocking the calling thread.
@@ -946,6 +952,10 @@ public:
     using Anvil_Spill_Reserve=std::function<bool(std::span<const Item_Stack>,std::function<void()>&)>;
     bool advance_anvil_wear_world(glm::ivec3 pos,const Block_Entity* expected,Block_Types observed,
                                   const Anvil_Spill_Reserve& prepare_spill={});
+    // One vertical gravity step for the stateful anvil. Both cells and the
+    // destination owner are admitted before committing; contents and facing move once.
+    bool move_gravity_anvil_world(glm::ivec3 from,glm::ivec3 to,Block_Types anvil,uint8_t anvil_meta,
+                                  Block_Types displaced,uint8_t displaced_meta);
     bool place_coffer_world(glm::ivec3 pos,const Item_Stack& item);
     bool freeze_surface_source(glm::ivec3 pos);
     // Two distinct cells, same target ID, neither cell may contain a block entity.
@@ -962,6 +972,15 @@ public:
     bool set_blast_blocks_world(const std::vector<std::pair<glm::ivec3, Block_Types>>& writes,
                                 const std::vector<uint8_t>& metadata);
 
+    // A gravity wave keeps normal edits and urgent geometry, but shares the
+    // bounded snapshot queue and tiled block-light work with fluid simulation.
+    template<class Fn> decltype(auto) with_granular_updates(Fn&& fn) {
+        struct Restore { bool& flag; bool previous; ~Restore(){ flag=previous; } };
+        Restore guard{m_processing_granular_ticks,m_processing_granular_ticks};
+        m_processing_granular_ticks=true;
+        return fn();
+    }
+
     // Strict dynamic transaction for trees/structures; optional pre-filled new chests.
     // Existing containers and other block entity types are protected.
     // Repeated positions use the last requested ID and optional metadata (zero by default).
@@ -973,6 +992,13 @@ public:
     // Main simulation thread only; generation/streaming workers do not call this listener.
     void set_block_change_listener(std::function<void(glm::ivec3,std::optional<Old_Block>)> listener) {
         m_block_change_listener=std::move(listener);
+    }
+    // Batch candidates only; called on the owner before exact visibility commit.
+    void set_attachment_arrival_listener(std::function<void(std::vector<glm::ivec3>,std::vector<glm::ivec3>)> listener) {
+        m_attachment_arrival_listener=std::move(listener);
+    }
+    void set_copper_arrival_listener(std::function<void(glm::ivec3,Block_Types,uint8_t)> listener) {
+        m_copper_arrival_listener=std::move(listener);
     }
     // Пакетная запись многих блоков (дерево растёт — тысячи клеток). Поведение то же, что у
     // set_block_world по каждой клетке по порядку, но свет пересчитывается один раз на общую
@@ -1038,9 +1064,10 @@ public:
     struct Furnace_Audio_Batch {std::array<Furnace_Audio,8> events{};unsigned count=0;glm::vec3 listener{};};
     using Entity_Signal_Change=std::function<void(glm::ivec3)>;
     using Brew_Commit=std::function<void(glm::ivec3)>;
+    using Spawner_Tick=std::function<void(glm::ivec3,Block_Entity&)>;
     Block_Entity* record_playlist_chest(glm::ivec3 record);
     void update_block_entities(float delta_time,Furnace_Audio_Batch* audio=nullptr,
-                               const Entity_Signal_Change& signal_change={},const Brew_Commit& brewed={});
+                               const Entity_Signal_Change& signal_change={},const Brew_Commit& brewed={},const Spawner_Tick& spawn={});
     void ensure_hopper(glm::ivec3 pos);
     struct Hopper_Composter {
         std::function<bool(glm::ivec3,Block_Entity&)> feed;
@@ -1054,6 +1081,9 @@ public:
 
     // Один шаг симуляции жидкостей; звать каждый кадр рядом с update_block_entities.
     void update_fluids(float delta_time);
+    void tick_cold_melt(float dt,glm::ivec3 center);
+    bool block_light_stable_for_simulation()const noexcept{return !m_light_system.work_state().block_pending();}
+    bool light_stable_for_simulation()const noexcept{return m_light_system.work_state().stable();}
 
     // --- Захват области (изометрический снимок мира) -----------------------------------------
     // Грузит и строит меши для квадрата (2R+1)x(2R+1) чанков вокруг (center_cx, center_cz) —

@@ -11,7 +11,12 @@
 class Item_Frames {
 public:
     static constexpr unsigned limit=512;
-    static constexpr uint8_t art_count=3;
+    static constexpr uint8_t motifs=3,art_count=21;
+    // IDs 1..9 retain their old 1x1, 2x1, 2x2 meaning.
+    static constexpr std::array<unsigned,7> widths{1,2,2,1,4,4,4},heights{1,1,2,2,2,3,4};
+    static constexpr unsigned art_width(uint8_t art){return art&&art<=art_count?widths[(art-1)/motifs]:1;}
+    static constexpr unsigned art_height(uint8_t art){return art&&art<=art_count?heights[(art-1)/motifs]:1;}
+    static constexpr uint8_t art_motif(uint8_t art){return art?uint8_t((art-1)%motifs+1):0;}
     static constexpr float frame_radius=.352f,art_radius=.46f;
     static constexpr std::array<glm::ivec3,4> normals{{{0,0,-1},{1,0,0},{0,0,1},{-1,0,0}}};
     struct Frame {
@@ -20,22 +25,58 @@ public:
         Item_Stack item{};
         uint8_t art=0; // zero is a normal frame, 1..art_count a painting
         Block_Types drop()const{return art?Block_Types::Wall_Art:Block_Types::Item_Frame;}
-        float radius()const{return art?art_radius:frame_radius;}
+        float radius_x()const{return art?art_radius+.5f*float(art_width(art)-1):frame_radius;}
+        float radius_y()const{return art?art_radius+.5f*float(art_height(art)-1):frame_radius;}
+        glm::ivec3 tangent() const {const auto n=normals[side];return {n.z,0,-n.x};}
+        template<class Check> bool each_support(Check&& check)const{
+            const auto r=tangent();
+            for(unsigned y=0;y<art_height(art);++y)for(unsigned x=0;x<art_width(art);++x)
+                if(!check(support+r*int(x)+glm::ivec3(0,int(y),0)))return false;
+            return true;
+        }
+        bool covers(glm::ivec3 p)const{
+            const auto d=p-support,n=normals[side],r=tangent();
+            const int right=d.x*r.x+d.z*r.z;
+            return d.x*n.x+d.z*n.z==0&&right>=0&&right<int(art_width(art))&&d.y>=0&&d.y<int(art_height(art));
+        }
         glm::ivec3 cell()const{return support+normals[side];}
-        glm::vec3 center()const{return glm::vec3(support)+glm::vec3(.5f)+glm::vec3(normals[side])*.543f;}
+        glm::vec3 center()const{return glm::vec3(support)+glm::vec3(.5f)+glm::vec3(normals[side])*.543f+glm::vec3(tangent())*(.5f*float(art_width(art)-1))+glm::vec3(0,.5f*float(art_height(art)-1),0);}
     };
     struct Hit {size_t index;float distance;};
     static std::optional<uint8_t> face(glm::ivec3 normal){
         for(uint8_t i=0;i<4;++i)if(normals[i]==normal)return i;
         return {};
     }
+    bool can_place(glm::ivec3 support,uint8_t side,uint8_t art=0)const{
+        if(!ready_||!valid(support)||side>=4||art>art_count||frames_.size()>=limit)return false;
+        const Frame f{support,side,0,{},art};
+        return f.each_support([&](auto p){return valid(p)&&valid(p+normals[side])&&!occupied(frames_,p,side);});
+    }
+    struct Art_Placement {glm::ivec3 anchor{};uint8_t art=0;};
+    // The clicked support may be anywhere inside the selected painting.
+    // Try larger sizes first, using only already resident free support cells.
+    template<class Check>
+    std::optional<Art_Placement> find_art(glm::ivec3 clicked,uint8_t side,bool small_only,Check&& support_ok)const{
+        if(side>=4||!valid(clicked))return {};
+        const Frame sample{clicked,side};
+        const auto right=sample.tangent();
+        for(const uint8_t art:{uint8_t(19),uint8_t(16),uint8_t(13),uint8_t(7),uint8_t(4),uint8_t(10),uint8_t(1)}){
+            if(small_only&&art!=1)continue;
+            for(unsigned dy=0;dy<art_height(art);++dy)for(unsigned dx=0;dx<art_width(art);++dx){
+                const auto anchor=clicked-right*int(dx)-glm::ivec3(0,int(dy),0);
+                const Frame f{anchor,side,0,{},art};
+                if(can_place(anchor,side,art)&&f.each_support(support_ok))return Art_Placement{anchor,art};
+            }
+        }
+        return {};
+    }
     bool place(glm::ivec3 support,uint8_t side,uint8_t art=0){
-        if(!ready_||!valid(support)||side>=4||art>art_count||frames_.size()>=limit||find(support,side))return false;
+        if(!can_place(support,side,art))return false;
         frames_.push_back({support,side,0,{},art});reindex();dirty_=true;return true;
     }
     bool next_art(size_t index){
         if(index>=frames_.size()||!frames_[index].art)return false;
-        auto& f=frames_[index];f.art=f.art%art_count+1;dirty_=true;return true;
+        auto& f=frames_[index];f.art=uint8_t(((f.art-1)/motifs)*motifs+f.art%motifs+1);dirty_=true;return true;
     }
     bool display(size_t index,Item_Stack v){
         if(index>=frames_.size()||frames_[index].art||!frames_[index].item.is_empty()||v.is_empty()||
@@ -65,7 +106,7 @@ public:
             const float at=glm::dot(center-eye,normal)/denom;
             if(at<0||at>reach||(hit&&at>=hit->distance))continue;
             const auto p=eye+at*ray-center;
-            if(std::abs(p.y)<=f.radius()&&std::abs(glm::dot(p,glm::cross(glm::vec3(0,1,0),normal)))<=f.radius())
+            if(std::abs(p.y)<=f.radius_y()&&std::abs(glm::dot(p,glm::cross(glm::vec3(0,1,0),normal)))<=f.radius_x())
                 hit=Hit{i,at};
         }
         return hit;
@@ -126,8 +167,9 @@ public:
             Frame f;unsigned side,angle,art=0;std::string encoded;
             if(!(in>>f.support.x>>f.support.y>>f.support.z>>side>>angle)||(version==2&&!(in>>art))||
                !(in>>std::setw(max_hex+1)>>encoded)||art>art_count||
-               !valid(f.support)||side>=4||angle>7||occupied(staged,f.support,side))return false;
+               !valid(f.support)||side>=4||angle>7)return false;
             f.side=uint8_t(side);f.angle=uint8_t(angle);f.art=uint8_t(art);
+            if(!f.each_support([&](auto p){return valid(p)&&valid(p+normals[f.side])&&!occupied(staged,p,f.side);}))return false;
             if(encoded=="-"){if(angle)return false;}
             else{
                 if(art||encoded.empty()||encoded.size()>max_hex||(encoded.size()&1u))return false;
@@ -151,7 +193,7 @@ private:
                p.y>=Config::world_min_y&&p.y<=Config::world_max_y;
     }
     static bool occupied(const std::vector<Frame>& v,glm::ivec3 p,uint8_t side){
-        return std::ranges::any_of(v,[&](const auto& f){return f.side==side&&f.support==p;});
+        return std::ranges::any_of(v,[&](const auto& f){return f.side==side&&f.covers(p);});
     }
     using Lookup_Key=std::array<int,4>;
     static Lookup_Key identity(glm::ivec3 p,uint8_t face) {return {p.x,p.y,p.z,face};}

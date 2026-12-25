@@ -2,6 +2,372 @@
   "name": "blocks_main",
   "texture": "../texture/texture_atlas.png",
   "sprites": {
+    "oc_trophy_zombie_front": {
+      "x": 816,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_zombie_back": {
+      "x": 832,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_zombie_east": {
+      "x": 848,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_zombie_west": {
+      "x": 864,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_zombie_top": {
+      "x": 880,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_zombie_bottom": {
+      "x": 896,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_skeleton_front": {
+      "x": 912,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_skeleton_back": {
+      "x": 928,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_skeleton_east": {
+      "x": 944,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_skeleton_west": {
+      "x": 960,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_skeleton_top": {
+      "x": 976,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_trophy_skeleton_bottom": {
+      "x": 992,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_villager_spawn_egg": {
+      "x": 800,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_cow_spawn_egg": {
+      "x": 784,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_squid_spawn_egg": {
+      "x": 768,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rabbit_spawn_egg": {
+      "x": 752,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_ocelot_spawn_egg": {
+      "x": 736,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wolf_spawn_egg": {
+      "x": 720,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chainmail_weave": {
+      "x": 448,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chainmail_boots": {
+      "x": 432,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chainmail_leggings": {
+      "x": 416,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chainmail_chestplate": {
+      "x": 400,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_chainmail_helmet": {
+      "x": 384,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "tool_gold_hoe": {
+      "x": 368,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "tool_gold_sword": {
+      "x": 352,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "tool_gold_shovel": {
+      "x": 336,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "tool_gold_axe": {
+      "x": 320,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "tool_gold_pickaxe": {
+      "x": 304,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_iron_nugget": {
+      "x": 288,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_large_fern_upper": {
+      "x": 272,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_large_fern_lower": {
+      "x": 256,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_long_grass_upper": {
+      "x": 240,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_long_grass_lower": {
+      "x": 224,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_coal_block": {
+      "x": 208,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_bookshelf_side": {
+      "x": 192,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_brick_item": {
+      "x": 176,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_clay_ball_item": {
+      "x": 160,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_flint_shard": {
+      "x": 144,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rose_bush_upper": {
+      "x": 128,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_rose_bush_lower": {
+      "x": 112,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_peony_upper": {
+      "x": 96,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_peony_lower": {
+      "x": 80,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sunflower_upper": {
+      "x": 64,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_sunflower_lower": {
+      "x": 48,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wood_ladder": {
+      "x": 32,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_lily_pad": {
+      "x": 16,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_bone_block_side": {
+      "x": 0,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_bone_block_end": {
+      "x": 1008,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_packed_ice": {
+      "x": 992,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_podzol_side": {
+      "x": 976,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_podzol_top": {
+      "x": 960,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_coarse_dirt": {
+      "x": 944,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_hay_side": {
+      "x": 928,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_hay_end": {
+      "x": 912,
+      "y": 304,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mycelium_side": {
+      "x": 1008,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mycelium_top": {
+      "x": 992,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_brown_mushroom_cap": {
+      "x": 976,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_red_mushroom_cap": {
+      "x": 960,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_mushroom_stem": {
+      "x": 560,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_poisonous_potato": {
+      "x": 544,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
+    "oc_bat_spawn_egg": {
+      "x": 448,
+      "y": 288,
+      "w": 16,
+      "h": 16
+    },
     "oc_updraft_draught": {
       "x": 48,
       "y": 496,
@@ -5356,12 +5722,6 @@
     },
     "oc_end_frame_filled": {
       "x": 464,
-      "y": 80,
-      "w": 16,
-      "h": 16
-    },
-    "oc_lighter": {
-      "x": 480,
       "y": 80,
       "w": 16,
       "h": 16
@@ -11021,6 +11381,624 @@
     "oc_root_guide": {
       "x": 80,
       "y": 496,
+      "w": 16,
+      "h": 16
+    },
+    "oc_dynamite_cart": {
+      "x": 464,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_emerald_ore": {
+      "x": 480,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_emerald_block": {
+      "x": 496,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_magma_cream": {
+      "x": 512,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_magma_block": {
+      "x": 528,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_diamond_block": {
+      "x": 544,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_lapis_block": {
+      "x": 560,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_experience_flask": {
+      "x": 576,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_wall_vine": {
+      "x": 592,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_puffer_fish": {
+      "x": 608,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_fire_charge": {
+      "x": 624,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_leather_neutral_helmet": {
+      "x": 640,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_leather_neutral_chestplate": {
+      "x": 656,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_leather_neutral_leggings": {
+      "x": 672,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_leather_neutral_boots": {
+      "x": 688,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_leather_neutral_surface": {
+      "x": 704,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_water_splash": {
+      "x": 1008,
+      "y": 320,
+      "w": 16,
+      "h": 16
+    },
+    "oc_dried_kelp_side": {
+      "x": 480,
+      "y": 80,
+      "w": 16,
+      "h": 16
+    },
+    "oc_dried_kelp_top": {
+      "x": 0,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_dried_kelp": {
+      "x": 16,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_llama_egg": {
+      "x": 32,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_0": {
+      "x": 48,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_1": {
+      "x": 64,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_2": {
+      "x": 80,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_3": {
+      "x": 96,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_4": {
+      "x": 112,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_5": {
+      "x": 128,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_6": {
+      "x": 144,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_7": {
+      "x": 160,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_8": {
+      "x": 176,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_9": {
+      "x": 192,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_10": {
+      "x": 208,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_11": {
+      "x": 224,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_12": {
+      "x": 240,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_13": {
+      "x": 256,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_14": {
+      "x": 272,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_15": {
+      "x": 288,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_16": {
+      "x": 304,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_17": {
+      "x": 320,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_18": {
+      "x": 336,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_19": {
+      "x": 352,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_20": {
+      "x": 368,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_21": {
+      "x": 384,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_22": {
+      "x": 400,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_23": {
+      "x": 416,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_24": {
+      "x": 432,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_25": {
+      "x": 448,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_26": {
+      "x": 464,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_27": {
+      "x": 480,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_28": {
+      "x": 496,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_29": {
+      "x": 512,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_30": {
+      "x": 528,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_31": {
+      "x": 544,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_32": {
+      "x": 560,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_33": {
+      "x": 576,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_34": {
+      "x": 592,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_35": {
+      "x": 608,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_36": {
+      "x": 624,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_37": {
+      "x": 640,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_38": {
+      "x": 656,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_39": {
+      "x": 672,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_40": {
+      "x": 688,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_41": {
+      "x": 704,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_42": {
+      "x": 720,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_43": {
+      "x": 736,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_44": {
+      "x": 752,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_45": {
+      "x": 768,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_46": {
+      "x": 784,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_47": {
+      "x": 800,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_48": {
+      "x": 816,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_49": {
+      "x": 832,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_50": {
+      "x": 848,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_51": {
+      "x": 864,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_52": {
+      "x": 880,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_53": {
+      "x": 896,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_54": {
+      "x": 912,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_55": {
+      "x": 928,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_56": {
+      "x": 944,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_57": {
+      "x": 960,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_58": {
+      "x": 976,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_59": {
+      "x": 992,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_60": {
+      "x": 1008,
+      "y": 336,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_61": {
+      "x": 0,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_62": {
+      "x": 16,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_63": {
+      "x": 32,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_64": {
+      "x": 48,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_65": {
+      "x": 64,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_66": {
+      "x": 80,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_67": {
+      "x": 96,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_68": {
+      "x": 112,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_69": {
+      "x": 128,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_70": {
+      "x": 144,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_71": {
+      "x": 160,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_72": {
+      "x": 176,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_73": {
+      "x": 192,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_74": {
+      "x": 208,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_75": {
+      "x": 224,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_76": {
+      "x": 240,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_77": {
+      "x": 256,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_78": {
+      "x": 272,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_patterned_shield_79": {
+      "x": 288,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_equine_saddle_leather": {
+      "x": 304,
+      "y": 352,
+      "w": 16,
+      "h": 16
+    },
+    "oc_equine_saddle_strap": {
+      "x": 320,
+      "y": 352,
       "w": 16,
       "h": 16
     }

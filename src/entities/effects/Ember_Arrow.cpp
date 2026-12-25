@@ -1,3 +1,5 @@
+#include "world/logic/Cauldron_Quench.h"
+#include "world/decoration/Precipitation_Climate.h"
 #include "entities/effects/Ember_Arrow.h"
 #include "entities/effects/Environment_Damage.h"
 #include "entities/effects/Status_Effects.h"
@@ -11,15 +13,7 @@ bool Environment_Damage::doused(Chunk_Manager& world,glm::vec3 feet,float height
         if(Liquid_Physics::eye_below_mining_waterline(world,feet+glm::vec3(0,h,0)))return true;
     if(!rainy)return false;
     const glm::ivec3 head(glm::floor(feet+glm::vec3(0,height*.9f,0)));
-    const auto* generator=world.world_generator();
-    const auto biome=generator?generator->try_biome_id(head.x,head.y,head.z):std::optional<Biome_Id>{};
-    if(!biome)return false;
-    switch(*biome){
-        case Biome_Id::Tundra:case Biome_Id::Ice_Fields:case Biome_Id::Snowy_Taiga:
-        case Biome_Id::Cold_Desert:case Biome_Id::Desert:case Biome_Id::Stone_Desert:
-        case Biome_Id::Badlands:return false;
-        default:return world.precipitation_open_column(head);
-    }
+    return Precipitation_Climate::liquid_exposed(world,head);
 }
 
 namespace Ember_Arrow {
@@ -46,7 +40,7 @@ namespace Ember_Arrow {
         if(innate||target.has(Status_Effect::Fire_Resistance)){target.clear_ember();return 0;}
         try{
             if(!resident(world,feet,height))return 0;
-            if(Environment_Damage::doused(world,feet,height,rainy)){target.clear_ember();return 0;}
+            if(Environment_Damage::doused(world,feet,height,rainy)||Cauldron_Quench::consume(world,feet)){target.clear_ember();return 0;}
             return target.take_ember_pulse()?1:0;
         }catch(...){return 0;}
     }

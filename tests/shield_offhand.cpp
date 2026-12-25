@@ -47,6 +47,10 @@ int main(){
         const auto snap=Codec::capture(full);
         Inventory restored;assert(snap&&Codec::restore(restored,*snap)&&restored.get_selected_stack().type==B::Wooden_Bowl);
     }
+    const auto recoil=Shield_Guard::recoil_velocity({3,9,4});
+    assert(std::abs(recoil.x-3.6f)<.001f&&recoil.y==0.f&&std::abs(recoil.z-4.8f)<.001f);
+    assert(Shield_Guard::recoil_velocity({0,5,0})==glm::vec3(0));
+    assert(Shield_Guard::recoil_velocity({-2,0,0})==glm::vec3(-6,0,0));
     Shield_Guard guard;
     using Hand=Shield_Guard::Hand;
     const glm::vec3 north{0,0,-1},front{1,0,-2},back{-1,0,2};
@@ -61,6 +65,18 @@ int main(){
     for(unsigned i=0;i<Shield_Guard::raise_ticks;++i)guard.update(Hand::Off,1);
     assert(guard.active());guard.reset();assert(!guard.active()&&guard.progress()==0);
     assert(Shield_Guard::wear(2)==0&&Shield_Guard::wear(3)==4&&Shield_Guard::wear(12)==13);
+    for(unsigned i=0;i<Shield_Guard::raise_ticks;++i)guard.update(Hand::Off,1);
+    assert(guard.active());guard.disable_by_axe();assert(guard.disabled_ticks()==100&&!guard.active());
+    for(unsigned tick=0;tick<99;++tick){
+        guard.reset();guard.update(tick%2?Hand::Main:Hand::Off,int(tick%9));
+        assert(!guard.active()&&!guard.blocks(north,front)&&guard.progress()==0);
+        guard.advance_tick();
+    }
+    assert(guard.disabled_ticks()==1);guard.update(Hand::Main,2);assert(!guard.active());
+    guard.advance_tick();assert(guard.disabled_ticks()==0);
+    for(unsigned i=0;i<Shield_Guard::raise_ticks-1;++i){guard.update(Hand::Main,2);assert(!guard.active());}
+    guard.update(Hand::Main,2);assert(guard.active()&&guard.blocks(north,front));
+    guard.disable_by_axe();guard.clear();assert(guard.disabled_ticks()==0&&!guard.active());
 
     Inventory inv;
     inv.set_mode(Game_Mode::Survival);

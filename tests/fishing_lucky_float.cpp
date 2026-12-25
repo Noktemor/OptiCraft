@@ -10,20 +10,21 @@
 using B=Block_Types;
 using Fishing_Loot::Habitat;
 
-// Independent frozen stage-113 outcomes.
+// Independent reference of the expanded table, including the original fish distribution.
 static constexpr B previous(unsigned roll,unsigned variant,bool open,Habitat habitat){
     if(roll<85||(!open&&roll>=95)){
         if(habitat==Habitat::Ocean&&variant%10<5)return Fish_Food::copperfin;
+        if(habitat==Habitat::Ocean&&(variant%20==5||variant%20==6||variant%20==15))return Puffer_Fish::item;
         if(habitat==Habitat::Inland&&variant%10<4)return Fish_Food::silverfin;
         if(habitat==Habitat::Marsh&&variant%10<2)return Fish_Food::silverfin;
         return B::Raw_Fish;
     }
-    if(roll<95)return std::array{B::Leather,B::Bone,B::Stick}[variant%3];
-    if(habitat==Habitat::Ocean)return std::array{B::Coral_Tube,B::Gold_Ingot,B::Enchanted_Book}[variant%3];
-    if(habitat==Habitat::Marsh)return std::array{B::Slimeball,B::Woven_Cord,B::Enchanted_Book}[variant%3];
-    return std::array{B::Lapis_Lazuli,B::Gold_Ingot,B::Enchanted_Book}[variant%3];
+    if(roll<95)return std::array{B::Leather,B::Bone,B::Stick,B::Leather_Boots,B::Woven_Cord,
+        B::Wooden_Bowl,B::Rotten_Flesh,B::Empty_Flask,B::Fishing_Rod,B::Soot_Ink,B::Stick,B::Leather}[variant%12];
+    const auto local=habitat==Habitat::Ocean?B::Coral_Tube:habitat==Habitat::Marsh?B::Slimeball:B::Lapis_Lazuli;
+    return std::array{local,habitat==Habitat::Marsh?B::Woven_Cord:B::Gold_Ingot,B::Enchanted_Book,
+        B::Mob_Name_Tag,B::Trail_Saddle,B::Bow,B::Fishing_Rod,Lily_Pad::block}[variant%8];
 }
-static bool junk(B type){return type==B::Leather||type==B::Bone||type==B::Stick;}
 int main(){
     unsigned cases=0;
     for(const auto habitat:{Habitat::Inland,Habitat::Ocean,Habitat::Marsh})
@@ -36,11 +37,12 @@ int main(){
             const auto type=Fishing_Loot::select(mapped,variant,open,habitat);
             const auto original=previous(raw,variant,open,habitat);
             const bool change=open&&raw>=95u-2u*unsigned(rank)&&raw<95;
-            if(change){
-                assert(type==previous(95,variant,true,habitat)&&junk(original));
-                assert(!Fish_Food::raw(type)&&!junk(type));
-            }else assert(type==original);
-            ++counts[Fish_Food::raw(type)?0:junk(type)?1:2];
+            const unsigned expected_category=(raw<85||(!open&&raw>=95))?0u:((raw>=95||change)?2u:1u);
+            assert(static_cast<unsigned>(Fishing_Loot::group(mapped,open))==expected_category);
+            if(change)assert(type==previous(95,variant,true,habitat)&&!Fish_Food::raw(original));
+            else assert(type==original);
+            assert(Fish_Food::raw(type)==(expected_category==0));
+            ++counts[expected_category];
             ++cases;
         }
         if(open){assert(counts[0]==85&&counts[1]==10-2*unsigned(rank)&&counts[2]==5+2*unsigned(rank));}

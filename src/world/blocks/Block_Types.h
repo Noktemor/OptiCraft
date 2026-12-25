@@ -5,7 +5,6 @@
 #ifndef OPTICRAFT_BLOCK_TYPES_H
 #define OPTICRAFT_BLOCK_TYPES_H
 
-#include "utils/configs/Config_Player.h"
 #include "utils/configs/Config_World.h"
 #include <string>
 #include <cstdint>
@@ -258,7 +257,7 @@ enum class Block_Types : Block_ID {
     Copper_Meter = 680,
     Copper_Dispenser = 681, Copper_Dropper = 682, Copper_Daylight = 683,
     Dungeon_Spawner = 684, // Руническая клетка: активирует охранников подземелья.
-    Lightning_Rod = 1281,
+    Lightning_Rod = 1281, Bat_Spawn_Egg = 1282,
     Bell = 425, Lectern = 427,
     Mine_Rail = 415, Mine_Lantern = 416, // Рельсы и фонарь заброшенных шахт.
 
@@ -330,7 +329,8 @@ enum class Block_Types : Block_ID {
     Azure_Fungus_Stem = 694, Azure_Fungus_Crown = 695,
     Glow_Shard = 696, Ancient_Alloy_Ore = 697, Nether_Fossil = 698,
     Flint_And_Steel = 525, Eye_Of_Ender = 526, End_Portal_Frame_Filled = 527,
-    Lighter = 528, Fire = 529,
+    Dried_Kelp_Block = 528, Fire = 529,
+    Dried_Kelp = 1355,
     Fletching_Table = 530, Hunter_Bench = 531, Smoker = 532,
     Composter = 533, Smithing_Table = 534, Emerald = 535,
 
@@ -411,7 +411,8 @@ enum class Block_Shape : uint8_t {
     TensionHook = 36, TensionThread = 37,
     TampedPath = 38,
     CocoaFirst = 39, CocoaLast = 50,
-    Count = 51
+    LilyPad = 51, TrophyHead = 52,
+    Count = 53
 };
 
 enum class Block_Mesh_Style : uint8_t {
@@ -457,7 +458,8 @@ namespace Block_Face {
 enum class Block_Orientation : uint8_t {
     None = 0,   // одинаково со всех сторон (или сторона задаётся только текстурами)
     Axis = 1,   // бревно: ось зависит от грани, на которую поставили ("orientation": "axis")
-    Facing = 2  // печь/сундук/верстак: лицом к игроку ("orientation": "facing")
+    Facing = 2, // печь/сундук/верстак: лицом к игроку ("orientation": "facing")
+    Pattern = 3 // одинаковая текстура с четырьмя поворотами от направления ("orientation": "pattern")
 };
 
 // Текстуры граней одного блока в одном состоянии (обычном или активном).
@@ -469,6 +471,9 @@ struct Block_Face_Textures {
     // Точечные переопределения отдельных граней (ключи north/south/east/west в JSON).
     std::array<glm::vec4, Block_Face::count> override_uv{};
     std::array<bool, Block_Face::count> has_override{};
+    // Pattern uses a uniform tile; a half-turn reverses both UV axes.
+    // A quarter-turn bit composes the remaining rotation without duplicating art.
+    glm::vec4 pattern_half_turn{0.0f};
 };
 
 struct Block_Properties {

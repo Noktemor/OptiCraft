@@ -1,5 +1,6 @@
 #include "mobs/navigation/Navigation_System.h"
 #include "mobs/navigation/Navigation_Bounds.h"
+#include "physics/Soul_Sand_Surface.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
 #include "utils/configs/Config_World.h"
@@ -181,7 +182,7 @@ void System::run() {
 }
 
 bool System::passable(const Chunk_Manager& world, const glm::vec3& feet, float width, float height,
-                      Travel travel) const {
+                      Travel travel, bool exact_snow) const {
     if (!valid_navigation_point(feet) || !valid_navigation_settings({width*.5f,height,travel,100})) return false;
     const float radius = width*0.5f;
     const int x0=static_cast<int>(std::floor(feet.x-radius+0.001f));
@@ -201,14 +202,32 @@ bool System::passable(const Chunk_Manager& world, const glm::vec3& feet, float w
         if(!e.seen||e.x!=cx||e.y!=cy||e.z!=cz)e={world.get_chunk(cx,cy,cz),cx,cy,cz,true};
         if(!e.data)return unknown_voxel;
         const int lx=x-cx*side,ly=y-cy*section_height,lz=z-cz*side;
-        if(support)return uint8_t(get_block_props(e.data->get_block(lx,ly,lz)).is_solid);
-        return nav_cell(*e.data,lx,ly,lz);
+        const auto block=e.data->get_block(lx,ly,lz);
+        if(support)return uint8_t(get_block_props(block).is_solid);
+        if(exact_snow&&travel==Travel::Ground&&block==Snow_Layers::block){
+            const float h=Snow_Layers::collision_height(e.data->get_meta(lx,ly,lz));
+            if(Shallow_Contact::overlaps(y,feet.y,feet.y+height,h))return uint8_t(4u);
+            if(h>0.f&&std::abs(feet.y-(float(y)+h+Shallow_Contact::epsilon))<.025f)
+                return uint8_t(8u);
+        }
+        // Snapshot A* still treats a voxel as full; exact owner clearance
+        // accepts the shallow foot volume without rewriting cached nav flags.
+        if(travel==Travel::Ground&&y==y0&&(block==Block_Types::Soul_Sand||Shallow_Contact::low_soil(block))&&
+           feet.y>=float(y)+Shallow_Contact::height(block,0)-Soul_Sand_Surface::epsilon)
+            return uint8_t(8u); // resident shallow support, no body obstruction
+        return nav_flags(block,get_block_props(block).shape==Block_Shape::Door &&
+                              (e.data->get_meta(lx,ly,lz)&4u)!=0u);
     };
+    bool shallow_support=false;
     for (int y=y0;y<=y1;++y)
         for (int z=z0;z<=z1;++z)
-            for (int x=x0;x<=x1;++x)
-                if (read(x,y,z,false)&5u) return false;
+            for (int x=x0;x<=x1;++x){
+                const auto flags=read(x,y,z,false);
+                if(flags&5u)return false;
+                shallow_support|=(flags&8u)!=0;
+            }
     if (travel == Travel::Ground) {
+        if(shallow_support)return true;
         for (int z=z0;z<=z1;++z) for (int x=x0;x<=x1;++x)
             if(read(x,y0-1,z,true)&1u)return true;
         return false;
@@ -284,7 +303,12 @@ Steering Agent::steer(System& nav, const Chunk_Manager& world, float dt,
         if (valid && len>1.0f) {
             const int segments=std::min(24,static_cast<int>(std::ceil(len/0.65f)));
             for (int i=1;i<segments && valid;++i) {
-                const glm::vec3 sample=from+delta*(static_cast<float>(i)/segments);
+                glm::vec3 sample=from+delta*(static_cast<float>(i)/segments);
+                // The grid waypoint is at integer support height. A level
+                // leg starting in soul sand can cross its 1/8 lip.
+                if(mode==Travel::Ground&&std::abs(delta.y)<.15f&&
+                   Shallow_Contact::shallow_pose(from.y))
+                    sample.y=std::round(sample.y);
                 // During a 1-block jump the straight interpolation crosses the step;
                 // the physical jump is allowed to arc above it, so only test level legs.
                 if (mode==Travel::Ground && std::abs(delta.y)>0.5f) continue;

@@ -1,6 +1,13 @@
 #pragma once
+#include "entities/animals/Equine_Jump_Profile.h"
+#include "entities/hostile/Natural_Hostile_Despawn.h"
+#include "entities/animals/Equine_Attribute_Profile.h"
+#include "mobs/Llama_Tame.h"
+#include "mobs/Rabbit_Coat.h"
+#include "entities/animals/Equine_Coat.h"
 #include "mobs/Mob_Name_Tag.h"
 #include "mobs/Animal_Lead.h"
+#include "mobs/Aquatic_Kind.h"
 #include "entities/animals/Breeding.h"
 #include "entities/animals/Equine_Kind.h"
 #include "entities/animals/Sheep_Fleece.h"
@@ -30,6 +37,18 @@
 // Sleeping records have no model, physics agent, or AI. Time is frozen while asleep.
 namespace Wild_Mob_Save {
 inline constexpr const char* magic="OC_WILD_10";
+inline constexpr const char* v25_magic="OC_WILD_25";
+inline constexpr const char* v24_magic="OC_WILD_24";
+inline constexpr const char* v23_magic="OC_WILD_23";
+inline constexpr const char* v22_magic="OC_WILD_22";
+inline constexpr const char* v21_magic="OC_WILD_21";
+inline constexpr const char* v20_magic="OC_WILD_20";
+inline constexpr const char* v19_magic="OC_WILD_19";
+inline constexpr const char* v18_magic="OC_WILD_18";
+inline constexpr const char* v17_magic="OC_WILD_17";
+inline constexpr const char* v16_magic="OC_WILD_16";
+inline constexpr const char* v15_magic="OC_WILD_15";
+inline constexpr const char* v14_magic="OC_WILD_14";
 inline constexpr const char* v13_magic="OC_WILD_13";
 inline constexpr const char* v12_magic="OC_WILD_12";
 inline constexpr const char* v11_magic="OC_WILD_11";
@@ -44,6 +63,7 @@ inline constexpr const char* old_magic="OC_WILD_2";
 inline constexpr const char* older_magic="OC_WILD_1";
 enum class Group : unsigned { Pig, Passive, Horse, Hostile, Fauna, PendingSplit };
 enum class Pig_Saddle : uint8_t { None, Worn, Pending_Drop };
+inline constexpr unsigned zombie_kind_id=0;
 inline constexpr unsigned skeleton_kind_id=1; // stable Hostile_Kind::Skeleton ID
 inline constexpr unsigned spider_kind_id=2; // stable Hostile_Kind::Spider ID
 inline constexpr unsigned slime_kind_id=6; // stable Hostile_Kind::Slime ID
@@ -57,11 +77,12 @@ inline constexpr unsigned bird_rider_kind_id=19;
 inline constexpr unsigned chicken_kind_id=2; // Passive_Kind::Chicken
 inline constexpr unsigned storm_rider_kind_id=20;
 inline constexpr unsigned storm_omen_kind_id=21; // Dedicated state, never a wild row.
-inline constexpr unsigned hostile_kind_count=22; // end of enum, including reserved slot 13
+inline constexpr unsigned heathwatch_guard_kind_id=23;
+inline constexpr unsigned hostile_kind_count=24; // includes reserved/ephemeral IDs; wisp 22 is never a wild record
 inline constexpr bool valid_hostile_kind(unsigned kind) noexcept {
-    return kind<retired_guard_kind||kind==heathwatch_weaver_kind_id||kind==stone_borer_kind_id||kind==dune_worn_kind_id||kind==rime_archer_kind_id||kind==mine_spinner_kind_id||kind==bird_rider_kind_id||kind==storm_rider_kind_id;
+    return kind<retired_guard_kind||kind==heathwatch_weaver_kind_id||kind==stone_borer_kind_id||kind==dune_worn_kind_id||kind==rime_archer_kind_id||kind==mine_spinner_kind_id||kind==bird_rider_kind_id||kind==storm_rider_kind_id||kind==heathwatch_guard_kind_id;
 }
-inline constexpr unsigned fauna_kind_count=15; // stable fauna enum IDs, appended rather than renumbered
+inline constexpr unsigned fauna_kind_count=17; // stable fauna enum IDs, appended rather than renumbered
 struct Record {
     Group group=Group::Pig;
     unsigned kind=0,tier=0;
@@ -70,42 +91,52 @@ struct Record {
     Breeding_State breeding{};
     Pets::State pet{};
     bool trusted=false;
+    uint8_t llama_temper=0,llama_strength=0,rabbit_coat=0,horse_coat=0,horse_jump=0,horse_attributes=0;
+    uint8_t reinforcement_chance=255; // unrolled, or an ordinary zombie probability in percent
     uint8_t skeleton_rest=0; // 1 seated, 2 lying; in-progress wakes resume upright
     bool wool=true;
     uint8_t fleece_color=0;
     float wool_timer=0,egg_timer=360;
     unsigned last_food=0,parent_a=0,parent_b=0;
     std::array<unsigned, static_cast<std::size_t>(Mob_Equipment_Slot::Count)> equip{};
-    uint8_t recoverable_armor=0;
-    std::string equipment_extra; // Present only when armor has non-default item state.
+    uint8_t recoverable_armor=0; // wire mask: low four bits armor; bit 4 physical main-hand weapon
+    std::string equipment_extra; // Armor metadata; optional trailing hand stack when bit 4 is set.
     std::string effects;
     std::string custom_name;
     Animal_Lead::State leash;
     Pig_Saddle pig_saddle=Pig_Saddle::None; // One plain item; no runtime rider identity.
     uint64_t compound_id=0; // Session-independent wild Spider/Skeleton association.
+    uint16_t lightning_profile=0; // only converted Emberback, 1 calm / 2..601 anger
+    uint8_t split_children=0; // 2–4 selected once for a pending slime split; 0 legacy default
+    uint16_t natural_idle=0; // bounded resident inactivity phase
+    bool natural_ambient=false; // marked natural ordinary hostile, not a scripted owner
+    uint16_t dry_ticks=0; // elapsed, only ordinary fish/squid; frozen while unloaded
 };
 inline constexpr std::size_t armor_begin=std::size_t(Mob_Equipment_Slot::Helmet);
 inline constexpr std::size_t equip_count=std::size_t(Mob_Equipment_Slot::Count);
-// A v2 ranked armor row has 11 base bytes, plus optional 3-byte anvil wrapper, rank pairs and name;
+// A ranked armor row has 11 base bytes, optional 3-byte anvil/6-byte color wrappers, rank pairs and name;
 // ordinary old unranked armor is within the same conservative bound.
-inline constexpr std::size_t extra_limit=(equip_count-armor_begin)*(14+2*Enchanting::rank_capacity+96);
+inline constexpr std::size_t weapon_recovery_bit=16u;
+inline constexpr std::size_t extra_limit=(equip_count-armor_begin+1)*(20+2*Enchanting::rank_capacity+96);
 inline void capture_equipment(Record& r,const Mob_Equipment& gear) {
     std::string extra;
-    bool special=false;
+    bool special=gear.recoverable_weapon;
     for(std::size_t i=0;i<r.equip.size();++i){
         const auto& item=gear.slots[i];
         r.equip[i]=item.is_empty()?0:unsigned(item.type);
         if(i>=armor_begin&&!item.is_empty())
             special|=item.damage!=0||!item.custom_name.empty()||
-                Enchanting::has_rank_data(item)||item.anvil_work;
+                Enchanting::has_rank_data(item)||item.anvil_work||item.leather_color;
     }
     if(special)for(std::size_t i=armor_begin;i<r.equip.size();++i)
         if(!World_Transaction::item_codec_detail::put_stack(extra,gear.slots[i]))
             throw std::runtime_error("Invalid mob armor");
+    if(gear.recoverable_weapon&&!World_Transaction::item_codec_detail::put_stack(extra,gear.get(Mob_Equipment_Slot::MainHand)))
+        throw std::runtime_error("Invalid mob weapon");
     r.equipment_extra=std::move(extra);
-    r.recoverable_armor=gear.recoverable_armor;
+    r.recoverable_armor=uint8_t(gear.recoverable_armor|(gear.recoverable_weapon?weapon_recovery_bit:0u));
 }
-inline bool decode_extra(const Record& r,std::array<Item_Stack,equip_count-armor_begin>& items) {
+inline bool decode_extra(const Record& r,std::array<Item_Stack,equip_count-armor_begin>& items,Item_Stack* weapon=nullptr) {
     if(r.group!=Group::Hostile||r.equipment_extra.empty()||r.equipment_extra.size()>extra_limit)return false;
     World_Transaction::detail::Reader reader{r.equipment_extra};
     for(std::size_t j=0;j<items.size();++j){
@@ -114,16 +145,29 @@ inline bool decode_extra(const Record& r,std::array<Item_Stack,equip_count-armor
         if(!item.is_empty()&&(item.count!=1||item.survey_id||
               get_block_props(item.type).armor_slot!=Armor_Slot(j+1)))return false;
     }
+    if(r.recoverable_armor&weapon_recovery_bit){
+        Item_Stack held;
+        if(r.kind!=zombie_kind_id||!World_Transaction::item_codec_detail::get_stack(reader,held,false)||
+           held.count!=1||unsigned(held.type)!=r.equip[std::size_t(Mob_Equipment_Slot::MainHand)]||
+           !Zombie_Weapon::supported(held.type)||held.survey_id)return false;
+        if(weapon)*weapon=std::move(held);
+    }
     return reader.remaining.empty();
 }
 inline bool restore_equipment(const Record& r,Mob_Equipment& gear) {
     Mob_Equipment loaded{};
     std::array<Item_Stack,equip_count-armor_begin> items;
-    if(!r.equipment_extra.empty()&&!decode_extra(r,items))return false;
+    Item_Stack weapon;
+    if((r.recoverable_armor&weapon_recovery_bit)&&r.equipment_extra.empty())return false;
+    if(!r.equipment_extra.empty()&&!decode_extra(r,items,&weapon))return false;
     for(std::size_t i=0;i<r.equip.size();++i)if(r.equip[i])
         loaded.slots[i]=i>=armor_begin&&!r.equipment_extra.empty()
             ?std::move(items[i-armor_begin]):Item_Stack{Block_Types(r.equip[i]),1};
-    loaded.recoverable_armor=r.recoverable_armor;
+    loaded.recoverable_armor=uint8_t(r.recoverable_armor&15u);
+    if(r.recoverable_armor&weapon_recovery_bit){
+        loaded.slots[std::size_t(Mob_Equipment_Slot::MainHand)]=std::move(weapon);
+        loaded.recoverable_weapon=true;
+    }
     gear=std::move(loaded);
     return true;
 }
@@ -134,13 +178,15 @@ inline bool valid_equipment(const Record& r) {
         if(r.equip[i]>=k_max_block_types||!registry.is_known(id)||registry.is_reserved(id)||
            registry.get_properties(id).armor_slot!=Armor_Slot(i-armor_begin+1))return false;
     }
-    if(r.equipment_extra.empty())return true;
+    if(r.equipment_extra.empty())return !(r.recoverable_armor&weapon_recovery_bit);
     std::array<Item_Stack,equip_count-armor_begin> items;
     return decode_extra(r,items);
 }
 inline bool pending_pig_saddle(const Record& r) noexcept {
     return r.group==Group::Pig&&r.pig_saddle==Pig_Saddle::Pending_Drop;
 }
+inline bool pending_horse_lead(const Record& r) noexcept {return r.group==Group::Horse&&r.leash&&r.hp==0.f;}
+inline bool pending_fauna_lead(const Record& r) noexcept {return r.group==Group::Fauna&&r.leash&&r.hp==0.f;}
 enum class Compound_Family : unsigned {None,Web,Bird};
 inline constexpr Compound_Family compound_family(const Record& r) noexcept {
     if(r.group==Group::Hostile){
@@ -163,6 +209,10 @@ inline bool valid_compound(const Record& r) noexcept {
 }
 inline bool valid(const Record& r) {
     if(!valid_compound(r))return false;
+    if(r.lightning_profile&&(r.group!=Group::Hostile||r.kind!=unsigned(Hostile_Kind::Emberback)||r.lightning_profile>601||r.natural_ambient||r.compound_id))return false;
+    if(r.split_children&&(r.group!=Group::PendingSplit||r.split_children<2||r.split_children>4))return false;
+    if(r.group==Group::PendingSplit&&!r.split_children&&(!r.custom_name.empty()||r.natural_ambient))return false;
+    if(r.group==Group::PendingSplit&&r.natural_idle)return false;
     if(r.pig_saddle!=Pig_Saddle::None){
         if(r.group!=Group::Pig||r.breeding.is_baby())return false;
         switch(r.pig_saddle){
@@ -171,27 +221,45 @@ inline bool valid(const Record& r) {
             default:return false;
         }
     }
-    if(!Animal_Lead::valid(r.leash)||(r.leash&&r.group!=Group::Pig&&r.group!=Group::Passive))return false;
+    if(!Animal_Lead::valid(r.leash)||(r.leash&&r.group!=Group::Pig&&r.group!=Group::Passive&&r.group!=Group::Horse&&
+         !(r.group==Group::Fauna&&Aquatic::supports_lead(static_cast<Aquatic::Kind>(r.kind)))))return false;
     const auto p=r.position;
     for(float v:{p.x,p.y,p.z,r.hp,r.yaw,r.breeding.grow_left,r.breeding.love_left,r.breeding.cooldown_left,r.wool_timer,r.egg_timer})if(!std::isfinite(v))return false;
-    if(std::abs(p.x)>1.e7f||std::abs(p.z)>1.e7f||p.y<Config::world_min_y||p.y>Config::world_max_y||(r.group==Group::PendingSplit||pending_pig_saddle(r)?r.hp!=0:r.hp<=0)||r.hp>10000||r.effects.size()>4096||!Mob_Name_Tag::valid_name(r.custom_name)||(r.group==Group::PendingSplit&&!r.custom_name.empty()))return false;
+    if(std::abs(p.x)>1.e7f||std::abs(p.z)>1.e7f||p.y<Config::world_min_y||p.y>Config::world_max_y||(r.group==Group::PendingSplit||pending_pig_saddle(r)||pending_horse_lead(r)||pending_fauna_lead(r)?r.hp!=0:r.hp<=0)||r.hp>10000||r.effects.size()>4096||!Mob_Name_Tag::valid_name(r.custom_name) )return false;
     if(r.breeding.grow_left<0||r.breeding.grow_left>Config::animal_baby_grow_seconds||r.breeding.love_left<0||r.breeding.love_left>Config::animal_love_seconds||r.breeding.cooldown_left<0||r.breeding.cooldown_left>Config::animal_breed_cooldown_seconds)return false;
     if(r.pet.tamed||r.pet.sitting||r.pet.love>Pets::love_ticks||r.pet.cooldown>Pets::cooldown_ticks||r.pet.baby>Pets::grow_ticks||r.wool_timer<0||r.wool_timer>86400||r.egg_timer<0||r.egg_timer>86400||r.last_food>65535||r.parent_a>65535||r.parent_b>65535)return false;
     if(r.trusted&&(r.group!=Group::Fauna||r.kind!=12))return false;
     if(r.fleece_color>=Sheep_Fleece::count||(r.fleece_color&&(r.group!=Group::Passive||r.kind!=1)))return false;
+    if(r.natural_idle&&(!r.natural_ambient||!Natural_Hostile_Despawn::valid_idle(r.natural_idle)))return false;
+    if(r.natural_ambient&&((r.group!=Group::Hostile&&r.group!=Group::PendingSplit)||!Natural_Hostile_Despawn::ordinary(Hostile_Kind(r.kind))||r.compound_id))return false;
+    if(r.dry_ticks&&(r.group!=Group::Fauna||r.hp<=0.f||
+       (r.kind==unsigned(Aquatic::Kind::Fish)?r.dry_ticks>60:
+        r.kind==unsigned(Aquatic::Kind::Squid)?r.dry_ticks>319:true)))return false;
+    if(r.horse_attributes&&(!Equine_Attribute_Profile::valid(r.horse_attributes)||r.group!=Group::Horse||!Equine::wild_kind(r.kind)||r.hp>Equine_Attribute_Profile::maximum_health(Config::horse_max_health,r.horse_attributes)))return false;
+    if(r.horse_jump&&(!Equine_Jump_Profile::valid(r.horse_jump)||r.group!=Group::Horse||!Equine::wild_kind(r.kind)))return false;
+    if(r.horse_coat&&(!Equine_Coat::valid(r.horse_coat)||r.group!=Group::Horse||r.kind!=unsigned(Equine::Kind::Horse)))return false;
+    if(r.rabbit_coat&&(!Rabbit_Coat::valid(r.rabbit_coat)||r.group!=Group::Fauna||r.kind!=unsigned(Aquatic::Kind::Rabbit)))return false;
+    if(r.llama_strength&&(!Llama_Tame::valid_strength(r.llama_strength)||r.group!=Group::Fauna||r.kind!=unsigned(Aquatic::Kind::Llama)))return false;
+    if(r.llama_temper&&(r.llama_temper>100||r.group!=Group::Fauna||r.kind!=unsigned(Aquatic::Kind::Llama)))return false;
+    if(r.reinforcement_chance!=255&&(r.reinforcement_chance>10||r.group!=Group::Hostile||r.kind!=zombie_kind_id||r.compound_id))return false;
     if(r.skeleton_rest>2||(r.skeleton_rest&&(r.group!=Group::Hostile||r.kind!=skeleton_kind_id)))return false;
     for(const auto id:r.equip) if(id>=k_max_block_types) return false;
     if(r.recoverable_armor){
-        if(r.group!=Group::Hostile||r.kind>1||r.recoverable_armor>15)return false;
+        if(r.group!=Group::Hostile||r.kind>1||r.recoverable_armor>31)return false;
         for(std::size_t i=armor_begin;i<equip_count;++i)
             if((r.recoverable_armor&(1u<<(i-armor_begin)))&&r.equip[i]==0)return false;
     }
     if(r.equipment_extra.size()>extra_limit||(!r.equipment_extra.empty()&&r.group!=Group::Hostile))return false;
-    switch(r.group){case Group::Pig:return r.kind==0;case Group::Horse:return Equine::valid(r.kind)&&(r.kind!=unsigned(Equine::Kind::Mule)||(r.breeding.love_left==0.f&&r.breeding.cooldown_left==0.f));case Group::Passive:return r.kind<3;case Group::Hostile:return valid_hostile_kind(r.kind)&&r.tier<=2;case Group::Fauna:return r.kind<fauna_kind_count;case Group::PendingSplit:return r.kind==slime_kind_id&&r.tier>=1&&r.tier<=2;default:return false;}
+    if(r.recoverable_armor&weapon_recovery_bit){
+        if(r.group!=Group::Hostile||r.kind!=zombie_kind_id||r.equipment_extra.empty()||!valid_equipment(r))return false;
+    }
+    switch(r.group){case Group::Pig:return r.kind==0;case Group::Horse:return Equine::wild_kind(r.kind)&&(r.kind!=unsigned(Equine::Kind::Mule)||(r.breeding.love_left==0.f&&r.breeding.cooldown_left==0.f));case Group::Passive:return r.kind<3;case Group::Hostile:return valid_hostile_kind(r.kind)&&r.tier<=2;case Group::Fauna:return r.kind<fauna_kind_count;case Group::PendingSplit:return r.kind==slime_kind_id&&r.tier>=1&&r.tier<=2;default:return false;}
 }
-inline Record pending_split(glm::vec3 position,unsigned tier){
-    Record r;r.group=Group::PendingSplit;r.kind=slime_kind_id;r.tier=tier;r.position=position;return r;
+inline Record pending_split(glm::vec3 position,unsigned tier,unsigned count=0,std::string_view name={},bool natural=false){
+    Record r;r.group=Group::PendingSplit;r.kind=slime_kind_id;r.tier=tier;r.position=position;
+    r.split_children=uint8_t(count);r.custom_name=name;r.natural_ambient=natural;return r;
 }
+inline unsigned split_count(const Record& r)noexcept{return r.split_children?r.split_children:2u;}
 inline bool hostile_record(const Record& r){return r.group==Group::Hostile||r.group==Group::PendingSplit;}
 namespace Row_Detail {
 // The typical wild mob has no custom inventory payload or long effect list.
@@ -263,6 +331,18 @@ inline bool write_fast_row(std::ostream& o,const Record& r,int format_version){
     if(format_version>=10)row.numbers(unsigned(r.fleece_color));
     if(format_version>=11)row.numbers(unsigned(r.pig_saddle));
     if(format_version>=12)row.numbers(r.compound_id);
+    if(format_version>=14)row.numbers(unsigned(r.reinforcement_chance));
+    if(format_version>=15)row.numbers(unsigned(r.llama_temper));
+    if(format_version>=16)row.numbers(unsigned(r.llama_strength));
+    if(format_version>=17)row.numbers(unsigned(r.rabbit_coat));
+    if(format_version>=18)row.numbers(unsigned(r.horse_coat));
+    if(format_version>=19)row.numbers(unsigned(r.horse_jump));
+    if(format_version>=20)row.numbers(unsigned(r.horse_attributes));
+    if(format_version>=21)row.numbers(unsigned(r.dry_ticks));
+    if(format_version>=22)row.numbers(unsigned(r.natural_ambient));
+    if(format_version>=23)row.numbers(unsigned(r.natural_idle));
+    if(format_version>=24)row.numbers(unsigned(r.split_children));
+    if(format_version>=25)row.numbers(unsigned(r.lightning_profile));
     if(!r.custom_name.empty()){row.put(' ');row.quoted(r.custom_name);}
     row.put('\n');
     return row.write(o);
@@ -285,12 +365,36 @@ inline void write_legacy_row(std::ostream& o,const Record& r,int format_version)
         const auto end=std::to_chars(digits,digits+sizeof(digits),r.compound_id).ptr;
         o.put(' ');o.write(digits,end-digits);
     }
+    if(format_version>=14)o<<' '<<unsigned(r.reinforcement_chance);
+    if(format_version>=15)o<<' '<<unsigned(r.llama_temper);
+    if(format_version>=16)o<<' '<<unsigned(r.llama_strength);
+    if(format_version>=17)o<<' '<<unsigned(r.rabbit_coat);
+    if(format_version>=18)o<<' '<<unsigned(r.horse_coat);
+    if(format_version>=19)o<<' '<<unsigned(r.horse_jump);
+    if(format_version>=20)o<<' '<<unsigned(r.horse_attributes);
+    if(format_version>=21)o<<' '<<unsigned(r.dry_ticks);
+    if(format_version>=22)o<<' '<<unsigned(r.natural_ambient);
+    if(format_version>=23)o<<' '<<unsigned(r.natural_idle);
+    if(format_version>=24)o<<' '<<unsigned(r.split_children);
+    if(format_version>=25)o<<' '<<unsigned(r.lightning_profile);
     Mob_Name_Tag::write_suffix(o,r.custom_name);o<<'\n';
 }
 inline void write(std::ostream& o,const Record& r,int format_version=10){
     if((r.compound_id&&(format_version<12||(format_version<13&&compound_family(r)==Compound_Family::Bird)))||!valid_compound(r)){o.setstate(std::ios::failbit);return;}
     // Never silently serialize a stored saddle to an older version.
     if(format_version<11&&r.pig_saddle!=Pig_Saddle::None){o.setstate(std::ios::failbit);return;}
+    if(r.lightning_profile&&(format_version<25||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.split_children&&(format_version<24||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.natural_idle&&(format_version<23||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.natural_ambient&&(format_version<22||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.dry_ticks&&(format_version<21||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.horse_attributes&&(format_version<20||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.horse_jump&&(format_version<19||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.horse_coat&&(format_version<18||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.rabbit_coat&&(format_version<17||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.llama_strength&&(format_version<16||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.llama_temper&&(format_version<15||!valid(r))){o.setstate(std::ios::failbit);return;}
+    if(r.reinforcement_chance!=255&&(format_version<14||!valid(r))){o.setstate(std::ios::failbit);return;}
     static const bool fastRows=[]{
         const char* v=std::getenv("OPTICRAFT_AUTOSAVE_WILD_FAST_ROWS");return !v||v[0]!='0';
     }();
@@ -298,7 +402,7 @@ inline void write(std::ostream& o,const Record& r,int format_version=10){
     write_legacy_row(o,r,format_version);
 }
 inline bool read(std::istream& in,Record& dest,int format_version=10){Record r;unsigned g,w;
-    if(format_version<1||format_version>13)return false;
+    if(format_version<1||format_version>25)return false;
     if(!(in>>g>>r.kind>>r.tier>>r.position.x>>r.position.y>>r.position.z>>r.hp>>r.yaw>>r.breeding.grow_left>>r.breeding.love_left>>r.breeding.cooldown_left>>r.pet.love>>r.pet.cooldown>>r.pet.baby>>w>>r.wool_timer>>r.egg_timer>>r.last_food>>r.parent_a>>r.parent_b>>std::quoted(r.effects))||g>unsigned(format_version>=4?Group::PendingSplit:Group::Fauna)||w>1)return false;
     r.group=Group(g);r.wool=w!=0;
     if(format_version>=2){unsigned trusted=0;if(!(in>>trusted)||trusted>1)return false;r.trusted=trusted!=0;}
@@ -311,7 +415,7 @@ inline bool read(std::istream& in,Record& dest,int format_version=10){Record r;u
     }
     if(format_version>=8){
         unsigned mask;
-        if(!(in>>mask)||mask>15)return false;
+        if(!(in>>mask)||mask>31)return false;
         r.recoverable_armor=uint8_t(mask);
     }
     if(format_version>=7){
@@ -347,6 +451,18 @@ inline bool read(std::istream& in,Record& dest,int format_version=10){Record r;u
         const auto result=std::from_chars(token.data(),token.data()+token.size(),r.compound_id);
         if(result.ec!=std::errc{}||result.ptr!=token.data()+token.size())return false;
     }
+    if(format_version>=14){unsigned chance;if(!(in>>chance)||(chance>10&&chance!=255))return false;r.reinforcement_chance=uint8_t(chance);}
+    if(format_version>=15){unsigned temper;if(!(in>>temper)||temper>100)return false;r.llama_temper=uint8_t(temper);}
+    if(format_version>=16){unsigned strength;if(!(in>>strength)||strength>5)return false;r.llama_strength=uint8_t(strength);}
+    if(format_version>=17){unsigned coat;if(!(in>>coat)||!Rabbit_Coat::valid(coat))return false;r.rabbit_coat=uint8_t(coat);}
+    if(format_version>=18){unsigned coat;if(!(in>>coat)||!Equine_Coat::valid(coat))return false;r.horse_coat=uint8_t(coat);}
+    if(format_version>=19){unsigned grade;if(!(in>>grade)||!Equine_Jump_Profile::valid(grade))return false;r.horse_jump=uint8_t(grade);}
+    if(format_version>=20){unsigned traits;if(!(in>>traits)||!Equine_Attribute_Profile::valid(traits))return false;r.horse_attributes=uint8_t(traits);}
+    if(format_version>=21){unsigned dry;if(!(in>>dry)||dry>319)return false;r.dry_ticks=uint16_t(dry);}
+    if(format_version>=22){unsigned natural;if(!(in>>natural)||natural>1)return false;r.natural_ambient=natural!=0;}
+    if(format_version>=23){unsigned idle;if(!(in>>idle)||!Natural_Hostile_Despawn::valid_idle(idle))return false;r.natural_idle=uint16_t(idle);}
+    if(format_version>=24){unsigned count;if(!(in>>count)||(count!=0&&(count<2||count>4)))return false;r.split_children=uint8_t(count);}
+    if(format_version>=25){unsigned profile;if(!(in>>profile)||profile>601)return false;r.lightning_profile=uint16_t(profile);}
     if(format_version>=5){ if(!Mob_Name_Tag::read_suffix(in,r.custom_name))return false; }
     else { in>>std::ws;if(!in.eof())return false; }
     if(!valid(r)||(format_version<13&&r.compound_id&&compound_family(r)==Compound_Family::Bird))return false;dest=std::move(r);return true;
@@ -396,13 +512,26 @@ class Store {
     std::map<Key,std::deque<Record>> m_regions;
     size_t m_cursor=0;
     std::array<size_t,3> m_compound_count{};
+    size_t m_reinforcement_count=0,m_llama_temper_count=0,m_llama_strength_count=0,m_rabbit_coat_count=0,m_horse_coat_count=0,m_horse_jump_count=0,m_horse_attribute_count=0,m_dry_count=0,m_natural_count=0,m_natural_idle_count=0,m_split_intent_count=0,m_lightning_count=0;
 public:
-    void clear(){m_cache.clear();m_regions.clear();m_cursor=0;m_compound_count.fill(0);}
+    void clear(){m_cache.clear();m_regions.clear();m_cursor=0;m_compound_count.fill(0);m_reinforcement_count=0;m_llama_temper_count=0;m_llama_strength_count=0;m_rabbit_coat_count=0;m_horse_coat_count=0;m_horse_jump_count=0;m_horse_attribute_count=0;m_dry_count=0;m_natural_count=0;m_natural_idle_count=0;m_split_intent_count=0;m_lightning_count=0;}
     void add(Record r){
         if(!valid(r))return;
         const auto family=r.compound_id?compound_family(r):Compound_Family::None;
         const auto k=key(r.position);m_cache.invalidate(k);
+        const bool counted=r.reinforcement_chance!=255,tempered=r.llama_temper!=0,strong=r.llama_strength!=0,colored=r.rabbit_coat!=0,horse_colored=r.horse_coat!=0,jumped=r.horse_jump!=0,athletic=r.horse_attributes!=0,dry=r.dry_ticks!=0,natural=r.natural_ambient,idle=r.natural_idle!=0,split=r.split_children!=0,lightning=r.lightning_profile!=0;
         m_regions[k].push_back(std::move(r));
+        if(counted)++m_reinforcement_count;
+        if(tempered)++m_llama_temper_count;
+        if(strong)++m_llama_strength_count;
+        if(colored)++m_rabbit_coat_count;
+        if(horse_colored)++m_horse_coat_count;
+        if(jumped)++m_horse_jump_count;
+        if(athletic)++m_horse_attribute_count;
+        if(dry)++m_dry_count;
+        if(natural)++m_natural_count;
+        if(idle)++m_natural_idle_count;
+        if(split)++m_split_intent_count;if(lightning)++m_lightning_count;
         if(family!=Compound_Family::None)++m_compound_count[unsigned(family)];
     }
     bool add_compound_pair(Record spider,Record skeleton){
@@ -446,7 +575,9 @@ public:
     template<class Pred> void remove_if(Pred&& f){for(auto i=m_regions.begin();i!=m_regions.end();){std::erase_if(i->second,[&](const Record& r){
             if(!f(r))return false;
             m_cache.invalidate(i->first);
-            if(r.compound_id)--m_compound_count[unsigned(compound_family(r))];return true;
+            if(r.compound_id)--m_compound_count[unsigned(compound_family(r))];
+            if(r.reinforcement_chance!=255)--m_reinforcement_count;
+            if(r.llama_temper)--m_llama_temper_count;if(r.llama_strength)--m_llama_strength_count;if(r.rabbit_coat)--m_rabbit_coat_count;if(r.horse_coat)--m_horse_coat_count;if(r.horse_jump)--m_horse_jump_count;if(r.horse_attributes)--m_horse_attribute_count;if(r.dry_ticks)--m_dry_count;if(r.natural_ambient)--m_natural_count;if(r.natural_idle)--m_natural_idle_count;if(r.split_children)--m_split_intent_count;if(r.lightning_profile)--m_lightning_count;return true;
         });if(i->second.empty())i=m_regions.erase(i);else ++i;}}
     // Only probe nearby region keys; failed candidates rotate so one blocked mob cannot starve others.
     template<class Fn> unsigned wake(glm::vec3 center,float radius,unsigned budget,Fn&& f){
@@ -460,12 +591,24 @@ public:
             for(size_t j=0;j<n;++j){++attempted;
                 // Keep ownership until the callback commits. If the callback or
                 // deque growth throws, the original front record is retained.
-                if(!q.front().compound_id&&f(q.front()))q.pop_front();
+                if(!q.front().compound_id&&f(q.front())){if(q.front().reinforcement_chance!=255)--m_reinforcement_count;if(q.front().llama_temper)--m_llama_temper_count;if(q.front().llama_strength)--m_llama_strength_count;if(q.front().rabbit_coat)--m_rabbit_coat_count;if(q.front().horse_coat)--m_horse_coat_count;if(q.front().horse_jump)--m_horse_jump_count;if(q.front().horse_attributes)--m_horse_attribute_count;if(q.front().dry_ticks)--m_dry_count;if(q.front().natural_ambient)--m_natural_count;if(q.front().natural_idle)--m_natural_idle_count;if(q.front().split_children)--m_split_intent_count;if(q.front().lightning_profile)--m_lightning_count;q.pop_front();}
                 else {q.push_back(std::move(q.front()));q.pop_front();}}
             if(q.empty())m_regions.erase(i);
         }
         m_cursor=(start+std::max<size_t>(1,visited))%total;return attempted;
     }
+    bool has_horse_coat()const noexcept{return m_horse_coat_count!=0;}
+    bool has_horse_jump()const noexcept{return m_horse_jump_count!=0;}
+    bool has_horse_attributes()const noexcept{return m_horse_attribute_count!=0;}
+    bool has_dry_ticks()const noexcept{return m_dry_count!=0;}
+    bool has_natural_ambient()const noexcept{return m_natural_count!=0;}
+    bool has_natural_idle()const noexcept{return m_natural_idle_count!=0;}
+    bool has_lightning_profiles()const noexcept{return m_lightning_count!=0;}
+    bool has_split_intents()const noexcept{return m_split_intent_count!=0;}
+    bool has_rabbit_coat()const noexcept{return m_rabbit_coat_count!=0;}
+    bool has_llama_strength()const noexcept{return m_llama_strength_count!=0;}
+    bool has_llama_temper()const noexcept{return m_llama_temper_count!=0;}
+    bool has_reinforcement_chances()const noexcept{return m_reinforcement_count!=0;}
     bool has_colored_fleece()const{
         for(const auto& [key,q]:m_regions)
             if(std::ranges::any_of(q,[](const Record& r){return r.fleece_color!=0;}))return true;
@@ -579,8 +722,8 @@ public:
     bool has_compounds()const noexcept {return has_compounds(Compound_Family::Web)||has_compounds(Compound_Family::Bird);}
     void load(std::istream& in,bool (*admit)(const Record&)=nullptr){
         std::string line;
-        if(!std::getline(in,line)||(line!=v13_magic&&line!=v12_magic&&line!=v11_magic&&line!=magic&&line!=v9_magic&&line!=v8_magic&&line!=v7_magic&&line!=v6_magic&&line!=v5_magic&&line!=v4_magic&&line!=previous_magic&&line!=old_magic&&line!=older_magic))return;
-        const int format_version=line==v13_magic?13:line==v12_magic?12:line==v11_magic?11:line==magic?10:line==v9_magic?9:line==v8_magic?8:line==v7_magic?7:line==v6_magic?6:line==v5_magic?5:line==v4_magic?4:line==previous_magic?3:line==old_magic?2:1;
+        if(!std::getline(in,line)||(line!=v25_magic&&line!=v24_magic&&line!=v23_magic&&line!=v22_magic&&line!=v21_magic&&line!=v20_magic&&line!=v19_magic&&line!=v18_magic&&line!=v17_magic&&line!=v16_magic&&line!=v15_magic&&line!=v14_magic&&line!=v13_magic&&line!=v12_magic&&line!=v11_magic&&line!=magic&&line!=v9_magic&&line!=v8_magic&&line!=v7_magic&&line!=v6_magic&&line!=v5_magic&&line!=v4_magic&&line!=previous_magic&&line!=old_magic&&line!=older_magic))return;
+        const int format_version=line==v25_magic?25:line==v24_magic?24:line==v23_magic?23:line==v22_magic?22:line==v21_magic?21:line==v20_magic?20:line==v19_magic?19:line==v18_magic?18:line==v17_magic?17:line==v16_magic?16:line==v15_magic?15:line==v14_magic?14:line==v13_magic?13:line==v12_magic?12:line==v11_magic?11:line==magic?10:line==v9_magic?9:line==v8_magic?8:line==v7_magic?7:line==v6_magic?6:line==v5_magic?5:line==v4_magic?4:line==previous_magic?3:line==old_magic?2:1;
         clear();
         // One admitted record per role is retained. When a valid duplicate role
         // poisons the association, no retained record for that ID may bind.

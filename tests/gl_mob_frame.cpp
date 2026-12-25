@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <limits>
+#include <filesystem>
 #include <glm/gtc/matrix_transform.hpp>
 static int calls=0, elements=0, boxes=0, model_destroyed=0, deletes=0;
 static thread_local uint64_t mock_epoch=1;
@@ -33,6 +34,8 @@ bool Mob_Model::load_from_file(const std::string&){
     turn.channels.push_back(rot);m_animations.emplace(turn.name,turn);
     set_bounds({-.3f,0,-.15f},{.3f,1.8f,.15f});return true;
 }
+bool Mob_Model::load_from_file(const std::string& path,const std::string&){return load_from_file(path);}
+const std::vector<Mob_Model::Hit_Region>& Mob_Model::get_hit_regions() const {static const std::vector<Hit_Region> none;return none;}
 const Animation_Clip* Mob_Model::find_animation(const std::string& s)const{auto it=m_animations.find(s);return it==m_animations.end()?nullptr:&it->second;}
 Texture* Mob_Model::get_texture(const std::string&)const{return nullptr;}
 std::shared_ptr<const OptiCraft::Vulkan::EntityAsset> Mob_Model::vulkan_asset()const{if(!m_vulkan_asset)m_vulkan_asset=std::make_shared<const OptiCraft::Vulkan::EntityAsset>();return m_vulkan_asset;}
@@ -42,6 +45,8 @@ Shader::~Shader()=default;
 void Shader::use()const{++calls;}
 void Shader::set_int(const std::string&,int)const{++calls;}
 void Shader::set_float(const std::string&,float)const{++calls;}
+void Shader::set_vec3(const std::string&,const glm::vec3&)const{++calls;}
+void Shader::set_vec4(const std::string&,const glm::vec4&)const{++calls;}
 void Shader::set_mat4(const std::string& name,const glm::mat4& m)const{++calls;if(name=="model")transforms.push_back(m);}
 void Shader::set_mat4_array(const std::string&,const std::vector<glm::mat4>& v)const{++calls;uploaded_bones=v;}
 static void GLAD_API_PTR bind_vao(GLuint){++calls;}
@@ -119,9 +124,11 @@ int main(){
     check("20000 publications, four readers, no mixed poses",!bad.load()&&reads.load()>0);
     ex.invalidate();retained.reset();check("cache retains model before graphics shutdown",!weak.expired()&&model_destroyed==0);
     Mob::clear_model_cache();check("model released after readers and cache retire",weak.expired()&&model_destroyed==1);
-    // Player is disabled in production, but exercise its actual capture path with a loaded fixture.
-    Player_Model disabled;disabled.ensure_loaded();
-    check("disabled player creates no pose",!disabled.is_loaded()&&!disabled.capture_frame({},0,false));
+    // Production uses an asset, but the stand's decoder is mocked.
+    Player_Model production;production.ensure_loaded();
+    check("player asset presence controls fallback",production.is_loaded()==std::filesystem::exists("assets/mobs/player.glb"));
+    check("production capture follows asset presence",bool(production.capture_frame({},0,false))==production.is_loaded());
+    production.reset();
     Mob avatar;check("player fixture asset loaded",avatar.load("player-fixture"));
     avatar.set_position({7,8,9});avatar.set_yaw_degrees(40);avatar.set_hidden_bones_matching("head");
     avatar.play_animation("Walk");avatar.update(.25f);
@@ -146,14 +153,14 @@ int main(){
     check("preview rotation does not mutate immutable snapshot",old->player_model->preview.transform==original&&!transforms.empty()&&transforms[0]!=original);
     check("world pose unchanged by preview replay",glm::vec3(old->player_model->world.transform[3])==glm::vec3(1,2,3));
     // Armor cache lives on the GL owner and retries a failed first upload.
-    const auto old_deletes=deletes;Mob::release_gl_armor();check("armor owner releases seven names",deletes-old_deletes==7);
+    const auto old_deletes=deletes;Mob::release_gl_armor();check("armor owner releases nine names (VAO, VBO, seven textures)",deletes-old_deletes==9);
     Mob armored;armored.load("player-fixture");armored.set_anthropomorphic(true);armored.equip(Mob_Equipment_Slot::Helmet,{Block_Types::Iron_Helmet,1});
     auto armor=Player_Model::capture_pose(armored,{},0,false).world;
     fail_next_gen=true;auto old_boxes=boxes;Mob::render_gl_draw(armor,shader,identity,identity,1);check("armor allocation failure skips incomplete draw",boxes==old_boxes);
     Mob::render_gl_draw(armor,shader,identity,identity,1);check("armor retries after allocation failure",boxes==old_boxes+1);
     auto stale_deletes=deletes;mock_epoch=2;Mob::render_gl_draw(armor,shader,identity,identity,1);check("new context does not delete stale names",deletes==stale_deletes&&boxes==old_boxes+2);
     std::thread foreign([]{mock_epoch=0;Mob::release_gl_armor();});foreign.join();check("foreign release cannot delete owner resources",deletes==stale_deletes);
-    Mob::release_gl_armor();check("new owner releases its own armor names",deletes-stale_deletes==7);
+    Mob::release_gl_armor();check("new owner releases its own armor names",deletes-stale_deletes==9);
     Mob::clear_model_cache();
     // Test actual producer, atomic publication and both renderer paths, with
     // a rotating parent and a translated child. Matrix LERP would shorten it.

@@ -23,5 +23,6 @@ struct Hud_Inventory_Slot {
     glm::vec4 uv_cube_bottom{0.0f}; // материал третьего компонента (ручка рычага)
     bool wayfarer_compass = false;
     bool solar_clock = false;
+    glm::vec4 icon_tint{1.0f}; // RGB pigment modulation for neutral leather icon; ordinary slots remain white.
 };
 

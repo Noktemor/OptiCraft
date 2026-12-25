@@ -9,6 +9,9 @@
 using namespace Villager_Curse;
 
 int main(){
+    static_assert(!lethal_turn(0,false)&&!lethal_turn(0,true));
+    static_assert(!lethal_turn(1,false)&&lethal_turn(1,true));
+    static_assert(lethal_turn(2,false)&&lethal_turn(2,true));
     State s;
     assert(!active(s)&&valid(s)&&!start(s,true)&&!step(s,20.f));
     assert(turn(s)&&active(s)&&!turn(s)&&!start(s,false)&&!step(s,20.f));

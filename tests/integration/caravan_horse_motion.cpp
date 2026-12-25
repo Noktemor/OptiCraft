@@ -102,7 +102,7 @@ int main(int argc,char** argv)try{
     std::cout<<"PASS sub-.7 direct breadcrumb, 22m normal-walk stream gap "<<max_gap<<'\n';
     auto lead=pack(Equine::Kind::Mule,{4.5f,6.f,24.5f});
     auto ordinary=pack(Equine::Kind::Horse,{4.5f,6.f,27.5f});
-    require(lead->mount()&&ordinary->mount(),"actual riding setup");
+    require(lead->equip_saddle()&&ordinary->equip_saddle()&&lead->mount()&&ordinary->mount(),"actual riding setup");
     Horse_Context capped;capped.caravan_ride_cap=3.9f;
     Horse_Ride_Input ride;ride.throttle=1.f;ride.wish_dir={1.f,0.f,0.f};
     Horse_Context stock;float normal=0.f,capped_max=0.f;

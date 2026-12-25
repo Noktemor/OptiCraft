@@ -24,7 +24,7 @@ import re
 import subprocess
 import sys
 
-# Колонка -> точное имя зоны в Tracy (см. documentation/PROFILING.md, раздел 2).
+# Колонка -> точное имя зоны в Tracy (см. documentation/MEASUREMENT_PLAN.md, методика профилирования).
 MAIN_ZONES = {
     "render_ms": "App::render (state render)",
     "update_ms": "App::update (state update)",

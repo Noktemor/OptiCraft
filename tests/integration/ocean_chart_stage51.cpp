@@ -77,9 +77,10 @@ int main(int argc,char** argv){
     assert(Ocean_Chart::buy(bag,store,p.x,p.z)==R::Insufficient&&store.stage_id()==id&&store.size()==1);
     for(std::size_t i=0;i<bag.get_panel_slot_count();++i)*bag.get_panel_slot_mutable(i)={B::Stone,64};
     *bag.get_panel_slot_mutable(0)={Ocean_Chart::currency,Ocean_Chart::price+1};
-    assert(Ocean_Chart::buy(bag,store,p.x,p.z)==R::Full&&store.stage_id()==id&&bag.has_resource(Ocean_Chart::currency,10));
+    *bag.get_panel_slot_mutable(1)={Ocean_Chart::compass,2};
+    assert(Ocean_Chart::buy(bag,store,p.x,p.z)==R::Full&&store.stage_id()==id&&bag.has_resource(Ocean_Chart::currency,Ocean_Chart::price+1));
     *bag.get_panel_slot_mutable(9)={};
-    assert(Ocean_Chart::buy(bag,store,INT32_MAX,INT32_MAX)==R::Rejected&&bag.has_resource(Ocean_Chart::currency,10)&&store.stage_id()==id);
+    assert(Ocean_Chart::buy(bag,store,INT32_MAX,INT32_MAX)==R::Rejected&&bag.has_resource(Ocean_Chart::currency,Ocean_Chart::price+1)&&store.stage_id()==id);
     assert(Ocean_Chart::buy(bag,store,p.x,p.z)==R::Success&&bag.has_resource(Ocean_Chart::currency,1)&&!bag.has_resource(Ocean_Chart::currency,2));
     const auto issued=bag.get_panel_slot(9);
     assert(issued.type==k_filled_survey_map&&issued.count==1&&issued.survey_id==id);

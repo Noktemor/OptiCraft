@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "glad/gl.h"
 #include "entities/animals/Passive_Animal.h"
 #include "mobs/Mobs_Update.h"
@@ -123,6 +126,11 @@ int main(int argc,char** argv){
         assert(iv.get_selected_stack().damage==1&&!find(mobs,"Dyed").wool);
         const int wool=count_drop(drops,Sheep_Fleece::wool(14));assert(wool>=1&&wool<=3);
         assert(action("Dyed",blue).cancel_block_actions&&iv.get_selected_stack().count==2&&find(mobs,"Dyed").fleece_color==14);
+        for(const auto& [material,color]:std::array<std::pair<B,int>,4>{{{B::Cocoa_Beans,12},{B::Bone_Meal,0},{B::Lapis_Lazuli,11},{B::Soot_Ink,15}}}){
+            assert(action("Automatic",material).cancel_block_actions&&iv.get_selected_stack().count==1);
+            assert(find(mobs,"Automatic").fleece_color==color);
+            assert(action("Automatic",material,false,true).cancel_block_actions&&iv.get_selected_stack().count==1);
+        }
         assert(action("Automatic",blue).cancel_block_actions);
         const auto autoSheep=find(mobs,"Automatic");
         auto at=glm::ivec3(glm::floor(autoSheep.position+glm::vec3(0,.25f,0)));
@@ -162,5 +170,5 @@ int main(int argc,char** argv){
     }
     Mob::clear_model_cache();
     glfwDestroyWindow(window);glfwTerminate();
-    std::cout<<"PASS sixteen fleece models keep face, dyes spend once, wool matches both shear paths and adult death, regrowth and wild restart preserve colour, lamb inherits orange fleece.\n";
+    std::cout<<"PASS sixteen fleece models keep face, direct natural sources and dyes spend once, wool matches both shear paths and adult death, regrowth and wild restart preserve colour, lamb inherits orange fleece.\n";
 }

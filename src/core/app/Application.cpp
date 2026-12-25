@@ -251,7 +251,7 @@ namespace {
             switch (actions[static_cast<size_t>(hovered)]) {
                 case Action::Name: focus(0); break;
                 case Action::Seed: focus(1); break;
-                case Action::Mode: m_survival = !m_survival; break;
+                case Action::Mode: m_creation_mode=(m_creation_mode+1)%5; break;
                 case Action::Type: m_type_index = (m_type_index + 1) % k_type_count; break;
                 case Action::Biome: cycle_biome(); break;
                 case Action::Create: create(); break;
@@ -291,7 +291,8 @@ namespace {
         std::string m_name;
         std::string m_seed;
         int m_focus = 0;
-        bool m_survival = false;
+        unsigned m_creation_mode=0; // creative, survival, hardcore, hardcore+, hardcore++
+        Hardcore_Rules::Tier creation_tier() const noexcept {return m_creation_mode>=2?static_cast<Hardcore_Rules::Tier>(m_creation_mode-2):Hardcore_Rules::Tier::Classic;}
         size_t m_type_index = 0;
         size_t m_biome_index = 0;
 
@@ -322,8 +323,8 @@ namespace {
             Game& game = m_application.get_game();
             std::string error;
             const std::string biome = biome_name(selectable_single_biomes()[m_biome_index]);
-            if (game.create_world(m_name, m_seed, m_survival ? Game_Mode::Survival : Game_Mode::Creative,
-                                  "Classic", current_type().dimension, biome, error)) {
+            if (game.create_world(m_name, m_seed, m_creation_mode?Game_Mode::Survival:Game_Mode::Creative,
+                                  "Classic", current_type().dimension, biome, error,m_creation_mode>=2,creation_tier())) {
                 game.end_text_input();
                 m_application.request_replace_all(Game_State_Id::Loading);
             }
@@ -336,7 +337,7 @@ namespace {
                                                        tr("create.world_name_default"), m_focus == 0));
             screen.widgets.push_back(Hud_Widget::field(tr("create.seed"), m_seed, "", m_focus == 1));
             screen.widgets.push_back(Hud_Widget::button(
-                tr("create.game_mode", {tr(m_survival ? "mode.survival" : "mode.creative")})));
+                tr("create.game_mode", {tr(m_creation_mode>=2?Hardcore_Rules::tier_locale_key(creation_tier()):m_creation_mode==1?"mode.survival":"mode.creative")})));
             screen.widgets.push_back(Hud_Widget::button(
                 tr("create.world_type", {tr(current_type().label_key)})));
             if (current_type().single_biome) {
@@ -396,7 +397,8 @@ namespace {
         void on_enter() override {
             auto& game=m_application.get_game();
             m_last_panels=game.frontend_panels();
-            game.set_gameplay_input_active(true);
+            sync_hardcore_choice(game);
+            game.set_gameplay_input_active(!m_is_paused);
             if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_input_enabled");
         }
 
@@ -418,6 +420,8 @@ namespace {
             game.set_gameplay_input_active(!m_is_paused && !panels.inventory && !panels.container && !game.is_chat_open() && !panels.minimap && !panels.expedition);
         }
 
+        // Temporarily keep the journal out of Esc; F6 and saved research stay intact.
+        static constexpr bool k_show_expedition_in_pause = false;
         static Hud_Screen pause_screen() {
             Hud_Screen screen;
             screen.title = tr("pause.title");
@@ -426,9 +430,28 @@ namespace {
                 Hud_Widget::button(tr("pause.back")),
                 Hud_Widget::button(tr("menu.options")),
                 Hud_Widget::button(tr("pause.save_quit")),
-                Hud_Widget::button(tr("crypt.title")),
             };
+            if constexpr (k_show_expedition_in_pause)
+                screen.widgets.push_back(Hud_Widget::button(tr("crypt.title")));
             return screen;
+        }
+
+        static Hud_Screen hardcore_death_screen() {
+            Hud_Screen screen;
+            screen.title=tr("hardcore.death_title");
+            screen.subtitle=tr("hardcore.death_subtitle");
+            screen.dirt_background=false;
+            screen.widgets={Hud_Widget::button(tr("hardcore.observe")),Hud_Widget::button(tr("pause.save_quit"))};
+            return screen;
+        }
+
+        void sync_hardcore_choice(Game& game) {
+            if(!game.hardcore_awaiting_choice())return;
+            if(game.is_chat_open())game.close_chat();
+            if(!m_hardcore_choice_present || !m_is_paused){
+                m_hardcore_choice_present=true;m_is_paused=true;
+                game.set_gameplay_input_active(false);
+            }
         }
 
         void handle_input() override { route_input(false); }
@@ -453,7 +476,20 @@ namespace {
                 return;
             }
 
+            sync_hardcore_choice(game);
             if (!game.is_game_window_focused()) return;
+            if(game.hardcore_awaiting_choice()){
+                if(!left_clicked(game)||!game.has_presented_pause_screen(true))return;
+                const int choice=hovered_widget(game,hardcore_death_screen());
+                if(choice==0&&game.acknowledge_hardcore_observation()){
+                    m_consume_resume_click=true;m_is_paused=false;m_hardcore_choice_present=false;
+                    game.set_gameplay_input_active(true);
+                    if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Hardcore] observation selected");
+                }else if(choice==1){
+                    if(presenting)m_close_pending=true;else try_close_world(game);
+                }
+                return;
+            }
 
             // Экран контейнера открывает сам Game (по ПКМ, см. Game::update_gameplay), а не
             // этот стейт, поэтому фиксируем момент открытия здесь: отпускаем курсор один раз.
@@ -472,8 +508,12 @@ namespace {
                     game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Workbench_Recipes_Open);
                     return;
                 }
+                for(int key=GLFW_KEY_1;key<=GLFW_KEY_9;++key)
+                    if(game.is_key_pressed(key)){game.container_hotbar_swap(key-GLFW_KEY_1);return;}
+                if (game.get_scroll_delta()!=0.f) game.container_scroll(game.get_scroll_delta());
                 if (left_clicked(game)) game.container_click(false);
                 else if (game.is_mouse_button_pressed(GLFW_MOUSE_BUTTON_RIGHT)) game.container_click(true);
+                else game.container_release();
                 return;
             }
 
@@ -520,6 +560,8 @@ namespace {
             }
 
             if (panels.inventory) {
+                for(int key=GLFW_KEY_1;key<=GLFW_KEY_9;++key)
+                    if(game.is_key_pressed(key)){game.inventory_hotbar_swap(key-GLFW_KEY_1);return;}
                 if (game.is_key_pressed(GLFW_KEY_RIGHT)) { game.inventory_change_page(1); return; }
                 if (game.is_key_pressed(GLFW_KEY_LEFT))  { game.inventory_change_page(-1); return; }
                 if (left_clicked(game)) game.inventory_click(false);
@@ -558,10 +600,12 @@ namespace {
                     try_close_world(game);
                     break;
                 case 3:
-                    if(game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Expedition_Open)){
-                        m_consume_resume_click=true;
-                        m_is_paused=false;
-                        game.set_gameplay_input_active(true);
+                    if constexpr (k_show_expedition_in_pause) {
+                        if(game.request_panel_action(Simulation_Ui_Action_Inbox::Kind::Expedition_Open)){
+                            m_consume_resume_click=true;
+                            m_is_paused=false;
+                            game.set_gameplay_input_active(true);
+                        }
                     }
                     break;
                 default:
@@ -594,19 +638,22 @@ namespace {
 
         void render() override {
             Game& game = m_application.get_game();
+            sync_hardcore_choice(game);
             game.render_gameplay(!m_is_paused, true);
             if(m_firstGameplayRender){
                 m_firstGameplayRender=false;
                 if(Mesh_Trace::on())Mesh_Trace::event("org_gameplay_first_render_return");
             }
             if (m_is_paused) {
-                const Hud_Screen screen = pause_screen();
-                game.render_pause_screen(screen, hovered_widget(game, screen));
+                const bool death=game.hardcore_awaiting_choice();
+                const Hud_Screen screen = death?hardcore_death_screen():pause_screen();
+                game.render_pause_screen(screen, hovered_widget(game, screen),death);
             }
         }
 
     private:
         bool m_firstGameplayRender{true};
+        bool m_hardcore_choice_present{false};
         bool m_is_paused{false};
         bool m_close_pending{false};
         void try_close_world(Game& game) {
@@ -817,12 +864,12 @@ namespace {
               w.enabled=game.audio_available();screen.widgets.push_back(std::move(w)); }
             if (in_game()) {
                 screen.widgets.push_back(Hud_Widget::button(
-                    tr("options.mode", {tr(game.get_game_mode() == Game_Mode::Survival ? "mode.survival" : "mode.creative")})));
+                    tr("options.mode", {tr(game.is_hardcore()?Hardcore_Rules::locale_key(game.hardcore_state(),game.hardcore_tier()):game.is_spectator()?"mode.spectator":game.get_game_mode() == Game_Mode::Survival ? "mode.survival" : "mode.creative")}), !game.is_hardcore()));
                 const std::string renderer_state = !game.is_meshlet_renderer_available()
                     ? tr("options.renderer_unavailable")
                     : tr(game.get_meshlet_renderer_enabled() ? "options.renderer_meshlet" : "options.renderer_standard");
                 screen.widgets.push_back(Hud_Widget::button(tr("options.renderer", {renderer_state}), !vulkan));
-                screen.widgets.push_back(Hud_Widget::button(tr("options.difficulty", {tr(game.get_difficulty() == 0 ? "options.level_low" : game.get_difficulty() == 1 ? "options.level_mid" : "options.level_high")})));
+                screen.widgets.push_back(Hud_Widget::button(tr("options.difficulty", {tr(game.is_hardcore()?Hardcore_Rules::tier_locale_key(game.hardcore_tier()):std::string(Difficulty_Rules::locale_key(game.get_difficulty())))}), !game.is_hardcore()));
                 const int backend = game.get_gpu_backend_mode();
                 const std::string backend_name = backend < 0
                     ? tr(game.is_gpu_compatibility_mode() ? "options.gpu_backend_auto_safe"
@@ -900,7 +947,7 @@ namespace {
                 game.on_inventory_closed();
                 game.toggle_game_mode();
             } else if (in_game() && index == k_idx_difficulty) {
-                game.set_difficulty((game.get_difficulty() + 1) % 3);
+                game.set_difficulty(Difficulty_Rules::next(game.get_difficulty()));
             } else if (in_game() && index == k_idx_gpu_backend) {
                 const int mode = game.get_gpu_backend_mode();
                 game.set_gpu_backend_mode(mode < 0 ? 0 : (mode == 0 ? 1 : -1));
@@ -936,12 +983,15 @@ void Application::initialize() {
             request_replace_all(Game_State_Id::Loading);
     } else if (const char* autostart = std::getenv("OPTICRAFT_AUTOSTART")) {
         std::string error;
-        const bool survival = std::string(autostart) == "survival";
+        const std::string_view mode=autostart;
+        const bool hardcore=mode=="hardcore"||mode=="hardcore+"||mode=="hardcore++";
+        const auto tier=mode=="hardcore+"?Hardcore_Rules::Tier::Plus:mode=="hardcore++"?Hardcore_Rules::Tier::PlusPlus:Hardcore_Rules::Tier::Classic;
+        const bool survival = std::string(autostart) == "survival"||hardcore;
         const char* seed=std::getenv("OPTICRAFT_TEST_SEED");
         // Отдельный плоский мир ускоряет проверку графических путей на стенде.
         const char* test_dimension=std::getenv("OPTICRAFT_TEST_DIMENSION");
         if (m_game.create_world("AutoTest", seed?seed:"123", survival ? Game_Mode::Survival : Game_Mode::Creative,
-                                "Classic", test_dimension?test_dimension:"overworld", "Plains", error)) {
+                                "Classic", test_dimension?test_dimension:"overworld", "Plains", error,hardcore,tier)) {
             request_replace_all(Game_State_Id::Loading);
         }
     }

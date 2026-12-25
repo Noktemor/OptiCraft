@@ -6,7 +6,7 @@
 #include <limits>
 namespace Hostile_Extras {
 inline constexpr float slime_scale(unsigned n){return n==0?.42f:n==1?.68f:1.f;}
-inline constexpr unsigned child_count(unsigned n){return n?2u:0u;}
+inline constexpr unsigned child_count(unsigned tier,unsigned roll=0){return tier>=1&&tier<=2?2u+std::min(roll,2u):0u;}
 inline glm::vec3 launch_velocity(glm::vec3 a,glm::vec3 b,float g){auto d=b-a;float t=std::clamp(glm::length(d)/12.f,.25f,.85f);return d/t-glm::vec3(0,g*t*.5f,0);}
 inline glm::vec3 displacement(glm::vec3 v,float t,float g){return v*t+glm::vec3(0,g*t*t*.5f,0);}
 inline unsigned segment_steps(glm::vec3 d){return std::max(1u,unsigned(std::ceil(glm::length(d)/.18f)));}

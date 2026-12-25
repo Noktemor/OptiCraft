@@ -1,3 +1,5 @@
+#include "world/blocks/Chainmail_Armor.h"
+#include "mobs/Mob_Armor_Texture.h"
 #include "rendering/Beacon_Arrow_Outline.h"
 #include "mobs/Skeleton_Riding_Pose.h"
 #include "mobs/Bird_Riding_Pose.h"
@@ -59,20 +61,20 @@ glm::quat sample_quat(const std::vector<Anim_Key<glm::quat>>& keys, float time, 
 namespace {
 struct Armor_Render_State {
     GLuint vao = 0, vbo = 0;
-    std::array<GLuint, 5> textures{};
+    std::array<GLuint, 7> textures{};
     bool ready = false;
     uint64_t epoch = 0;
 };
 Armor_Render_State& armor_state(){ static Armor_Render_State s; return s; }
-GLuint make_color_texture(unsigned char r,unsigned char g,unsigned char b){
-    GLuint id=0; const unsigned char pixel[4]{r,g,b,255};
-    glGenTextures(1,&id); if(!id) return 0; glBindTexture(GL_TEXTURE_2D,id);
+GLuint make_armor_texture(unsigned material){
+    const auto pixels=Mob_Armor_Texture::tile(material);
+    GLuint id=0;glGenTextures(1,&id);if(!id)return 0;glBindTexture(GL_TEXTURE_2D,id);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
-    glBindTexture(GL_TEXTURE_2D,0); return id;
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,16,16,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+    glBindTexture(GL_TEXTURE_2D,0);return id;
 }
 void release_armor_resources(Armor_Render_State& s) {
     const auto epoch=Mob_Model::gl_owner_epoch();
@@ -84,13 +86,7 @@ void release_armor_resources(Armor_Render_State& s) {
     }
     s={}; // stale-context names must never be deleted in a new context
 }
-bool ensure_armor_resources(){
-    const auto epoch=Mob_Model::gl_owner_epoch();
-    if(!epoch) return false;
-    auto& s=armor_state();
-    if(s.epoch!=epoch) {s={};s.epoch=epoch;}
-    if(s.ready) return true;
-    constexpr float v[]={
+constexpr float armor_vertices[]={
         -0.5f,-0.5f, 0.5f, 0,0,1, 0,0,  0.5f,-0.5f, 0.5f, 0,0,1, 1,0,  0.5f, 0.5f, 0.5f, 0,0,1, 1,1,
          0.5f, 0.5f, 0.5f, 0,0,1, 1,1, -0.5f, 0.5f, 0.5f, 0,0,1, 0,1, -0.5f,-0.5f, 0.5f, 0,0,1, 0,0,
         -0.5f,-0.5f,-0.5f, 0,0,-1, 1,0, -0.5f, 0.5f,-0.5f, 0,0,-1, 1,1,  0.5f, 0.5f,-0.5f, 0,0,-1, 0,1,
@@ -104,30 +100,38 @@ bool ensure_armor_resources(){
         -0.5f,-0.5f,-0.5f, 0,-1,0, 1,1,  0.5f,-0.5f, 0.5f, 0,-1,0, 0,0, -0.5f,-0.5f, 0.5f, 0,-1,0, 1,0,
          0.5f,-0.5f, 0.5f, 0,-1,0, 0,0, -0.5f,-0.5f,-0.5f, 0,-1,0, 1,1,  0.5f,-0.5f,-0.5f, 0,-1,0, 0,1
     };
+// Helmet shell: open underside and front below the brow, preserving the face.
+constexpr auto armor_geometry=[] {
+    std::array<float,36*8+30*8> out{};
+    for(size_t i=0;i<std::size(armor_vertices);++i)out[i]=armor_vertices[i];
+    for(size_t i=0;i<30*8;++i){
+        float v=armor_vertices[i];
+        if(i<6*8&&i%8==1)v=v*.20f+.40f;
+        if(i<6*8&&i%8==7)v=v*.20f+.80f;
+        out[36*8+i]=v;
+    }
+    return out;
+}();
+bool ensure_armor_resources(){
+    const auto epoch=Mob_Model::gl_owner_epoch();
+    if(!epoch) return false;
+    auto& s=armor_state();
+    if(s.epoch!=epoch) {s={};s.epoch=epoch;}
+    if(s.ready) return true;
+
     glGenVertexArrays(1,&s.vao); glGenBuffers(1,&s.vbo);
     if(!s.vao || !s.vbo) {release_armor_resources(s);return false;}
-    glBindVertexArray(s.vao); glBindBuffer(GL_ARRAY_BUFFER,s.vbo); glBufferData(GL_ARRAY_BUFFER,sizeof(v),v,GL_STATIC_DRAW);
+    glBindVertexArray(s.vao); glBindBuffer(GL_ARRAY_BUFFER,s.vbo); glBufferData(GL_ARRAY_BUFFER,sizeof(armor_geometry),armor_geometry.data(),GL_STATIC_DRAW);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)0);
     glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)(3*sizeof(float)));
     glEnableVertexAttribArray(2); glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,8*sizeof(float),(void*)(6*sizeof(float)));
     glBindVertexArray(0);
-    s.textures[0]=make_color_texture(120,78,54);   // leather
-    s.textures[1]=make_color_texture(232,195,56);  // gold
-    s.textures[2]=make_color_texture(187,191,198); // iron/chain
-    s.textures[3]=make_color_texture(92,219,217);  // diamond
-    s.textures[4]=make_color_texture(126,126,126); // fallback
+    for(size_t i=0;i<s.textures.size();++i)s.textures[i]=make_armor_texture(unsigned(i));
     if(std::any_of(s.textures.begin(),s.textures.end(),[](GLuint id){return id==0;})) {release_armor_resources(s);return false;}
     s.ready=true;return true;
 }
-int armor_material_index(Block_Types type){
-    switch(type){
-        case Block_Types::Leather_Helmet: case Block_Types::Leather_Chestplate: case Block_Types::Leather_Leggings: case Block_Types::Leather_Boots: return 0;
-        case Block_Types::Gold_Helmet: case Block_Types::Gold_Chestplate: case Block_Types::Gold_Leggings: case Block_Types::Gold_Boots: return 1;
-        case Block_Types::Iron_Helmet: case Block_Types::Iron_Chestplate: case Block_Types::Iron_Leggings: case Block_Types::Iron_Boots: return 2;
-        case Block_Types::Diamond_Helmet: case Block_Types::Diamond_Chestplate: case Block_Types::Diamond_Leggings: case Block_Types::Diamond_Boots: return 3;
-        default: return 4;
-    }
-}
+glm::vec3 armor_tint(Block_Types type,uint32_t color){return Mob_Armor_Texture::tint(type,color);}
+int armor_material_index(Block_Types type,uint32_t color=0){return Mob_Armor_Texture::material_index(type,color);}
 using ArmorBox = Mob::GL_Armor_Box;
 void draw_armor_box(const Shader& shader, const glm::mat4& root, const ArmorBox& box){
     if (box.type==Block_Types::Air) return;
@@ -139,9 +143,10 @@ void draw_armor_box(const Shader& shader, const glm::mat4& root, const ArmorBox&
     shader.set_mat4("model", m);
     shader.set_int("has_skin", 0);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s.textures[armor_material_index(box.type)]);
+    shader.set_vec3("material_tint",armor_tint(box.type,box.leather_color));
+    glBindTexture(GL_TEXTURE_2D, s.textures[armor_material_index(box.type,box.leather_color)]);
     glBindVertexArray(s.vao);
-    glDrawArrays(GL_TRIANGLES,0,36);
+    glDrawArrays(GL_TRIANGLES,box.shape?36:0,box.shape?30:36);
 }
 }
 
@@ -214,6 +219,41 @@ bool Mob::set_bird_riding_pose(bool mounted) noexcept {
     }
     m_bird_riding_pose=mounted;
     return true;
+}
+
+bool Mob::set_boat_riding_pose(bool mounted,bool skeleton) noexcept {
+    if(mounted==m_boat_riding_pose)return true;
+    if(mounted){
+        if(has_skeleton_override()||m_spider_riding_pose||m_bird_riding_pose)return false;
+        std::array<const char*,5> names=skeleton
+            ?std::array<const char*,5>{"Root","Thigh_L","Thigh_R","Shin_L","Shin_R"}
+            :std::array<const char*,5>{"Body","Left_Leg","Right_Leg",nullptr,nullptr};
+        // Desert zombie has a separate real root shared by torso and legs.
+        if(!skeleton&&bone_index("Left_Leg")<0)
+            names={"Root","LegL","LegR",nullptr,nullptr};
+        for(size_t i=0;i<names.size();++i){
+            m_boat_riding_joints[i]=names[i]?bone_index(names[i]):-1;
+            if(names[i]&&m_boat_riding_joints[i]<0)return false;
+        }
+        glm::vec3 lo,hi;
+        try{if(!get_local_bounds(lo,hi))return false;}catch(...){return false;}
+    }
+    m_boat_skeleton=skeleton;m_boat_riding_pose=mounted;return true;
+}
+
+bool Mob::set_cart_quadruped_pose(bool mounted) noexcept {
+    if(mounted==m_cart_quadruped_pose)return true;
+    if(mounted){
+        if(has_skeleton_override()||m_boat_riding_pose||m_bird_riding_pose||m_spider_riding_pose)return false;
+        constexpr std::array names{"LegFL","LegFR","LegBL","LegBR"};
+        for(size_t i=0;i<names.size();++i){
+            m_cart_leg_joints[i]=bone_index(names[i]);
+            if(m_cart_leg_joints[i]<0)return false;
+        }
+        glm::vec3 lo,hi;
+        try{if(!get_local_bounds(lo,hi))return false;}catch(...){return false;}
+    }
+    m_cart_quadruped_pose=mounted;return true;
 }
 
 void Mob::set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept {
@@ -649,6 +689,27 @@ void Mob::compute_bone_matrices(std::vector<glm::mat4>& out_skin_matrices, const
             for(std::size_t i=0;i<m_bird_riding_joints.size();++i)
                 if(m_bird_riding_joints[i]==bone_index)
                     rotation=Bird_Riding_Pose::limb_rotations()[i];
+        if(m_cart_quadruped_pose&&!skeleton_pose){
+            for(size_t i=0;i<m_cart_leg_joints.size();++i)if(m_cart_leg_joints[i]==bone_index){
+                // Rigid leg segments tuck inward over the cart floor. No bone
+                // scale, body scale or vertex changes; the normal bind pose
+                // and boat pose are restored as soon as the cart releases it.
+                translation=bone.bind_translation;
+                translation.z=std::clamp(translation.z,-.27f,.27f);
+                translation.y+=.07f;
+                rotation=bone.bind_rotation*glm::angleAxis(glm::radians(i<2?12.f:-12.f),glm::vec3(1,0,0));
+            }
+        }
+        if(m_boat_riding_pose&&!skeleton_pose){
+            if(bone_index==m_boat_riding_joints[0]){
+                translation=bone.bind_translation;
+                translation.y-=m_boat_skeleton?.33f:.47f;
+                rotation=bone.bind_rotation;
+            }
+            for(size_t i=1;i<m_boat_riding_joints.size();++i)
+                if(bone_index==m_boat_riding_joints[i])
+                    rotation=glm::angleAxis(i<=2?-glm::half_pi<float>():glm::half_pi<float>(),glm::vec3(1,0,0));
+        }
         if (capture) {
             auto& joint=capture->joints[bone_index];
             joint.translation={translation.x,translation.y,translation.z};
@@ -737,6 +798,11 @@ void Mob::render_pose(const Shader& shader,const glm::mat4& view,const glm::mat4
         draw.pose.options={float(count),m_hurt_flash,ambient_intensity,0.f};
         draw.hiddenMaterial=m_hidden_material_token;
         draw.animation=std::move(animation);
+        const auto armor=capture_armor();
+        for(size_t i=0;i<armor.size();++i) {
+            const auto& b=armor[i];
+            draw.armor[i]={{b.center.x,b.center.y,b.center.z},{b.size.x,b.size.y,b.size.z},uint16_t(b.type),b.joint,b.shape,b.leather_color};
+        }
         draw.motion={m_visual_identity.get(),{model_matrix[3].x,model_matrix[3].y,model_matrix[3].z}};
         (*entitySink)(std::move(draw));return;
     }
@@ -845,6 +911,48 @@ void Mob::interpolate_vulkan_draw(OptiCraft::Vulkan::EntityDraw& draw,float alph
     }
 }
 
+void Mob::emit_vulkan_armor(const OptiCraft::Vulkan::EntityDraw& body,const EntitySink& sink) {
+    using namespace OptiCraft::Vulkan;
+    if(!body.asset||!std::any_of(body.armor.begin(),body.armor.end(),[](const auto& b){return b.type!=0;}))return;
+    // Each material owns one immutable cube. The entity batcher instances these
+    // across mobs; no geometry or textures are allocated per frame.
+    static const auto assets=[]{
+        std::array<std::shared_ptr<const EntityAsset>,14> result;
+        for(size_t variant=0;variant<result.size();++variant){
+            const size_t material=variant%7;const bool helmet=variant>=7;
+            auto a=std::make_shared<EntityAsset>();
+            for(size_t i=helmet?36*8:0;i<(helmet?armor_geometry.size():36*8);i+=8){
+                const auto* v=armor_geometry.data()+i;
+                EntityVertex vertex{};
+                std::copy_n(v,3,vertex.position);std::copy_n(v+3,3,vertex.normal);std::copy_n(v+6,2,vertex.uv);
+                a->indices.push_back(uint32_t(a->vertices.size()));a->vertices.push_back(vertex);
+            }
+            EntityTexture texture;
+            texture.width=texture.height=16;
+            const auto pixels=Mob_Armor_Texture::tile(unsigned(material));
+            texture.rgba.assign(pixels.begin(),pixels.end());
+            a->textures.push_back(std::move(texture));
+            a->primitives.push_back({0,uint32_t(a->indices.size()),0,"armor"});
+            result[variant]=std::move(a);
+        }
+        return result;
+    }();
+    const auto root=glm::make_mat4(body.pose.model.data());
+    for(const auto& b:body.armor){
+        if(!b.type)continue;
+        EntityDraw piece{};
+        piece.asset=assets[armor_material_index(Block_Types(b.type),b.leather_color)+(b.shape?7:0)];
+        const auto tint=armor_tint(Block_Types(b.type),b.leather_color);piece.pose.material_tint={tint.r,tint.g,tint.b,1.f};
+        auto jointRoot=root;
+        if(b.joint>=0&&size_t(b.joint)<EntityBones&&float(b.joint)<body.pose.options[0])
+            jointRoot*=glm::make_mat4(body.pose.bones[size_t(b.joint)].data());
+        const auto model=glm::scale(glm::translate(jointRoot,glm::make_vec3(b.center.data())),glm::make_vec3(b.size.data()));
+        std::copy_n(glm::value_ptr(model),16,piece.pose.model.begin());
+        piece.pose.options=body.pose.options;piece.pose.options[0]=0.f;
+        sink(std::move(piece));
+    }
+}
+
 void Mob::render_gl_draw(const GL_Draw& draw,const Shader& shader,const glm::mat4& view,
                          const glm::mat4& projection,float ambient_intensity,const glm::mat4* transform_override,float alpha,
                          const glm::vec3& viewer,const glm::vec4& held) {
@@ -869,6 +977,7 @@ void Mob::render_gl_draw(const GL_Draw& draw,const Shader& shader,const glm::mat
     shader.set_mat4_array("bones", *bones);
     shader.set_float("ambient", ambient_intensity);
     shader.set_float("hurt_flash", draw.hurt_flash);
+    shader.set_vec3("material_tint",glm::vec3(1.f));
     shader.set_int("world_light",draw.world_light);
     shader.set_vec3("light_viewer",viewer);
     shader.set_vec4("held_light",held);
@@ -897,18 +1006,71 @@ void Mob::render_gl_draw(const GL_Draw& draw,const Shader& shader,const glm::mat
     if(std::any_of(draw.armor.begin(),draw.armor.end(),[](const auto& box){return box.type!=Block_Types::Air;})) {
         // Armor uses unskinned boxes, so bone uniforms are irrelevant.
         shader.set_int("albedo_texture",0);
-        for(const auto& box:draw.armor) draw_armor_box(shader,transform,box);
+        for(const auto& box:draw.armor){
+            auto jointRoot=transform;
+            if(box.joint>=0&&draw.has_skin&&size_t(box.joint)<bones->size())jointRoot*=(*bones)[size_t(box.joint)];
+            draw_armor_box(shader,jointRoot,box);
+        }
+        shader.set_vec3("material_tint",glm::vec3(1.f));
         glBindVertexArray(0);
     }
 }
 
-std::array<Mob::GL_Armor_Box,5> Mob::capture_armor() const {
+std::array<Mob::GL_Armor_Box,12> Mob::capture_armor() const {
     if(!m_anthropomorphic) return {};
     const auto* eq=equipment();
     if(!eq) return {};
     bool any=false;
-    for(const auto& slot:eq->slots) any=any||!slot.is_empty();
+    for(size_t i=size_t(Mob_Equipment_Slot::Helmet);i<eq->slots.size();++i) any=any||!eq->slots[i].is_empty();
     if(!any) return {};
+    // A rigid armor section follows the dominant bind-space bone of the
+    // underlying voxel body. Use the existing per-model hit-region cache.
+    if(m_model&&m_model->get_bones().size()<=OptiCraft::Vulkan::EntityBones){
+        std::array<ArmorBox,12> fitted{};size_t count=0;
+        bool headFound=false,bodyFound=false,legFound=false;
+        const auto& rig=m_model->get_bones();
+        for(const auto& region:m_model->get_hit_regions()){
+            if(region.bone_index<0||size_t(region.bone_index)>=rig.size())continue;
+            const auto name=to_lower_ascii(rig[size_t(region.bone_index)].name);
+            const auto localCenter=(region.local_min+region.local_max)*.5f;
+            const auto half=(region.local_max-region.local_min)*.5f;
+            const auto& bind=region.bind_joint_matrix;
+            const auto center=glm::vec3(bind*glm::vec4(localCenter,1.f));
+            glm::vec3 extent{};
+            for(int axis=0;axis<3;++axis)extent+=glm::abs(glm::vec3(bind[axis]))*half[axis];
+            const auto low=center-extent,high=center+extent;
+            if(glm::any(glm::lessThanEqual(extent,glm::vec3(.008f)))||glm::any(glm::greaterThan(extent,glm::vec3(2.f))))continue;
+            auto append=[&](Mob_Equipment_Slot slot,float bottom,float top,float pad,uint8_t shape=0,float widthFraction=1.f){
+                const auto type=eq->get(slot).type;
+                if(type==Block_Types::Air||count==fitted.size())return;
+                auto lo=low,hi=high;
+                lo.x=center.x-extent.x*widthFraction;hi.x=center.x+extent.x*widthFraction;
+                lo.y=glm::mix(low.y,high.y,bottom);hi.y=glm::mix(low.y,high.y,top);
+                fitted[count++]={(lo+hi)*.5f,hi-lo+glm::vec3(pad*2.f),type,int8_t(region.bone_index),shape,eq->get(slot).leather_color};
+            };
+            if(name=="head"||name=="skull"){
+                headFound=true;append(Mob_Equipment_Slot::Helmet,0,1,.035f,1);
+            }else if(name=="body"||name=="torso"||(name=="root"&&rig.size()>8)){
+                bodyFound=true;
+                // The archer root includes the cloth/hip trim and shoulders;
+                // independently animated sleeves must not inflate its cuirass.
+                append(Mob_Equipment_Slot::Chestplate,name=="root"?.24f:0.f,1,.035f,0,name=="root"?.60f:1.f);
+            }else if(name.find("forearm")!=std::string::npos||name.find("hand")!=std::string::npos){
+                continue;
+            }else if(name.find("arm")!=std::string::npos){
+                append(Mob_Equipment_Slot::Chestplate,.62f,1,.027f);
+            }else if(name.find("thigh")!=std::string::npos){
+                legFound=true;append(Mob_Equipment_Slot::Leggings,0,1,.025f);
+            }else if(name.find("shin")!=std::string::npos){
+                legFound=true;append(Mob_Equipment_Slot::Leggings,.43f,1,.025f);
+                append(Mob_Equipment_Slot::Boots,0,.43f,.036f);
+            }else if(name.find("leg")!=std::string::npos){
+                legFound=true;append(Mob_Equipment_Slot::Leggings,.27f,1,.025f);
+                append(Mob_Equipment_Slot::Boots,0,.27f,.036f);
+            }
+        }
+        if(headFound&&bodyFound&&legFound)return fitted;
+    }
     glm::vec3 lo(-0.3f, 0.0f, -0.15f), hi(0.3f, 1.8f, 0.15f);
     (void)get_local_bounds(lo, hi);
     const float width = std::max(0.55f, hi.x - lo.x);
@@ -922,12 +1084,12 @@ std::array<Mob::GL_Armor_Box,5> Mob::capture_armor() const {
     const float leg_h = height * 0.28f;
     const float boot_h = height * 0.13f;
 
-    const ArmorBox helmet{{cx, foot_y + height - head_h * 0.52f, cz}, {width * 0.98f, head_h * 0.92f, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Helmet).type};
-    const ArmorBox chest{{cx, foot_y + boot_h + leg_h + torso_h * 0.50f, cz}, {width * 1.10f, torso_h, depth * 1.55f}, eq->get(Mob_Equipment_Slot::Chestplate).type};
-    const ArmorBox legs{{cx, foot_y + boot_h + leg_h * 0.50f, cz}, {width * 1.02f, leg_h, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Leggings).type};
+    const ArmorBox helmet{{cx, foot_y + height - head_h * 0.52f, cz}, {width * 0.98f, head_h * 0.92f, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Helmet).type,-1,1,eq->get(Mob_Equipment_Slot::Helmet).leather_color};
+    const ArmorBox chest{{cx, foot_y + boot_h + leg_h + torso_h * 0.50f, cz}, {width * 1.10f, torso_h, depth * 1.55f}, eq->get(Mob_Equipment_Slot::Chestplate).type,-1,0,eq->get(Mob_Equipment_Slot::Chestplate).leather_color};
+    const ArmorBox legs{{cx, foot_y + boot_h + leg_h * 0.50f, cz}, {width * 1.02f, leg_h, depth * 1.45f}, eq->get(Mob_Equipment_Slot::Leggings).type,-1,0,eq->get(Mob_Equipment_Slot::Leggings).leather_color};
     const Block_Types bootsType = eq->get(Mob_Equipment_Slot::Boots).type;
-    const ArmorBox bootL{{cx - width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType};
-    const ArmorBox bootR{{cx + width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType};
+    const ArmorBox bootL{{cx - width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType,-1,0,eq->get(Mob_Equipment_Slot::Boots).leather_color};
+    const ArmorBox bootR{{cx + width * 0.19f, foot_y + boot_h * 0.50f, cz}, {width * 0.34f, boot_h, depth * 0.68f}, bootsType,-1,0,eq->get(Mob_Equipment_Slot::Boots).leather_color};
 
     return {helmet,chest,legs,bootL,bootR};
 }

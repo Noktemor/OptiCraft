@@ -188,8 +188,9 @@ int main(int argc,char** argv)try{
         live=*row;
         std::cout<<"PASS actual aim/right-click consumes chest, opens reachable pack, and holds live item/enchanted/book metadata"<<std::endl;
         // A stale UI shared pointer must not own a second copy once an
-        // ordinary environmental death publishes the pack.
-        mobs.damage_in_radius(site,2.f,100.f,drops);
+        // ordinary environmental death publishes the pack. Disable natural loot
+        // explicitly: owned cargo must still return independently of the rule.
+        mobs.damage_in_radius(site,2.f,100.f,drops,false,nullptr,false,&w);
         auto dead=saved(mobs);
         ck(dead&&dead->pending_death&&!mobs.pack_cargo_reachable(pack,p.position,w)&&drops.size()==0,
            "actual environmental death keeps escrow but immediately rejects stale window");
@@ -203,6 +204,25 @@ int main(int argc,char** argv)try{
         Mobs_Update mobs;Dropped_Item_Manager drops;load_both(path/"live",mobs,drops);
         const auto row=saved(mobs);ck(row&&row->donkey&&!row->pending_death&&same_fixture_stack(row->cargo[5],named)&&same_fixture_stack(row->cargo[14],book),"live disk reopen");
         live=*row;
+    }
+    {
+        Mobs_Update mobs;Dropped_Item_Manager drops;load_both(path/"live",mobs,drops);
+        mobs.update_frame(.05f,p,blocked,w,&drops);
+        ck(mobs.damage_in_radius(site,2.f,100.f,drops,false,nullptr,true,&w)==1,"actual natural enabled pack death");
+        unsigned meat=0,leather=0;
+        for(const auto& d:drops.get_items()){
+            ck(!d.experience,"uncredited pack death no XP");
+            if(d.stack.type==B::Raw_Horse_Meat)meat+=d.stack.count;
+            if(d.stack.type==B::Leather)leather+=d.stack.count;
+        }
+        ck(meat&&leather,"natural drops independent of pending cargo");
+        auto pending=saved(mobs);ck(pending&&pending->pending_death,"pending owned cargo");
+        const auto before=drops.size();until(w,pending->position,[&]{return resident(w,pending->position);});
+        mobs.update_frame(.05f,p,blocked,w,&drops);
+        ck(drops.size()==before+4&&!saved(mobs),"one cargo publication in addition to natural drops");
+        unsigned chest=0;for(const auto& d:drops.get_items())if(d.stack.type==B::Chest)chest+=d.stack.count;
+        ck(chest==1,"one returned chest");
+        std::cout<<"PASS natural loot plus separate owned cargo when enabled"<<std::endl;
     }
     // Stage a persisted, dead pack owner explicitly, simulating a prior failed publication.
     live.hp=0;live.pending_death=true;

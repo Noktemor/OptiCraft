@@ -19,7 +19,7 @@ inline constexpr uint32_t magic=0x3150414du; // little-endian "MAP1"
 inline constexpr uint32_t landmark_magic=0x3250414du; // "MAP2"
 inline constexpr uint32_t landmark_kinds_magic=0x3350414du; // "MAP3"
 inline constexpr uint32_t scaled_magic=0x3450414du; // "MAP4", explicitly stores map scale
-inline constexpr unsigned expanded_zoom=1; // one paper upgrade, 192 -> 384
+inline constexpr unsigned max_zoom=4; // four paper upgrades, 192 -> 3072
 enum class Landmark_Kind : uint8_t { Ocean=0, Heathwatch=1 };
 inline constexpr unsigned block_span=side*world_step;
 static_assert(block_span<=255);
@@ -47,7 +47,7 @@ struct Map {
     // Transient display cache. Neither field participates in MAP1–4.
     uint8_t wall_slot=0;
     mutable Wall_Map_Visual::Tile_Ptr wall_tile;
-    int stride() const noexcept {return zoom==expanded_zoom?2*world_step:world_step;}
+    int stride() const noexcept {return world_step*(1<<std::min(zoom,max_zoom));}
     int span() const noexcept {return int(side)*stride();}
     int world_origin_x() const noexcept {return origin_x*stride();}
     int world_origin_z() const noexcept {return origin_z*stride();}
@@ -56,9 +56,9 @@ struct Map {
     }
 };
 inline bool valid(const Map& m){
-    if(m.zoom>expanded_zoom)return false;
+    if(m.zoom>max_zoom)return false;
     const auto origin=[&](int v){
-        return v%int(side)==0&&(m.zoom?std::abs(int64_t(v))*m.stride()<=int64_t(max_origin)*world_step+block_span:
+        return v%int(side)==0&&(m.zoom?std::abs(int64_t(v))*m.stride()<=int64_t(max_origin)*world_step+m.span():
                                         v>=-max_origin&&v<=max_origin);
     };
     return m.id&&m.id<=max_id&&m.dimension<=max_dimension&&origin(m.origin_x)&&origin(m.origin_z)&&
@@ -122,7 +122,7 @@ public:
     void clear()noexcept{maps_.clear();next_=1;}
     bool can_enlarge(uint32_t source,unsigned dimension) const noexcept {
         const auto* prior=find(source);
-        return stage_id()&&prior&&prior->dimension==dimension&&!prior->zoom&&!prior->landmark;
+        return stage_id()&&prior&&prior->dimension==dimension&&prior->zoom<max_zoom&&!prior->landmark;
     }
 
     // Prepare/archive the new ID, then publish payment and delivery together.
@@ -133,7 +133,7 @@ public:
         if(!expected||expected!=stage_id()||!can_enlarge(source,dimension))return false;
         const auto& from=*find(source);
         Map out;
-        out.id=expected;out.dimension=from.dimension;out.zoom=expanded_zoom;
+        out.id=expected;out.dimension=from.dimension;out.zoom=from.zoom+1;
         out.wall_slot=static_cast<uint8_t>(maps_.size());
         out.origin_x=int(side)*floor_div(from.origin_x,int(side)*2);
         out.origin_z=int(side)*floor_div(from.origin_z,int(side)*2);
@@ -162,7 +162,7 @@ public:
         if(m.dimension!=dim)return false;
         const int factor=m.stride()/world_step;
         const int x=floor_div(block_x,m.stride()),z=floor_div(block_z,m.stride());
-        const unsigned radius=reveal_radius/unsigned(factor), width=2*radius+1, area=width*width;
+        const unsigned radius=std::max(1u,reveal_radius/unsigned(factor)), width=2*radius+1, area=width*width;
         bool changed=false;
         for(unsigned i=0;i<std::min(budget,area);++i){
             const auto index=m.cursor++%area;
@@ -208,7 +208,7 @@ public:
                 if(!get(in,kind)||kind>unsigned(Landmark_Kind::Heathwatch))return false;
                 m.landmark_kind=static_cast<Landmark_Kind>(kind);
             }
-            if(sig==scaled_magic){uint32_t zoom=0;if(!get(in,zoom)||zoom>expanded_zoom)return false;m.zoom=zoom;}
+            if(sig==scaled_magic){uint32_t zoom=0;if(!get(in,zoom)||zoom>max_zoom)return false;m.zoom=zoom;}
             if(!valid(m))return false;
             m.wall_slot=static_cast<uint8_t>(i);
             for(auto& c:m.colors)if(!get(in,c))return false;

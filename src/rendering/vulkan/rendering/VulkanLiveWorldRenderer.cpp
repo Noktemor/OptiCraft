@@ -11,6 +11,9 @@
 #include "world/chunks/Chunk_Manager.h"
 #include "world/chunks/Orgasm_Far_Voxel.h"
 #include "world/chunks/Orgasm_Far_Tree.h"
+#include "world/chunks/Orgasm_Far_Mushroom.h"
+#include "world/chunks/Orgasm_Far_Ice_Spire.h"
+#include "world/blocks/Packed_Ice.h"
 #include "world/generation/Tree_Pack.h"
 #include "world/chunks/Orgasm_Far_Section_Mask.h"
 #include "rendering/vulkan/rendering/Far_Mesh_Handoff.h"
@@ -188,7 +191,7 @@ void VulkanLiveWorldRenderer::initialize(VulkanFrameRuntime& runtime,
         std::cout<<"[Vulkan] logical chunk slots "<<stream_.plan().capacity()<<'\n';
         compactDraws_=runtime.supportsIndirectCount() && maxIndirectCount_>=stream_.plan().capacity();
         materials_.initialize(runtime.physicalDevice(),device_,catalog);
-        atlas_.initialize(runtime.physicalDevice(),device_,atlasPng.string(),16);
+        atlas_.initialize(runtime.physicalDevice(),device_,atlasPng.string(),16,false,false,config.materialPalette);
         skyPipeline_.initialize(runtime.physicalDevice(),device_,runtime.renderPass(),shader("vignette.vert"),shader("sky.frag"));
         sceneLights_.initialize(runtime.physicalDevice(),device_,skyPipeline_.cloudMask());
         // Default to the vectorized row-mask experiment if subgroup ballots
@@ -659,7 +662,7 @@ std::unique_ptr<VulkanLiveWorldRenderer::FarMeshData> VulkanLiveWorldRenderer::b
                 };
                 const auto cpuStart=Mesh_Trace::on()?threadMicros():-1;
 #endif
-                size_t patches=0,topQuads=0,shellTrees=0,shellFaces=0;
+                size_t patches=0,topQuads=0,shellTrees=0,shellFaces=0,fungalTrees=0,fungalFaces=0,iceSpires=0,iceFaces=0;
                 size_t shelterCount=0,shelterTested=0;
                 static const bool shelterEnabled=[]{
                     const char* v=std::getenv("OPTICRAFT_ORGASM_FAR_SHELTER");return !v||v[0]!='0';
@@ -851,10 +854,52 @@ std::unique_ptr<VulkanLiveWorldRenderer::FarMeshData> VulkanLiveWorldRenderer::b
                                     return std::pair{Chunk_Residency::far_settlement_floor(p.x,2),Chunk_Residency::far_settlement_floor(p.z,2)}<key;});
                                 if(it!=patches.end()&&tree.x>=it->x&&tree.x<it->X&&tree.z>=it->z&&tree.z<it->Z)continue;
                             }
-                            const size_t index=size_t(tree.species)*36+tree.variant;
-                            if(index>=shapes.size())continue;
                             Chunk_Residency::Far_Voxel_Patch ground{};
                             if(!lookup(tree.x,tree.z,ground)||ground.water)continue;
+                            if(Mushroom_Growth::far_kind(tree.species)){
+                                // Visual stem begins exactly at the terrace top.
+                                // The occupied faces are shared with the procedural shape.
+                                const auto& mushroomFaces=Chunk_Residency::far_mushroom_faces(tree.species);
+                                ++fungalTrees;fungalFaces+=mushroomFaces.size();
+                                for(const auto& f:mushroomFaces){
+                                    const auto& props=get_block_props(f.material);
+                                    const float x=tree.x+f.lo[0],X=tree.x+f.hi[0],
+                                        y=ground.top+f.lo[1],Y=ground.top+f.hi[1],
+                                        z=tree.z+f.lo[2],Z=tree.z+f.hi[2];
+                                    const auto side=centerUV(props.uv_side);
+                                    switch(f.direction){
+                                        case -1:detailFace(x,X,z,Z,y,Y,1,1.f,side);break;
+                                        case  1:detailFace(x,X,z,Z,y,Y,0,1.f,side);break;
+                                        case -2:detailFace(x,X,z,Z,y,Y,3,1.f,centerUV(props.uv_bottom));break;
+                                        case  2:detailFace(x,X,z,Z,y,Y,2,1.f,centerUV(props.uv_top));break;
+                                        case -3:detailFace(x,X,z,Z,y,Y,5,1.f,side);break;
+                                        case  3:detailFace(x,X,z,Z,y,Y,4,1.f,side);break;
+                                    }
+                                }
+                                continue;
+                            }
+                            if(tree.species==Ice_Spire::far_kind){
+                                const auto& faces=Chunk_Residency::far_ice_spire_faces(tree.variant);
+                                const auto& props=get_block_props(Packed_Ice::block);
+                                ++iceSpires;iceFaces+=faces.size();
+                                const auto side=centerUV(props.uv_side);
+                                for(const auto& f:faces){
+                                    const float x=tree.x+f.lo[0],X=tree.x+f.hi[0],
+                                        y=ground.top+f.lo[1],Y=ground.top+f.hi[1],
+                                        z=tree.z+f.lo[2],Z=tree.z+f.hi[2];
+                                    switch(f.direction){
+                                        case -1:detailFace(x,X,z,Z,y,Y,1,1.f,side);break;
+                                        case  1:detailFace(x,X,z,Z,y,Y,0,1.f,side);break;
+                                        case -2:detailFace(x,X,z,Z,y,Y,3,1.f,centerUV(props.uv_bottom));break;
+                                        case  2:detailFace(x,X,z,Z,y,Y,2,1.f,centerUV(props.uv_top));break;
+                                        case -3:detailFace(x,X,z,Z,y,Y,5,1.f,side);break;
+                                        case  3:detailFace(x,X,z,Z,y,Y,4,1.f,side);break;
+                                    }
+                                }
+                                continue;
+                            }
+                            const size_t index=size_t(tree.species)*36+tree.variant;
+                            if(index>=shapes.size())continue;
                             const auto& shape=shapes[index];
                             const float root=ground.top-1.f;
                             const auto box=[&](const VisualTreeBox& b){
@@ -1009,6 +1054,8 @@ std::unique_ptr<VulkanLiveWorldRenderer::FarMeshData> VulkanLiveWorldRenderer::b
                     if(Mesh_Trace::on())Mesh_Trace::event("org_far_settlement_mesh",snapshot->settlements->sites,
                         snapshot->settlements->buildings,snapshot->settlements->patches.size(),data->indexCount()-firstSettlement);
                 }
+                if(Mesh_Trace::on()&&iceSpires)Mesh_Trace::event("org_far_ice_spire_shell",iceSpires,iceFaces,snapshot->detailCenterX,snapshot->detailCenterZ);
+                if(Mesh_Trace::on()&&fungalTrees)Mesh_Trace::event("org_far_mushroom_shell",fungalTrees,fungalFaces,snapshot->detailCenterX,snapshot->detailCenterZ);
                 if(Mesh_Trace::on()&&snapshot->refined)Mesh_Trace::event("org_far_crown_shell",shellTrees,shellFaces,snapshot->detailCenterX,snapshot->detailCenterZ);
                 if(Mesh_Trace::on()){
                     Mesh_Trace::event("org_far_canonical_quads",canonicalQuads,data->vertices.size(),snapshot->centerX,snapshot->centerZ,detailQuads);

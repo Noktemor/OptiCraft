@@ -13,7 +13,7 @@ struct Retry_Split {};
 // A null child denotes a deliberately skipped spawn under the existing rules.
 template<class Mob, class Factory>
 bool publish_split(std::vector<std::unique_ptr<Mob>>& mobs, unsigned count, Factory&& factory) {
-    std::array<std::unique_ptr<Mob>, 2> staged;
+    std::array<std::unique_ptr<Mob>, 4> staged;
     if (count > staged.size()) return false;
     try {
         unsigned ready=0;

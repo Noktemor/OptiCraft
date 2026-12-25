@@ -58,7 +58,8 @@ def house(name, wood, log, door, width=9,depth=9):
     t.set(width//2,1,0,id(door),0,1)
     t.set(width//2,2,0,id(door),8,1)
     # Every generated cottage is a usable home: bed, torch and an entrance.
-    t.set(2,1,3,id("White Bed"),0)
+    t.set(2,1,3,id("White Bed"),0,1) # north-facing foot
+    t.set(2,1,2,id("White Bed"),8,1) # matching head; rotate both halves
     t.set(1,2,2,id("Torch"),0)
     # Every profession has a physical job site. Additional jobs are craftable.
     t.set(width-3,1,3,id("Lectern" if name=="Cottage_Birch" else "Fletching Table"))

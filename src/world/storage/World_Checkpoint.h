@@ -388,6 +388,7 @@ public:
         } catch (...) { return {}; }
     }
     Path working() const { return store(root_)/"work"; }
+    const Path& root_path() const noexcept{return root_;}
     // Clean close only: call after every gameplay writer has stopped. Never
     // discard a work tree when closing after a failed save.
     void retire_work() const {

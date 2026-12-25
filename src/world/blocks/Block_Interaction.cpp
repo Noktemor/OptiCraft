@@ -1,3 +1,9 @@
+#include "world/crafting/Double_Flower.h"
+#include "world/crafting/Double_Flower_Fertilizer.h"
+#include "world/blocks/Ladder_Mount.h"
+#include "world/crafting/Mushroom_Growth.h"
+#include "world/crafting/Mushroom_Spread.h"
+#include "world/crafting/Coarse_Dirt.h"
 #include "world/enchanting/Silk_Mining.h"
 #include "world/structures/Depth_Hum.h"
 #include "world/structures/Stone_Borer_Nest.h"
@@ -5,10 +11,13 @@
 #include "entities/player/Chorus_Fruit.h"
 #include "world/fluids/Waterlogged.h"
 #include "world/blocks/Flower_Pot.h"
+#include "world/blocks/Snow_Layers.h"
+#include "world/blocks/Ice_Mining.h"
 #include "world/blocks/Torch_Mount.h"
 #include "physics/Web_Contact.h"
 #include "world/storage/Coffer_Payload.h"
 #include "world/blocks/Banner_Rules.h"
+#include "world/blocks/Trophy_Head.h"
 #include "world/blocks/Cake_Rules.h"
 #include "world/logic/Book_Shelf.h"
 #include "world/blocks/Gourd_Carving.h"
@@ -24,6 +33,8 @@
 #include "physics/Falling_Blocks.h"
 #include "utils/profiling/Profiler.h"
 #include "world/blocks/Block_Interaction.h"
+#include "world/blocks/Mining_Hand.h"
+#include "world/blocks/Mining_Work.h"
 #include "entities/player/Golden_Food.h"
 #include "entities/player/Bowl_Meals.h"
 #include "world/crafting/Cocoa_Pods.h"
@@ -41,6 +52,8 @@
 #include "entities/items/Dropped_Item.h"
 #include "math/Math_Helpers.h"
 #include "world/crafting/Crop_Manager.h"
+#include "world/crafting/Reed_Rules.h"
+#include "world/crafting/Plant_Harvest.h"
 #include "world/crafting/Farming_Interaction.h"
 #include "world/crafting/Grass_Bonemeal.h"
 #include "world/crafting/Sapling_Manager.h"
@@ -105,6 +118,7 @@ bool furniture_companion_resident(const glm::ivec3& at, Block_Types type,
                                   uint8_t meta, const Chunk_Manager& manager) {
     glm::ivec3 other = at;
     if (Bed_Mechanics::is_bed(type)) other = Bed_Mechanics::companion(at,meta);
+    else if(Double_Flower::part(type))other=Double_Flower::companion(at,type);
     else if (get_block_props(type).shape == Block_Shape::Door)
         other.y += (meta & 8u) != 0u ? -1 : 1;
     else return true;
@@ -138,6 +152,12 @@ bool break_furniture_or_block(const glm::ivec3& at, Block_Types type, uint8_t me
         const uint8_t om=manager.get_block_meta_world(other.x,other.y,other.z);
         if (bed ? Bed_Mechanics::paired(meta,om) : ((meta^om)&8u)!=0u)
             return remove_pair(other,type);
+    }
+    if(Double_Flower::part(type)){
+        const auto mate=Double_Flower::companion(at,type);
+        if(mate.y>=Config::world_min_y&&mate.y<=Config::world_max_y&&
+           manager.get_block_world(mate.x,mate.y,mate.z)==Double_Flower::other(type))
+            return remove_pair(mate,Double_Flower::other(type));
     }
     // Piston head/base changes are part of the same primary commit.
     if(type==Block_Types::Piston||type==Block_Types::Sticky_Piston||type==Block_Types::Piston_Head){
@@ -180,7 +200,7 @@ Block_Interaction::Block_Interaction() = default;
 
 bool Block_Interaction::explode(const glm::ivec3& center, float radius,
                                 Chunk_Manager& chunk_manager, Dropped_Item_Manager& items,
-                                Tnt_Queue& tnt, Falling_Blocks& falling, uint64_t tick) {
+                                Tnt_Queue& tnt, Falling_Blocks& falling, uint64_t tick,bool consume_source_bed) {
     OC_ZONE("Blast::plan_commit");
     if(!std::isfinite(radius)||radius<=0.f||radius>16.f)return false;
     static std::mt19937 rng(std::random_device{}());
@@ -197,12 +217,25 @@ bool Block_Interaction::explode(const glm::ivec3& center, float radius,
         const auto& props=get_block_props(type);
         return Blast_Plan::Sample{type,props.blast_resistance,props.unbreakable()};
     };
-    if(!read(center))return false;
+    const auto source=read(center);if(!source)return false;
+    std::optional<glm::ivec3> consumed_companion;
+    if(consume_source_bed){
+        // An unsafe-dimension bed is the source, not an ordinary drop.
+        // Admit both halves from their real sections before planning writes.
+        if(!Bed_Mechanics::is_bed(source->type))return false;
+        const auto meta=chunk_manager.get_block_meta_world(center.x,center.y,center.z);
+        const auto other=Bed_Mechanics::companion(center,meta);
+        const auto sample=read(other);
+        if(!sample||sample->type!=source->type||
+           !Bed_Mechanics::paired(meta,chunk_manager.get_block_meta_world(other.x,other.y,other.z)))return false;
+        consumed_companion=other;
+    }
     auto plan=Blast_Plan::collect(center,radius,read,next_rng);
     std::vector<std::pair<glm::ivec3,Block_Types>> writes;
     writes.reserve(plan.destroy.size());
     std::set<std::array<int,3>> seen;
     auto add=[&](glm::ivec3 p){if(seen.insert({p.x,p.y,p.z}).second)writes.emplace_back(p,Block_Types::Air);};
+    if(consumed_companion){add(center);add(*consumed_companion);}
     std::vector<glm::ivec3> retract;
     for(auto p:plan.destroy){
         auto sample=read(p);if(!sample||sample->type==Block_Types::Air)continue;
@@ -225,6 +258,9 @@ bool Block_Interaction::explode(const glm::ivec3& center, float radius,
             auto meta=chunk_manager.get_block_meta_world(p.x,p.y,p.z);
             auto q=p+glm::ivec3(0,(meta&8u)?-1:1,0);auto other=read(q);
             if(other&&other->type==type&&((meta^chunk_manager.get_block_meta_world(q.x,q.y,q.z))&8u))add(q);
+        }else if(Double_Flower::part(type)){
+            const auto q=Double_Flower::companion(p,type);const auto other=read(q);
+            if(other&&other->type==Double_Flower::other(type))add(q);
         }else if(type==Block_Types::Piston||type==Block_Types::Sticky_Piston){
             auto meta=chunk_manager.get_block_meta_world(p.x,p.y,p.z);
             auto q=p+Copper_Automation::direction(meta);auto other=read(q);
@@ -256,6 +292,7 @@ bool Block_Interaction::explode(const glm::ivec3& center, float radius,
                     ((meta^chunk_manager.get_block_meta_world(q.x,q.y,q.z))&8u)!=0u)&&
                std::array<int,3>{q.x,q.y,q.z}<std::array<int,3>{p.x,p.y,p.z})drop=Block_Types::Air;
         }
+        if(consumed_companion&&(p==center||p==*consumed_companion))drop=Block_Types::Air;
         Dropped_Item_Manager::Blast_Loot entry{p,drop,{}};
         if(type==Block_Types::Rift_Coffer){
             const auto* entity=chunk_manager.get_block_entity(p.x,p.y,p.z);
@@ -303,6 +340,7 @@ bool Block_Interaction::can_harvest(Block_Types block, const Item_Stack& held) {
 }
 
 float Block_Interaction::get_survival_break_time(Block_Types block, const Item_Stack& held) {
+    if(held.type==Block_Types::Shears&&Plant_Harvest::leaves(block))return .08f;
     if(block==Web_Contact::block&&(held.type==Block_Types::Shears||get_block_props(held.type).tool_type==Tool_Type::Sword))return .18f;
     const Block_Properties& props = get_block_props(block);
     float time = props.break_time >= 0.0f
@@ -321,6 +359,7 @@ float Block_Interaction::get_survival_break_time(Block_Types block, const Item_S
 
 void Block_Interaction::cancel_actions() {
     m_is_mining = false;
+    m_mining_held={};
     m_mining_time = 0.0f;
     m_break_progress = 0.0f;
     m_eat_timer = 0.0f;
@@ -383,7 +422,7 @@ void Block_Interaction::update(float delta_time,
         const auto held = inventory.get_selected_block();
         const Block_Properties& held_props = get_block_props(held);
         const bool aimed_at_container = m_current_hit.hit &&
-            block_entity_type_for(m_current_hit.block_type) != Block_Entity_Type::None;
+            m_current_hit.block_type!=Block_Types::Dungeon_Spawner && block_entity_type_for(m_current_hit.block_type) != Block_Entity_Type::None;
         // Морковь на грядке сажается, а не съедается; моб на луче кормится (см. Game).
         const bool aimed_at_farmland = m_current_hit.hit && (held == Block_Types::Carrot || held == Block_Types::Potato) &&
             Crop_Manager::is_farmland(m_current_hit.block_type);
@@ -432,7 +471,7 @@ void Block_Interaction::update(float delta_time,
 
     // Пока ест — блоки не ломаем и не ставим.
     if (m_eat_progress > 0.0f) {
-        m_is_mining = false;
+        m_is_mining = false;m_mining_held={};m_mining_time=0.f;
         m_break_progress = 0.0f;
         return;
     }
@@ -457,25 +496,33 @@ void Block_Interaction::update(float delta_time,
             m_mining_type == m_current_hit.block_type;
         if (!left_held || !m_current_hit.hit || !same_target) {
             m_is_mining = false;
+            m_mining_held={};
             m_mining_time = 0.0f;
             m_break_progress = 0.0f;
         }
 
         if (left_held && m_current_hit.hit && m_action_cooldown <= 0.0f &&
             !get_block_props(m_current_hit.block_type).unbreakable()) {
+            const Item_Stack held_stack=inventory.get_selected_stack();
+            if(m_is_mining&&!Mining_Hand::matches(m_mining_held,held_stack)){
+                if(std::getenv("OPTICRAFT_MINING_TRACE"))LOG_INFO("[Mining] Tool changed discarded="+std::to_string(m_mining_time));
+                m_is_mining=false;m_mining_time=0.f;m_break_progress=0.f;
+            }
             if (!m_is_mining) {
+                m_mining_held=held_stack;
                 m_is_mining = true;
                 m_mining_pos = glm::ivec3(m_current_hit.block_x, m_current_hit.block_y, m_current_hit.block_z);
                 m_mining_type = m_current_hit.block_type;
-                m_mining_time = 0.0f;
+                m_mining_time = 0.0f;m_mining_elapsed=0.f;
             }
             // Integrate real work per step: crossing a waterline or putting
             // on a helmet must not retroactively reprice the last few steps.
             const bool wet_eyes=inventory.equipped_depth_grip()!=1&&!player.is_riding()&&!player.is_flying()&&
                 Liquid_Physics::eye_below_mining_waterline(chunk_manager,eye_position);
-            m_mining_time += Depth_Hum::work_seconds(delta_time,wet_eyes,player.effects().has(Status_Effect::Reef_Pressure));
+            const bool unsupported=!player.is_on_ground()&&!player.is_riding()&&!player.is_flying();
+            m_mining_time += Mining_Work::seconds(delta_time,wet_eyes,player.effects().has(Status_Effect::Reef_Pressure),unsupported)*Mining_Work::haste_mining(player.effects().amplifier(Status_Effect::Haste));
+            m_mining_elapsed+=delta_time;
 
-            const Item_Stack held_stack = inventory.get_selected_stack();
             const float required = get_survival_break_time(m_mining_type, held_stack);
             m_break_progress = required > 0.0f ? std::clamp(m_mining_time / required, 0.0f, 1.0f) : 1.0f;
 
@@ -500,8 +547,8 @@ void Block_Interaction::update(float delta_time,
 
                 if(event.type==Web_Contact::block){
                     event.harvested=false; // no ordinary drop for bare hands or explosion
-                    if(held_stack.type==Block_Types::Shears)event.container_contents.push_back({Web_Contact::block,1});
-                    else if(get_block_props(held_stack.type).tool_type==Tool_Type::Sword)
+                    if(items.tile_drops()&&held_stack.type==Block_Types::Shears)event.container_contents.push_back({Web_Contact::block,1});
+                    else if(items.tile_drops()&&get_block_props(held_stack.type).tool_type==Tool_Type::Sword)
                         event.container_contents.push_back({Block_Types::Woven_Cord,1});
                 }
 
@@ -524,15 +571,72 @@ void Block_Interaction::update(float delta_time,
                 const bool silk=!entity&&Silk_Mining::captures(natural_material,broken_meta,held_stack,event.harvested);
                 auto loot_block=coffer?Block_Types::Air:event.type;
                 bool harvested=!coffer&&event.harvested;
+                if(Double_Flower::upper(event.type)){
+                    const auto mate=Double_Flower::companion(event.position,event.type);
+                    const auto mc=chunk_manager.get_chunk_coords_for_world(mate.x,mate.y,mate.z);
+                    if(chunk_manager.is_chunk_loaded(mc.x,mc.y,mc.z)&&
+                       chunk_manager.get_block_world(mate.x,mate.y,mate.z)==Double_Flower::item(event.type))
+                        loot_block=Double_Flower::item(event.type);
+                    else {loot_block=Block_Types::Air;harvested=false;}
+                }
+
+                const bool tall_grass=Double_Flower::grass_part(event.type);
+                // A complete two-cell grass yields two small cuttings, never an upper-half item.
+                bool grass_pair=false;
+                if(tall_grass&&harvested){
+                    const auto mate=Double_Flower::companion(event.position,event.type);
+                    const auto mc=chunk_manager.get_chunk_coords_for_world(mate.x,mate.y,mate.z);
+                    grass_pair=chunk_manager.is_chunk_loaded(mc.x,mc.y,mc.z)&&
+                        chunk_manager.get_block_world(mate.x,mate.y,mate.z)==Double_Flower::other(event.type);
+                }
+                const bool clipped=held_stack.type==Block_Types::Shears&&
+                    held_stack.damage<effective_max_durability(held_stack)&&
+                    (Plant_Harvest::shears(event.type)||grass_pair);
+                if(clipped){
+                    // Publish exactly the collected original plant after the
+                    // same world commit. No concurrent seed/sapling/stick roll.
+                    if(items.tile_drops())event.container_contents.push_back(grass_pair?Item_Stack{Double_Flower::small_plant(event.type),2}:Item_Stack{event.type,1});
+                    loot_block=Block_Types::Air;harvested=false;
+                }
+
+                const bool ice=event.type==Block_Types::Ice;
+                if(ice&&!silk){loot_block=Block_Types::Air;harvested=false;}
+                if(Snow_Layers::snow(event.type)){
+                    const bool shovel=event.harvested&&get_block_props(held_stack.type).tool_type==Tool_Type::Shovel;
+                    const bool precise=shovel&&held_stack.enchant_silk_touch==1&&valid_silk_touch(held_stack);
+                    const auto snow=Snow_Layers::harvest(event.type,broken_meta,shovel,precise);
+                    loot_block=Block_Types::Air;harvested=false;
+                    if(items.tile_drops()){
+                        if(snow.balls)event.container_contents.push_back({Block_Types::Snowball,snow.balls});
+                        if(snow.layers)event.container_contents.push_back({Snow_Layers::block,snow.layers});
+                        if(snow.blocks)event.container_contents.push_back({Block_Types::Snow_Block,snow.blocks});
+                    }
+                }
                 if(nest){
                     const auto disposition=Stone_Borer_Nest::decide(true,silk);
                     loot_block=disposition.drop;
                     harvested=loot_block!=Block_Types::Air;
                     event.release_stone_borer=disposition.release;
                 }
+                const auto break_primary=[&]{
+                    if(!ice)return break_furniture_or_block(m_mining_pos,m_mining_type,broken_meta,chunk_manager,true,&companion);
+                    const auto read=[&](glm::ivec3 q)->std::optional<Block_Types>{
+                        if(q.y<Config::world_min_y)return Block_Types::Air;
+                        if(q.y>Config::world_max_y)return {};
+                        const auto c=chunk_manager.get_chunk_coords_for_world(q.x,q.y,q.z);
+                        if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z))return {};
+                        return chunk_manager.get_block_world(q.x,q.y,q.z);
+                    };
+                    const auto* generator=chunk_manager.world_generator();
+                    return Ice_Mining::remove(m_mining_pos,silk,
+                        generator&&generator->get_dimension_id()==Dimension_Id::Nether,read,
+                        [](Block_Types b){const auto& props=get_block_props(b);return props.is_solid||props.state==Block_State::Liquid;},
+                        [&](glm::ivec3 q,Block_Types b,uint8_t meta){return chunk_manager.set_plant_block_world(q,b,meta);});
+                };
                 if (items.prepare_player_drops(event.position,loot_block,harvested,
-                        event.fortune_level,event.container_contents,commit_loot,silk) &&
-                    break_furniture_or_block(m_mining_pos,m_mining_type,broken_meta,chunk_manager,true,&companion)) {
+                        event.fortune_level,event.container_contents,commit_loot,silk,
+                        entity&&entity->type==Block_Entity_Type::Furnace?entity->furnace_xp_hundredths:0u) &&
+                    break_primary()) {
                     commit_loot();
                     event.container_contents.clear();
                     m_broken_blocks.push_back(std::move(event));
@@ -545,14 +649,16 @@ void Block_Interaction::update(float delta_time,
                     }
                     player.add_exhaustion(Config::exhaustion_break_block);
                     // Инструмент в руке изнашивается (на добыче «пустышек» вроде травы — нет).
-                    if (get_block_props(m_mining_type).hardness > 0.0f) {
+                    if (clipped||get_block_props(m_mining_type).hardness > 0.0f) {
                         inventory.damage_selected_tool(1);
                     }
                     invalidate_chunk_and_neighbors(m_mining_pos.x, m_mining_pos.y, m_mining_pos.z,
                                                    chunk_manager, renderer);
+                    if(std::getenv("OPTICRAFT_MINING_TRACE"))LOG_INFO("[Mining] Complete work="+std::to_string(m_mining_time)+" required="+std::to_string(required)+" elapsed="+std::to_string(m_mining_elapsed));
                 }
                 } catch (const std::bad_alloc&) { /* Preparation failed: retry mining. */ }
                 m_is_mining = false;
+                m_mining_held={};
                 m_mining_time = 0.0f;
                 m_break_progress = 0.0f;
                 m_action_cooldown = k_break_cooldown;
@@ -561,10 +667,29 @@ void Block_Interaction::update(float delta_time,
             }
         }
     } else {
-        m_is_mining = false;
+        m_is_mining = false;m_mining_held={};m_mining_time=0.f;
         m_break_progress = 0.0f;
     }
 
+    // A lily pad targets the existing source surface, not the solid bed
+    // behind water. Ordinary targeting still sees the leaf's precise box.
+    if(inventory.get_selected_block()==Lily_Pad::block&&!left_held&&player.is_alive()&&
+       m_action_cooldown<=0.f&&input.tick_mouse_button_pressed(MOUSE_BUTTON_RIGHT)){
+        const auto hit=Raycast::cast(eye_position,look_direction,k_max_reach,chunk_manager,Raycast::Mode::Bucket_Source);
+        if(hit.hit&&hit.block_type==Block_Types::Water&&
+           (entity_hit_distance<0.f||hit.distance<entity_hit_distance)){
+            const glm::ivec3 p(hit.block_x,hit.block_y,hit.block_z);
+            if(hit.place_y==p.y+1&&!player.intersects_block_aabb(p.x,p.y,p.z)&&
+               inventory.use_selected_after_commit(Lily_Pad::block,[&]{
+                   return chunk_manager.place_player_block_world(p,Lily_Pad::block,0);
+               })){
+                m_sound_event=Block_Sound_Event{p,Lily_Pad::block};
+                invalidate_chunk_and_neighbors(p.x,p.y,p.z,chunk_manager,renderer);
+                m_action_cooldown=k_action_delay;
+            }
+            return;
+        }
+    }
     if(!m_current_hit.hit&&!m_entity_targeted&&m_action_cooldown<=0.f&&
        unused_secondary_click&&!left_held&&input.tick_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
         *unused_secondary_click=true;
@@ -640,11 +765,46 @@ void Block_Interaction::update(float delta_time,
         // Блок, на который сейчас смотрит игрок (а не клетка, куда встал бы новый блок) —
         // если это контейнер, ПКМ его открывает, как в Minecraft, а не ставит блок ему на грань.
         const bool sneak_place = input.is_key_held(GLFW_KEY_LEFT_SHIFT) || input.is_key_held(GLFW_KEY_RIGHT_SHIFT);
+        if(inventory.get_selected_block()==Snow_Layers::block&&m_current_hit.block_type==Snow_Layers::block){
+            const glm::ivec3 p(m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z);
+            const glm::ivec3 place(m_current_hit.place_x,m_current_hit.place_y,m_current_hit.place_z);
+            if(place==p+glm::ivec3(0,1,0)){
+                const auto read=[&](glm::ivec3 q)->std::optional<Block_Types>{
+                    const auto c=chunk_manager.get_chunk_coords_for_world(q.x,q.y,q.z);
+                    if(q.y<Config::world_min_y||q.y>Config::world_max_y||
+                       !chunk_manager.is_chunk_loaded(c.x,c.y,c.z))return {};
+                    return chunk_manager.get_block_world(q.x,q.y,q.z);
+                };
+                if(inventory.use_selected_after_commit(Snow_Layers::block,[&]{
+                    return Snow_Layers::stack(p,place,read,
+                        [&](glm::ivec3 q){return chunk_manager.get_block_meta_world(q.x,q.y,q.z);},
+                        [](Block_Types b){return get_block_props(b).is_solid;},
+                        [&](glm::ivec3 q){return player.intersects_block_aabb(q.x,q.y,q.z);},
+                        [&](glm::ivec3 q,Block_Types b,uint8_t meta){return chunk_manager.set_plant_block_world(q,b,meta);});
+                })){
+                    invalidate_chunk_and_neighbors(p.x,p.y,p.z,chunk_manager,renderer);
+                    m_sound_event=Block_Sound_Event{p,Snow_Layers::block};
+                    m_action_cooldown=k_action_delay;
+                    if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Snow Layers] Stacked");
+                }
+                return;
+            }
+        }
         if(m_crop_manager){
             using B=Block_Types;
             const glm::ivec3 p(m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z);
             const glm::ivec3 place(m_current_hit.place_x,m_current_hit.place_y,m_current_hit.place_z);
             const auto held=inventory.get_selected_block();
+            if(held==B::Sugar_Cane&&place==p+glm::ivec3(0,1,0)&&
+               (m_current_hit.block_type==B::Reed||Reed_Rules::soil(m_current_hit.block_type))){
+                if(!player.intersects_block_aabb(place.x,place.y,place.z)&&
+                   inventory.use_selected_after_commit(held,[&]{return m_crop_manager->plant_reed_world(place,chunk_manager);})){
+                    invalidate_chunk_and_neighbors(place.x,place.y,place.z,chunk_manager,renderer);
+                    m_sound_event=Block_Sound_Event{place,B::Reed};
+                    m_action_cooldown=k_action_delay;
+                }
+                return;
+            }
             if(sneak_place&&held==B::Chorus_Fruit&&m_current_hit.block_type==B::End_Stone&&
                place==p+glm::ivec3(0,1,0)){
                 if(!player.intersects_block_aabb(place.x,place.y,place.z)&&
@@ -656,7 +816,7 @@ void Block_Interaction::update(float delta_time,
                 return;
             }
             if(held==B::Air&&m_current_hit.block_type==B::Chorus_Plant&&
-               chunk_manager.get_block_meta_world(p.x,p.y,p.z)==Chorus_Cultivation::crown){
+               Chorus_Cultivation::is_crown(chunk_manager.get_block_meta_world(p.x,p.y,p.z))){
                 std::function<void()> drop;
                 if(items.prepare_mob_drop(glm::vec3(p)+glm::vec3(.5f),{B::Chorus_Fruit,1},drop)&&
                    m_crop_manager->harvest_chorus_world(p,chunk_manager)){
@@ -751,7 +911,7 @@ void Block_Interaction::update(float delta_time,
             return;
         }
         if (!sneak_place && (m_current_hit.block_type==Block_Types::Anchor_Vault ||
-            block_entity_type_for(m_current_hit.block_type)!=Block_Entity_Type::None)) {
+            (m_current_hit.block_type!=Block_Types::Dungeon_Spawner&&block_entity_type_for(m_current_hit.block_type)!=Block_Entity_Type::None))) {
             if(m_current_hit.block_type==Block_Types::Hopper) chunk_manager.ensure_hopper({m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z});
             m_container_open_request = glm::ivec3(
                 m_current_hit.block_x, m_current_hit.block_y, m_current_hit.block_z);
@@ -852,6 +1012,38 @@ void Block_Interaction::update(float delta_time,
                 return;
             }
             if (m_place_block == Block_Types::Bone_Meal) {
+                const auto plan=Double_Flower::fertilizer_plan(target,m_current_hit.block_type,[&](glm::ivec3 q)->std::optional<Block_Types>{
+                    const auto c=chunk_manager.get_chunk_coords_for_world(q.x,q.y,q.z);
+                    if(!chunk_manager.is_chunk_loaded(c.x,c.y,c.z))return {};
+                    return chunk_manager.get_block_world(q.x,q.y,q.z);
+                });
+                using Flower_Action=Double_Flower::Fertilizer_Action;
+                if(plan.action!=Flower_Action::Not_Applicable){
+                    if(plan.action==Flower_Action::Grow&&inventory.use_selected_after_commit(m_place_block,[&]{
+                        std::vector<glm::ivec3> changed;
+                        return chunk_manager.set_structure_blocks_world({{plan.base,plan.lower},
+                            {plan.base+glm::ivec3(0,1,0),Double_Flower::other(plan.lower)}},changed);
+                    })){
+                        m_sound_event=Block_Sound_Event{target,plan.lower};m_action_cooldown=k_action_delay;
+                    }else if(plan.action==Flower_Action::Duplicate&&inventory.use_selected_after_commit(m_place_block,[&]{
+                        std::function<void()> publish;
+                        if(!items.prepare_mob_drop(glm::vec3(target)+glm::vec3(.5f),{plan.lower,1},publish))return false;
+                        publish();return true;
+                    })){
+                        m_sound_event=Block_Sound_Event{target,m_current_hit.block_type};m_action_cooldown=k_action_delay;
+                    }
+                    return;
+                }
+
+                if(Mushroom_Growth::small(m_current_hit.block_type)){
+                    if(inventory.use_selected_after_commit(m_place_block,[&]{
+                        return Mushroom_Growth::grow(chunk_manager,target,[&](glm::ivec3 q){return player.intersects_block_aabb(q.x,q.y,q.z);});
+                    })){
+                        m_sound_event=Block_Sound_Event{target,m_current_hit.block_type};
+                        m_action_cooldown=k_action_delay;
+                    }
+                    return;
+                }
                 if(m_current_hit.block_type==Block_Types::Kelp){
                     // Treat the clicked tip as a cutting. The ordinary placement transaction
                     // insists on a resident water voxel and carries its exact fluid level.
@@ -907,6 +1099,19 @@ void Block_Interaction::update(float delta_time,
                     m_sound_event=Block_Sound_Event{target,Block_Types::Tamped_Path};
                     m_action_cooldown=k_action_delay;
                     if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Path] Tamped");
+                }
+                return;
+            }
+
+            // Coarse ground first loosens to Dirt; a second normal hoe
+            // interaction may till it as usual. No wear on an invalid edit.
+            if(held_props.tool_type==Tool_Type::Hoe&&m_current_hit.block_type==Soil_Blocks::coarse_dirt){
+                if(!top_face||!above_resident||above_block!=Block_Types::Air||
+                   (survival&&!inventory.has_selected_resource(m_place_block)))return;
+                if(Coarse_Dirt::till(chunk_manager,target)){
+                    if(survival)inventory.damage_selected_tool(1);
+                    m_sound_event=Block_Sound_Event{target,Block_Types::Dirt};
+                    m_action_cooldown=k_action_delay;
                 }
                 return;
             }
@@ -1025,7 +1230,7 @@ void Block_Interaction::update(float delta_time,
                 if (nx != 0)      placed_meta = Block_Meta::axis_x;
                 else if (nz != 0) placed_meta = Block_Meta::axis_z;
                 else              placed_meta = Block_Meta::axis_y;
-            } else if (place_props.orientation == Block_Orientation::Facing) {
+            } else if (place_props.orientation == Block_Orientation::Facing || place_props.orientation == Block_Orientation::Pattern) {
                 const float to_player_x = eye_position.x - (place_pos.x + 0.5f);
                 const float to_player_z = eye_position.z - (place_pos.z + 0.5f);
                 if (std::abs(to_player_x) > std::abs(to_player_z)) {
@@ -1045,14 +1250,17 @@ void Block_Interaction::update(float delta_time,
                 placed_meta |= Half_Block::placement(face_y, hit_y - float(m_current_hit.block_y));
             }
 
-            if(place_props.shape==Block_Shape::Banner){
+            if(place_props.shape==Block_Shape::Banner||place_props.shape==Block_Shape::TrophyHead){
                 const glm::ivec3 normal(m_current_hit.place_x-m_current_hit.block_x,
                                         m_current_hit.place_y-m_current_hit.block_y,
                                         m_current_hit.place_z-m_current_hit.block_z);
                 const auto& support=get_block_props(m_current_hit.block_type);
                 const float x=eye_position.x-(place_pos.x+.5f),z=eye_position.z-(place_pos.z+.5f);
                 const uint8_t facing=std::abs(x)>std::abs(z)?(x>0.f?1u:3u):(z>0.f?2u:0u);
-                const auto mount=Banner_Rules::attach(normal,facing,support.is_solid&&support.shape==Block_Shape::None);
+                const bool full_support=support.is_solid&&support.shape==Block_Shape::None;
+                const auto mount=place_props.shape==Block_Shape::TrophyHead
+                    ?Trophy_Head::attach(normal,facing,full_support)
+                    :Banner_Rules::attach(normal,facing,full_support);
                 if(!mount)return;
                 placed_meta=*mount;
             }
@@ -1067,10 +1275,15 @@ void Block_Interaction::update(float delta_time,
                 const int sx = m_current_hit.block_x - m_current_hit.place_x;
                 const int sy = m_current_hit.block_y - m_current_hit.place_y;
                 const int sz = m_current_hit.block_z - m_current_hit.place_z;
-                if (sy != 0 || (std::abs(sx) + std::abs(sz)) != 1 ||
-                    !get_block_props(m_current_hit.block_type).is_solid) return;
-                if (sx != 0) placed_meta = sx > 0 ? Block_Meta::facing_east : Block_Meta::facing_west;
-                else placed_meta = sz > 0 ? Block_Meta::facing_south : Block_Meta::facing_north;
+                if(m_place_block==Wall_Vine::block&&m_current_hit.block_type==Wall_Vine::block&&
+                   sy==1&&sx==0&&sz==0)
+                    placed_meta=chunk_manager.get_block_meta_world(m_current_hit.block_x,m_current_hit.block_y,m_current_hit.block_z)&3u;
+                else {
+                    if (sy != 0 || (std::abs(sx) + std::abs(sz)) != 1 ||
+                        !Ladder_Mount::supports(m_current_hit.block_type)) return;
+                    if (sx != 0) placed_meta = sx > 0 ? Block_Meta::facing_east : Block_Meta::facing_west;
+                    else placed_meta = sz > 0 ? Block_Meta::facing_south : Block_Meta::facing_north;
+                }
             }
             if (place_props.shape == Block_Shape::PressurePlate || place_props.shape == Block_Shape::Carpet ||
                 place_props.shape == Block_Shape::Rail || place_props.shape == Block_Shape::SnowLayer ||
@@ -1162,7 +1375,7 @@ void Block_Interaction::update(float delta_time,
             if(!chunk_manager.is_chunk_loaded(base_chunk.x,base_chunk.y,base_chunk.z))return;
             const auto existing=chunk_manager.get_block_world(base.x,base.y,base.z);
             const auto original_shape=get_block_props(existing).shape;
-            if(original_shape==Block_Shape::Door||original_shape==Block_Shape::Bed){
+            if(original_shape==Block_Shape::Door||original_shape==Block_Shape::Bed||Double_Flower::part(existing)){
                 if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Furniture] Placement blocked: occupied pair cell");
                 return;
             }
@@ -1188,6 +1401,8 @@ void Block_Interaction::update(float delta_time,
                     if (chunk_manager.get_block_world(base.x,base.y,base.z)==m_place_block) return false;
                     return chunk_manager.set_block_pair_world(base,other,m_place_block,placed_meta,other_meta);
                 }
+                if(Mushroom_Growth::small(m_place_block))return Mushroom_Spread::plant(chunk_manager,base,m_place_block);
+                if(m_place_block==Block_Types::Cactus)return m_crop_manager&&m_crop_manager->plant_cactus_world(base,chunk_manager);
                 if (Sapling_Manager::is_sapling(m_place_block))
                     return m_sapling_manager && m_sapling_manager->plant_world(base,m_place_block,chunk_manager);
                 if (m_place_block==Block_Types::Farmland || m_place_block==Block_Types::Farmland_Wet)

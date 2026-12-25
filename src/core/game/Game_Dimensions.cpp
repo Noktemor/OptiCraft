@@ -74,6 +74,7 @@ void Game::load_dimension_fire() {
     std::ifstream fires(dimension_data_file("fires"));
     if (fires) m_fire.load(fires);
     m_fire_damage_timer = 0.f;
+    if(m_player_ptr)m_player_ptr->reset_cactus_contact();
     m_fire_ward_credit.reset();
 }
 
@@ -124,6 +125,7 @@ bool Game::save_dimension_positions() const {
 bool Game::switch_dimension(const std::string& requested_name, bool via_portal) {
     const auto* destination=find_dimension_info(requested_name);
     if(m_world_session.reload_incomplete()||!destination||!m_player_ptr||!m_chunk_manager_ptr)return false;
+    if(death_return_pending()&&(via_portal||destination->name!=std::string_view("overworld")))return false;
     if(m_world_session.settings().dimension==destination->name)return !m_world_session.transition().pending();
     if(!m_world_session.transition().request(destination->name,via_portal))return false;
     m_tick.request_frame_stop();
@@ -141,6 +143,7 @@ bool Game::recover_dimension_source() {
     m_portal_transit=m_world_session.install_metadata(std::move(*source));
     activate_world_payload(std::move(*payload));
     m_portal_transit.protect_recovered_landing();
+    if(death_return_pending())m_death_return_retry_ticks=100;
     return true;
 }
 
@@ -179,6 +182,8 @@ Dimension_Transition::Result Game::perform_dimension_switch(const std::string& r
     // Preserve internal IDs for saved portals/chunks/positions, even for /portal rift.
     const std::string name = destination->name;
     if (m_world_session.settings().dimension == name) return Dimension_Transition::Result::Completed;
+    const bool death_return=death_return_pending();
+    if(death_return&&(via_portal||name!="overworld"))return Dimension_Transition::Result::Rejected;
     const glm::vec3 departure = m_player_ptr->get_position();
     const Dimension_Info& source = get_dimension_info(dimension_from_name(m_world_session.settings().dimension));
     const bool end_exit = via_portal && source.terrain == Terrain_Mode::End &&
@@ -196,8 +201,11 @@ Dimension_Transition::Result Game::perform_dimension_switch(const std::string& r
     }
     const std::optional<Portal_Site> linked = candidate ? std::optional<Portal_Site>(*candidate) : std::nullopt;
     const auto saved = m_dimension_positions.find(name);
-    const bool restore_saved = !via_portal && saved != m_dimension_positions.end();
-    const glm::vec3 intended = restore_saved ? saved->second :
+    const bool restore_saved = !death_return && !via_portal && saved != m_dimension_positions.end();
+    const glm::vec3 intended = death_return ?
+        (m_world_session.settings().bed_respawn?Bed_Respawn::focus(*m_world_session.settings().bed_respawn):
+          glm::vec3(8.f,float(destination->spawn_height),8.f)) :
+        restore_saved ? saved->second :
         linked ? Portal_Link_Registry::entry_position(*linked) :
         destination->terrain == Terrain_Mode::End ? glm::vec3(8.f, 70.f, 8.f) : mapped;
 
@@ -248,7 +256,7 @@ Dimension_Transition::Result Game::perform_dimension_switch(const std::string& r
             throw std::runtime_error("Injected dimension attachment failure");
     // reload_world chooses a safe generated floor for new portals. Existing
     // anchors and admin jumps instead restore their exact recorded position.
-    const glm::vec3 landing = end_exit ? m_spawn_position :
+    const glm::vec3 landing = (end_exit||(death_return&&!m_world_session.settings().bed_respawn)) ? m_spawn_position :
         (linked || restore_saved) ? intended : m_player_ptr->get_position();
     if(m_block_interaction_ptr)m_block_interaction_ptr->clear_coffer_gas();
     teleport_player(landing);
@@ -279,6 +287,13 @@ Dimension_Transition::Result Game::perform_dimension_switch(const std::string& r
     // Same-world saves retain remaining time; an actual successful realm
     // attachment retires only the lift before the destination snapshot.
     m_player_ptr->effects().clear_updraft();
+    if(death_return){
+        // Destination owner resolves the bed against actual resident cells.
+        // If the bounded search is still pending the destination checkpoint
+        // preserves the same marker and resumes it on re-entry.
+        begin_bed_or_spawn_respawn(false);
+        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Realm Respawn] Overworld attached");
+    }
     if(via_portal&&name=="nether")award_advancement(Advancements::Id::Nether);
     if(via_portal&&name=="end")award_advancement(Advancements::Id::Rift);
     bool landing_saved=false;

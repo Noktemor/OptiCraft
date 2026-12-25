@@ -4,6 +4,7 @@
 #undef NDEBUG
 #endif
 #include "world/crafting/Workbench_Arrangement.h"
+#include "world/blocks/Bookshelf.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "world/blocks/Container_Session.h"
 #include <cassert>
@@ -54,7 +55,7 @@ int main(){
         assert(false);std::abort();
     };
     const auto type=[&](const char* n){const auto id=blocks.get_block_id(n);assert(id);return B(id);};
-    const auto& shelf=get("scribe_shelf");
+    const auto& shelf=get("bookshelf");
     const auto& lens=get("rift_lens");
     const auto book=type("Book"),oak=type("Oak Planks"),birch=type("Birch Planks"),spruce=type("Spruce Planks");
     const auto slot=[](Inventory& v,std::size_t i)->Item_Stack&{return *v.get_panel_slot_mutable(i);};
@@ -93,7 +94,7 @@ int main(){
     Container_Session session;session.open(table);
     assert(!session.has_carried()&&session.peek_crafting_output().is_empty());
     assert(Workbench_Arrangement::prepare(shelf,v,table.slots));
-    assert(session.peek_crafting_output().type==B::Scribe_Shelf&&session.get_carried().is_empty());
+    assert(session.peek_crafting_output().type==Bookshelf::block&&session.get_carried().is_empty());
     assert(!Workbench_Arrangement::prepare(shelf,v,table.slots));
     assert(slot(v,0).count==3&&slot(v,0).custom_name=="Preserve my books");
     assert(slot(v,1).count==4&&slot(v,1).damage==1);
@@ -105,7 +106,7 @@ int main(){
     for(int i:{3,4,5})assert(table.slots[i].count==1&&table.slots[i].type==book);
     const auto before_craft=table.slots;
     session.click_slot(session.get_output_slot_index(),v);
-    assert(session.get_carried().type==B::Scribe_Shelf&&session.get_carried().count==1&&session.peek_crafting_output().is_empty());
+    assert(session.get_carried().type==Bookshelf::block&&session.get_carried().count==1&&session.peek_crafting_output().is_empty());
     session.click_slot(session.get_output_slot_index(),v);
     assert(session.get_carried().count==1&&std::all_of(table.slots.begin(),table.slots.end(),Workbench_Arrangement::Detail::blank));
 

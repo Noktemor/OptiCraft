@@ -58,6 +58,15 @@ int main(){
     }
     std::cout<<"COMPARABLE "<<passed<<'/'<<total<<'\n';
 #ifndef OPTICRAFT_COMPARE_PREVIOUS_PLANT_ORDER
+    for(int f=0;f<80;++f){
+        Chunk_Manager w;w.loaded.insert({0,0,0});w.blocks[soil]=Block_Types::Farmland_Wet;w.blocks[pos]=Block_Types::Wheat_Crop_3;
+        Crop_Manager c;c.plant(pos,Crop_Kind::Wheat);const auto old=c.serialize();
+        bool ok=false;fault(f,[&]{ok=c.plant_world(pos,Crop_Kind::Wheat,w,true);});
+        check(ok?(w.blocks[pos]==Block_Types::Wheat_Crop_0&&c.size()==1):(w.blocks[pos]==Block_Types::Wheat_Crop_3&&c.serialize()==old),"mature replant fault preserves previous crop");
+    }
+    {Chunk_Manager w;w.loaded.insert({0,0,0});w.blocks[soil]=Block_Types::Farmland;w.blocks[pos]=Block_Types::Wheat_Crop_3;Crop_Manager c;w.reject_edit=true;
+     check(!c.plant_world(pos,Crop_Kind::Wheat,w,true)&&c.serialize().empty()&&w.blocks[pos]==Block_Types::Wheat_Crop_3,"replant rejected grid leaves mature crop");
+     w.reject_edit=false;check(!c.plant_world(pos,Crop_Kind::Potato,w,true)&&c.plant_world(pos,Crop_Kind::Wheat,w,true)&&!c.plant_world(pos,Crop_Kind::Wheat,w,true),"replant admits only matching mature crop once");}
     {Chunk_Manager w;w.loaded.insert({0,0,0});w.blocks[soil]=Block_Types::Farmland;Crop_Manager c;w.reject_edit=true;
      check(!c.plant_world(pos,Crop_Kind::Potato,w)&&c.serialize().empty()&&w.get_block_world(1,2,1)==Block_Types::Air,"rejected grid rolls back both indices");
      w.reject_edit=false;check(c.plant_world(pos,Crop_Kind::Potato,w)&&!c.plant_world(pos,Crop_Kind::Potato,w),"duplicate planting rejected");}

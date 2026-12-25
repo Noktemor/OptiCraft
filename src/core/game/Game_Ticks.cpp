@@ -1,3 +1,27 @@
+#include "world/crafting/Chorus_Cultivation.h"
+#include <limits>
+#include "mobs/Entity_Cramming.h"
+#include "physics/Falling_Support.h"
+#include "physics/Lava_Fire.h"
+#include "world/crafting/Soil_Compaction.h"
+#include "entities/effects/Suffocation.h"
+#include "entities/hostile/Zombie_Fire_Contact.h"
+#include "world/blocks/Shield_Banner_Rules.h"
+#include "world/progression/Material_Advancements.h"
+#include "world/logic/Cauldron_Quench.h"
+#include "world/crafting/Leaf_Decay.h"
+#include "world/decoration/Headwear_Rules.h"
+#include "world/enchanting/Anvil_Wear.h"
+#include "entities/items/Experience_Flask.h"
+#include "world/portals/Fire_Charge.h"
+#include "mobs/Fauna_Egg_Items.h"
+#include "mobs/Spawner_Rules.h"
+#include "world/crafting/Double_Flower.h"
+#include "world/crafting/Double_Flower_Fertilizer.h"
+#include "world/blocks/Ladder_Mount.h"
+#include "world/crafting/Mushroom_Growth.h"
+#include "world/decoration/Precipitation_Climate.h"
+#include "world/decoration/Snowfall.h"
 #include "utils/profiling/Profiler.h"
 #include "core/game/Game.h"
 #include "world/structures/Beacon_Logic.h"
@@ -54,6 +78,7 @@
 #include <iterator>
 #include <optional>
 #include <random>
+#include <charconv>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -69,11 +94,15 @@ namespace {
         bool rime_slow=false;
         bool physical_arrow=false;
         std::uint64_t body_contact=0;
+        bool axe_strike=false;
+        std::uint64_t pet_source=0; // arrow owner, not a reflective melee contact
     };
     struct Jellyfish_Sting { int damage; };
     struct Copper_Triggered { glm::ivec3 position; };
     struct Cocoa_Support_Changed { glm::ivec3 position; };
     struct Wart_Support_Changed { glm::ivec3 position; };
+    struct Ladder_Support_Changed { glm::ivec3 position; };
+    struct Double_Flower_Changed { glm::ivec3 base; };
     struct Copper_Daylight_Sampler {
         const Chunk_Manager& chunks;
         Dimension_Id dimension;
@@ -98,13 +127,54 @@ namespace {
                 chunks,dimension.id,phase,dimension.id==Dimension_Id::Overworld&&rain};
     }
 }
+void Game::attachment_arrival_notice(std::vector<glm::ivec3> ladders,std::vector<glm::ivec3> flowers){
+    m_tick.events().emit_batch(std::move(ladders),[](glm::ivec3 cell){return Ladder_Support_Changed{cell};});
+    m_tick.events().emit_batch(std::move(flowers),[](glm::ivec3 base){return Double_Flower_Changed{base};});
+}
 void Game::block_change_tick_notice(glm::ivec3 p,std::optional<Logic_Manager::Previous_Block> previous) {
     auto& chunks=*m_chunk_manager_ptr;
     const auto type=chunks.get_block_world(p.x,p.y,p.z);
+    if(m_crops_ptr){
+        if(previous&&previous->first!=type&&(Leaf_Decay::log(previous->first)||Leaf_Decay::leaf(previous->first)))
+            m_crops_ptr->notify_tree_removed(p,chunks,true);
+        else if(!previous&&type==Block_Types::Air)m_crops_ptr->notify_tree_removed(p,chunks,false);
+    }
+    if(m_crops_ptr&&previous&&previous->first==Block_Types::Chorus_Plant&&
+       (previous->second==Chorus_Cultivation::root||Chorus_Cultivation::is_stem(previous->second))&&
+       (type!=Block_Types::Chorus_Plant||chunks.get_block_meta_world(p.x,p.y,p.z)!=previous->second))
+        m_crops_ptr->notify_chorus_removed(p);
     if(previous&&previous->first==Block_Types::Jungle_Log&&type!=Block_Types::Jungle_Log)
         m_tick.events().emit(Cocoa_Support_Changed{p});
     if(previous&&previous->first==Block_Types::Soul_Sand&&type!=Block_Types::Soul_Sand)
         m_tick.events().emit(Wart_Support_Changed{p});
+    // Listener runs inside the edit journal: only enqueue, never edit here.
+    // No activity on ordinary unchanged solid supports.
+    if(Ladder_Mount::ladder(type))
+        m_tick.events().emit(Ladder_Support_Changed{p});
+    if(!Ladder_Mount::supports(type)&&(!previous||Ladder_Mount::supports(previous->first))){
+        for(const auto delta:Ladder_Mount::directions){
+            const auto cell=p-delta;
+            const auto neighbor=inspect_block_at(cell.x,cell.y,cell.z);
+            if(neighbor&&Ladder_Mount::ladder(*neighbor)&&
+               Ladder_Mount::offset(chunks.get_block_meta_world(cell.x,cell.y,cell.z))==delta)
+                m_tick.events().emit(Ladder_Support_Changed{cell});
+        }
+    }
+    if(type!=Wall_Vine::block&&(!previous||previous->first==Wall_Vine::block)){
+        const auto below=p-glm::ivec3(0,1,0);
+        const auto neighbor=inspect_block_at(below.x,below.y,below.z);
+        if(neighbor&&*neighbor==Wall_Vine::block)
+            m_tick.events().emit(Ladder_Support_Changed{below});
+    }
+    if(Double_Flower::part(type))m_tick.events().emit(Double_Flower_Changed{Double_Flower::base(p,type)});
+    if(previous&&Double_Flower::part(previous->first)&&previous->first!=type)
+        m_tick.events().emit(Double_Flower_Changed{Double_Flower::base(p,previous->first)});
+    if(!previous||Double_Flower::possible_soil(previous->first)||Double_Flower::part(previous->first)){
+        for(const int dy:{-1,1}){
+            const auto cell=p+glm::ivec3(0,dy,0);const auto part=inspect_block_at(cell.x,cell.y,cell.z);
+            if(part&&Double_Flower::part(*part))m_tick.events().emit(Double_Flower_Changed{Double_Flower::base(cell,*part)});
+        }
+    }
     if(m_world_container.touches(p)){
         if(previous&&previous->first!=type)detach_world_container();
         else validate_world_container();
@@ -120,13 +190,19 @@ void Game::block_change_tick_notice(glm::ivec3 p,std::optional<Logic_Manager::Pr
     m_logic.notify_block_changed(p,type,chunks.get_block_meta_world(p.x,p.y,p.z),chunks,previous);
     // Schedule on the actual block commit, not on the player's placement
     // input. Converted paths are written after the edit journal drains.
-    if((!previous||previous->first!=type)&&p.y>Config::world_min_y){
-        const auto& props=get_block_props(type);
-        if(props.is_solid&&props.shape==Block_Shape::None&&
-           inspect_block_at(p.x,p.y-1,p.z)==Block_Types::Tamped_Path)
-            m_covered_paths.push_back(p-glm::ivec3(0,1,0));
+    if(!previous||previous->first!=type){
+        if(p.y>Config::world_min_y&&Soil_Compaction::cover(type)){
+            const auto below=inspect_block_at(p.x,p.y-1,p.z);
+            if(!below||*below==Block_Types::Tamped_Path)m_covered_paths.push_back(p-glm::ivec3(0,1,0));
+        }
+        // A path itself may be placed beneath an existing cover (commands,
+        // creative or a secondary edit). Unknown vertical neighbors defer.
+        if(type==Block_Types::Tamped_Path&&p.y<Config::world_max_y){
+            const auto above=inspect_block_at(p.x,p.y+1,p.z);
+            if(!above||Soil_Compaction::cover(*above))m_covered_paths.push_back(p);
+        }
     }
-    if(Color_Workshop::powder(type))m_falling_blocks.notify(p);
+    if(Color_Workshop::powder(type)||Anvil_Wear::is_anvil(type))m_falling_blocks.notify(p);
     else if(type==Block_Types::Water){
         // Wake concrete on fluid edits, including flowing water, in adjacent loaded cells.
         constexpr std::array<std::array<int,3>,6> offsets={{{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},{0,1,0},{0,-1,0}}};
@@ -153,11 +229,11 @@ void Game::register_tick_systems() {
     m_tick.events().subscribe<Jellyfish_Sting>([this](const Jellyfish_Sting& e) {
         if(m_game_mode==Game_Mode::Survival && m_player_ptr->is_alive()){m_player_ptr->take_damage(e.damage);m_audio.play(Audio::Sound::Sting,glm::vec3(0),.85f,4,true);}
     });
-    m_tick.events().subscribe<Combat_Damage>([this](const Combat_Damage& e) { apply_combat_damage(e.damage,e.toward_attacker,e.projectile_effect,e.affliction,e.rime_slow,e.physical_arrow,e.body_contact); });
+    m_tick.events().subscribe<Combat_Damage>([this](const Combat_Damage& e) { apply_combat_damage(e.damage,e.toward_attacker,e.projectile_effect,e.affliction,e.rime_slow,e.physical_arrow,e.body_contact,e.axe_strike,e.pet_source); });
     m_tick.events().subscribe<Thrown_Hit>([this](const Thrown_Hit& hit) {
         using B=Block_Types;
         auto& chunks=*m_chunk_manager_ptr;
-        if(m_logic.has_echo_sensors()&&(Arrow_Ammo::arrow(hit.type)||hit.type==B::Snowball||hit.type==B::Egg||is_potion(hit.type))){
+        if(m_logic.has_echo_sensors()&&(Arrow_Ammo::arrow(hit.type)||hit.type==B::Snowball||hit.type==B::Egg||hit.type==Experience_Flask::item||hit.type==Fire_Charge::item||hit.type==Water_Splash::item||is_potion(hit.type))){
             const auto world=make_chunk_world(chunks);
             m_logic.notify_impact_vibration(world,hit.impact_origin.value_or(hit.position));
         }
@@ -178,8 +254,67 @@ void Game::register_tick_systems() {
         const auto read=[&](glm::ivec3 p)->std::optional<B>{auto c=chunks.get_chunk_coords_for_world(p.x,p.y,p.z);if(!chunks.is_chunk_loaded(c.x,c.y,c.z))return {};return chunks.get_block_world(p.x,p.y,p.z);};
         const auto visible=[&](glm::vec3 from,glm::vec3 to){return Hostile_Extras::clear_segment(from,to,[&](glm::ivec3 p){auto b=read(p);return b&&!get_block_props(*b).is_solid;});};
         const bool survival=m_game_mode==Game_Mode::Survival;
+        if(hit.type==Fire_Charge::item){
+            // A game dispenser publishes one transient charge. The ordinary
+            // fire owner alone decides whether the last free cell can ignite.
+            if(hit.automated&&!hit.entity){
+                const auto place=glm::ivec3(glm::floor(hit.position+glm::vec3(0,Config::dropped_item_size*.5f,0)));
+                if(read(place)==B::Air){
+                    bool lit=false;
+                    if(const auto f=Portal_Ignition::at_opening(place,read))
+                        lit=activate_nether_frame(f->start,f->along_z);
+                    else lit=m_fire.ignite(place,chunks);
+                    if(lit&&std::getenv("OPTICRAFT_CMDFILE"))
+                        LOG_INFO("[Fire Charge] Dispenser impact "+std::to_string(place.x)+" "+std::to_string(place.y)+" "+std::to_string(place.z));
+                }
+            }
+            return;
+        }
+        if(hit.type==Experience_Flask::item){
+            // One admitted projectile impact publishes the ordinary XP-orb
+            // transaction; never grant direct XP or return the flask itself.
+            if(!hit.hostile||hit.automated)try{
+                const auto origin=hit.entity?hit.position:hit.position-hit.direction*.25f;
+                static thread_local std::mt19937 rng(std::random_device{}());
+                auto staged=rng;
+                const int xp=Experience_Flask::amount([&](int lo,int hi){return std::uniform_int_distribution<int>(lo,hi)(staged);});
+                std::function<void()> commit;
+                if(m_dropped_items_ptr->prepare_mob_rewards(origin,{},xp,commit)){
+                    commit();rng=staged;
+                    m_audio.play(Audio::Sound::Crystal,hit.position,.6f,2);
+                    if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Experience Flask] XP "+std::to_string(xp)+" at "+std::to_string(origin.x)+" "+std::to_string(origin.y)+" "+std::to_string(origin.z));
+                }
+            }catch(const std::bad_alloc&){}
+            return;
+        }
         if(hit.type==B::Egg){
             try{m_audio.play(Audio::Sound::Snow,hit.position,.5f,2);}catch(...){}
+            // Eggs have the ordinary small horizontal projectile impulse,
+            // but never snowball-specific thermal damage or a melee action.
+            if(hit.entity&&hit.hostile){
+                if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Egg] Player contact");
+            }else if(hit.entity&&!hit.guardian){
+                const float mob=m_mobs.aim(hit.segment_start,hit.direction,hit.reach);
+                const float resident=m_world_session.settings().dimension=="overworld"?
+                    m_villages.aim(hit.segment_start,hit.direction,hit.reach):-1.f;
+                const bool village=resident>=0.f&&(mob<0.f||resident<=mob);
+                const float target=village?resident:mob;
+                if(target>=0.f&&target<=glm::length(hit.position-hit.segment_start)+.003f){
+                    if(village){
+                        if(m_villages.snowball_contact(hit.direction)&&std::getenv("OPTICRAFT_CMDFILE"))
+                            LOG_INFO("[Egg] Village contact");
+                    }else{
+                        Mob_Interact_Input input;input.left_click=true;input.block_targets_entity=true;input.survival=survival;
+                        input.projectile_egg=true;input.look_dir=hit.direction;input.uncredited_projectile=hit.automated;
+                        input.world=m_chunk_manager_ptr.get();input.player=mob_view();input.player.position=hit.segment_start;
+                        apply_mob_result(m_mobs.interact(input,*m_dropped_items_ptr));
+                    }
+                }
+                m_mobs.aim(tick_player_eye(),Game_Frame_View::vector3(m_simulation_step_view.look.front));
+                if(m_world_session.settings().dimension=="overworld")
+                    m_villages.aim(tick_player_eye(),Game_Frame_View::vector3(m_simulation_step_view.look.front),Config::player_attack_reach);
+            }
+
             try{
                 static thread_local std::mt19937 eggs(std::random_device{}());
                 const unsigned count=Egg_Hatch::count(eggs());
@@ -218,17 +353,33 @@ void Game::register_tick_systems() {
             const auto effect=Arrow_Ammo::effect(hit.type);
             const float damage=arrow?(hit.damage>0.f?hit.damage:6.f):1.f;
             m_audio.play(arrow?Audio::Sound::Hit:Audio::Sound::Snow,hit.position,.65f,2);
+            if(arrow&&hit.archer_owner&&hit.archer_target&&hit.entity&&!hit.hostile){
+                if(hit.archer_domain==Archer_Target_Domain::Animal)m_mobs.damage_archer_animal(hit.archer_target,4.f,hit.segment_start,
+                    *m_dropped_items_ptr,chunks,game_rule(World_Game_Rules::Rule::Mob_Loot));
+                else if(hit.archer_domain==Archer_Target_Domain::Village)
+                    m_villages.damage_archer_target(hit.archer_target,4.f,hit.segment_start);
+                else m_mobs.damage_archer_target(hit.archer_owner,hit.archer_target,
+                    4.f,hit.segment_start,
+                    *m_dropped_items_ptr,game_rule(World_Game_Rules::Rule::Mob_Loot));
+                return;
+            }
             if(hit.guardian){
                 if(hit.entity&&m_mobs.trace_guardian_shot(hit.segment_start,hit.direction,hit.reach,1.f,m_dropped_items_ptr.get())>=0.f&&
                    std::getenv("OPTICRAFT_CMDFILE")) LOG_INFO("[Snow Guardian] Hostile hit");
                 return;
             }
             if(hit.hostile){
+                if(!arrow&&!hit.llama_spit){
+                    if(hit.entity&&std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Snowball] Player contact");
+                    return;
+                }
                 if(hit.entity&&survival&&!m_spectator&&m_player_ptr->is_alive()){
+                    if(hit.llama_spit&&std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Llama] Spit hit");
                     const bool rime=Rime_Archer::direct_player_arrow(hit.arrow_mark,hit.hostile,hit.entity,
                                                                    hit.automated,hit.guardian,hit.type==B::Arrow);
-                    m_tick.events().emit(Combat_Damage{hit.automated?static_cast<int>(damage):4,
-                                                      -hit.direction,effect,Melee_Affliction::None,rime,arrow});
+                    m_tick.events().emit(Combat_Damage{hit.llama_spit?1:hit.automated?static_cast<int>(damage):
+                                                      Difficulty_Rules::hostile_damage(4,get_difficulty()),
+                                                      -hit.direction,effect,Melee_Affliction::None,rime,arrow,0,false,hit.archer_owner});
                 }
                 return;
             }
@@ -237,6 +388,8 @@ void Game::register_tick_systems() {
                 const float villager=m_world_session.settings().dimension=="overworld"?m_villages.aim(hit.segment_start,hit.direction,hit.reach):-1.f;
                 const bool select_villager=villager>=0.f&&(mob<0.f||villager<=mob);
                 const float target_distance=select_villager?villager:mob;
+                if(arrow&&!hit.automated&&target_distance>=0.f&&target_distance<=glm::length(hit.position-hit.segment_start)+.003f&&milestone_actor_active())
+                    award_advancement(Advancements::Id::Take_Aim);
                 const bool physical_ember=survival&&!m_spectator&&hit.ember==Ember_Arrow::Shot::Player_Bow&&
                     Ember_Arrow::valid_source(hit.ember,arrow,hit.hostile,hit.automated,hit.guardian,
                                              hit.arrow_mark!=Rime_Archer::Arrow_Mark::None,1)&&
@@ -248,10 +401,15 @@ void Game::register_tick_systems() {
                     physical_ember?&chunks:nullptr,
                     m_world_session.settings().dimension=="overworld"&&m_weather.get_weather()==Weather::Rain};
                 if(select_villager){
-                    std::string feedback;
-                    m_villages.interact(false,true,hit.segment_start,{},survival,feedback,damage,effect,nullptr,ignition,beacon_mark);
+                    if(!arrow){
+                        if(m_villages.snowball_contact(hit.direction)&&std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Snowball] Village contact");
+                    }
+                    else{
+                        std::string feedback;
+                        m_villages.interact(false,true,hit.segment_start,{},survival,feedback,damage,effect,nullptr,ignition,beacon_mark,&chunks,!hit.automated);
+                    }
                 }else if(mob>=0.f){
-                    Mob_Interact_Input input;input.left_click=true;input.block_targets_entity=true;input.survival=survival;input.projectile_damage=damage;input.projectile_effect=effect;input.projectile_ignition=ignition;input.projectile_beacon_mark=beacon_mark;input.uncredited_projectile=hit.automated;input.world=m_chunk_manager_ptr.get();input.player=mob_view();input.player.position=hit.segment_start;
+                    Mob_Interact_Input input;input.left_click=true;input.block_targets_entity=true;input.survival=survival;input.projectile_damage=damage;input.projectile_snowball=!arrow;input.look_dir=hit.direction;input.projectile_effect=effect;input.projectile_ignition=ignition;input.projectile_beacon_mark=beacon_mark;input.uncredited_projectile=hit.automated;input.world=m_chunk_manager_ptr.get();input.player=mob_view();input.player.position=hit.segment_start;
                     apply_mob_result(m_mobs.interact(input,*m_dropped_items_ptr));
                 }
                 m_mobs.aim(tick_player_eye(),Game_Frame_View::vector3(m_simulation_step_view.look.front));
@@ -260,11 +418,34 @@ void Game::register_tick_systems() {
                 m_dropped_items_ptr->spawn({hit.type,1},hit.position,glm::vec3(0),.5f);
             return;
         }
+        if(hit.type==Water_Splash::item){
+            const glm::vec3 impact=hit.position+glm::vec3(0,Config::dropped_item_size*.5f,0);
+            unsigned fires=0,actors=0;
+            for(const auto& p:Water_Splash::cells(impact))fires+=m_fire.extinguish(p,chunks);
+            const auto quench=[&](glm::vec3 feet,float h,Status_Effects& effects){
+                if(effects.ember_pulses_remaining()&&Water_Splash::reaches(impact,feet,h,visible)){
+                    effects.clear_ember();++actors;
+                }
+            };
+            m_mobs.visit_cloud_targets(quench);
+            const unsigned water_hurt=m_mobs.splash_water_damage(impact,visible,*m_dropped_items_ptr);
+            if(m_world_session.settings().dimension=="overworld")m_villages.visit_cloud_targets(quench);
+            if(m_player_ptr->is_alive()&&!m_spectator&&m_player_burn.remaining()&&
+               Water_Splash::reaches(impact,m_player_ptr->get_position(),m_player_ptr->get_height(),visible)){
+                m_player_burn.clear();++actors;
+            }
+            m_audio.play(Audio::Sound::Potion,hit.position,.75f,3);
+            if(std::getenv("OPTICRAFT_CMDFILE"))
+                LOG_INFO("[Water Splash] fires="+std::to_string(fires)+" actors="+std::to_string(actors)+" hurt="+std::to_string(water_hurt)+
+                         " at "+std::to_string(impact.x)+" "+std::to_string(impact.y)+" "+std::to_string(impact.z));
+            return;
+        }
         const auto potion=potion_of(hit.type);if(!potion)return;
         m_audio.play(Audio::Sound::Potion,hit.position,.75f,3);
         if(is_lingering(hit.type)){
             try{
                 Lingering_Potion::Cloud cloud{hit.position,*potion};
+                cloud.player_credit=potion->instant()&&!hit.automated&&!hit.hostile&&milestone_actor_active();
                 if(!Lingering_Potion::valid(cloud))return;
                 m_potion_clouds.push_back(std::move(cloud));
                 if(!potion->instant())m_potion_clouds_dirty=true;
@@ -274,7 +455,10 @@ void Game::register_tick_systems() {
         }
         const float radius=potion->instant()?4.f:Config::potion_splash_radius;
         if(!hit.hostile||hit.automated){
-            m_mobs.splash_potion(hit.position,radius,*potion,visible,m_dropped_items_ptr.get());
+            Mob_Result credited;
+            const bool player_credit=!hit.automated&&!hit.hostile&&milestone_actor_active();
+            m_mobs.splash_potion(hit.position,radius,*potion,visible,m_dropped_items_ptr.get(),0,game_rule(World_Game_Rules::Rule::Mob_Loot),player_credit?&credited.hunted_species:nullptr);
+            if(credited.hunted_species)apply_mob_result(credited);
             if(m_world_session.settings().dimension=="overworld")m_villages.splash_potion(hit.position,radius,*potion,visible);
         }
         if(!m_player_ptr->is_alive()||m_spectator||(hit.hostile&&!hit.automated&&!survival))return;
@@ -283,13 +467,18 @@ void Game::register_tick_systems() {
         const float d=glm::distance(closest,hit.position);
         if(d<=radius&&visible(hit.position,closest)){
             const float strength=1.f-d/radius;
+            const int hp_before=m_player_ptr->get_health();
+            int intended=0;
             if(potion->instant()){
-                const int hp=instant_health_delta(*potion,false,strength);
+                const int hp=instant_health_delta(*potion,false,strength);intended=hp;
                 if(hp>0)m_player_ptr->heal(hp);
                 else if(hp<0&&survival)m_player_ptr->take_damage(-hp);
             }
             else m_player_ptr->effects().apply(potion->effect,potion->duration*std::clamp(strength,.25f,1.f),potion->amplifier);
-            if(hit.hostile&&!hit.automated)m_tick.events().emit(Combat_Damage{3,{}});
+            // Hostile potions use the same effect owner as other splash
+            // potions, without an additional unrelated three-HP hit.
+            if(hit.hostile&&!hit.automated&&std::getenv("OPTICRAFT_CMDFILE"))
+                try{LOG_INFO("[Witch splash] Applied "+std::to_string(unsigned(hit.type))+" hp="+std::to_string(hp_before)+","+std::to_string(m_player_ptr->get_health())+" intended="+std::to_string(intended));}catch(...){}
         }
     });
     m_tick.events().subscribe<Copper_Interact>([this](const Copper_Interact& e) {
@@ -341,6 +530,51 @@ void Game::register_tick_systems() {
         if(m_crops_ptr)m_crops_ptr->remove(pos);
         if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Nether Wart] Sand removed; wart dropped");
     });
+    m_tick.events().subscribe<Ladder_Support_Changed>([this](const Ladder_Support_Changed& event){
+        if(!m_chunk_manager_ptr||!m_dropped_items_ptr)return;
+        const auto cell=event.position;
+        const auto type=inspect_block_at(cell.x,cell.y,cell.z);
+        if(!type||!Ladder_Mount::ladder(*type))return;
+        const auto facing=m_chunk_manager_ptr->get_block_meta_world(cell.x,cell.y,cell.z);
+        const auto support=Ladder_Mount::state(cell,facing,[&](glm::ivec3 q){return inspect_block_at(q.x,q.y,q.z);},*type);
+        // Unknown is reconsidered on exact section arrival, not by polling.
+        if(support!=Ladder_Mount::State::Missing)return;
+        std::function<void()> publish;
+        if(!m_dropped_items_ptr->prepare_player_drops(cell,*type,true,0,{},publish)||
+           !m_chunk_manager_ptr->set_plant_block_world(cell,Block_Types::Air,0)){
+            m_tick.events().emit_after(1,event);return;
+        }
+        publish();
+        if(std::getenv("OPTICRAFT_CMDFILE")){if(*type==Wall_Vine::block)LOG_INFO("[Vine] Support removed");else LOG_INFO("[Ladder] Support removed; ladder dropped");}
+    });
+    m_tick.events().subscribe<Double_Flower_Changed>([this](const Double_Flower_Changed& event){
+        if(!m_chunk_manager_ptr||!m_dropped_items_ptr)return;
+        const auto bottom=event.base,top=bottom+glm::ivec3(0,1,0);
+        const auto lo=inspect_block_at(bottom.x,bottom.y,bottom.z),hi=inspect_block_at(top.x,top.y,top.z);
+        if(!lo||!hi)return; // exact counterpart required
+        const bool lower=Double_Flower::lower(*lo),upper=Double_Flower::upper(*hi);
+        if(!lower&&!upper)return;
+        if(lower&&upper&&Double_Flower::other(*lo)==*hi){
+            const auto soil=inspect_block_at(bottom.x,bottom.y-1,bottom.z);
+            if(!soil||Double_Flower::soil_for(*lo,*soil))return;
+        }
+        // The lower half owns loot; an orphan upper never duplicates a drop
+        // already committed by a piston/player that removed the lower half.
+        std::vector<std::pair<glm::ivec3,Block_Types>> writes;
+        if(lower)writes.emplace_back(bottom,Block_Types::Air);
+        if(upper)writes.emplace_back(top,Block_Types::Air);
+        std::function<void()> publish;
+        if(lower&&!m_dropped_items_ptr->prepare_player_drops(bottom,*lo,true,0,{},publish)){
+            m_tick.events().emit_after(1,event);return;
+        }
+        std::vector<glm::ivec3> changed;
+        if(!m_chunk_manager_ptr->set_structure_blocks_world(writes,changed)){
+            m_tick.events().emit_after(1,event);return;
+        }
+        if(publish)publish();
+        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Double Flower] Invalid pair removed at "+std::to_string(bottom.x)+","+std::to_string(bottom.y)+","+std::to_string(bottom.z)+
+            " lo="+std::to_string(unsigned(*lo))+" hi="+std::to_string(unsigned(*hi)));
+    });
     m_tick.events().subscribe<Copper_Placed>([this](const Copper_Placed& e) {
         m_logic.track_player_placement(make_chunk_world(*m_chunk_manager_ptr),e.position);
     });
@@ -379,8 +613,7 @@ void Game::register_tick_systems() {
             if(!path||!cover){
                 m_covered_paths.push_back(p);
             }else if(*path==Block_Types::Tamped_Path){
-                const auto& prop=get_block_props(*cover);
-                if(prop.is_solid&&prop.shape==Block_Shape::None&&
+                if(Soil_Compaction::cover(*cover)&&
                    !m_chunk_manager_ptr->set_plant_block_world(p,Block_Types::Dirt,0))
                     m_covered_paths.push_back(p);
             }
@@ -401,16 +634,7 @@ void Game::register_tick_systems() {
             return std::uniform_int_distribution<unsigned>(0,4095)(rng)==0;
         };
         const auto exposed=[&](glm::ivec3 p){
-            const auto* gen=world.world_generator();
-            const auto biome=gen?gen->try_biome_id(p.x,p.y,p.z):std::optional<Biome_Id>{};
-            if(!biome)return false;
-            switch(*biome){
-                case Biome_Id::Tundra:case Biome_Id::Ice_Fields:case Biome_Id::Snowy_Taiga:
-                case Biome_Id::Cold_Desert:case Biome_Id::Desert:case Biome_Id::Stone_Desert:
-                case Biome_Id::Badlands:return false;
-                default:break;
-            }
-            return world.precipitation_open_column(p+glm::ivec3(0,1,0));
+            return Precipitation_Climate::liquid_exposed(world,p+glm::ivec3(0,1,0));
         };
         m_rain_cauldron_index.tick(m_tick.current_tick(),rain,read,pick,exposed,[&](glm::ivec3 p,uint8_t level){
             if(world.set_plant_block_world(p,Cauldron_Logic::block,level)&&std::getenv("OPTICRAFT_CMDFILE"))
@@ -421,6 +645,7 @@ void Game::register_tick_systems() {
         m_input_ptr->begin_tick_input();
         m_mobs.advance_attack_cooldown(dt);
         m_player_actions.advance_impulse(dt);
+        m_player_actions.advance_shield_tick();
         // Retry even with UI open / actions disabled. A pending primary edit
         // must not be superseded by another player edit before cleanup.
         const bool clean=flush_broken_block_effects();
@@ -442,7 +667,17 @@ void Game::register_tick_systems() {
             }catch(...){}
         });
     });
-    m_tick.add("expedition_journal", Phase::Post, 94, [this](float) { sync_rift_watch_victory();tick_expedition();tick_crypt_expedition();poll_heathwatch_chart();poll_rift_lens(); });
+    m_tick.add("expedition_journal", Phase::Post, 94, [this](float) { sync_rift_watch_victory();tick_expedition();tick_crypt_expedition();poll_chart_trade();poll_rift_lens(); });
+    m_tick.add("material_advancements", Phase::Post, 94, [this](float) {
+        if(!milestone_actor_active()||!m_inventory_ptr)return;
+        learn_inventory_recipes();
+        // Single scan of committed owned stacks, no copies or preview slots.
+        if(!Advancements::Material::any_pending(m_advancements))return;
+        m_inventory_ptr->for_each_owned_stack([this](const Item_Stack& stack){
+            const auto id=Advancements::Material::for_item(stack.type);
+            if(id!=Advancements::Id::Count&&m_advancements.eligible(id))award_advancement(id);
+        });
+    });
     m_tick.add("minimap", Phase::Post, 95, [this](float) {
         m_minimap.bind(dimension_data_file("waypoints"),m_world_session.settings().seed);
         if(!m_minimap.enabled||!minimap_item_allowed())return;
@@ -523,7 +758,10 @@ void Game::register_tick_systems() {
                                 if(hp>0)m_player_ptr->heal(hp);
                                 else m_player_ptr->take_damage(-hp);
                             })?1:0;
-                    count+=m_mobs.apply_instant_cloud(cloud,clear,m_dropped_items_ptr.get());
+                    Mob_Result credited;
+                    count+=m_mobs.apply_instant_cloud(cloud,clear,m_dropped_items_ptr.get(),game_rule(World_Game_Rules::Rule::Mob_Loot),
+                        cloud.player_credit&&milestone_actor_active()?&credited.hunted_species:nullptr);
+                    if(credited.hunted_species)apply_mob_result(credited);
                     if(m_world_session.settings().dimension=="overworld")count+=m_villages.apply_instant_cloud(cloud,clear);
                     if(count&&std::getenv("OPTICRAFT_CMDFILE"))
                         LOG_INFO("[Lingering Instant] age="+std::to_string(cloud.age)+" targets="+std::to_string(count));
@@ -547,16 +785,17 @@ void Game::register_tick_systems() {
     m_tick.add("entity_frame_publish", Phase::Post, 97, [this](float) { publish_entity_frame(); });
     m_tick.add("audio", Phase::Post, 98, [this](float dt) { tick_audio(dt); });
     m_tick.add("portal", Phase::Post, 100, [this](float dt) {
-        if(!m_pending_bed_respawn)tick_portal_travel(dt);
+        if(!m_pending_bed_respawn&&!death_return_pending())tick_portal_travel(dt);
     });
     m_tick.add("day_night", Phase::Pre, 0, [this](float dt) {
         OC_ZONE("Tick::day_night");
-        m_day_night_cycle.update(dt);
+        if(game_rule(World_Game_Rules::Rule::Daylight))m_day_night_cycle.update(dt);
         tick_thunder(dt);
     });
     m_tick.add("hunger", Phase::Pre, 10, [this](float dt) {
         OC_ZONE("Tick::hunger");
-        m_player_ptr->update_hunger(dt);
+        apply_difficulty_policy();
+        m_player_ptr->update_hunger(dt,get_difficulty(),game_rule(World_Game_Rules::Rule::Natural_Regeneration));
     });
     m_tick.add("block_entities", Phase::Simulate, 0, [this](float dt) {
         OC_ZONE("Tick::block_entities");
@@ -570,6 +809,17 @@ void Game::register_tick_systems() {
                 if(!m_advancements.eligible(Advancements::Id::Alchemy_Brew)||!milestone_actor_active())return;
                 const auto offset=glm::vec3(p)+glm::vec3(.5f)-m_player_ptr->get_position();
                 if(glm::dot(offset,offset)<=16.f*16.f)award_advancement(Advancements::Id::Alchemy_Brew);
+            },
+            [this](glm::ivec3 pos,Block_Entity& e){
+                if(!Spawner_Rules::supports(e.spawner_egg)||m_spectator||!m_player_ptr->is_alive()||m_portal_transit.landing())return;
+                const auto player=m_player_ptr->get_position();const auto d=player-glm::vec3(pos)-glm::vec3(.5f,0,.5f);
+                static std::mt19937 delay_rng(std::random_device{}());
+                const unsigned admitted=Spawner_Rules::tick(e.spawner_egg,e.spawner_ticks,Spawner_Rules::active(glm::dot(d,d)),[&]{
+                    return m_mobs.spawn_from_cage(e.spawner_egg,pos,player,*m_chunk_manager_ptr);
+                },[&](unsigned lo,unsigned hi){return std::uniform_int_distribution<unsigned>(lo,hi)(delay_rng);});
+                if(admitted&&std::getenv("OPTICRAFT_CMDFILE"))
+                    LOG_INFO("[Mob Spawner] Spawn "+std::to_string(unsigned(e.spawner_egg))+
+                        " batch="+std::to_string(admitted)+" delay="+std::to_string(e.spawner_ticks));
             });
         for(unsigned i=0;i<audio.count;++i){
             const auto& e=audio.events[i];
@@ -584,10 +834,25 @@ void Game::register_tick_systems() {
     m_tick.add("fluids", Phase::Simulate, 10, [this](float dt) {
         OC_ZONE("Tick::fluids");
         m_chunk_manager_ptr->update_fluids(dt);
+        const auto center=glm::ivec3(glm::floor(m_player_ptr->get_position()));
+        m_chunk_manager_ptr->tick_cold_melt(dt,center);
+        Snowfall::tick(*m_chunk_manager_ptr,m_tick.current_tick(),m_weather.get_weather()==Weather::Rain,center);
     });
     m_tick.add("fire", Phase::Simulate, 15, [this](float dt) {
         OC_ZONE("Tick::fire");
-        m_fire.tick(dt, *m_chunk_manager_ptr);
+        const bool rain_fire=m_world_generator&&m_world_generator->get_dimension().has_sky_light&&
+            m_weather.get_weather()==Weather::Rain;
+        const auto wet=[&](glm::ivec3 p){
+            return rain_fire&&(m_chunk_manager_ptr->get_packed_light_world(p.x,p.y,p.z)>>4)==15&&
+                Precipitation_Climate::liquid_exposed(*m_chunk_manager_ptr,p);
+        };
+        const bool automatic_fire=game_rule(World_Game_Rules::Rule::Fire_Tick);
+        const auto doused=m_fire.tick(dt,*m_chunk_manager_ptr,wet,automatic_fire);
+        const auto lit=Lava_Fire::tick(*m_chunk_manager_ptr,m_fire,
+            glm::ivec3(glm::floor(m_player_ptr->get_position())),m_tick.current_tick(),
+            automatic_fire&&random_tick_speed()!=0&&!m_portal_transit.landing(),wet);
+        if(lit&&std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Fire] Lava ignited "+std::to_string(lit));
+        if(doused&&std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Fire] Rain doused "+std::to_string(doused));
         m_fire_damage_timer -= dt;
         if (m_portal_transit.landing()) return;
         const bool contact_due=m_fire_damage_timer<=0.f;
@@ -595,7 +860,9 @@ void Game::register_tick_systems() {
         const bool overworld=m_world_session.settings().dimension=="overworld";
         const bool rainy=overworld&&m_weather.get_weather()==Weather::Rain;
 
-        if(!m_player_ptr->is_alive()||m_game_mode!=Game_Mode::Survival||m_spectator)m_player_burn.clear();
+        const bool survival=m_player_ptr->is_alive()&&m_game_mode==Game_Mode::Survival&&!m_spectator;
+        const bool cactus=m_player_ptr->cactus_pulse(dt,*m_chunk_manager_ptr,survival,contact_due);
+        if(!survival)m_player_burn.clear();
         else {
             const auto& effects=m_player_ptr->effects();
             const auto feet=m_player_ptr->get_position();
@@ -622,6 +889,8 @@ void Game::register_tick_systems() {
                         if(Environment_Damage::doused(*m_chunk_manager_ptr,feet,height,check_rain)){
                             if(m_player_burn.remaining())log_clear("water_or_rain");
                             m_player_burn.clear();
+                        }else if(m_player_burn.remaining()&&Cauldron_Quench::consume(*m_chunk_manager_ptr,feet)){
+                            m_player_burn.clear();log_clear("cauldron");
                         }else{
                             const int rank=contact?m_inventory_ptr->strongest_heat_ward():0;
                             burn_event=m_player_burn.advance(contact,rank);
@@ -632,23 +901,56 @@ void Game::register_tick_systems() {
                     }catch(const std::bad_alloc&){} // no pending hit on incomplete inspection
                 }
             }
-            const int n=contact&&contact_due?contact:burn_event.pulse?1:0;
+            const bool hot_floor=contact_due&&!resistant&&!m_player_ptr->is_crouching()&&m_player_ptr->is_on_ground()&&
+                m_inventory_ptr->equipped_frost_step()==0&&
+                Environment_Damage::magma_body(*m_chunk_manager_ptr,feet,Config::player_width*.5f,height,effects);
+            const bool floor_hit=hot_floor&&!(contact&&contact_due)&&!burn_event.pulse;
+            const int n=contact&&contact_due?contact:burn_event.pulse?1:floor_hit?1:0;
             if(n){
                 const int points=m_inventory_ptr->armor_ward_points(Armor_Wards::Source::Fire);
                 const int damage=m_fire_ward_credit.apply(n,points);
                 const int before=m_player_ptr->get_health();
                 if(damage)m_player_ptr->take_damage(damage);
                 if(std::getenv("OPTICRAFT_CMDFILE"))try{
-                    LOG_INFO(std::string(contact?"[Armor Ward] fire raw=":"[Player Burn] Pulse raw=")+
+                    LOG_INFO(std::string(floor_hit?"[Magma] raw=":contact?"[Armor Ward] fire raw=":"[Player Burn] Pulse raw=")+
                              std::to_string(n)+" damage="+std::to_string(damage)+
                              " points="+std::to_string(points)+" hp="+std::to_string(before)+"->"+std::to_string(m_player_ptr->get_health()));
+                }catch(...){}
+            }
+            if(!n&&cactus){
+                const int before=m_player_ptr->get_health();
+                m_player_ptr->take_damage(1);
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                    LOG_INFO("[Cactus] hp="+std::to_string(before)+"->"+std::to_string(m_player_ptr->get_health()));
+                }catch(...){}
+            }
+            if(!n&&!cactus&&m_tick.current_tick()%Suffocation::player_period==0&&
+               Suffocation::resident_head(*m_chunk_manager_ptr,feet+glm::vec3(0,m_player_ptr->get_eye_height(),0),
+                                         Config::player_width*.5f)){
+                const int before=m_player_ptr->get_health();
+                m_player_ptr->take_damage(1);
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                    LOG_INFO("[Suffocation] hp="+std::to_string(before)+"->"+std::to_string(m_player_ptr->get_health()));
                 }catch(...){}
             }
             if(burn_event.expired)log_clear("expired");
         }
         if(!contact_due)return;
-        m_mobs.damage_environment(m_player_ptr->get_position(),*m_chunk_manager_ptr,*m_dropped_items_ptr,rainy);
-        if(overworld)m_villages.damage_environment(m_player_ptr->get_position(),*m_chunk_manager_ptr,rainy);
+        std::optional<Entity_Cramming::Snapshot> crowd;
+        if(max_entity_cramming())try{
+            crowd.emplace(max_entity_cramming(),m_player_ptr->get_position());
+            m_mobs.append_cramming_bodies(*crowd,*m_chunk_manager_ptr);
+            if(overworld)m_villages.append_cramming_bodies(*crowd,*m_chunk_manager_ptr);
+            if(survival&&m_player_ptr->is_alive()&&!m_mobs.is_riding()&&!m_row_boats.ridden()&&!m_rail_carts.ridden())
+                crowd->add(m_player_ptr.get(),m_player_ptr->get_position(),Config::player_width*.5f,m_player_ptr->get_height(),*m_chunk_manager_ptr);
+            crowd->finish();
+        }catch(const std::bad_alloc&){crowd.reset();}
+        if(crowd&&crowd->crowded(m_player_ptr.get())){
+            const int before=m_player_ptr->get_health();m_player_ptr->take_damage(Entity_Cramming::damage);
+            if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Cramming] player "+std::to_string(before)+"->"+std::to_string(m_player_ptr->get_health()));
+        }
+        m_mobs.damage_environment(m_player_ptr->get_position(),*m_chunk_manager_ptr,*m_dropped_items_ptr,rainy,game_rule(World_Game_Rules::Rule::Mob_Loot),crowd?&*crowd:nullptr);
+        if(overworld)m_villages.damage_environment(m_player_ptr->get_position(),*m_chunk_manager_ptr,rainy,crowd?&*crowd:nullptr);
         // Nearby flames are enumerated only for audio; damage is sampled once per body.
         unsigned audible=0;
         m_fire.for_each_near(m_player_ptr->get_position(), 16.f, 16,
@@ -658,7 +960,7 @@ void Game::register_tick_systems() {
     });
     m_tick.add("mobs", Phase::Simulate, 20, [this](float dt) {
         OC_ZONE("Tick::mobs");
-        apply_mob_result(m_mobs.update_tick(dt, mob_view(), *m_chunk_manager_ptr, *m_dropped_items_ptr));
+        apply_mob_result(m_mobs.update_tick(dt, mob_view(), *m_chunk_manager_ptr, *m_dropped_items_ptr,m_crops_ptr.get()));
     });
     m_tick.add("villages", Phase::Simulate, 24, [this](float dt) {
         if (m_world_session.settings().dimension != "overworld" || m_portal_transit.landing()) return;
@@ -667,18 +969,23 @@ void Game::register_tick_systems() {
             auto watch=m_mobs.update_village_watch(mob_view(),m_villages,*m_chunk_manager_ptr);
             if(watch.village_watch_cue!=Village_Watch_Cue::None||watch.audio_count)apply_mob_result(watch);
         }
-        if(const auto turned=m_mobs.zombies_contact_villagers(m_villages,*m_chunk_manager_ptr,m_player_ptr->get_position())){
+        if(const auto turned=m_mobs.zombies_contact_villagers(m_villages,*m_chunk_manager_ptr,m_player_ptr->get_position(),get_difficulty())){
             if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Villager Curse] Turned");
             push_chat_message(tr("villager.curse.turned"));
         }
         const auto hostiles=m_mobs.hostile_positions();
+        m_villages.set_trade_day(m_day_night_cycle.get_day_count(),m_day_night_cycle.get_normalized_time());
         const auto village_result=m_villages.tick(dt,m_player_ptr->get_position(),
             m_day_night_cycle.get_normalized_time()>=Config::night_start_normalized,
             *m_chunk_manager_ptr,m_mobs.navigation(),hostiles,
             [this](const glm::vec3& from,float radius,float damage) {
                 return m_mobs.damage_hostile_near(from,radius,damage,*m_dropped_items_ptr);
             },m_player_ptr->effects().visibility_factor(),m_crops_ptr.get(),
-            m_game_mode==Game_Mode::Survival&&!m_spectator&&m_player_ptr->is_alive());
+            m_game_mode==Game_Mode::Survival&&!m_spectator&&m_player_ptr->is_alive()&&!Difficulty_Rules::is_peaceful(get_difficulty()),m_weather.thundering(),game_rule(World_Game_Rules::Rule::Mob_Griefing));
+        if(m_dropped_items_ptr){
+            if(game_rule(World_Game_Rules::Rule::Mob_Griefing))m_villages.collect_food(m_player_ptr->get_position(),*m_chunk_manager_ptr,*m_dropped_items_ptr);
+            m_villages.collect_guardian_rewards(*m_chunk_manager_ptr,*m_dropped_items_ptr,game_rule(World_Game_Rules::Rule::Mob_Loot));
+        }
         if(village_result.paid_recovered&&milestone_actor_active())award_advancement(Advancements::Id::Alchemy_Cure);
         if(village_result.recovered){
             if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Villager Curse] Recovered");
@@ -698,10 +1005,14 @@ void Game::register_tick_systems() {
     m_tick.add("crops", Phase::Simulate, 30, [this](float dt) {
         OC_ZONE("Tick::crops");
         if (!m_crops_ptr) return;
+        const float growth=World_Game_Rules::growth_scale(random_tick_speed());
+        m_crops_ptr->discover_stack_plants(dt,*m_chunk_manager_ptr,glm::ivec3(glm::floor(m_player_ptr->get_position())),growth);
         std::vector<glm::ivec3> changed_blocks;
         m_crops_ptr->update(dt, *m_chunk_manager_ptr, changed_blocks,
             m_world_session.settings().dimension=="overworld" && m_weather.get_weather()==Weather::Rain,
-            [this](glm::ivec3 p){return m_player_ptr->intersects_block_aabb(p.x,p.y,p.z);});
+            [this](glm::ivec3 p){return m_player_ptr->intersects_block_aabb(p.x,p.y,p.z);},growth);
+        if(m_dropped_items_ptr)m_crops_ptr->tick_stack_plants(dt,*m_chunk_manager_ptr,*m_dropped_items_ptr,changed_blocks,growth);
+        if(m_dropped_items_ptr)m_crops_ptr->tick_leaf_decay(dt*growth,*m_chunk_manager_ptr,*m_dropped_items_ptr,changed_blocks);
         for (const glm::ivec3& pos : changed_blocks) {
             invalidate_block_mesh(pos.x, pos.y, pos.z, *m_chunk_manager_ptr, *m_renderer_ptr);
         }
@@ -710,26 +1021,34 @@ void Game::register_tick_systems() {
         OC_ZONE("Tick::saplings");
         if (!m_saplings_ptr) return;
         std::vector<glm::ivec3> changed_blocks;
-        m_saplings_ptr->update(dt, *m_chunk_manager_ptr, changed_blocks);
+        m_saplings_ptr->update(dt*World_Game_Rules::growth_scale(random_tick_speed()), *m_chunk_manager_ptr, changed_blocks);
         for (const glm::ivec3& pos : changed_blocks) {
             invalidate_block_mesh(pos.x, pos.y, pos.z, *m_chunk_manager_ptr, *m_renderer_ptr);
         }
     });
     // Медная логика: медно-тики, поиск узлов вокруг игрока (раз в секунду), обновление мешей.
     m_tick.add("copper_logic", Phase::Simulate, 37, [this](float dt) { tick_copper_logic(dt); });
+    m_tick.add("armor_stand_gravity",Phase::Simulate,38,[this](float dt){
+        if(m_chunk_manager_ptr&&!m_portal_transit.landing())
+            m_armor_stands.tick_gravity(dt,*m_chunk_manager_ptr);
+    });
     m_tick.add("falling_blocks", Phase::Simulate, 36, [this](float) {
         OC_ZONE("Tick::falling_blocks");
         const glm::ivec3 around(glm::floor(m_player_ptr->get_position()));
         auto read=[this](glm::ivec3 p)->std::optional<Falling_Blocks::Cell>{
             if(p.y<Config::world_min_y||p.y>Config::world_max_y)return {};
             const auto c=m_chunk_manager_ptr->get_chunk_coords_for_world(p.x,p.y,p.z);
-            if(!m_chunk_manager_ptr->get_chunk(c.x,c.y,c.z))return {};
-            return Falling_Blocks::Cell{m_chunk_manager_ptr->get_block_world(p.x,p.y,p.z),
-                                         m_chunk_manager_ptr->get_block_meta_world(p.x,p.y,p.z)};
+            const auto* chunk=m_chunk_manager_ptr->get_chunk(c.x,c.y,c.z);
+            if(!chunk)return {};
+            const auto local=p-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            return Falling_Blocks::Cell{chunk->get_block(local.x,local.y,local.z),
+                                         chunk->get_meta(local.x,local.y,local.z)};
         };
         auto move=[this](glm::ivec3 from,glm::ivec3 to,Falling_Blocks::Cell top,Falling_Blocks::Cell bottom){
             // The simulation runs on the game tick thread; the chunk manager
             // marks remeshing itself and retains existing GPU COW generations.
+            if(Anvil_Wear::is_anvil(top.type))
+                return m_chunk_manager_ptr->move_gravity_anvil_world(from,to,top.type,top.meta,bottom.type,bottom.meta);
             if(!m_chunk_manager_ptr->set_block_world(to.x,to.y,to.z,top.type,top.meta))return false;
             const bool concrete=static_cast<Block_ID>(top.type)>=Color_Workshop::concrete_first&&
                 static_cast<Block_ID>(top.type)<Color_Workshop::concrete_first+Color_Workshop::colors;
@@ -740,24 +1059,87 @@ void Game::register_tick_systems() {
             }
             return true;
         };
-        m_falling_blocks.tick(around,read,move,[this](glm::ivec3 p,Block_Types hardened){
+        const bool trace=std::getenv("OPTICRAFT_GRAVITY_TRACE")!=nullptr;
+        const auto start=trace?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+        const auto moved=m_chunk_manager_ptr->with_granular_updates([&]{
+        return m_falling_blocks.tick(around,read,move,[this](glm::ivec3 p,Block_Types hardened){
             return m_chunk_manager_ptr->set_block_world(p.x,p.y,p.z,hardened,0);
-        },[&](glm::ivec3 p,Falling_Blocks::Cell banner){
-            auto support=read(p+Banner_Rules::support(banner.meta));
+        },[&](glm::ivec3 p,Falling_Blocks::Cell attachment){
+            auto support=read(p+(Trophy_Head::is_head(attachment.type)
+                ?Trophy_Head::support(attachment.meta):Banner_Rules::support(attachment.meta)));
             if(!support)return false; // an unstreamed support is not air
             const auto& props=get_block_props(support->type);
             if(props.is_solid&&props.shape==Block_Shape::None)return false;
             std::function<void()> publish;
-            if(!m_dropped_items_ptr->prepare_mob_drop(glm::vec3(p)+glm::vec3(.5f),Item_Stack{banner.type,1},publish)
+            if(!m_dropped_items_ptr->prepare_tile_drop(glm::vec3(p)+glm::vec3(.5f),Item_Stack{attachment.type,1},publish)
                 ||!m_chunk_manager_ptr->set_plant_block_world(p,Block_Types::Air,0))return false;
             publish();return true;
-        },[this](glm::ivec3 p,Falling_Blocks::Cell support){
+        },[this](glm::ivec3 p,Falling_Blocks::Cell support,Falling_Blocks::Cell landed,unsigned distance){
+            if(Anvil_Wear::is_anvil(landed.type)&&distance){
+                auto& chunks=*m_chunk_manager_ptr;
+                if(const int raw=Anvil_Wear::impact_damage(distance);raw>0&&m_game_mode==Game_Mode::Survival&&
+                   !m_spectator&&m_player_ptr->is_alive()&&m_player_ptr->intersects_block_aabb(p.x,p.y,p.z)){
+                    const auto head=m_inventory_ptr->get_armor_slot(0);
+                    const auto& props=get_block_props(head.type);
+                    const bool protected_head=!head.is_empty()&&props.armor_slot==Armor_Slot::Head&&props.max_durability>0;
+                    const int before=m_player_ptr->get_health();
+                    m_player_ptr->take_damage(protected_head?Anvil_Wear::helmet_damage(raw):raw);
+                    if(protected_head)m_inventory_ptr->damage_armor_piece(0,raw);
+                    if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Anvil fall] impact distance="+std::to_string(distance)+
+                        " hp="+std::to_string(before)+"->"+std::to_string(m_player_ptr->get_health()));
+                }
+                if(const int raw=Anvil_Wear::impact_damage(distance);raw>0){
+                    const unsigned hits=(m_dropped_items_ptr?m_mobs.damage_by_anvil(p,raw,*m_dropped_items_ptr,game_rule(World_Game_Rules::Rule::Mob_Loot),m_chunk_manager_ptr.get()):0u)+
+                        m_villages.damage_by_anvil(p,raw);
+                    if(hits&&std::getenv("OPTICRAFT_CMDFILE"))
+                        LOG_INFO("[Anvil fall] mobs="+std::to_string(hits)+" damage="+std::to_string(raw));
+                }
+                // Stable smoke overrides are diagnostic-only; ordinary landings
+                // draw independently of renderer and the player's game mode.
+                unsigned roll=100;
+                if(std::getenv("OPTICRAFT_CMDFILE"))if(const char* value=std::getenv("OPTICRAFT_ANVIL_FALL_WEAR_SMOKE")){
+                    const std::string_view text(value);unsigned parsed=100;
+                    auto r=std::from_chars(text.data(),text.data()+text.size(),parsed);
+                    if(r.ec==std::errc{}&&r.ptr==text.data()+text.size()&&parsed<100)roll=parsed;
+                }
+                if(roll==100){static thread_local std::mt19937 rng([]{
+                    auto seed=std::uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+                    try{seed^=std::random_device{}();}catch(...){}
+                    return seed;
+                }());roll=std::uniform_int_distribution<unsigned>(0,99)(rng);}
+                if(Anvil_Wear::wears_on_landing(distance,roll)){
+                    auto* entity=chunks.get_block_entity(p.x,p.y,p.z);
+                    const auto spill=glm::vec3(p)+glm::vec3(.5f,.6f,.5f);
+                    if(chunks.advance_anvil_wear_world(p,entity,landed.type,[&](std::span<const Item_Stack> items,std::function<void()>& publish){
+                        return m_dropped_items_ptr&&m_dropped_items_ptr->prepare_stack_batch(items,spill,{0,0,0},.25f,publish);
+                    })&&std::getenv("OPTICRAFT_CMDFILE"))
+                        LOG_INFO("[Anvil fall] wear distance="+std::to_string(distance)+" type="+std::to_string(unsigned(landed.type))+
+                                 " next="+std::to_string(unsigned(Anvil_Wear::advanced(landed.type))));
+                }
+            }
             if(!m_logic.has_echo_sensors()||Echo_Sensor::wool(support.type))return;
             try{
                 const auto world=make_chunk_world(*m_chunk_manager_ptr);
                 m_logic.notify_landing_vibration(world,glm::vec3(p)+glm::vec3(.5f));
             }catch(const std::bad_alloc&){} // эхо не отменяет падение блока
+        },[this](glm::ivec3 p,Falling_Blocks::Cell material,Falling_Blocks::Cell support){
+            using Result=Falling_Blocks::Weak_Landing;
+            if(!Falling_Support::weak(support.type,support.meta))return Result::NotApplicable;
+            std::function<void()> publish;
+            if(!m_dropped_items_ptr||
+               !m_dropped_items_ptr->prepare_tile_drop(glm::vec3(p)+glm::vec3(.5f),Item_Stack{material.type,1},publish)||
+               !m_chunk_manager_ptr->set_plant_block_world(p,Block_Types::Air,0))return Result::Retry;
+            publish();
+            if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                LOG_INFO("[Gravity] Weak landing "+std::to_string(p.x)+","+std::to_string(p.y)+","+std::to_string(p.z)+" type="+std::to_string(unsigned(material.type)));
+            }catch(...){}
+            return Result::Dropped;
         });
+        });
+        if(trace&&moved){
+            const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+            LOG_INFO("[Gravity] tick="+std::to_string(m_tick.current_tick())+" moves="+std::to_string(moved)+" us="+std::to_string(us));
+        }
     });
     m_tick.add("item_frame_support",Phase::Simulate,37,[this](float){tick_item_frame_support();});
     m_tick.add("tnt", Phase::Simulate, 38, [this](float) {
@@ -785,6 +1167,15 @@ void Game::register_tick_systems() {
             return below;
         });
     });
+    m_tick.add("dynamite_cart",Phase::Simulate,39,[this](float){
+        // Reuse the game's existing resident-only blast transaction.
+        m_rail_carts.tick_blasts([this](glm::ivec3 p){return inspect_block_at(p.x,p.y,p.z);},
+            [this](glm::ivec3 p){
+                if(!detonate(p,4.f,14.f,Blast_Source::Stock_Queued))return false;
+                if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Dynamite Cart] Detonated");
+                return true;
+            });
+    });
     m_tick.add("dropped_items", Phase::Simulate, 40, [this](float dt) {
         OC_ZONE("Tick::dropped_items");
         // Подбирать предметы можно только в Survival и пока жив.
@@ -798,7 +1189,15 @@ void Game::register_tick_systems() {
             player_pos,
             m_player_ptr->get_height(),
             (!m_spectator && m_player_ptr->is_alive()) ? m_inventory_ptr.get() : nullptr,
-            [this,&aimed_projectile](glm::vec3 start,glm::vec3 dir,float reach,bool guardian) {if(guardian)return m_mobs.trace_guardian_shot(start,dir,reach);aimed_projectile=true;const float mob=m_mobs.aim(start,dir,reach),v=m_world_session.settings().dimension=="overworld"?m_villages.aim(start,dir,reach):-1.f;return mob<0.f?v:v<0.f?mob:std::min(mob,v);});
+            [this,&aimed_projectile](glm::vec3 start,glm::vec3 dir,float reach,bool guardian) {if(guardian)return m_mobs.trace_guardian_shot(start,dir,reach);aimed_projectile=true;const float mob=m_mobs.aim(start,dir,reach),v=m_world_session.settings().dimension=="overworld"?m_villages.aim(start,dir,reach):-1.f;return mob<0.f?v:v<0.f?mob:std::min(mob,v);},
+            [this](glm::vec3 start,glm::vec3 dir,float reach,uint64_t owner){
+                auto best=m_mobs.trace_archer_arrow(start,dir,reach,owner);
+                if(m_world_session.settings().dimension=="overworld"){
+                    const auto village=m_villages.trace_archer_arrow(start,dir,best.target?best.distance:reach);
+                    if(village.target&&(!best.target||village.distance<best.distance))best=village;
+                }
+                return best;
+            });
 
         if(m_dropped_items_ptr->take_xp_sound())m_audio.play(m_inventory_ptr->xp_level()>xp_before?Audio::Sound::LevelUp:Audio::Sound::Experience,glm::vec3(0),.65f,3,true);
         if(m_dropped_items_ptr->take_pickup_sound())m_audio.play(Audio::Sound::Pickup,glm::vec3(0),.58f,2,true);
@@ -812,7 +1211,10 @@ Mob_Player_View Game::mob_view() const {
     Mob_Player_View view;
     const bool vulkan=simulation_owns_view()?m_simulation_step_view.vulkan:is_vulkan_renderer();
     view.spawn_radius = static_cast<float>(Visual_Render_Distance::interactive(m_options.render_distance,vulkan) * Config::chunk_size) * 2.0f / 3.0f;
-    view.difficulty = m_options.difficulty;
+    view.difficulty = get_difficulty();
+    view.natural_spawning=game_rule(World_Game_Rules::Rule::Mob_Spawning);
+    view.mob_griefing=game_rule(World_Game_Rules::Rule::Mob_Griefing);
+    view.mob_loot=game_rule(World_Game_Rules::Rule::Mob_Loot);
     view.position = m_player_ptr->get_position();
     view.eye_height = m_player_ptr->get_eye_height();
     view.alive = m_player_ptr->is_alive();
@@ -822,6 +1224,10 @@ Mob_Player_View Game::mob_view() const {
         !m_player_ptr->is_flying() && !m_player_ptr->is_gliding() &&
         !m_world_session.transition().pending() && !m_portal_transit.landing();
     view.can_mount_pig=land_controls;
+    view.bird_shoulders_allowed=!m_spectator&&view.alive&&m_player_ptr->is_on_ground()&&
+        !m_player_ptr->is_in_liquid()&&!m_player_ptr->is_flying()&&!m_player_ptr->is_gliding()&&
+        !m_player_ptr->is_crouching()&&!m_mobs.is_riding()&&!m_row_boats.ridden()&&!m_rail_carts.ridden()&&
+        !m_world_session.transition().pending()&&!m_portal_transit.landing();
     view.pig_guidance = m_mobs.riding_pig() && land_controls && m_tick_player_actions &&
         !is_container_open() && m_inventory_ptr->get_selected_block()==Block_Types::Root_Guide;
     view.caravan_limit=m_options.pack_caravan_limit;
@@ -835,6 +1241,10 @@ Mob_Player_View Game::mob_view() const {
     }
     const auto& effects=m_player_ptr->effects();
     view.melee_strength=effects.melee_modifier();
+    view.health=m_player_ptr->get_health();
+    view.slowed=effects.has(Status_Effect::Slowness);
+    view.poisoned=effects.has(Status_Effect::Poison);
+    view.weakened=effects.has(Status_Effect::Weakness);
     for(const auto& effect:effects.slots())if(effect.effect==Status_Effect::Reef_Pressure){
         view.reef_pressure_active=true;
         view.reef_pressure_remaining=effect.remaining;
@@ -865,6 +1275,24 @@ Mob_Blocked_Fn Game::mob_blocked_fn() const {
 
 // Применяет результат Mobs_Update к игроку, камере, блок-взаимодействию и инвентарю.
 void Game::apply_mob_result(const Mob_Result& result) {
+    if(result.hunted_species&&milestone_actor_active()){
+        award_advancement(Advancements::Id::Hunt_First);
+        m_advancements.record_hunting(result.hunted_species);
+        award_advancement(Advancements::Id::Hunt_All);
+    }
+    if((result.tamed_animal||result.bred_species)&&milestone_actor_active()){
+        if(result.tamed_animal)award_advancement(Advancements::Id::Tame_Animal);
+        if(result.bred_species){
+            award_advancement(Advancements::Id::Breed_Animal);
+            m_advancements.record_breeding(result.bred_species);
+            award_advancement(Advancements::Id::Breed_All);
+        }
+    }
+    if(m_chunk_manager_ptr&&m_renderer_ptr)for(unsigned i=0;i<result.rabbit_crop_count;++i){
+        const auto p=result.rabbit_crop_edits[i];invalidate_block_mesh(p.x,p.y,p.z,*m_chunk_manager_ptr,*m_renderer_ptr);
+    }
+    if(m_chunk_manager_ptr&&m_renderer_ptr)for(const auto& p:result.trampled_crop_edits)
+        invalidate_block_mesh(p.x,p.y,p.z,*m_chunk_manager_ptr,*m_renderer_ptr);
     if(result.caravan_broken)push_chat_message(tr("pack_caravan.broken"));
     if(result.cold_family_warning)push_chat_message(tr("cold.aurochs.warning"));
     if(result.village_watch_cue==Village_Watch_Cue::Alarm)push_chat_message(tr("village.watch.alarm"));
@@ -874,7 +1302,7 @@ void Game::apply_mob_result(const Mob_Result& result) {
     // обычная атака врага возвращает только player_damage.
     if (result.cancel_block_actions) m_block_interaction_ptr->cancel_actions();
     if(result.pack_cargo)(void)open_pack_cargo(result.pack_cargo);
-    if(result.hostile_explosion)detonate(*result.hostile_explosion,3.f);
+    if(result.hostile_explosion)detonate(*result.hostile_explosion,3.f,14.f,Blast_Source::Mob);
     if (m_chunk_manager_ptr) for (unsigned i=0;i<result.sun_fire_count;++i) {
         const glm::ivec3 center=glm::floor(result.sun_fire_impacts[i]);
         constexpr std::array<glm::ivec3,5> offsets{{{0,0,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}}};
@@ -913,10 +1341,18 @@ void Game::apply_mob_result(const Mob_Result& result) {
                          " ignited "+std::to_string(lit)+" blocks");
         }
     }
-    if(m_game_mode==Game_Mode::Survival&&!m_spectator&&m_dropped_items_ptr)
-        for(const auto& shot:result.witch_throws)
-            m_dropped_items_ptr->spawn_thrown(Item_Stack{shot.type,1},shot.origin,shot.velocity,
-                                            true,0.f,false,false,shot.arrow_mark);
+    if(!m_spectator&&m_dropped_items_ptr)
+        for(const auto& shot:result.witch_throws){
+            if(m_game_mode!=Game_Mode::Survival&&!shot.aimed_contact)continue;
+            const bool fired=m_dropped_items_ptr->spawn_thrown(Item_Stack{shot.type,1},shot.origin,shot.velocity,
+                                            true,0.f,false,false,shot.arrow_mark,Arrow_Recovery::Normal,Ember_Arrow::Shot::None,false,shot.archer_owner);
+            if(fired&&shot.archer_owner&&std::getenv("OPTICRAFT_CMDFILE")){
+                LOG_INFO("[Archer Arrow] launch "+std::to_string(shot.archer_owner)+" at "+std::to_string(shot.origin.x)+" "+std::to_string(shot.origin.y)+" "+std::to_string(shot.origin.z));
+                if(shot.aimed_contact)LOG_INFO("[Mob revenge] Arrow released "+std::to_string(shot.archer_owner)+" toward "+std::to_string(shot.aimed_contact));
+            }
+            if(fired&&shot.type!=Block_Types::Arrow&&std::getenv("OPTICRAFT_CMDFILE"))
+                try{LOG_INFO("[Witch throw] "+std::to_string(unsigned(shot.type)));}catch(...){}
+        }
     if (result.set_player_position) {
         m_player_ptr->set_position(result.player_position);
         if (!simulation_owns_view()) m_camera_ptr->set_position(result.player_position + glm::vec3(0.0f, m_player_ptr->get_eye_height(), 0.0f));
@@ -924,7 +1360,7 @@ void Game::apply_mob_result(const Mob_Result& result) {
     if(m_carrier_cargo && (!m_mobs.riding_slime()||!m_mobs.ridden_cargo()))close_container();
     if (result.set_riding) {m_player_ptr->set_riding(result.riding);m_audio.play(Audio::Sound::Cloth,glm::vec3(0),.55f,2,true);}
     if (result.damage_held_tool && m_inventory_ptr->damage_selected_tool(1))m_audio.play(Audio::Sound::ToolBreak,{},.8f,3,true);
-    for(unsigned i=0;i<result.audio_count;++i){const auto& cue=result.audio[i];m_audio.play(cue.sound,cue.position,cue.gain,cue.priority);}
+    for(unsigned i=0;i<result.audio_count;++i){const auto& cue=result.audio[i];m_audio.play(cue.sound,cue.position,cue.gain,cue.priority,false,cue.pitch);}
     if (result.exhaustion > 0.0f) m_player_ptr->add_exhaustion(result.exhaustion);
     if(result.reef_pressure&&m_game_mode==Game_Mode::Survival&&!m_spectator&&m_player_ptr->is_alive()&&
        !m_player_ptr->effects().has(Status_Effect::Reef_Pressure))try{
@@ -941,7 +1377,7 @@ void Game::apply_mob_result(const Mob_Result& result) {
         const auto feet=m_player_ptr->get_position();
         const auto event=[feet](const Mob_Result::Player_Hit& hit){
             return Combat_Damage{hit.damage,hit.source?std::optional<glm::vec3>(*hit.source-feet):std::nullopt,
-                                 {},hit.affliction,false,false,hit.body_contact};
+                                 {},hit.affliction,false,false,hit.body_contact,hit.axe_strike};
         };
         if(result.player_hits.size()==1)m_tick.events().emit(event(result.player_hits.front()));
         else if(!result.player_hits.empty())m_tick.events().emit_batch(result.player_hits,event);
@@ -951,15 +1387,24 @@ void Game::apply_mob_result(const Mob_Result& result) {
 
 void Game::apply_combat_damage(int raw_damage,std::optional<glm::vec3> toward_attacker,
                                std::optional<Potion_Info> projectile_effect,Melee_Affliction affliction,bool rime_slow,bool physical_arrow,
-                               std::uint64_t body_contact) {
+                               std::uint64_t body_contact,bool axe_strike,std::uint64_t pet_source) {
     if (raw_damage <= 0 || m_game_mode != Game_Mode::Survival || m_spectator || !m_player_ptr->is_alive()) return;
     if(toward_attacker&&m_player_actions.shield().blocks(tick_look_front(),*toward_attacker)){
         const bool off=m_player_actions.shield().hand()==Shield_Guard::Hand::Off;
         const auto guard_item=off?m_inventory_ptr->offhand().type:m_inventory_ptr->get_selected_block();
-        if(guard_item==Block_Types::Banded_Shield){
+        if(Shield_Banner::shield(guard_item)){
             const int wear=Shield_Guard::wear(raw_damage);
             const bool broken=wear>0&&(off?m_inventory_ptr->damage_offhand(wear):m_inventory_ptr->damage_selected_tool(wear));
             if(broken)m_player_actions.reset_shield();
+            if(axe_strike){
+                // The first valid frontal block still succeeds and wears the
+                // shield. A landed axe disables the item class in either hand.
+                m_player_actions.disable_shield_by_axe();
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                    LOG_INFO("[Shield] Axe disabled "+std::to_string(Shield_Guard::axe_disable_ticks)+" ticks");
+                }catch(...){}
+            }
+            if(body_contact&&!physical_arrow)m_mobs.shield_recoil(body_contact,m_player_ptr->get_position());
             award_advancement(Advancements::Id::Guard);
             m_audio.play(broken?Audio::Sound::ToolBreak:Audio::Sound::Metal,{},.75f,4,true);
             if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Shield] Blocked "+std::to_string(raw_damage)+(off?" offhand":" main hand"));
@@ -983,6 +1428,13 @@ void Game::apply_combat_damage(int raw_damage,std::optional<glm::vec3> toward_at
     // A harmful dose shares the accepted hit's damage admission, so it
     // cannot strike a player twice after a life charm has intervened.
     m_player_ptr->take_damage(std::max(damage,1)+std::max(0,-instant_hp));
+    if((body_contact||pet_source)&&m_player_ptr->is_alive()&&
+       (m_player_ptr->get_health()<hp||m_player_ptr->absorption_health()<absorption))
+        m_mobs.focus_pet_target(pet_source?pet_source:body_contact,true);
+    if(axe_strike&&std::getenv("OPTICRAFT_CMDFILE"))try{
+        LOG_INFO("[Shield] Guard axe landed hp="+std::to_string(hp)+"->"+std::to_string(m_player_ptr->get_health())+
+                 " disabled="+std::to_string(m_player_actions.shield().disabled_ticks()));
+    }catch(...){}
     if(physical_arrow&&std::getenv("OPTICRAFT_CMDFILE"))try{
         LOG_INFO("[Armor Ward] projectile raw="+std::to_string(raw_damage)+" damage="+std::to_string(std::max(damage,1))+
                  " points="+std::to_string(specialized)+" hp="+std::to_string(hp)+"->"+std::to_string(m_player_ptr->get_health()));
@@ -999,6 +1451,13 @@ void Game::apply_combat_damage(int raw_damage,std::optional<glm::vec3> toward_at
         if(std::getenv("OPTICRAFT_CMDFILE"))
             LOG_INFO(rime_slow?"[Rime Archer] Slowness applied by arrow":"[Tipped Arrow] Effect applied to player");
     }catch(const std::bad_alloc&){}
+    if(Zombie_Fire_Contact::landed(affliction==Melee_Affliction::Zombie_Fire,m_player_ptr->is_alive(),hp,
+                                m_player_ptr->get_health(),absorption,m_player_ptr->absorption_health(),
+                                m_player_ptr->effects().has(Status_Effect::Fire_Resistance))){
+        m_player_burn.ignite_strike(m_inventory_ptr->strongest_heat_ward());
+        if(std::getenv("OPTICRAFT_CMDFILE")) LOG_INFO("[Zombie Fire] Landed burning melee ticks="+
+            std::to_string(m_player_burn.remaining()));
+    }
     if(Dune_Worn::hunger_landed(affliction==Melee_Affliction::Dune_Hunger,m_player_ptr->is_alive(),hp,m_player_ptr->get_health(),
                               absorption,m_player_ptr->absorption_health()))try{
         m_player_ptr->effects().apply(Status_Effect::Hunger,Dune_Worn::hunger_seconds,0);
@@ -1006,16 +1465,21 @@ void Game::apply_combat_damage(int raw_damage,std::optional<glm::vec3> toward_at
     }catch(const std::bad_alloc&){}
     if(Mine_Spinner::poison_landed(affliction==Melee_Affliction::Mine_Poison,m_player_ptr->is_alive(),hp,
                                   m_player_ptr->get_health(),absorption,m_player_ptr->absorption_health()))try{
-        m_player_ptr->effects().apply(Status_Effect::Poison,Mine_Spinner::poison_seconds,0);
-        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Mine Spinner] Poison applied by melee");
+        const float poison=Mine_Spinner::poison_seconds(get_difficulty());
+        if(poison>0.f)m_player_ptr->effects().apply(Status_Effect::Poison,poison,0);
+        if(std::getenv("OPTICRAFT_CMDFILE")){
+            if(poison>0.f)LOG_INFO("[Mine Spinner] Poison applied by melee");
+            LOG_INFO("[Mine Spinner] Landed poison seconds="+std::to_string(int(poison)));
+        }
     }catch(const std::bad_alloc&){}
     const auto tick=m_tick.current_tick();
     if(Bristle_Ward::contact_accepted(body_contact,m_player_ptr->is_alive(),hp,m_player_ptr->get_health(),
                                      absorption,m_player_ptr->absorption_health())&&m_bristle_ward_gate.ready(tick)){
         if(const auto worn=m_inventory_ptr->strongest_bristle_ward()){
-            if(const auto reflected=m_mobs.retaliate_body_melee(body_contact,worn->rank,m_player_ptr->get_position(),*m_dropped_items_ptr)){
+            if(const auto reflected=m_mobs.retaliate_body_melee(body_contact,worn->rank,m_player_ptr->get_position(),*m_dropped_items_ptr,game_rule(World_Game_Rules::Rule::Mob_Loot))){
                 m_bristle_ward_gate.commit(tick);
                 m_inventory_ptr->wear_bristle_ward(worn->slot);
+                if(reflected->hunted){Mob_Result credited;credited.hunted_species=reflected->hunted;apply_mob_result(credited);}
                 if(std::getenv("OPTICRAFT_CMDFILE"))try{
                     LOG_INFO("[Bristle Ward] rank="+std::to_string(worn->rank)+" slot="+std::to_string(worn->slot)+
                              " hp="+std::to_string(reflected->before)+"->"+std::to_string(reflected->after)+
@@ -1238,8 +1702,9 @@ bool Game::advance_gameplay_simulation(Gameplay_Step_Request step) {
     m_tick.run_frame(step.elapsed);
     sample_simulation_telemetry();
     m_player_model.ensure_loaded();
+    m_player_model.sync_armor(*m_inventory_ptr);
     m_player_model.update(step.presentation_delta, visual_player_pose().feet, glm::degrees(std::atan2(front.x, front.z)),
-                          m_player_ptr->get_horizontal_speed() > 0.3f);
+                          m_player_ptr->get_horizontal_speed() > 0.3f,m_player_ptr->get_height());
     publish_frame_view(step.view, step_time);
     m_ambience.set_listener(m_audio, *m_chunk_manager_ptr, tick_player_eye(), front, up);
     const auto player_pos=m_pending_bed_respawn?Bed_Respawn::focus(m_pending_bed_respawn->anchor):
@@ -1286,19 +1751,45 @@ void Game::tick_beacons(){
     m_chunk_manager_ptr->nearby_expedition_beacons(position,pulses);
     m_beacon_views.clear();
     unsigned mask=0;
+    struct Grant{int amplifier=-1;float seconds=0;};
+    std::array<Grant,Beacon_Logic::choices.size()> grants{};
+    float regeneration=0;
+    unsigned visual_count=0;
     for(const auto& pulse:pulses){
-        if(m_beacon_views.size()<8)m_beacon_views.push_back(pulse.position);
-        if(!Beacon_Logic::in_range(position,pulse.position,pulse.tier))continue;
-        mask|=1u<<pulse.focus;
-        if(pulse.tier==4)mask|=8u;
+        if(visual_count<8){
+            ++visual_count;
+            int band=std::numeric_limits<int>::min();bool resident=false;
+            Beacon_Beam::append(m_beacon_views,pulse.position,Config::world_max_y+1,[&](int y){
+                const auto c=m_chunk_manager_ptr->get_chunk_coords_for_world(pulse.position.x,y,pulse.position.z);
+                if(c.y!=band){band=c.y;resident=m_chunk_manager_ptr->is_chunk_loaded(c.x,c.y,c.z);}
+                // No generator/IO fallback on the simulation thread. Unresident
+                // cells cannot introduce a new colour until their owner arrives.
+                return resident?m_chunk_manager_ptr->get_block_world(pulse.position.x,y,pulse.position.z):Block_Types::Air;
+            });
+        }
+        if(pulse.focus>=Beacon_Logic::choices.size()||!Beacon_Logic::in_range(position,pulse.position,pulse.tier))continue;
+        mask|=Beacon_Logic::effect_mask(pulse.focus);
+        const int level=pulse.upgrade?1:0;const float seconds=Beacon_Logic::effect_seconds(pulse.tier);
+        auto& current=grants[pulse.focus];
+        if(level>current.amplifier||(level==current.amplifier&&seconds>current.seconds))current={level,seconds};
+        if(pulse.regeneration){mask|=Beacon_Logic::regen_mask;regeneration=std::max(regeneration,seconds);}
     }
-    auto& effects=m_player_ptr->effects();
-    for(unsigned i=0;i<Beacon_Logic::choices.size();++i)
-        if(mask&(1u<<i))effects.apply(Beacon_Logic::choices[i],Beacon_Logic::effect_seconds,0);
-    if(mask&8u)effects.apply(Status_Effect::Regeneration,Beacon_Logic::effect_seconds,0);
+    // Beam discovery still updates once per second; only the 80-tick
+    // authoritative power pulse extends the timed status slots.
+    if((m_tick.current_tick()%Beacon_Logic::pulse_ticks)==0u){
+        auto& effects=m_player_ptr->effects();
+        for(unsigned i=0;i<grants.size();++i)if(grants[i].amplifier>=0)
+            effects.apply(Beacon_Logic::choices[i],grants[i].seconds,grants[i].amplifier);
+        if(regeneration>0)effects.apply(Status_Effect::Regeneration,regeneration,0);
+    }
     if(mask!=m_beacon_effect_mask&&std::getenv("OPTICRAFT_CMDFILE"))
         LOG_INFO("[Beacon] Nearby effect mask "+std::to_string(mask));
     m_beacon_effect_mask=mask;
+    if(std::getenv("OPTICRAFT_CMDFILE")&&m_tick.current_tick()%80u==0u&&!m_beacon_views.empty()){
+        std::string info="[Beacon] Beam spans";
+        for(const auto& span:m_beacon_views)info+=" "+std::to_string(span.bottom.y)+":"+std::to_string(span.height)+":"+std::to_string(span.pigment);
+        LOG_INFO(info);
+    }
 }
 void Game::reset_audio_world() {
     m_beacon_views.clear();
@@ -1357,7 +1848,7 @@ void Game::tick_copper_logic(float dt) {
                 living(m_player_ptr->get_position(),Config::player_width*.5f);
             m_mobs.visit_pressure_bodies(living);
             if(m_world_session.settings().dimension=="overworld")m_villages.visit_pressure_bodies(living);
-            for(const auto& stand:m_armor_stands.stands())living(stand.base(),.25f);
+            for(const auto& stand:m_armor_stands.stands())living(stand.base(),Armor_Stands::half_width);
             if(!accepts_items)return;
             if(m_dropped_items_ptr)for(const auto& item:m_dropped_items_ptr->get_items())
                 if(!item.collecting&&!item.shattered)
@@ -1429,6 +1920,7 @@ void Game::tick_copper_logic(float dt) {
             }
             if(tx->valid())m_mobs.stage_piston_entities(*tx,rider,move_rider);
             if(tx->valid()&&m_world_session.settings().dimension=="overworld")m_villages.stage_piston_entities(*tx);
+            if(tx->valid())m_armor_stands.stage_piston_entities(*tx);
             if(tx->valid()&&m_dropped_items_ptr)m_dropped_items_ptr->stage_piston_entities(*tx);
             if(!tx->valid())return false;
             commit=[tx]{tx->commit();};return true;
@@ -1450,11 +1942,32 @@ void Game::tick_copper_logic(float dt) {
                             return !t||*t==Block_Types::Piston_Head||get_block_props(*t).is_solid;
                         });
                 };
-                if(!m_rail_carts.prepare_rail_move(rails,motion,read,staged,seat_clear))return false;
+                const auto resident_clear=[&](uint64_t id,glm::vec3 seat,unsigned heading){
+                    const auto* passenger=m_villages.boat_resident(id);
+                    if(!m_row_boats.available()||!passenger||!passenger->aboard())return false;
+                    const float scale=m_villages.boat_resident_scale(id);
+                    return scale>0.f&&Row_Boats::resident_clear(seat,Rail_Carts::resident_heading(heading),scale,[&](glm::ivec3 q)->std::optional<Row_Boats::Cell>{
+                        const auto t=read(q);if(!t)return {};
+                        const auto& props=get_block_props(*t);
+                        return Row_Boats::Cell{*t,0,props.is_solid||*t==Block_Types::Piston_Head,props.shape==Block_Shape::None};
+                    });
+                };
+                const auto animal_clear=[&](uint64_t id,glm::vec3 seat,unsigned heading){
+                    if(!m_row_boats.animal_token_allocated(id)||!m_mobs.boat_animals_ready())return false;
+                    const auto shape=m_mobs.boat_animal(id);if(!shape||!shape->cart_pose_ready)return false;
+                    if(shape->humanoid)seat-=glm::vec3(Rail_Carts::directions[heading&3u])*.16f;
+                    return Row_Boats::body_clear(seat,{-shape->radius,0,-shape->radius},{shape->radius,shape->height,shape->radius},
+                        [&](glm::ivec3 q)->std::optional<Row_Boats::Cell>{
+                            const auto t=read(q);if(!t)return {};const auto& props=get_block_props(*t);
+                            return Row_Boats::Cell{*t,0,props.is_solid||*t==Block_Types::Piston_Head,props.shape==Block_Shape::None};
+                        });
+                };
+                if(!m_rail_carts.prepare_rail_move(rails,motion,read,staged,seat_clear,resident_clear,animal_clear))return false;
                 std::optional<glm::vec3> rider_seat;
                 for(const auto& move:staged)if(move.ridden)rider_seat=move.seat();
                 if(!staged.empty())commit=[this,moved=std::move(staged),rider_seat]{
                     m_rail_carts.commit_rail_move(moved);
+                    refresh_rail_cart_residents(false);
                     if(rider_seat)m_player_ptr->set_position(*rider_seat);
                 };
                 rider_staged=rider_seat.has_value();
@@ -1468,7 +1981,7 @@ void Game::tick_copper_logic(float dt) {
             const auto collect_loose=[&](glm::ivec3 p,Block_Entity& entity){
                 if(!m_dropped_items_ptr)return false;
                 if(!hopper_index)hopper_index=m_dropped_items_ptr->hopper_index();
-                return m_dropped_items_ptr->collect_hopper(p,entity,*hopper_index);
+                return m_dropped_items_ptr->collect_hopper(p,entity,*hopper_index,m_chunk_manager_ptr.get());
             };
             // Index once for this tick; stationary hoppers keep their ordinary
             // ordering, powered lock and cooldown when pulling from a cart.
@@ -1511,12 +2024,12 @@ void Game::tick_copper_logic(float dt) {
                 m_rail_carts.cargo_changed();
                 return true;
             });
-            m_rail_carts.collect(read,[&](glm::ivec3 p,Block_Entity& dst){
+            m_rail_carts.collect(read,[&](glm::ivec3 p,Rail_Carts::Cart& cart){
+                auto& dst=*cart.cargo;
                 try{
                     const auto above=p+glm::ivec3(0,1,0);
                     const auto block=read(above);
-                    if(!block)return false;
-                    const auto type=block_entity_type_for(*block);
+                    const auto type=block?block_entity_type_for(*block):Block_Entity_Type::None;
                     if(Hopper::storage(type)||type==Block_Entity_Type::Furnace||type==Block_Entity_Type::Infusion_Station){
                         if(auto* src=chunks.get_block_entity(above.x,above.y,above.z);src&&src->type==type){
                             auto* first=src;
@@ -1548,7 +2061,9 @@ void Game::tick_copper_logic(float dt) {
                             }
                         }
                     }
-                    return !get_block_props(*block).is_solid&&collect_loose(p,dst);
+                    if(!m_dropped_items_ptr)return false;
+                    if(!hopper_index)hopper_index=m_dropped_items_ptr->hopper_index();
+                    return m_dropped_items_ptr->collect_cart_hopper(cart.position(),dst,*hopper_index,m_chunk_manager_ptr.get());
                 }catch(const std::bad_alloc&){return false;}
             });
         };
@@ -1659,6 +2174,71 @@ void Game::tick_copper_logic(float dt) {
             if(target.y<Config::world_min_y||target.y>Config::world_max_y)return true;
             if(!logic_world.loaded(target.x,target.y,target.z))return false;
             const auto target_type=chunks.get_block_world(target.x,target.y,target.z);
+            // Creative boss eggs retain the existing item ejection route:
+            // an automatic pulse must not bypass their dedicated encounters.
+            const auto boss_egg=[&]{
+                using B=Block_Types;
+                return stack.type==B::Stone_Colossus_Spawn_Egg||stack.type==B::Shadow_Stalker_Spawn_Egg||
+                       stack.type==B::Knight_Spawn_Egg||stack.type==B::Moon_Princess_Spawn_Egg||stack.type==B::Sun_Princess_Spawn_Egg;
+            };
+            if(t==Block_Types::Copper_Dispenser&&stack.type==Fauna_Egg_Items::villager){
+                if(m_world_session.settings().dimension!="overworld"){click(.4f);return true;}
+                const auto feet=glm::vec3(target)+glm::vec3(.5f,0,.5f)+glm::vec3(float(d.x)*.35f,0,float(d.z)*.35f);
+                if(!m_villages.spawn_egg_resident(feet,chunks)){click(.4f);return true;}
+                if(--stack.count<=0)stack={};
+                click(.6f);
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{LOG_INFO("[Villager egg] Dispenser spawn");}catch(...){}
+                return true;
+            }
+            if(t==Block_Types::Copper_Dispenser&&Mobs_Update::is_spawn_egg(stack.type)&&!boss_egg()){
+                const glm::ivec3 head=target+glm::ivec3(0,1,0);
+                if(head.y>Config::world_max_y){click(.4f);return true;}
+                if(!logic_world.loaded(head.x,head.y,head.z))return false;
+                if(get_block_props(target_type).is_solid||get_block_props(chunks.get_block_world(head.x,head.y,head.z)).is_solid){
+                    click(.4f);
+                    if(std::getenv("OPTICRAFT_CMDFILE"))try{LOG_INFO("[Dispenser egg] Blocked "+std::to_string(p.x)+" "+std::to_string(p.y)+" "+std::to_string(p.z));}catch(...){}
+                    return true;
+                }
+                // Move horizontally clear of the nozzle, preserving exact
+                // floor height and each species' ordinary spawn admission.
+                const auto feet=glm::vec3(target)+glm::vec3(.5f,0,.5f)+glm::vec3(float(d.x)*.35f,0,float(d.z)*.35f);
+                const auto type=stack.type;
+                try {
+                    if(!m_mobs.spawn_from_egg(type,feet,chunks)){click(.4f);return true;}
+                }catch(const std::bad_alloc&){return false;}
+                if(--stack.count<=0)stack={};
+                click(.6f);
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                    LOG_INFO("[Dispenser egg] Spawn "+std::to_string(unsigned(type))+" "+
+                        std::to_string(p.x)+" "+std::to_string(p.y)+" "+std::to_string(p.z));
+                }catch(...){}
+                return true;
+            }
+            if(t==Block_Types::Copper_Dispenser)if(const auto tone=Festival_Light::tone_for(stack.type)){
+                namespace F=Festival_Light;
+                // Festival lights rise vertically from the actual outlet. The
+                // same fixed event owner handles manual and automatic lights.
+                const glm::vec3 origin=glm::vec3(target)+glm::vec3(.5f,.15f,.5f);
+                const auto tick=m_tick.current_tick();
+                const auto outcome=m_festival_lights.launch(*tone,origin,tick,[&](glm::vec3 start){
+                    return F::clear_column(start,Config::world_min_y,Config::world_max_y,[&](int x,int y,int z){
+                        return logic_world.loaded(x,y,z)&&chunks.get_loaded_block_world(x,y,z)==Block_Types::Air;
+                    });
+                },[&]() noexcept{
+                    if(stack.is_empty())return false;
+                    if(--stack.count<=0)stack={};
+                    return true;
+                },true);
+                if(outcome==F::Result::Busy||outcome==F::Result::Aborted)return false;
+                click(outcome==F::Result::Launched?.6f:.4f);
+                if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                    if(outcome==F::Result::Launched)
+                        LOG_INFO(std::string("[Festival] Dispenser launch ")+F::tone_name(*tone)+" "+
+                            std::to_string(p.x)+" "+std::to_string(p.y)+" "+std::to_string(p.z)+" tick="+std::to_string(tick));
+                    else LOG_INFO("[Festival] Dispenser blocked "+std::to_string(p.x)+" "+std::to_string(p.y)+" "+std::to_string(p.z));
+                }catch(...){}
+                return true;
+            }
             if(t==Block_Types::Copper_Dispenser&&stack.type==Block_Types::Carved_Pumpkin){
                 const auto result=try_assemble_guardian(target,p);
                 if(result==Guardian_Assembly_Result::Retry)return false;
@@ -1709,11 +2289,57 @@ void Game::tick_copper_logic(float dt) {
             }
             if(t==Block_Types::Copper_Dispenser&&stack.type==Block_Types::Shears){
                 if(!m_dropped_items_ptr)return false;
-                const auto result=m_mobs.shear_at_dispenser(target,stack,*m_dropped_items_ptr);
-                if(result==Mobs_Update::Shear_Result::Applied)click(.6f);
-                return result!=Mobs_Update::Shear_Result::Retry;
+                const auto result=m_mobs.shear_at_dispenser(target,stack,*m_dropped_items_ptr,&chunks);
+                if(result==Mobs_Update::Shear_Result::Applied){click(.6f);return true;}
+                if(result==Mobs_Update::Shear_Result::Retry)return false;
+                if(m_world_session.settings().dimension=="overworld"){
+                    using R=Village_System::Dispenser_Mask_Result;
+                    const auto mask=m_villages.shear_snow_guardian_at_dispenser(target,stack,*m_dropped_items_ptr);
+                    if(mask==R::Applied){
+                        click(.6f);
+                        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Snow Guardian] Dispenser mask removed");
+                    }
+                    return mask!=R::Retry;
+                }
+                return true;
             }
             if(t==Block_Types::Copper_Dispenser&&stack.type==Block_Types::Bone_Meal){
+                using Flower_Action=Double_Flower::Fertilizer_Action;
+                const auto flower=Double_Flower::fertilizer_plan(target,target_type,[&](glm::ivec3 q)->std::optional<Block_Types>{
+                    if(!logic_world.loaded(q.x,q.y,q.z))return {};
+                    return chunks.get_block_world(q.x,q.y,q.z);
+                });
+                if(flower.action!=Flower_Action::Not_Applicable){
+                    if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                        LOG_INFO("[Flower fertilizer plan] "+std::to_string(p.x)+" "+std::to_string(p.y)+" "+std::to_string(p.z)+" action="+std::to_string(unsigned(flower.action)));
+                    }catch(...){}
+                    if(flower.action==Flower_Action::Retry)return false;
+                    if(flower.action==Flower_Action::Blocked){click(.4f);return true;}
+                    try{
+                        if(flower.action==Flower_Action::Grow){
+                            std::vector<glm::ivec3> changed;
+                            if(!chunks.set_structure_blocks_world({{flower.base,flower.lower},
+                                {flower.base+glm::ivec3(0,1,0),Double_Flower::other(flower.lower)}},changed))return false;
+                        }else{
+                            if(!m_dropped_items_ptr)return false;
+                            std::function<void()> publish;
+                            if(!m_dropped_items_ptr->prepare_mob_drop(glm::vec3(target)+glm::vec3(.5f),{flower.lower,1},publish))return false;
+                            publish();
+                        }
+                    }catch(const std::bad_alloc&){return false;}
+                    if(--stack.count<=0)stack={};
+                    click(.6f);
+                    if(std::getenv("OPTICRAFT_CMDFILE"))try{
+                        LOG_INFO("[Flower fertilizer] "+std::to_string(p.x)+" "+std::to_string(p.y)+" "+std::to_string(p.z));
+                    }catch(...){}
+                    return true;
+                }
+                if(Mushroom_Growth::small(target_type)){
+                    if(Mushroom_Growth::grow(chunks,target,[&](glm::ivec3 q){return m_player_ptr->intersects_block_aabb(q.x,q.y,q.z);})){
+                        if(--stack.count<=0)stack={};click(.6f);
+                    }
+                    return true;
+                }
                 if (target_type==Block_Types::Grass) {
                     const auto outcome=Grass_Bonemeal::dispense(chunks,target,stack);
                     if (outcome==Grass_Bonemeal::Result::Retry) return false;
@@ -1766,7 +2392,7 @@ void Game::tick_copper_logic(float dt) {
             }
             if(t==Block_Types::Copper_Dispenser&&
                (stack.type==Block_Types::Rail_Cart||stack.type==Rail_Carts::freight_item||
-                stack.type==Rail_Carts::engine_item||stack.type==Rail_Carts::hopper_item)){
+                stack.type==Rail_Carts::engine_item||stack.type==Rail_Carts::hopper_item||stack.type==Rail_Carts::blast_item)){
                 const auto read=[&](glm::ivec3 q){return inspect_block_at(q.x,q.y,q.z);};
                 const bool hopper=stack.type==Rail_Carts::hopper_item;
                 const auto track=Rail_Carts::dispenser_track(target,read,hopper,stack.type==Rail_Carts::freight_item);
@@ -1774,7 +2400,7 @@ void Game::tick_copper_logic(float dt) {
                 if(track.cell){
                     try{
                         if(m_rail_carts.spawn(*track.cell,Rail_Carts::heading_for(glm::vec3(d)),
-                            stack.type==Rail_Carts::freight_item,stack.type==Rail_Carts::engine_item,hopper)){
+                            stack.type==Rail_Carts::freight_item,stack.type==Rail_Carts::engine_item,hopper,stack.type==Rail_Carts::blast_item)){
                             if(--stack.count<=0)stack={};
                             click(.6f);
                         }
@@ -1801,10 +2427,15 @@ void Game::tick_copper_logic(float dt) {
             if(t==Block_Types::Copper_Dispenser){
                 try{
                     if(m_player_ptr&&m_inventory_ptr&&!m_spectator&&m_player_ptr->is_alive()&&
-                       get_block_props(stack.type).armor_slot!=Armor_Slot::None&&
+                       Headwear_Rules::wearable_slot(stack.type)!=Armor_Slot::None&&
                        m_player_ptr->intersects_block_aabb(target.x,target.y,target.z)&&
                        m_inventory_ptr->equip_armor_from(stack)){sync_thorn_crown();click(.6f);return true;}
                     if(m_armor_stands.equip_in_cell(target,stack)){click(.6f);return true;}
+                    if(m_mobs.equip_mount_gear_in_cell(target,stack)){
+                        click(.6f);
+                        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Mount gear] Dispenser equipped");
+                        return true;
+                    }
                     if(get_block_props(stack.type).armor_slot!=Armor_Slot::None&&
                        m_mobs.equip_hostile_armor_in_cell(target,stack)){click(.6f);return true;}
                 }catch(const std::bad_alloc&){return false;}
@@ -1931,7 +2562,7 @@ void Game::tick_copper_logic(float dt) {
                 // Питьевое зелье остаётся целой бутылочкой. Только
                 // бросковые варианты идут через физику попаданий.
                 const bool projectile=t==Block_Types::Copper_Dispenser&&
-                    (Arrow_Ammo::arrow(one.type)||one.type==Block_Types::Snowball||one.type==Block_Types::Egg||
+                    (Arrow_Ammo::arrow(one.type)||one.type==Block_Types::Snowball||one.type==Block_Types::Egg||one.type==Experience_Flask::item||one.type==Fire_Charge::item||one.type==Water_Splash::item||
                      (!is_drinkable(one.type)&&is_potion(one.type)));
                 if(projectile){
                     const glm::vec3 direction(d);

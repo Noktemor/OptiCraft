@@ -3,6 +3,9 @@
 // Small, budgeted fire simulation. Blocks remain authoritative in chunks;
 // this list stores only active fires and their remaining lifetime.
 #include "world/chunks/Chunk_Manager.h"
+#include "physics/Fire_Materials.h"
+#include "world/blocks/Magma_Block.h"
+#include "world/fluids/Waterlogged.h"
 #include "utils/configs/Config_World.h"
 #include "math/Math_Helpers.h"
 #include <glm/glm.hpp>
@@ -21,18 +24,14 @@ class Fire_Simulation {
 public:
     struct Flame { glm::ivec3 pos; int seconds = 12; };
 
-    static bool flammable(Block_Types type) {
-        const auto& props = get_block_props(type);
-        if (props.name.empty()) return false;
-        std::string n = props.name;
-        std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        // Avoid igniting arbitrary solids (including portal frames and stone).
-        for (const char* tag : {"planks", "log", "leaves", "wood", "wool", "bookshelf",
-                                 "carpet", "hay bale", "fence", "stairs", "slab", "sapling"})
-            if (n.find(tag) != std::string::npos) return true;
-        return false;
+    static constexpr bool flammable(Block_Types type) noexcept {
+        return Fire_Materials::flammable(type);
+    }
+    static bool burnable_at(const glm::ivec3& p,Chunk_Manager& chunks) {
+        if(!loaded(p,chunks))return false;
+        const auto type=chunks.get_block_world(p.x,p.y,p.z);
+        return flammable(type)&&!Waterlogged::any_water(type,get_block_props(type).shape,
+            chunks.get_block_meta_world(p.x,p.y,p.z));
     }
 
     bool ignite(const glm::ivec3& at, Chunk_Manager& chunks) {
@@ -44,17 +43,35 @@ public:
             get_block_props(chunks.get_block_world(below.x, below.y, below.z)).is_solid;
         for (const auto& d : kDirections) {
             const auto n = at + d;
-            if (loaded(n, chunks) && flammable(chunks.get_block_world(n.x, n.y, n.z))) supported = true;
+            if (burnable_at(n, chunks)) supported = true;
         }
         return supported && publish_fire(at, 10 + static_cast<int>(hash(at, m_step) % 9), chunks);
     }
 
-    void tick(float dt, Chunk_Manager& chunks) {
-        m_accumulator += std::clamp(dt, 0.0f, 0.25f);
-        if (m_accumulator < 1.0f) return;
-        m_accumulator -= 1.0f;
-        ++m_step;
-        if (m_fires.empty()) return;
+    bool extinguish(const glm::ivec3& at,Chunk_Manager& chunks){
+        if(!loaded(at,chunks)||chunks.get_block_world(at.x,at.y,at.z)!=Block_Types::Fire||
+           !chunks.set_block_world(at.x,at.y,at.z,Block_Types::Air))return false;
+        const auto it=std::find_if(m_fires.begin(),m_fires.end(),[&](const Flame& f){return f.pos==at;});
+        if(it!=m_fires.end()){
+            if(size_t(it-m_fires.begin())<m_cursor)--m_cursor;
+            m_fires.erase(it);
+        }
+        return true;
+    }
+
+    size_t tick(float dt, Chunk_Manager& chunks) {
+        return tick(dt,chunks,[](glm::ivec3){return false;});
+    }
+    // Rain exposure is an owner-supplied proof, not a graphics/weather guess.
+    // Only the active bounded fire wave checks it; a failed edit remains
+    // tracked and must not propagate fire while known wet.
+    template<class Wet> size_t tick(float dt,Chunk_Manager& chunks,Wet&& wet,bool simulate=true) {
+        m_accumulator += std::clamp(dt,0.0f,0.25f);
+        if(m_accumulator<1.0f)return 0;
+        m_accumulator-=1.0f;
+        if(simulate)++m_step;
+        if(m_fires.empty())return 0;
+        size_t rain_doused=0;
         const size_t count = std::min(kPerSecondBudget, m_fires.size());
         // Rotate work through active fires instead of starving later entries.
         for (size_t n = 0; n < count && !m_fires.empty(); ++n) {
@@ -66,29 +83,46 @@ public:
                 m_fires.erase(m_fires.begin() + static_cast<std::ptrdiff_t>(m_cursor));
                 continue;
             }
+            if(!simulate){++m_cursor;continue;} // stale-record cleanup continues, fire dynamics pause
+            const auto below=pos+glm::ivec3(0,-1,0);
+            // A missing support section is not proof that the eternal base
+            // was removed. Do not consume its stored finite timer yet.
+            if(below.y>=Config::world_min_y&&!loaded(below,chunks)){++m_cursor;continue;}
+            const auto support=below.y>=Config::world_min_y?
+                chunks.get_block_world(below.x,below.y,below.z):Block_Types::Air;
+            const bool eternal=support==Block_Types::Nether_Rock||support==Magma_Block::block;
+            if(!eternal&&wet(pos)){
+                if(chunks.set_block_world(pos.x,pos.y,pos.z,Block_Types::Air)){
+                    m_fires.erase(m_fires.begin()+static_cast<std::ptrdiff_t>(m_cursor));
+                    ++rain_doused;
+                }else ++m_cursor;
+                continue;
+            }
             bool fuel = false;
             for (const auto& d : kDirections) {
                 const glm::ivec3 neighbor = pos + d;
-                if (loaded(neighbor, chunks) && flammable(chunks.get_block_world(neighbor.x, neighbor.y, neighbor.z))) {
+                if (burnable_at(neighbor, chunks)) {
                     fuel = true; break;
                 }
             }
             const uint32_t rnd = hash(pos, m_step);
             if (fuel && (rnd % 4u) == 0u && m_fires.size() < kMaxActive) {
                 const auto next = pos + kDirections[(rnd >> 4u) % 6u];
-                if (loaded(next, chunks)) {
+                if (loaded(next, chunks)&&!wet(next)) {
                     const auto neighbor = chunks.get_block_world(next.x, next.y, next.z);
-                    if (flammable(neighbor))
+                    if (burnable_at(next, chunks))
                         (void)publish_fire(next, 6 + static_cast<int>((rnd >> 9u) % 8u), chunks);
                     else if (neighbor == Block_Types::Air) (void)ignite(next, chunks);
                 }
             }
             // Ordinary fire burns out; on flammable blocks it may linger slightly longer.
+            if(eternal){++m_cursor;continue;} // same journal record; support owns infinity
             if (m_fires[m_cursor].seconds > 1) { --m_fires[m_cursor].seconds; ++m_cursor; }
             else if (chunks.set_block_world(pos.x, pos.y, pos.z, Block_Types::Air))
                 m_fires.erase(m_fires.begin() + static_cast<std::ptrdiff_t>(m_cursor));
             else ++m_cursor; // Rejected extinguish remains tracked and serializable.
         }
+        return rain_doused;
     }
 
     template<typename Fn>

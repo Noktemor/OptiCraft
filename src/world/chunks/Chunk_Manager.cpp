@@ -1,3 +1,11 @@
+#include "utils/configs/Config_Player.h"
+#include "world/crafting/Leaf_Decay.h"
+#include "world/logic/Hopper_Intake.h"
+#include "world/crafting/Double_Flower.h"
+#include "world/blocks/Ladder_Mount.h"
+#include "world/crafting/Plant_Harvest.h"
+#include "world/decoration/Precipitation_Climate.h"
+#include "world/decoration/Cold_Melt.h"
 #include "world/chunks/Far_Horizon_Distant_Mask.h"
 #include "world/chunks/Orgasm_Far_Voxel.h"
 #include "world/chunks/Orgasm_Far_Saved_Producer.h"
@@ -13,6 +21,8 @@
 #include "utils/concurrency/Thread_Startup.h"
 #include "world/chunks/Orgasm_Host_Memory_Sampler.h"
 #include "world/logic/Hopper_Unload.h"
+#include "world/logic/Logic_Manager.h"
+#include <bitset>
 #include "world/blocks/Prepared_Chest_Publication.h"
 #include "world/blocks/Chest_Visual.h"
 #include "world/fluids/Sponge.h"
@@ -642,6 +652,54 @@ void Chunk_Manager::sync_block_entity(int wx, int wy, int wz, Block_Types old_ty
     }
 }
 
+void Chunk_Manager::tick_cold_melt(float dt,glm::ivec3 center){
+    if(!std::isfinite(dt)||dt<=0.f||!m_world_generator)return;
+    m_cold_melt_elapsed=std::min(.5f,m_cold_melt_elapsed+dt);
+    if(m_cold_melt_elapsed<.5f||m_chunk_arrival.pending())return;
+    m_cold_melt_elapsed=0.f;
+    // Cold blocks are not active simulation entities. Bound the search to
+    // one exact neighborhood section; no arrival or generation work.
+    const unsigned i=(m_cold_melt_cursor+13u)%27u;
+    m_cold_melt_cursor=(m_cold_melt_cursor+1u)%27u;
+    const auto c=get_chunk_coords_for_world(center.x,center.y,center.z)+
+        glm::ivec3(int(i%3u)-1,int(i/9u)-1,int((i/3u)%3u)-1);
+    const auto* chunk=get_chunk(c.x,c.y,c.z);
+    if(!chunk||!chunk->get_blocks().any_used_block([](Block_ID id){
+        return Cold_Melt::candidate(static_cast<Block_Types>(id));
+    }))return;
+    constexpr int n=Config::chunk_size,h=Config::chunk_height;
+    const glm::ivec3 origin=c*glm::ivec3(n,h,n);
+    std::array<Block_ID,Chunk_Block_Grid::voxel_count> flat;
+    chunk->get_blocks().unpack(flat.data());
+    const bool nether=m_world_generator->get_dimension_id()==Dimension_Id::Nether;
+    unsigned edits=0;
+    for(size_t k=0;k<flat.size()&&edits<8;++k){
+        const auto b=static_cast<Block_Types>(flat[k]);
+        if(!Cold_Melt::candidate(b))continue;
+        const int x=int(k%n),y=int(k/(n*n)),z=int((k/n)%n);
+        const auto p=origin+glm::ivec3(x,y,z);
+        // Unsupported snow has no harvesting tool, hence no drop. Only
+        // exact support is evidence: a missing section is not empty space.
+        if(b==Snow_Layers::block&&p.y>Config::world_min_y){
+            const auto floor=p-glm::ivec3(0,1,0);
+            const auto fc=get_chunk_coords_for_world(floor.x,floor.y,floor.z);
+            if(const auto* support=get_chunk(fc.x,fc.y,fc.z)){
+                const auto local=floor-fc*glm::ivec3(n,h,n);
+                if(!get_block_props(support->get_block(local.x,local.y,local.z)).is_solid){
+                    if(set_plant_block_world(p,Block_Types::Air,0))++edits;
+                    continue;
+                }
+            }
+        }
+        // A preceding edit can invalidate the light wave. Never use stale
+        // high block light; physical support checking is independent.
+        if(!block_light_stable_for_simulation())continue;
+        const auto next=Cold_Melt::replacement(b,chunk->get_packed_light(x,y,z),nether);
+        if(!next)continue;
+        if(set_block_world(p.x,p.y,p.z,*next,0))++edits;
+    }
+}
+
 void Chunk_Manager::update_fluids(float delta_time) {
     OC_ZONE("ChunkMgr::update_fluids");
     // Registration has already queued liquid cells. Do not consume them as
@@ -799,7 +857,7 @@ void Chunk_Manager::update_hoppers(const std::function<bool(glm::ivec3)>& powere
                 const auto above_type=get_block_world(above.x,above.y,above.z);
                 if(composter.collect&&above_type==Block_Types::Composter){
                     if(composter.collect(above,*h))commit_sender();
-                }else if(collect&&!get_block_props(above_type).is_solid){
+                }else if(collect&&Hopper_Intake::upper_open(above_type)){
                     if(collect(p,*h))commit_sender();
                 }
             }
@@ -835,7 +893,7 @@ void Chunk_Manager::nearby_expedition_beacons(glm::vec3 player,std::vector<Beaco
        !m_world_generator->get_dimension().has_sky_light)return;
     constexpr int r=Beacon_Logic::max_range;
     const glm::ivec3 cell(glm::floor(player));
-    const auto lo=get_chunk_coords_for_world(cell.x-r,std::max(Config::world_min_y,cell.y-r),cell.z-r);
+    const auto lo=get_chunk_coords_for_world(cell.x-r,Config::world_min_y,cell.z-r);
     const auto hi=get_chunk_coords_for_world(cell.x+r,std::min(Config::world_max_y,cell.y+r),cell.z+r);
     for(int z=lo.z;z<=hi.z;++z)for(int y=lo.y;y<=hi.y;++y)for(int x=lo.x;x<=hi.x;++x)
         m_processing_entities.visit_chunk({x,y,z},[&](const auto& key,const Block_Entity& e){
@@ -843,8 +901,10 @@ void Chunk_Manager::nearby_expedition_beacons(glm::vec3 player,std::vector<Beaco
             const glm::ivec3 pos{key[0],key[1],key[2]};
             if(!Beacon_Logic::in_range(player,pos,Beacon_Logic::layer_count))return;
             const int tier=expedition_beacon_level(pos);
-            if(tier>0) pulses.push_back({pos,uint8_t(tier),uint8_t(Beacon_Logic::focus(
-                get_block_meta_world(pos.x,pos.y,pos.z),tier))});
+            if(tier>0){
+                const auto meta=get_block_meta_world(pos.x,pos.y,pos.z);
+                pulses.push_back({pos,uint8_t(tier),Beacon_Logic::selected_power(meta,tier),Beacon_Logic::upgraded(meta,tier),Beacon_Logic::regeneration(meta,tier)});
+            }
         });
 }
 
@@ -858,7 +918,7 @@ Block_Entity* Chunk_Manager::record_playlist_chest(glm::ivec3 record) {
 }
 
 void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* audio,
-                                         const Entity_Signal_Change& signal_change,const Brew_Commit& brewed) {
+                                         const Entity_Signal_Change& signal_change,const Brew_Commit& brewed,const Spawner_Tick& spawn) {
     auto emit=[&](glm::ivec3 pos,bool completed){if(!audio||audio->count>=audio->events.size())return;auto d=glm::vec3(pos)+glm::vec3(.5f)-audio->listener;if(glm::dot(d,d)<=48.f*48.f)audio->events[audio->count++]={pos,completed};};
     OC_ZONE("ChunkMgr::update_block_entities");
     const Smelting_Registry& smelting = Smelting_Registry::get_instance();
@@ -866,6 +926,10 @@ void Chunk_Manager::update_block_entities(float delta_time,Furnace_Audio_Batch* 
     m_processing_entities.visit([&](const auto& key, Block_Entity& entity) {
         const glm::ivec3 pos{key[0], key[1], key[2]};
         if (m_chunk_arrival.pending() && m_chunk_arrival.contains(get_chunk_coords_for_world(pos.x,pos.y,pos.z))) return;
+        if(entity.type==Block_Entity_Type::Mob_Spawner){
+            if(spawn&&get_block_world(pos.x,pos.y,pos.z)==Block_Types::Dungeon_Spawner)spawn(pos,entity);
+            return;
+        }
         if(entity.type==Block_Entity_Type::Record_Player){
             const int before=Record_Player::comparator_output(entity);
             // Most ticks only decrement playback; look up the chest when a
@@ -3291,18 +3355,17 @@ bool Chunk_Manager::precipitation_open_column(glm::ivec3 from,bool air_only){
     return true;
 }
 
-std::optional<int> Chunk_Manager::rain_visual_floor(int wx,int wz,int y_low,int y_top,bool* solid_surface){
+std::optional<int> Chunk_Manager::rain_visual_floor(int wx,int wz,int y_low,int y_top,bool* solid_surface,bool* snow_surface){
     if(solid_surface)*solid_surface=false;
+    if(snow_surface)*snow_surface=false;
     bool hits_full_cube=false;
     if(!m_world_generator||y_top>Config::world_max_y||y_low<Config::world_min_y||y_top<=y_low)
         return std::nullopt;
-    const auto biome=m_world_generator->try_biome_id(wx,(y_low+y_top)/2,wz);
-    if(!biome)return std::nullopt;
-    switch(*biome){
-        case Biome_Id::Tundra: case Biome_Id::Ice_Fields: case Biome_Id::Snowy_Taiga:
-        case Biome_Id::Cold_Desert: case Biome_Id::Desert: case Biome_Id::Stone_Desert:
-        case Biome_Id::Badlands:return std::nullopt;
-        default:break;
+    const auto climate=Precipitation_Climate::at(m_world_generator,{wx,(y_low+y_top)/2,wz});
+    if(climate==Precipitation_Climate::Kind::None)return std::nullopt;
+    if(climate==Precipitation_Climate::Kind::Snow){
+        if(!snow_surface)return std::nullopt;
+        *snow_surface=true;
     }
     const auto from=get_chunk_coords_for_world(wx,y_low,wz);
     const auto to=get_chunk_coords_for_world(wx,y_top,wz);
@@ -4348,6 +4411,108 @@ bool Chunk_Manager::resume_chunk_arrival() noexcept {
     return true;
 }
 
+void Chunk_Manager::notify_attachment_arrival(const glm::ivec3& position,const Chunk& arriving) {
+    if(!m_attachment_arrival_listener&&!m_copper_arrival_listener)return;
+    const auto has_ladder=[](const Chunk& c){
+        return c.get_blocks().any_used_block([](Block_ID id){return Ladder_Mount::ladder(static_cast<Block_Types>(id));});
+    };
+    const auto has_flower=[](const Chunk& c){
+        return c.get_blocks().any_used_block([](Block_ID id){return Double_Flower::part(static_cast<Block_Types>(id));});
+    };
+    constexpr int n=Config::chunk_size,h=Config::chunk_height;
+    const glm::ivec3 step(n,h,n),origin=position*step;
+    std::vector<glm::ivec3> invalid,flowers;
+    const auto read=[&](glm::ivec3 q)->std::optional<Block_Types>{
+        const auto cq=get_chunk_coords_for_world(q.x,q.y,q.z);
+        const Chunk* c=cq==position?&arriving:get_chunk(cq.x,cq.y,cq.z);
+        if(!c)return {};
+        const auto local=q-cq*step;
+        return c->get_block(local.x,local.y,local.z);
+    };
+    const auto consider_flower=[&](glm::ivec3 base){
+        const auto lo=read(base),hi=read(base+glm::ivec3(0,1,0));
+        if(!lo||!hi)return;
+        const bool lower=Double_Flower::lower(*lo),upper=Double_Flower::upper(*hi);
+        if(!lower&&!upper)return;
+        if(lower&&upper&&Double_Flower::other(*lo)==*hi){
+            const auto soil=read(base-glm::ivec3(0,1,0));
+            if(!soil||Double_Flower::soil_for(*lo,*soil))return;
+        }
+        flowers.push_back(base);
+    };
+    const bool arriving_ladder=m_attachment_arrival_listener&&has_ladder(arriving),
+               arriving_flower=m_attachment_arrival_listener&&has_flower(arriving);
+    const bool arriving_copper=m_copper_arrival_listener&&arriving.get_blocks().any_used_block(
+        [](Block_ID id){return Logic_Manager::arrival_candidate(static_cast<Block_Types>(id));});
+    if(arriving_ladder||arriving_flower||arriving_copper){
+        // No voxel scan without a live attachment in the palette.
+        static thread_local std::array<Block_ID,Chunk_Block_Grid::voxel_count> flat;
+        static thread_local std::bitset<k_max_block_types> copper_ids;
+        if(arriving_copper){
+            copper_ids.reset();
+            for(const auto id:arriving.get_blocks().palette())
+                if(Logic_Manager::arrival_candidate(static_cast<Block_Types>(id)))copper_ids.set(id);
+        }
+        arriving.get_blocks().unpack(flat.data());
+        for(size_t i=0;i<flat.size();++i){
+            const auto type=static_cast<Block_Types>(flat[i]);
+            const bool flower=arriving_flower&&Double_Flower::part(type);
+            const bool ladder=arriving_ladder&&Ladder_Mount::ladder(type);
+            const bool copper=arriving_copper&&copper_ids.test(flat[i]);
+            if(!flower&&!ladder&&!copper)continue;
+            const glm::ivec3 local(i%n,i/(n*n),(i/n)%n),cell=origin+local;
+            if(copper)m_copper_arrival_listener(cell,type,arriving.get_meta(local.x,local.y,local.z));
+            if(flower)consider_flower(Double_Flower::base(cell,type));
+            else if(ladder&&Ladder_Mount::state(cell,arriving.get_meta(local.x,local.y,local.z),read,type)==Ladder_Mount::State::Missing)
+                invalid.push_back(cell);
+        }
+    }
+    if(!m_attachment_arrival_listener)return;
+    // A wall may have been absent when the neighboring ladder was admitted.
+    // Check only the touching plane of a neighbor with a used ladder entry.
+    for(const auto delta:Ladder_Mount::directions){
+        const auto q=position+delta;
+        const auto* neighbor=get_chunk(q.x,q.y,q.z);
+        if(!neighbor||!has_ladder(*neighbor))continue;
+        const int axis=delta.x?0:2,along=axis==0?2:0;
+        glm::ivec3 local{};local[axis]=delta[axis]>0?0:n-1;
+        for(local.y=0;local.y<h;++local.y)for(local[along]=0;local[along]<n;++local[along]){
+            if(!Ladder_Mount::ladder(neighbor->get_block(local.x,local.y,local.z)))continue;
+            const auto facing=neighbor->get_meta(local.x,local.y,local.z);
+            if(Ladder_Mount::offset(facing)!=-delta)continue;
+            const auto cell=q*step+local;
+            if(Ladder_Mount::state(cell,facing,read,neighbor->get_block(local.x,local.y,local.z))==Ladder_Mount::State::Missing)invalid.push_back(cell);
+        }
+    }
+    // A hanging vine in the section below may have awaited its upper support.
+    const auto below=position-glm::ivec3(0,1,0);
+    if(const auto* neighbor=get_chunk(below.x,below.y,below.z);
+       neighbor&&neighbor->get_blocks().any_used_block([](Block_ID id){return id==Block_ID(Wall_Vine::block);})){
+        for(int z=0;z<n;++z)for(int x=0;x<n;++x){
+            if(neighbor->get_block(x,h-1,z)!=Wall_Vine::block)continue;
+            const auto cell=below*step+glm::ivec3(x,h-1,z);
+            if(Ladder_Mount::state(cell,neighbor->get_meta(x,h-1,z),read,Wall_Vine::block)==Ladder_Mount::State::Missing)
+                invalid.push_back(cell);
+        }
+    }
+    // Vertical counterpart/soil may have been unknown on the earlier arrival.
+    for(int dy:{-1,1}){
+        const auto q=position+glm::ivec3(0,dy,0);
+        const auto* neighbor=get_chunk(q.x,q.y,q.z);
+        if(!neighbor||!has_flower(*neighbor))continue;
+        const int y=dy>0?0:h-1;
+        for(int z=0;z<n;++z)for(int x=0;x<n;++x){
+            const auto type=neighbor->get_block(x,y,z);
+            if(Double_Flower::part(type))consider_flower(Double_Flower::base(q*step+glm::ivec3(x,y,z),type));
+        }
+    }
+    std::sort(flowers.begin(),flowers.end(),[](const auto& a,const auto& b){
+        if(a.x!=b.x)return a.x<b.x;if(a.y!=b.y)return a.y<b.y;return a.z<b.z;
+    });
+    flowers.erase(std::unique(flowers.begin(),flowers.end()),flowers.end());
+    if(!invalid.empty()||!flowers.empty())m_attachment_arrival_listener(std::move(invalid),std::move(flowers));
+}
+
 void Chunk_Manager::apply_chunk_arrival_stage(const glm::ivec3& position,size_t stage) {
     Chunk* new_chunk = m_chunks.find(position.x,position.y,position.z);
     assert(new_chunk); // unloading the journal position is forbidden
@@ -4556,12 +4721,13 @@ if (!m_vulkan_primary || capture_active()) { OC_ZONE("apply: mark affected neigh
         if(m_light_system.finish_arrival(*new_chunk,position)){
             new_chunk->mark_mesh_dirty();
             m_dirty_scan_clean=false;
-            break;
-        }
-        if (new_chunk->get_mesh_version()==0) {
+        }else if (new_chunk->get_mesh_version()==0) {
             new_chunk->mark_mesh_dirty();
             enqueue_mesh_rebuild(position.x,position.y,position.z,false,0,new_chunk);
         }
+        // Last operation before visibility. If event allocation fails the
+        // journal retries this stage, so no invalid support proof is lost.
+        notify_attachment_arrival(position,*new_chunk);
         break;
     }
 }
@@ -6653,6 +6819,7 @@ void Chunk_Manager::clear() {
     m_pending_mesh_rebuilds.clear();
     m_mesh_rebuild_requeue.clear();
     m_light_system.clear();
+    m_cold_melt_cursor=0;m_cold_melt_elapsed=0.f;
     m_fluids.clear();
     m_processing_fluid_ticks = false;
     m_fluid_save_pending.clear();
@@ -6833,6 +7000,9 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     }
 
     const Block_Types old_type = chunk->get_block(lx, ly, lz);
+    // Repeated placement must not change already paid settings. Only the
+    // beacon panel's metadata transaction sets an effect on its owner.
+    if(type==Beacon_Logic::block&&old_type==type)meta=chunk->get_meta(lx,ly,lz);
     if (block_entity_type_for(old_type)!=block_entity_type_for(type) ||
         (old_type!=type&&Anvil_Wear::is_anvil(old_type)&&Anvil_Wear::is_anvil(type)))
         return set_entity_block_world({wx,wy,wz},*chunk,{lx,ly,lz},old_type,type,meta);
@@ -6889,7 +7059,7 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
         m_light_system.add_light_source(world_pos,type);
     }
 
-    m_light_system.block_changed(world_pos,old_type,type,m_processing_fluid_ticks);
+    m_light_system.block_changed(world_pos,old_type,type,m_processing_fluid_ticks||m_processing_granular_ticks);
 
     // Прямой солнечный свет пересчитывается от карты высот, а не синхронно в обработчике
     // правки. Колонка попадёт в frame-budget очередь; меши этой колонки не отправятся на
@@ -6901,7 +7071,7 @@ bool Chunk_Manager::set_block_world(int wx, int wy, int wz, Block_Types type, ui
     // Chunk_IO объединяет ещё не начатые записи одного ключа, чтобы серия быстрых правок
     // не создавала очередь из устаревших копий одного и того же чанка.
     chunk->mark_modified();
-    if (m_processing_fluid_ticks) {
+    if (m_processing_fluid_ticks||m_processing_granular_ticks) {
         if (!m_fluid_save_pending.contains(cx, cy, cz)) {
             m_fluid_save_pending.insert(cx, cy, cz);
             m_fluid_save_queue.push_back({cx, cy, cz});
@@ -6932,6 +7102,9 @@ bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::iv
     const auto c=get_chunk_coords_for_world(pos.x,pos.y,pos.z);
     if (get_chunk(c.x,c.y,c.z)!=&chunk || chunk.get_block(local.x,local.y,local.z)!=old_type) return false;
     const auto old_entity=block_entity_type_for(old_type), new_entity=block_entity_type_for(type);
+    // Fresh blocks from player placement and commands are unconfigured.
+    // Existing saved blocks keep their explicit legacy effect metadata.
+    if(new_entity==Block_Entity_Type::Expedition_Beacon)meta=Beacon_Logic::unconfigured;
     if(coffer_slots&&(new_entity!=Block_Entity_Type::Rift_Coffer||coffer_slots->size()!=Block_Entity_Slots::chest))return false;
     const bool same_anvil=old_type!=type&&Anvil_Wear::is_anvil(old_type)&&Anvil_Wear::is_anvil(type);
     if (!same_anvil && (old_entity==new_entity || (old_entity!=Block_Entity_Type::None && new_entity!=Block_Entity_Type::None)))
@@ -6963,6 +7136,64 @@ bool Chunk_Manager::set_entity_block_world(glm::ivec3 pos, Chunk& chunk, glm::iv
     chunk.set_meta(local.x,local.y,local.z,meta);
     if (old_entity!=Block_Entity_Type::None && !same_anvil) // allocation-free removal
         sync_block_entity(pos.x,pos.y,pos.z,old_type,type);
+    (void)resume_pair_edit();
+    return true;
+}
+
+bool Chunk_Manager::move_gravity_anvil_world(glm::ivec3 from,glm::ivec3 to,
+        Block_Types anvil,uint8_t anvil_meta,Block_Types displaced,uint8_t displaced_meta) {
+    using B=Block_Types;
+    using E=Block_Entity_Type;
+    if(!Anvil_Wear::is_anvil(anvil)||(displaced!=B::Air&&displaced!=B::Water)||
+       from.y<=Config::world_min_y||from.y>Config::world_max_y||
+       to!=from-glm::ivec3(0,1,0)||!resume_pair_edit())return false;
+    Pair_Edit_Journal journal{};
+    journal.count=2;
+    std::array<Chunk*,2> chunks{};
+    const auto* sky=Block_Registry::get_instance().sky_transparent_table();
+    const std::array<glm::ivec3,2> positions{from,to};
+    const std::array<B,2> old_types{anvil,displaced},new_types{displaced,anvil};
+    const std::array<uint8_t,2> old_meta{anvil_meta,displaced_meta},new_meta{displaced_meta,anvil_meta};
+    // Generated stations can be lazy (no owner yet), but a resident existing
+    // station must never lose its two input slots on a gravity edit.
+    if(m_block_entities.contains(to))return false;
+    if(const auto it=m_block_entities.find(from);it!=m_block_entities.end()&&
+       (it->second.type!=E::Anvil||it->second.has_pair()||
+        it->second.slots.size()!=Block_Entity_Slots::enchanting_table))return false;
+    try {
+        for(size_t i=0;i<2;++i){
+            auto& e=journal.cells[i];e.pos=positions[i];
+            e.chunk=get_chunk_coords_for_world(e.pos.x,e.pos.y,e.pos.z);
+            if(m_chunk_arrival.pending()&&m_chunk_arrival.contains(e.chunk))return false;
+            e.local=e.pos-e.chunk*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
+            chunks[i]=get_chunk(e.chunk.x,e.chunk.y,e.chunk.z);
+            if(!chunks[i]||chunks[i]->get_block(e.local.x,e.local.y,e.local.z)!=old_types[i]||
+               chunks[i]->get_meta(e.local.x,e.local.y,e.local.z)!=old_meta[i])return false;
+            e.old_type=old_types[i];e.new_type=new_types[i];e.target_meta=new_meta[i];e.changed=true;
+            e.sky_changed=sky[static_cast<Block_ID>(e.old_type)]!=sky[static_cast<Block_ID>(e.new_type)];
+            e.light_changed=e.sky_changed||get_block_props(e.old_type).light_emission!=get_block_props(e.new_type).light_emission;
+            if(e.sky_changed&&(!m_world_generator||m_world_generator->get_dimension().has_sky_light))
+                (void)m_light_system.sunlight_height_at(e.pos.x,e.pos.z);
+        }
+        for(size_t i=0;i<2;++i){
+            size_t meta_pairs=0;
+            for(size_t k=0;k<2;++k)if(chunks[k]==chunks[i]&&new_meta[k])++meta_pairs;
+            chunks[i]->prepare_pair_write(new_types[i],meta_pairs,false);
+        }
+        // Admission allocates before changing either cell. An anvil is not
+        // indexed as a processing entity; only the two station slots are state.
+        if(!Block_Entity_Admission::insert(m_block_entities,m_processing_entities,m_hoppers,
+              m_hoppers_resident,to,journal.cells[1].chunk,E::Anvil,true))return false;
+        if(auto source=m_block_entities.find(from);source!=m_block_entities.end())
+            m_block_entities.find(to)->second.slots.swap(source->second.slots);
+    }catch(const std::bad_alloc&){return false;}
+    m_pair_edit=std::move(journal);
+    for(size_t i=0;i<2;++i){
+        const auto& e=m_pair_edit->cells[i];
+        chunks[i]->set_block(e.local.x,e.local.y,e.local.z,e.new_type);
+        chunks[i]->set_meta(e.local.x,e.local.y,e.local.z,e.target_meta);
+    }
+    sync_block_entity(from.x,from.y,from.z,anvil,displaced);
     (void)resume_pair_edit();
     return true;
 }
@@ -7036,6 +7267,7 @@ bool Chunk_Manager::set_plant_block_world(glm::ivec3 pos, Block_Types type, uint
 }
 
 bool Chunk_Manager::place_player_block_world(glm::ivec3 pos, Block_Types type, uint8_t meta) {
+    if(Leaf_Decay::leaf(type))meta|=Leaf_Decay::persistent_bit;
     if (type==Block_Types::Air || pos.y<Config::world_min_y || pos.y>Config::world_max_y ||
         !resume_pair_edit()) return false;
     const auto c=get_chunk_coords_for_world(pos.x,pos.y,pos.z);
@@ -7043,6 +7275,38 @@ bool Chunk_Manager::place_player_block_world(glm::ivec3 pos, Block_Types type, u
     if (!chunk) return false;
     const auto l=pos-c*glm::ivec3(Config::chunk_size,Config::chunk_height,Config::chunk_size);
     const auto old=chunk->get_block(l.x,l.y,l.z);
+    if(Double_Flower::part(old)||Double_Flower::upper(type))return false;
+    if(Double_Flower::lower(type)){
+        if(old!=Block_Types::Air||pos.y<=Config::world_min_y||pos.y>=Config::world_max_y)return false;
+        const auto above=pos+glm::ivec3(0,1,0),below=pos-glm::ivec3(0,1,0);
+        const auto ac=get_chunk_coords_for_world(above.x,above.y,above.z),bc=get_chunk_coords_for_world(below.x,below.y,below.z);
+        if(!is_chunk_loaded(ac.x,ac.y,ac.z)||!is_chunk_loaded(bc.x,bc.y,bc.z)||
+           get_block_world(above.x,above.y,above.z)!=Block_Types::Air||
+           !Double_Flower::soil_for(type,get_block_world(below.x,below.y,below.z)))return false;
+        std::vector<glm::ivec3> changed;
+        return set_structure_blocks_world({{pos,type},{above,Double_Flower::other(type)}},changed);
+    }
+    if(Ladder_Mount::ladder(type)){
+        if(old!=Block_Types::Air||
+           Ladder_Mount::state(pos,meta,[&](glm::ivec3 q)->std::optional<Block_Types>{
+               const auto sc=get_chunk_coords_for_world(q.x,q.y,q.z);
+               if(!is_chunk_loaded(sc.x,sc.y,sc.z))return {};
+               return get_block_world(q.x,q.y,q.z);
+           },type)!=Ladder_Mount::State::Supported)return false;
+    }
+    if(Plant_Harvest::floor_plant(type)){
+        if(old!=Block_Types::Air||pos.y<=Config::world_min_y)return false;
+        const auto below=pos-glm::ivec3(0,1,0);
+        const auto bc=get_chunk_coords_for_world(below.x,below.y,below.z);
+        if(!is_chunk_loaded(bc.x,bc.y,bc.z)||!Plant_Harvest::soil(type,get_block_world(below.x,below.y,below.z)))return false;
+    }
+    if(type==Lily_Pad::block){
+        if(pos.y>=Config::world_max_y)return false;
+        const auto above=pos+glm::ivec3(0,1,0);
+        const auto ac=get_chunk_coords_for_world(above.x,above.y,above.z);
+        if(!is_chunk_loaded(ac.x,ac.y,ac.z)||
+           !Lily_Pad::may_place(old,chunk->get_meta(l.x,l.y,l.z),get_block_world(above.x,above.y,above.z)))return false;
+    }
     if(Waterlogged::aquatic(type)){
         if(old!=Block_Types::Water)return false; // no free water created by placing an item on land
         meta=Waterlogged::level(chunk->get_meta(l.x,l.y,l.z));

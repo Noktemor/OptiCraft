@@ -3,7 +3,7 @@
 #include "entities/player/Item_Stack_Transfer.h"
 #include "world/crafting/Recipe_Book.h"
 #include "world/blocks/Cake_Rules.h"
-#include "world/survey/Survey_Copy.h"
+#include "world/crafting/Document_Copy.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -74,14 +74,17 @@ namespace Detail {
     // Expand each source slot to at most nine units. Augmenting paths avoid
     // treating a flexible tag as already committed before a later exact cell.
     // No search allocates; at most nine roots, nine matched cells and 324 units.
+    template<std::size_t Sources>
     inline bool assign(const std::array<uint64_t,cells>& edges,
-                       const std::array<uint8_t,stock>& capacity,
+                       const std::array<uint8_t,Sources>& capacity,
                        std::array<uint8_t,cells>& from) noexcept {
+        static_assert(Sources<=64);
+        constexpr auto units=Sources*cells;
         std::array<uint8_t,units> slots{};
         std::array<int8_t,units> owners{};
         owners.fill(-1);
         std::size_t size=0;
-        for(std::size_t s=0;s<stock;++s)for(uint8_t i=0;i<capacity[s]&&i<cells;++i)slots[size++]=uint8_t(s);
+        for(std::size_t s=0;s<Sources;++s)for(uint8_t i=0;i<capacity[s]&&i<cells;++i)slots[size++]=uint8_t(s);
         const auto link=[&](auto&& link,std::size_t cell,std::array<bool,units>& seen)->bool {
             // Prefer a free unit over displacing another ingredient.
             for(std::size_t i=0;i<size;++i){
@@ -160,7 +163,7 @@ inline bool prepare(const Recipe& desired,Inventory& inventory,std::span<Item_St
         // Decline shadowed recipes rather than transferring ingredients that
         // would give a different canonical selection. Ordinary manual crafting
         // retains its original precedence and no output is issued here.
-        if(Survey_Copy::plan(staged)||recipes.match(staged)!=&desired||
+        if(Document_Copy::plan(staged)||recipes.match(staged)!=&desired||
            !Cake_Rules::valid_grid(desired.output_type,staged))return false;
 
         for(std::size_t s=0;s<stock;++s)if(spent[s]){

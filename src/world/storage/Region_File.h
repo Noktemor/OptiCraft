@@ -246,7 +246,29 @@ private:
     static constexpr uint32_t k_format_resolved_sky16 = 8;
 
     std::filesystem::path m_path;
-    std::fstream m_stream;
+    // One file handle per region. In a Rust-enabled build the active handle
+    // is opaque; the normal C++ fallback remains ABI-identical.
+    class Region_Stream {
+    public:
+        ~Region_Stream();
+        void open(const std::filesystem::path&,std::ios::openmode);
+        void close();
+        void clear();
+        void seekg(std::streamoff,std::ios::seekdir=std::ios::beg);
+        void seekp(std::streamoff,std::ios::seekdir=std::ios::beg);
+        void read(char*,std::streamsize);
+        void write(const char*,std::streamsize);
+        void flush();
+        bool is_open() const;
+        bool good() const;
+        explicit operator bool() const {return good();}
+    private:
+        std::fstream m_cpp;
+        void* m_rust=nullptr;
+        uint64_t m_pos=0;
+        bool m_rust_path=false,m_good=true;
+    };
+    Region_Stream m_stream;
     std::unordered_map<Key, Entry, Key_Hash> m_index;
     // После публикации индекс меняется только короткой операцией под этим замком.
     // Дисковый mutex никогда не захватывается читателем cached_presence.

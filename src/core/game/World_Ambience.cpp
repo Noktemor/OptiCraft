@@ -5,6 +5,7 @@
 #include "utils/configs/Config_World.h"
 #include "world/blocks/Record_Player.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "world/decoration/Precipitation_Climate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,7 @@ void World_Ambience::reset(Audio::WorldAudio& audio) {
     m_audio_mob_sequence = 0;
     m_audio_surf_timer = 0.f;
     m_audio_surf = 0.f;
+    m_audio_precip.reset();
 }
 
 void World_Ambience::set_listener(Audio::WorldAudio& audio, Chunk_Manager& chunks,
@@ -116,7 +118,10 @@ void World_Ambience::tick(float dt, Audio::WorldAudio& audio, const Frame& frame
     float open=c?float(c->get_sky_light(local.x,local.y,local.z))/15.f:0.f;
     bool overworld=frame.overworld;
     bool underwater=frame.underwater&&c&&c->get_block(local.x,local.y,local.z)==Block_Types::Water;
-    float rain=overworld&&frame.rain?open:0.f;
+    const auto climate=m_audio_precip.update(dt,overworld&&frame.rain&&c!=nullptr,
+        [&]{return Precipitation_Climate::at(chunks.world_generator(),cell);});
+    const auto weather=Precipitation_Audio::mix(climate,open);
+    const float rain=weather.rain;
     // At most 12 extra resident reads every 20 ticks. No terrain generation.
     m_audio_surf_timer-=dt;
     if(m_audio_surf_timer<=0.f){m_audio_surf_timer=1.f;unsigned water=0;
@@ -147,11 +152,11 @@ void World_Ambience::tick(float dt, Audio::WorldAudio& audio, const Frame& frame
         }
     }
     audio.acoustics(underwater,m_audio_enclosure,dt);
-    audio.ambience(dt,overworld?open:.12f,rain,underwater?1.f:0.f,m_audio_surf,overworld?(.35f+.65f*open)*(1.f-.65f*rain):0.f);
+    audio.ambience(dt,overworld?open:.12f,rain,underwater?1.f:0.f,m_audio_surf,overworld?(.35f+.65f*open)*(1.f-.65f*weather.storm):0.f);
     int selected=frame.selected_slot;if(m_audio_selected>=0&&selected!=m_audio_selected)audio.play(S::Switch,glm::vec3(0),.30f,1,true);m_audio_selected=selected;
     m_audio_ambient_timer-=dt;m_audio_mob_timer-=dt;
     if(m_audio_ambient_timer<=0.f){m_audio_ambient_timer=3.5f+float(m_audio_sequence%5)*.6f;
-        if(overworld&&open>.75f&&!underwater&&rain<.5f){float a=float(++m_audio_sequence)*2.399963f;glm::vec3 pos=p+glm::vec3(std::cos(a)*13.f,3.f,std::sin(a)*13.f);
+        if(overworld&&open>.75f&&!underwater&&weather.storm<.5f){float a=float(++m_audio_sequence)*2.399963f;glm::vec3 pos=p+glm::vec3(std::cos(a)*13.f,3.f,std::sin(a)*13.f);
             audio.play(frame.sky_brightness>.35f?S::Bird:S::Cricket,pos,.42f,0);}}
     if(m_audio_mob_timer<=0.f){m_audio_mob_timer=1.25f;mobs.ambient_sound(audio,eye,m_audio_mob_sequence++);}
 }

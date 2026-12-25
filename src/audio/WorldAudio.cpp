@@ -18,15 +18,16 @@ constexpr unsigned index(Sound s){return static_cast<unsigned>(s);}
 constexpr unsigned count=index(Sound::Count);
 constexpr unsigned loopStart=index(Sound::Wind);
 constexpr unsigned thunderIndex=index(Sound::Thunder);
-static_assert(thunderIndex==loopStart+loops&&count==thunderIndex+1);
+static_assert(thunderIndex==loopStart+loops&&count==thunderIndex+2);
 constexpr unsigned thunderBuffer=loopStart*variants+loops+recordTracks;
+constexpr unsigned batBuffer=thunderBuffer+variants;
 constexpr unsigned extraResonatorVoices=loopStart-index(Sound::Resonator_Bell);
 bool finite(glm::vec3 p){return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z);}
 }
 std::vector<int16_t> synthesize(Sound sound,unsigned variant){
     unsigned k=index(sound); if(k>=count)return {};
     const bool loop=k>=loopStart&&k<thunderIndex;
-    constexpr float durations[]={.19f,.19f,.26f,.23f,.26f,.27f,.48f,.24f,.34f,1.35f,.65f,.75f,.5f,.85f,.65f,.5f,.8f,.65f,.09f,.16f,.32f,.24f,.22f,.33f,.55f,.55f,.27f,.30f,.25f,.48f,.38f,.85f,1.1f,.85f,.35f,.35f,.42f,.9f,.48f,.42f,1.05f,.95f,1.05f,1.1f,.26f,.48f,.55f,.42f,.22f,.12f,.24f,.85f,.38f,.31f,.22f,.19f,.23f,.20f,.34f,.44f,.24f,.18f,.40f,.30f,.29f,.42f,.45f,.85f,.52f,.34f,.85f,.78f,.46f,1.45f,.65f,.74f,.52f,.45f,.27f,.22f,.18f,.84f,.64f,.72f,.52f,.42f,4.f,4.f,4.f,4.f,32.f,1.72f};
+    constexpr float durations[]={.19f,.19f,.26f,.23f,.26f,.27f,.48f,.24f,.34f,1.35f,.65f,.75f,.5f,.85f,.65f,.5f,.8f,.65f,.09f,.16f,.32f,.24f,.22f,.33f,.55f,.55f,.27f,.30f,.25f,.48f,.38f,.85f,1.1f,.85f,.35f,.35f,.42f,.9f,.48f,.42f,1.05f,.95f,1.05f,1.1f,.26f,.48f,.55f,.42f,.22f,.12f,.24f,.85f,.38f,.31f,.22f,.19f,.23f,.20f,.34f,.44f,.24f,.18f,.40f,.30f,.29f,.42f,.45f,.85f,.52f,.34f,.85f,.78f,.46f,1.45f,.65f,.74f,.52f,.45f,.27f,.22f,.18f,.84f,.64f,.72f,.52f,.42f,4.f,4.f,4.f,4.f,32.f,1.72f,.22f};
     static_assert(sizeof(durations)/sizeof(float)==count);
     const float duration=durations[k]; const unsigned n=unsigned(duration*sampleRate);
     // Inserting instrument voices before the loop group must not change
@@ -51,6 +52,12 @@ std::vector<int16_t> synthesize(Sound sound,unsigned variant){
             case Sound::Sting:v=(.4f*high+.4f*tone(750.f+700.f*std::sin(t*28.f)))*envelope;break;
             case Sound::Boom:v=(.35f*high+1.5f*slow+.75f*tone(85.f-50.f*u))*std::exp(-4*t)*envelope;break;
             case Sound::Bird:v=.65f*tone(1700.f+950.f*std::sin(t*18.f))*envelope*std::pow(std::max(0.f,std::sin(t*29.f)),2.f);break;
+            case Sound::Bat:{
+                // Two short downward ultrasonic-inspired chirps shifted into
+                // the audible band. Independent of the existing bird samples.
+                const float pulse=std::pow(std::max(0.f,std::sin(t*47.f)),5.f);
+                v=(.58f*tone(4300.f-1900.f*u)+.07f*high)*envelope*pulse;break;
+            }
             case Sound::Cricket:v=.4f*tone(3900.f)*envelope*std::pow(std::max(0.f,std::sin(t*44.f)),3.f);break;
             case Sound::Pig:case Sound::Cow:case Sound::Sheep:case Sound::Horse:case Sound::Hostile:{float f=sound==Sound::Cow?95.f:sound==Sound::Pig?180.f:sound==Sound::Sheep?240.f:sound==Sound::Horse?155.f:68.f;float a=tone(f*(1.f+.23f*std::sin(t*14.f)-.15f*u));v=(.53f*a+.19f*std::sin(2*phase)+.12f*std::sin(3*phase)+.28f*low)*envelope*(.75f+.25f*std::sin(t*37.f));break;}
             case Sound::Dolphin:v=.53f*tone(2100.f+1800.f*std::sin(t*9.f))*envelope*(.5f+.5f*std::sin(t*42.f));break;
@@ -261,7 +268,7 @@ struct WorldAudio::Backend {
     FN(void,alGenBuffers,(I,U*)) FN(void,alDeleteBuffers,(I,const U*)) FN(void,alBufferData,(U,I,const void*,I,I))
     FN(void,alGenSources,(I,U*)) FN(void,alDeleteSources,(I,const U*)) FN(void,alSourcei,(U,I,I)) FN(void,alSourcef,(U,I,F)) FN(void,alSource3f,(U,I,F,F,F)) FN(void,alSourcePlay,(U)) FN(void,alSourceStop,(U)) FN(void,alGetSourcei,(U,I,I*)) FN(void,alListener3f,(I,F,F,F)) FN(void,alListenerfv,(I,const F*)) FN(void,alListenerf,(I,F)) FN(I,alGetError,()) FN(void,alDistanceModel,(I))
 #undef FN
-    std::array<U,thunderBuffer+variants> buffers{};
+    std::array<U,batBuffer+variants> buffers{};
     std::array<U,voices+loops+1> sources{};
     struct Slot {bool active=false;unsigned priority=0;uint64_t serial=0;glm::vec3 pos{};float gain=1.f,blocked=0.f;bool relative=false;};
     std::array<U,voices> filters{}; U effect=0,aux=0; bool efx=false;
@@ -296,6 +303,11 @@ struct WorldAudio::Backend {
             alBufferData(buffers[thunderBuffer+variant],0x1101,pcm.data(),I(pcm.size()*sizeof(int16_t)),sampleRate);
             if(alGetError())return false;
         }
+        for(unsigned variant=0;variant<variants;++variant){
+            const auto pcm=synthesize(Sound::Bat,variant);
+            alBufferData(buffers[batBuffer+variant],0x1101,pcm.data(),I(pcm.size()*sizeof(int16_t)),sampleRate);
+            if(alGetError())return false;
+        }
         alGenSources(I(sources.size()),sources.data());if(alGetError())return false;
         alDistanceModel(0xD002); // inverse distance clamped
         for(unsigned i=0;i<voices;++i){alSourcef(sources[i],0x1020,3.f);alSourcef(sources[i],0x1021,1.25f);alSourcef(sources[i],0x1023,48.f);}
@@ -311,10 +323,10 @@ void WorldAudio::shutdown(){b.reset();gains_.fill(0.f);underwater_=false;room_=0
 void WorldAudio::reset(){beginTick();underwater_=false;room_=0;refresh_=0;if(b&&b->efx)b->alAuxiliaryEffectSlotf(b->aux,2,0.f);gains_.fill(0.f);if(!b)return;stopRecord();for(auto s:b->sources)b->alSourceStop(s);for(auto& s:b->slots)s={};}
 void WorldAudio::setVolume(float v){if(!std::isfinite(v))return;volume_=unit(v);if(b){b->alListenerf(0x100A,volume_);if(volume_==0.f)reset();}}
 void WorldAudio::listener(glm::vec3 eye,glm::vec3 front,glm::vec3 up){if(!finite(eye)||!finite(front)||!finite(up))return;eye_=eye;if(!b)return;float orientation[]={front.x,front.y,front.z,up.x,up.y,up.z};b->alListener3f(0x1004,eye.x,eye.y,eye.z);b->alListenerfv(0x100F,orientation);}
-void WorldAudio::play(Sound sound,glm::vec3 pos,float gain,unsigned priority,bool relative,float precise_pitch){if(!b||volume_<=0.f||(index(sound)>=loopStart&&sound!=Sound::Thunder)||!finite(pos)||!std::isfinite(gain)||gain<=0)return;glm::vec3 d=pos-eye_;if(!relative&&glm::dot(d,d)>48.f*48.f)return;
+void WorldAudio::play(Sound sound,glm::vec3 pos,float gain,unsigned priority,bool relative,float precise_pitch){if(!b||volume_<=0.f||(index(sound)>=loopStart&&sound!=Sound::Thunder&&sound!=Sound::Bat)||!finite(pos)||!std::isfinite(gain)||gain<=0)return;glm::vec3 d=pos-eye_;if(!relative&&glm::dot(d,d)>48.f*48.f)return;
     auto& budget=priority>=3?critical_:ordinary_;if(budget>=8){++dropped_;return;}++budget;
     unsigned chosen=voices;for(unsigned i=0;i<voices;++i){auto& slot=b->slots[i];if(slot.active){int state=0;b->alGetSourcei(b->sources[i],0x1010,&state);if(state!=0x1012)slot.active=false;}if(!slot.active){chosen=i;break;}if(slot.priority<priority&&(chosen==voices||slot.priority<b->slots[chosen].priority||(slot.priority==b->slots[chosen].priority&&slot.serial<b->slots[chosen].serial)))chosen=i;}
-    if(chosen==voices){++dropped_;return;}++played_;auto s=b->sources[chosen];b->alSourceStop(s);random_^=random_<<13;random_^=random_>>17;random_^=random_<<5;b->alSourcei(s,0x1009,int(b->buffers[(sound==Sound::Thunder?thunderBuffer:index(sound)*variants)+random_%variants]));b->alSourcei(s,0x202,relative?1:0);b->alSource3f(s,0x1004,pos.x,pos.y,pos.z);b->alSourcef(s,0x1003,std::isfinite(precise_pitch)&&precise_pitch>0.f?
+    if(chosen==voices){++dropped_;return;}++played_;auto s=b->sources[chosen];b->alSourceStop(s);random_^=random_<<13;random_^=random_>>17;random_^=random_<<5;b->alSourcei(s,0x1009,int(b->buffers[(sound==Sound::Bat?batBuffer:sound==Sound::Thunder?thunderBuffer:index(sound)*variants)+random_%variants]));b->alSourcei(s,0x202,relative?1:0);b->alSource3f(s,0x1004,pos.x,pos.y,pos.z);b->alSourcef(s,0x1003,std::isfinite(precise_pitch)&&precise_pitch>0.f?
         std::clamp(precise_pitch,.25f,4.f):.94f+.12f*float((random_>>8)&255u)/255.f);b->slots[chosen]={true,priority,++b->serial,pos,unit(gain),relative?0.f:obstruction(pos),relative};applyAcoustics(chosen);b->alSourcePlay(s);
 }
 bool WorldAudio::effectsAvailable()const noexcept{return b&&b->efx;}

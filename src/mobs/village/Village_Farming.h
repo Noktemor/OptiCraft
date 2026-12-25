@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/crafting/Crop_Manager.h"
+#include "mobs/village/Village_Seeds.h"
 #include "world/chunks/Chunk_Manager.h"
 #include <glm/glm.hpp>
 #include <algorithm>
@@ -12,10 +13,11 @@ struct Harvest {
     Crop_Kind kind = Crop_Kind::Wheat;
     int surplus = 0;
     bool planted = false;
+    Block_Types extra_seed=Block_Types::Air;
 };
 
 // Один сбор или посадка за рабочий интервал. Не создаём чанки и не обходим весь мир.
-inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops,glm::ivec3 workstation) {
+inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops,glm::ivec3 workstation,Village_Seeds::Stock& seeds) {
     if (world.get_block_world(workstation.x,workstation.y,workstation.z)!=Block_Types::Composter)
         return std::nullopt;
     std::optional<glm::ivec3> empty_plot;
@@ -31,11 +33,10 @@ inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops
         const Block_Types above=world.get_block_world(plant.x,plant.y,plant.z);
         if (Crop_Manager::is_crop_block(above) && Crop_Manager::is_mature(above)) {
             const Crop_Kind kind=Crop_Manager::kind_of(above);
-            if(kind==Crop_Kind::Cocoa||Crop_Manager::fruit_of(kind)!=Block_Types::Air)continue;
-            if (!world.set_block_world(plant.x,plant.y,plant.z,Crop_Manager::crop_block(kind,0)))
-                return std::nullopt;
-            crops.plant(plant,kind);
-            return Harvest{plant,kind,(kind==Crop_Kind::Wheat||kind==Crop_Kind::Beetroot)?1:2,false};
+            if(kind!=Crop_Kind::Wheat&&kind!=Crop_Kind::Carrot&&kind!=Crop_Kind::Potato&&kind!=Crop_Kind::Beetroot)continue;
+            if(!crops.plant_world(plant,kind,world,true))return std::nullopt;
+            return Harvest{plant,kind,(kind==Crop_Kind::Wheat||kind==Crop_Kind::Beetroot)?1:2,false,
+                kind==Crop_Kind::Wheat?Block_Types::Wheat_Seeds:kind==Crop_Kind::Beetroot?Block_Types::Beetroot_Seeds:Block_Types::Air};
         }
         if (!empty_plot && above==Block_Types::Air &&
             Farming_Rules::can_plant(world.get_packed_light_world(plant.x,plant.y,plant.z)))
@@ -45,11 +46,12 @@ inline std::optional<Harvest> work_once(Chunk_Manager& world,Crop_Manager& crops
     const glm::ivec3 pos=*empty_plot;
     const int row=(pos.x%3+pos.z%3+6)%3;
     const bool beets=(uint32_t(pos.x)*31u+uint32_t(pos.z)*17u)%12u==0u;
-    const Crop_Kind kind=beets?Crop_Kind::Beetroot:
-        row==0?Crop_Kind::Wheat:row==1?Crop_Kind::Carrot:Crop_Kind::Potato;
-    if (!world.set_block_world(pos.x,pos.y,pos.z,Crop_Manager::crop_block(kind,0)))
-        return std::nullopt;
-    crops.plant(pos,kind);
+    constexpr std::array kinds{Crop_Kind::Wheat,Crop_Kind::Carrot,Crop_Kind::Potato,Crop_Kind::Beetroot};
+    const auto selected=seeds.choose(beets?3u:unsigned(row));
+    if(!selected)return std::nullopt;
+    const auto kind=kinds[*selected];
+    if(!crops.plant_world(pos,kind,world))return std::nullopt;
+    seeds.spend(*selected);
     return Harvest{pos,kind,0,true};
 }
 }

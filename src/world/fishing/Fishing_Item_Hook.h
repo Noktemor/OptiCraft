@@ -6,7 +6,7 @@
 #include <optional>
 
 namespace Fishing_Item_Hook {
-struct Contact {std::uint64_t id;glm::vec3 center;float time;};
+struct Contact {std::uint64_t id;glm::vec3 center;float time;bool living=false;};
 
 // The cap excludes any part of the flight beyond the last traversable sample.
 inline std::optional<float> entry(glm::vec3 start,glm::vec3 displacement,glm::vec3 low,glm::vec3 high,float cap=1.f) {

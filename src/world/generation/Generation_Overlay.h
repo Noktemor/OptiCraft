@@ -162,7 +162,19 @@ void collect_generation_overlay(const Generator& generator, Generation_Overlay& 
         generator.place_clay_beds_in_chunk(overlay);
     if constexpr (requires { generator.place_sandstone_beds_in_chunk(overlay); })
         generator.place_sandstone_beds_in_chunk(overlay);
+    if constexpr (requires { generator.place_lily_pads_in_chunk(overlay); })
+        generator.place_lily_pads_in_chunk(overlay);
+    if constexpr (requires { generator.place_double_flowers_in_chunk(overlay); })
+        generator.place_double_flowers_in_chunk(overlay);
+    if constexpr (requires { generator.place_double_grass_in_chunk(overlay); })
+        generator.place_double_grass_in_chunk(overlay);
     if(overlay.capture_native_scene()) {
+        if constexpr (requires { generator.place_giant_mushrooms_in_chunk(overlay); })
+            generator.place_giant_mushrooms_in_chunk(overlay);
+        if constexpr (requires { generator.place_ice_spires_in_chunk(overlay); })
+            generator.place_ice_spires_in_chunk(overlay);
+        if constexpr (requires { generator.place_overworld_fossils_in_chunk(overlay); })
+            generator.place_overworld_fossils_in_chunk(overlay);
         // Native GPU-сцена декораций не отменяет независимые подземные постройки.
         generator.place_dungeons_in_chunk(overlay);
         generator.place_mines_in_chunk(overlay);
@@ -190,6 +202,12 @@ void collect_generation_overlay(const Generator& generator, Generation_Overlay& 
             for (int z = -Config::decoration_overhang; z < Config::chunk_size + Config::decoration_overhang; ++z)
                 generator.decorate_column(overlay, x0 + x, z0 + z);
     }
+    if constexpr (requires { generator.place_giant_mushrooms_in_chunk(overlay); })
+        generator.place_giant_mushrooms_in_chunk(overlay);
+    if constexpr (requires { generator.place_ice_spires_in_chunk(overlay); })
+        generator.place_ice_spires_in_chunk(overlay);
+    if constexpr (requires { generator.place_overworld_fossils_in_chunk(overlay); })
+        generator.place_overworld_fossils_in_chunk(overlay);
     generator.place_villages_in_chunk(overlay);
     generator.place_dungeons_in_chunk(overlay);
     generator.place_mines_in_chunk(overlay);

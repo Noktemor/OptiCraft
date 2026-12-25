@@ -14,6 +14,28 @@ int main(){
     const std::string body="H -1 64 2 ";
     const std::string rest=" 90 0 0 0 0 0 0";
     auto base=[&](auto hp){return body+std::to_string(hp)+rest;};
+    for(unsigned grade=1;grade<=5;++grade){
+        Record horse;horse.position={1,64,2};horse.hp=20;horse.jump_grade=uint8_t(grade);
+        std::ostringstream encoded;write(encoded,horse);Record result;
+        assert(encoded&&read_row(encoded.str(),result)&&result.jump_grade==grade);
+        auto duplicate=encoded.str();duplicate.pop_back();duplicate+=" jump 1";assert(!read_row(duplicate,result));
+        horse.jump_grade=6;std::ostringstream bad;write(bad,horse);assert(!bad);
+    }
+    assert(Equine_Jump_Profile::maximum_speed(12.5f,0)==12.5f&&Equine_Jump_Profile::maximum_speed(12.5f,1)==10.5f&&Equine_Jump_Profile::maximum_speed(12.5f,5)==14.5f);
+    std::mt19937 profile_rng(31337);unsigned lo=0,hi=0;
+    for(int n=0;n<10000;++n){const auto a=Equine_Jump_Profile::inherit(1,1,profile_rng),b=Equine_Jump_Profile::inherit(5,5,profile_rng);assert(a<=2&&b>=4);lo+=a;hi+=b;}
+    assert(hi>lo*2);
+    for(unsigned speed=1;speed<=5;++speed)for(unsigned health=1;health<=5;++health){
+        const auto profile=Equine_Attribute_Profile::pack(speed,health);
+        assert(Equine_Attribute_Profile::speed_grade(profile)==speed&&Equine_Attribute_Profile::health_grade(profile)==health);
+        Record horse;horse.position={1,64,2};horse.attributes=profile;horse.jump_grade=4;
+        horse.hp=Equine_Attribute_Profile::maximum_health(Config::horse_max_health,profile);
+        std::ostringstream encoded;write(encoded,horse);Record result;
+        assert(encoded&&read_row(encoded.str(),result)&&result.attributes==profile&&result.hp==horse.hp);
+        auto duplicate=encoded.str();duplicate.pop_back();duplicate+=" traits 1";assert(!read_row(duplicate,result));
+        horse.hp+=1.f;std::ostringstream invalid;write(invalid,horse);assert(!invalid);
+    }
+    assert(Equine_Attribute_Profile::speed_scale(0)==1.f&&Equine_Attribute_Profile::maximum_health(20.f,0)==20.f);
     Record r;
     assert(read_row(base(12),r)&&r.armor==B::Air&&r.effects.empty()&&!r.pending_death);
     assert(read_row(base(25)+" \"1 0 0 0 0\" \"Железная Лошадь\"\n",r)&&r.hp==20&&r.effects=="1 0 0 0 0"&&r.custom_name=="Железная Лошадь");

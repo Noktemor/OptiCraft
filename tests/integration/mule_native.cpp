@@ -99,11 +99,14 @@ void exercise(Chunk_Manager& w,const fs::path& path){
             std::cerr<<"world birth cells "<<unsigned(w.get_block_world(8,7,8))<<' '
                      <<unsigned(w.get_block_world(8,8,8))<<" owned:\n"<<pets(mobs)<<"wild:\n"<<wild(mobs);
         }
+        const auto birth_xp=[&]{unsigned count=0;for(const auto& item:drops.get_items())if(item.stack.type==B::Experience_Orb){ck(item.experience>=1&&item.experience<=7,"mule birth XP range");++count;}return count;};
+        ck(birth_xp()==1,"one XP orb from admitted mule birth");
         const auto newborn=single(mobs);
         ck(newborn.breeding.is_baby()&&newborn.parent_a==unsigned(golden)&&newborn.parent_b==unsigned(golden),"actual foal via normal breeding owner");
         const auto rows=owned(mobs);
         ck(rows.size()==2&&rows.front().breeding.cooldown_left>0.f&&rows.back().breeding.cooldown_left>0.f,"both parents consume love and receive cooldown");
         click(mobs,w,drops,bag,player,donkey_pos,"Test Donkey");ck(hand->count==3,"cannot duplicate birth during parent cooldown");
+        ck(birth_xp()==1,"parent cooldown cannot duplicate XP");
         auto far=player;far.position+=glm::vec3(384,0,0);tick(mobs,far);
         ck(mobs.debug_counts().passive==2,"foal removed from resident actor list into sleeping store");
         write(path/"foal-pets.txt",pets(mobs));write(path/"foal-wild.txt",wild(mobs));
@@ -165,7 +168,7 @@ void exercise(Chunk_Manager& w,const fs::path& path){
        "reopened owned pack retains positional item metadata");
     Container_Session extract;extract.open(*restored);extract.click_slot(6,bag);extract.click_slot(15+hot,bag);
     ck(restored->slots[6].is_empty()&&hand->custom_name==named.custom_name&&hand->enchant_mending==1,"actual click recovers same cargo");
-    ck(drops.size()==0,"feeding/mating/cargo scenario produced no duplicate physical items");
+    ck(drops.size()==1&&drops.get_items().front().stack.type==B::Experience_Orb&&drops.get_items().front().experience>=1&&drops.get_items().front().experience<=7,"one birth XP orb, no duplicate physical items");
     std::cout<<"PASS actual " << sleeping.breeding.grow_left << " simulated seconds growth, "<<mounts
              <<" normal mount attempts, sterile, 15-slot chest, cargo metadata and restart"<<std::endl;
 }

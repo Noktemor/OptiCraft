@@ -71,6 +71,9 @@ public:
     Pose capture_pose() const noexcept;
     void interrupt_use() noexcept;
     void reset_shield() noexcept { m_shield_guard.reset(); }
+    void disable_shield_by_axe() noexcept {m_shield_guard.disable_by_axe();}
+    void advance_shield_tick() noexcept {m_shield_guard.advance_tick();}
+    void clear_shield() noexcept {m_shield_guard.clear();}
     void reset_for_world() noexcept;
     void reset_sounds() noexcept;
 

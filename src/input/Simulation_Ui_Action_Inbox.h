@@ -24,12 +24,12 @@ public:
         Inventory_Click,
         Inventory_Release,
         Inventory_Page,
-        Container_Click,
+        Container_Click, Container_Scroll,
         Anvil_Begin, Anvil_Character, Anvil_Backspace, Anvil_Commit, Anvil_Cancel,
         Inventory_Open, Inventory_Close, Container_Close, Minimap_Panel, Expedition_Open, Workbench_Recipes_Open, Expedition_Action, Recipe_Character, Recipe_Backspace,
         Sign_Character, Sign_Backspace, Sign_Up, Sign_Down, Sign_Save, Sign_Cancel,
         Book_Character, Book_Paste, Book_Backspace, Book_Prev, Book_Next, Book_Up, Book_Down,
-        Book_Enter, Book_Save, Book_Sign, Book_Escape
+        Book_Enter, Book_Save, Book_Sign, Book_Escape, Inventory_Hotbar_Swap, Container_Hotbar_Swap, Inventory_Drag_Move, Inventory_Drag_End, Container_Drag_Move, Container_Drag_End
     };
     struct Action {
         Kind kind = Kind::Inventory_Click;
@@ -38,10 +38,12 @@ public:
         int width = 0;
         int height = 0;
         int page_direction = 0;
+        int hotbar_slot = -1;
         bool right = false;
         bool shift = false;
         bool left_held = false;
         std::uint64_t generation = 0;
+        std::uint64_t click_ms = 0; // monotonic frontend timestamp; never simulation latency
         // Снимок отображённого предложения зачарования, без владения игровыми объектами.
         std::uint32_t enchant_seed = 0, enchant_shelf_mask = 0;
         int enchant_index = -1;
@@ -58,6 +60,7 @@ public:
         Minimap_Panel_Input minimap;
         Crypt_Menu::Action expedition=Crypt_Menu::Action::None;
         std::uint64_t expedition_revision=0;
+        std::uint64_t trade_token=0,beacon_token=0;
     };
     [[nodiscard]] static constexpr bool is_anvil_text(Kind kind) noexcept {
         return kind >= Kind::Anvil_Begin && kind <= Kind::Anvil_Cancel;

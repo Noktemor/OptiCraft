@@ -74,7 +74,9 @@ int main(int argc,char** argv){
    assert(crop.size()==1&&meta(w,root)==Chorus_Cultivation::root);
    tick(18);assert(get(w,crown)==B::Air);
    tick(1);assert(get(w,crown)==B::Chorus_Plant&&meta(w,crown)==Chorus_Cultivation::crown);
-   tick(60);assert(changes==std::vector<V>{crown});
+   tick(60);const V raised=crown+up;
+   assert(get(w,crown)==B::Chorus_Plant&&Chorus_Cultivation::is_stem(meta(w,crown)));
+   assert(get(w,raised)==B::Chorus_Plant&&Chorus_Cultivation::is_crown(meta(w,raised)));
    assert(glfwInit());glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
    auto* window=glfwCreateWindow(64,64,"Chorus harvest",nullptr,nullptr);assert(window);
    {
@@ -84,15 +86,15 @@ int main(int argc,char** argv){
     auto click=[&]{
      input.record_mouse_button_event(GLFW_MOUSE_BUTTON_RIGHT,GLFW_PRESS);input.update();
      assert(input.latch_tick_input(true));input.begin_tick_input();
-     act.update(1.f,glm::vec3(crown)+glm::vec3(.5f,2.1f,.5f),{0,-1,0},input,player,w,renderer,pack,drops);
+     act.update(1.f,glm::vec3(raised)+glm::vec3(.5f,2.1f,.5f),{0,-1,0},input,player,w,renderer,pack,drops);
     };
     click();
-    assert(get(w,crown)==B::Air&&drops.get_items().size()==1);
+    assert(get(w,raised)==B::Air&&drops.get_items().size()==1);
     assert(drops.get_items().front().stack.type==B::Chorus_Fruit&&drops.get_items().front().stack.count==1);
     click();
     assert(drops.get_items().size()==1);
-    tick(50);assert(get(w,crown)==B::Chorus_Plant);
-    click();assert(get(w,crown)==B::Air&&drops.get_items().size()==2);
+    tick(50);assert(get(w,raised)==B::Chorus_Plant);
+    click();assert(get(w,raised)==B::Air&&drops.get_items().size()==2);
    }
    glfwDestroyWindow(window);glfwTerminate();
    set(w,soil,B::Air);tick(1);

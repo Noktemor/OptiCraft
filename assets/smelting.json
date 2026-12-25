@@ -4,331 +4,603 @@
       "input": "Stone Masonry",
       "output": "Cracked Stone Masonry",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "River Silverfin",
       "output": "Roast Silverfin",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Coast Copperfin",
       "output": "Roast Copperfin",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Chorus Fruit",
       "output": "Popped Chorus Fruit",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Nether Rock",
       "output": "Nether Brick",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Nether Quartz",
       "output": "Quartz Crystal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 20
     },
     {
       "input": "Cobblestone",
       "output": "Stone",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Raw Porkchop",
       "output": "Cooked Porkchop",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Oak Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Birch Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Spruce Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Jungle Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Acacia Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Slimewood Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Raw Beef",
       "output": "Cooked Beef",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Raw Horse Meat",
       "output": "Cooked Horse Meat",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Iron Ore",
       "output": "Iron Ingot",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 70
     },
     {
       "input": "Gold Ore",
       "output": "Gold Ingot",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 100
     },
     {
       "input": "Copper Ore",
       "output": "Copper Ingot",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 70
     },
     {
       "input": "Raw Copper",
       "output": "Copper Ingot",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 70
     },
     {
       "input": "Beech Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Redwood Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Mangrove Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Willow Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Skywood Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Glowwood Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Baobab Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Palm Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Cherry Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Aspen Log",
       "output": "Charcoal",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 15
     },
     {
       "input": "Sand",
       "output": "Glass",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Cactus",
       "output": "Green Dye",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 20
     },
     {
       "input": "Potato",
       "output": "Baked Potato",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Raw Chicken",
       "output": "Cooked Chicken",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Raw Fish",
       "output": "Cooked Fish",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Packed Clay",
       "output": "Fired Clay",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "White Fired Clay",
       "output": "White Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Orange Fired Clay",
       "output": "Orange Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Magenta Fired Clay",
       "output": "Magenta Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Light Blue Fired Clay",
       "output": "Light Blue Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Yellow Fired Clay",
       "output": "Yellow Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Lime Fired Clay",
       "output": "Lime Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Pink Fired Clay",
       "output": "Pink Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Gray Fired Clay",
       "output": "Gray Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Light Gray Fired Clay",
       "output": "Light Gray Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Cyan Fired Clay",
       "output": "Cyan Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Purple Fired Clay",
       "output": "Purple Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Blue Fired Clay",
       "output": "Blue Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Brown Fired Clay",
       "output": "Brown Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Green Fired Clay",
       "output": "Green Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Red Fired Clay",
       "output": "Red Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Black Fired Clay",
       "output": "Black Glazed Tiles",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 10
     },
     {
       "input": "Wet Sponge",
       "output": "Sponge",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 30
     },
     {
       "input": "Raw Rabbit",
       "output": "Cooked Rabbit",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
     },
     {
       "input": "Raw Mutton",
       "output": "Cooked Mutton",
       "count": 1,
-      "time": 10
+      "time": 10,
+      "xp_hundredths": 35
+    },
+    {
+      "input": "Clay Ball",
+      "output": "Brick",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 30
+    },
+    {
+      "input": "Iron Pickaxe",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Axe",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Shovel",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Sword",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Hoe",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Helmet",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Chestplate",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Leggings",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Boots",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Iron Barding",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Helmet",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Chestplate",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Leggings",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Boots",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gilded Barding",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Pickaxe",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Axe",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Shovel",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Sword",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Gold Hoe",
+      "output": "Gold Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Chainmail Helmet",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Chainmail Chestplate",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Chainmail Leggings",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Chainmail Boots",
+      "output": "Iron Nugget",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Emerald Ore",
+      "output": "Emerald",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 100
+    },
+    {
+      "input": "Red Sand",
+      "output": "Glass",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Coal Ore",
+      "output": "Coal",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
+    },
+    {
+      "input": "Diamond Ore",
+      "output": "Diamond",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 100
+    },
+    {
+      "input": "Lapis Ore",
+      "output": "Lapis Lazuli",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 20
+    },
+    {
+      "input": "Kelp",
+      "output": "Dried Kelp",
+      "count": 1,
+      "time": 10,
+      "xp_hundredths": 10
     }
   ],
   "fuels": [
@@ -479,6 +751,14 @@
     {
       "item": "Aspen Planks",
       "burn_time": 15
+    },
+    {
+      "item": "Coal Block",
+      "burn_time": 800
+    },
+    {
+      "item": "Dried Kelp Block",
+      "burn_time": 200
     }
   ]
 }

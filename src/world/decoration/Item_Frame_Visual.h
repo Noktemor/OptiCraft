@@ -10,4 +10,5 @@ struct Item_Frame_Visual {
     uint8_t art=0;
     std::optional<glm::vec4> item_uv; // Visual-only, never part of the saved frame.
     std::optional<uint8_t> map_slot;
+    uint32_t pigment=0;
 };

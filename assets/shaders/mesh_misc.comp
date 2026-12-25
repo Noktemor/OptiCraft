@@ -185,7 +185,7 @@ void emit(uint handle, uint kind, uint sec, uvec4 rec) {
 
 uvec4 make_rec(int x, int y, int z, uint face, uint light, uint rect, uint zz, uint ww) {
     return uvec4(uint(x) | (uint(y) << 5u) | (uint(z) << 10u) | (face << 15u) | (light << 18u),
-                 rect & 0x1FFFFu, zz, ww);
+                 rect & 0x3FFFFu, zz, ww);
 }
 
 // Слияние верхних граней воды в полосы по X (только дальние LOD-чанки, см. main). Состояние текущей
@@ -224,7 +224,7 @@ const uint LIQUID_FALL_BIT = 1u << 27u; // visual tag, never part of a corner he
 // Fixed clipped water quads in the regular transparent liquid stream.
 const uint WATERLOG_BOX_BIT=1u<<21u;
 // Mirrors Waterlogged::medium; the sprite keeps its own ID in the flora pass.
-uint medium_id(uint id){return id>=182u && id<=188u ? 7u : id;}
+uint medium_id(uint id){return ((id>=182u && id<=188u)||id==1293u) ? 7u : id;}
 bool logged_shape(uint shape,uint meta){
     return (meta&128u)!=0u&&(shape==1u||shape==2u||shape==6u||shape==7u||shape==12u);
 }
@@ -385,7 +385,7 @@ void main() {
                     const bool connects = full ||
                         (shape == 6u && (neighbor_shape == 6u || neighbor_shape == 8u)) ||
                         (shape == 7u && neighbor_shape == 7u) ||
-                        (shape == 12u && neighbor_shape == 12u);
+                        (shape == 12u && (neighbor_shape == 12u || neighbor_id==260u || (neighbor_id>=784u&&neighbor_id<=799u)));
                     if (connects) meta |= (1u << dir);
                 }
             }
@@ -479,6 +479,9 @@ void main() {
                 const int hi[3] = int[3](int((box.x >> 21u) & 127u), int(box.y & 127u), int((box.y >> 7u) & 127u));
                 for (int f = 0; f < 6; ++f) {                       // +X, -X, +Y, -Y, +Z, -Z
                     const int axis = f >> 1;
+                    // The ladder is a cutout plate, not a transparent solid cube.
+                    // Thin edge faces would stretch its entire sprite into ghost lines.
+                    if(shape==13u&&axis!=((meta&1u)!=0u?0:2))continue;
                     const bool pos = (f & 1) == 0;
                     // Quarter-boxes (stairs) and adjacent components of other shaped blocks can
                     // touch internally. Hide the shared plane instead of emitting overlapping faces.
@@ -498,6 +501,21 @@ void main() {
                     n[axis] += pos ? 1 : -1;
                     const uint nid = block_at(hb, n.x, n.y, n.z);
                     if (!fullDoor && on_boundary && nid != 0u && (block_flags[nid] & FLAG_SHAPE_CULLS) != 0u) continue;
+                    // No double transparent end cap between connected panes.
+                    if(shape==12u&&on_boundary){
+                        const bool np=((block_flags[nid]>>FLAG_SHAPE_SHIFT)&63u)==12u;
+                        const bool ng=nid==260u||(nid>=784u&&nid<=799u);
+                        if(axis!=1&&(np||ng))continue;
+                        if(axis==1&&np){
+                            if(b==0u)continue; // centers always meet
+                            const ivec3 d=lo[0]==0?ivec3(-1,0,0):hi[0]==64?ivec3(1,0,0):
+                                lo[2]==0?ivec3(0,0,-1):ivec3(0,0,1);
+                            const uint nid2=block_at(hb,n.x+d.x,n.y,n.z+d.z);
+                            const uint nf2=block_flags[nid2];
+                            if((nf2&FLAG_SHAPE_CULLS)!=0u||((nf2>>FLAG_SHAPE_SHIFT)&63u)==12u||
+                               nid2==260u||(nid2>=784u&&nid2<=799u))continue;
+                        }
+                    }
                     // Component material for lever and torch: rock base / wood shaft / metal or flame cap.
                     // Top/side/bottom in blocks.json are deliberately three different sprites.
                     uint material_face = uint(f);
@@ -515,25 +533,35 @@ void main() {
                         material_face=uint(axis)==uint(rail_axis)?2u:0u;
                         rotate_grain=axis!=rail_axis&&(axis!=1||rail_axis==0);
                     }
-                    uint rect = rect_lut[(id * 6u + material_face) * 256u] & 0x7FFFu;
+                    const uint face_meta=shape==52u?raw_meta:0u;
+                    uint rect = rect_lut[(id * 6u + material_face) * 256u + face_meta] & (shape==52u?0xFFFFu:0x7FFFu);
                     if(rotate_grain)rect|=0x8000u;
                     if(fullDoor)rect|=0x10000u; // double Y for shaped records
+                    if(shape==12u)rect|=0x20000u; // pane uses one UV tile across the whole voxel
                     if((id==968u||id==969u)&&axis==1&&(meta&1u)!=0u)rect|=0x8000u;
                     const uint light = light_at(hb, n.x, n.y, n.z);
                     emit(handle, KIND_SHAPED, sec, make_rec(x, y, z, uint(f), light, rect, face_box.x, face_box.y));
                 }
             }
-            if(id==424u&&raw_meta>=1u&&raw_meta<=14u){
-                const uint plants[14]=uint[14](9u,440u,445u,446u,441u,442u,443u,128u,129u,124u,130u,131u,132u,30u);
+            if(id==424u&&raw_meta>=1u&&raw_meta<=34u){
+                const uint plants[34]=uint[34](9u,440u,445u,446u,441u,442u,443u,128u,129u,124u,130u,131u,132u,30u,33u,1087u,1089u,198u,199u,192u,191u,31u,200u,444u,209u,210u,211u,212u,213u,214u,215u,216u,220u,224u);
                 const uint plant=plants[raw_meta-1u];
-                const uint rect=rect_lut[(plant*6u+2u)*256u]&0x7FFFu;
                 const uint light=light_at(hb,x,y,z);
-                // Faces 6/7 in the shaped stream are a fixed potted sprite,
-                // not distance-culled or wind-animated ground foliage.
-                emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,6u,light,rect,0u,0u));
-                emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,7u,light,rect,0u,0u));
+                if(plant==191u){
+                    // A miniature cactus is a real box, not two rectangular sprite sheets.
+                    const uint lo=24u|(12u<<7u)|(24u<<14u)|(40u<<21u),hi=44u|(40u<<7u);
+                    for(uint face=0u;face<6u;++face){
+                        const uint rect=rect_lut[(plant*6u+face)*256u]&0x7FFFu;
+                        emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,face,light,rect,lo,hi));
+                    }
+                }else{
+                    const uint rect=rect_lut[(plant*6u+2u)*256u]&0x7FFFu;
+                    // Fixed potted sprite, not distance-culled or wind-animated foliage.
+                    emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,6u,light,rect,0u,0u));
+                    emit(handle,KIND_SHAPED,sec,make_rec(x,y,z,7u,light,rect,0u,0u));
+                }
             }
-            continue;
+            if(medium_id(id)==id)continue;
         }
 
 #endif
@@ -542,8 +570,16 @@ void main() {
             if (!skip_flora) {
             const uint rect = rect_lut[(id * 6u + 2u) * 256u] & 0x7FFFu;   // uv_top
             const uint light = light_at(hb, x, y, z);
-            emit(handle, KIND_FLORA, sec, make_rec(x, y, z, 6u, light, rect, 0u, 0u));
-            emit(handle, KIND_FLORA, sec, make_rec(x, y, z, 7u, light, rect, 0u, 0u));
+            // Flora rec.z low2: tall plant half; bit2: roots 1/16 below cell.
+            uint heightTag=((id>=1294u&&id<=1299u)||(id>=1322u&&id<=1325u))?1u+(id&1u):0u;
+            const bool crop=(id>=62u&&id<=69u)||(id>=617u&&id<=620u)||
+                (id>=949u&&id<=956u)||(id>=1060u&&id<=1063u);
+            if(crop){
+                const uint soil=block_at(hb,x,y-1,z);
+                if(soil>=59u&&soil<=61u&&((block_flags[soil]>>FLAG_SHAPE_SHIFT)&63u)==38u)heightTag|=4u;
+            }
+            emit(handle, KIND_FLORA, sec, make_rec(x, y, z, 6u, light, rect, heightTag, 0u));
+            emit(handle, KIND_FLORA, sec, make_rec(x, y, z, 7u, light, rect, heightTag, 0u));
             }
             if(medium_id(id)==id)continue;
         }

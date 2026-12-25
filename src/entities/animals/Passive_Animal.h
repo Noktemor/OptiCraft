@@ -13,6 +13,7 @@
 #include "mobs/Animal_Lead.h"
 #include <glm/glm.hpp>
 #include "mobs/Death_Admission.h"
+#include "mobs/Motion_Death.h"
 #include "entities/effects/Status_Effects.h"
 #include <random>
 #include <string>
@@ -22,11 +23,12 @@
 #include "mobs/Mob.h"
 #include "mobs/navigation/Navigation_System.h"
 #include "physics/Liquid_Physics.h"
+#include "physics/Mob_Fall_Landing.h"
 #include "world/blocks/Block_Types.h"
 
 class Chunk_Manager;
 
-enum class Passive_Kind { Cow, Sheep, Chicken };
+#include "entities/animals/Passive_Kind.h"
 
 // Числа одного вида. Берутся из Config в passive_stats(); здесь только форма данных.
 struct Passive_Stats {
@@ -67,11 +69,25 @@ public:
     const Passive_Stats& stats() const { return passive_stats(m_kind); }
 
     bool load_model();
-    void update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav = nullptr);
+    void update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav = nullptr,bool defer_motion_death=false);
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
-    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; }
+    uint64_t boat_id()const noexcept{return m_boat_id;}
+    bool seat_in_boat(uint64_t id,glm::vec3 feet,float yaw,bool rail_cart=false)noexcept;
+    void leave_boat(glm::vec3 feet)noexcept;
+    // A snowball contact contributes only a small horizontal impulse.
+    // Do not clear fall history, rider jump state or vertical velocity.
+    void projectile_nudge(glm::vec3 velocity) noexcept {
+        m_knockback={velocity.x,0.f,velocity.z};
+        m_navigation_agent.reset();
+    }
+    void fishing_pull(glm::vec3 velocity) noexcept {
+        m_knockback={velocity.x,0.f,velocity.z};
+        m_vertical_velocity=std::max(m_vertical_velocity,velocity.y);
+        m_navigation_agent.reset();m_on_ground=false;m_fall.clear();
+    }
+    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; m_fall.clear(); if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; }
     const std::string& get_name() const { return m_name; }
 
     glm::vec3 get_hitbox_min() const;
@@ -83,6 +99,7 @@ public:
     bool take_damage(float amount, const glm::vec3& attacker_position, Death_Admission admission = {});
     // Урон среды (утопление): без отбрасывания. Возвращает true, если умер.
     bool take_drowning_damage(float amount,Death_Admission admission={});
+    float take_motion_death() noexcept{return m_motion_death.take();}
     bool is_dying() const { return m_dying; }
     void restore_wild(float hp,float yaw,const Breeding_State& b,bool wool,float wool_time,float egg_time,uint8_t fleece_color=0){m_health=std::clamp(hp,.01f,stats().max_health);m_breeding=b;m_has_wool=wool;m_wool_regrow_seconds=wool_time;m_fleece_color=fleece_color;m_egg_timer=egg_time;m_mob.set_scale(b.size_factor());m_mob.set_yaw_degrees(yaw);}
     float wild_yaw()const{return m_mob.get_yaw_degrees();}
@@ -103,14 +120,21 @@ public:
     Breeding_State& breeding() { return m_breeding; }
     const Breeding_State& breeding() const { return m_breeding; }
     bool is_baby() const { return m_breeding.is_baby(); }
+    std::optional<glm::ivec3> take_farmland_impact() noexcept {return m_fall.take_farmland();}
     bool has_wool() const { return m_kind == Passive_Kind::Sheep && m_has_wool; }
     uint8_t fleece_color() const noexcept {return m_fleece_color;}
+    // Choose once before asset admission. Restored and bred sheep preserve
+    // their explicit pigment instead of rolling again.
+    bool set_initial_fleece(uint8_t c) noexcept {
+        if(m_kind!=Passive_Kind::Sheep||m_mob.is_loaded()||c>=Sheep_Fleece::count)return false;
+        m_fleece_color=c;return true;
+    }
     Block_Types fleece_item() const noexcept {return Sheep_Fleece::wool(m_fleece_color);}
     bool dye_fleece(uint8_t palette);
     // The palette survives shearing and grazing. This mutates the world
     // only after the parallel read-only passive movement phase completes.
     bool shear();
-    bool tick_grazing(float dt,Chunk_Manager& chunks);
+    bool tick_grazing(float dt,Chunk_Manager& chunks,bool alter_terrain=true);
     bool egg_ready() const { return !m_bird_carried && m_kind==Passive_Kind::Chicken && !m_dying && !m_breeding.is_baby() && m_egg_timer<=0.f; }
     void commit_egg() { m_egg_timer=std::uniform_real_distribution<float>(300.f,600.f)(m_rng); }
     void seek_towards(const glm::vec3& target);
@@ -129,6 +153,7 @@ private:
     bool m_bird_carried=false;
     std::string m_name;
     Mob m_mob;
+    uint64_t m_boat_id=0;
     Mob_Nav::Agent m_navigation_agent;
     std::mt19937 m_rng;
     Breeding_State m_breeding;
@@ -149,6 +174,7 @@ private:
     float m_hurt_flash_timer = 0.0f;
     float m_panic_timer = 0.0f;
     glm::vec3 m_knockback{0.0f};
+    Motion_Death m_motion_death;
     bool m_dying = false;
     float m_death_timer = 0.0f;
 
@@ -165,6 +191,7 @@ private:
 
     float m_vertical_velocity = 0.0f;
     bool m_on_ground = false;
+    Mob_Fall::State m_fall;
     Liquid_Physics::Breath m_breath;
 
     void set_walking(bool walking);

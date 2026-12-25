@@ -1,3 +1,4 @@
+#include "world/blocks/Wall_Vine.h"
 #include "world/generation/Tree_Pack.h"
 #include "world/crafting/Cocoa_Pods.h"
 #include <algorithm>
@@ -149,6 +150,35 @@ Tree_Pack::Tree_Pack() {
             blocks.push_back(Block{static_cast<int16_t>(delta.x),h,static_cast<int16_t>(delta.z),
                                    Cocoa_Pods::block(Cocoa_Pods::mature_age,side)});
             break;
+        }
+    }
+    // Tree records contain an ID, not metadata. The north-facing vine
+    // (meta 0) attaches on a trunk/leaf's south side; append at distinct
+    // heights/positions to the immutable tree catalog used by CPU and GPU.
+    for(unsigned variant=0;variant<jungle.size();++variant){
+        if(variant%3u==1u)continue;
+        auto& blocks=jungle[variant];
+        if(blocks.empty())continue;
+        std::vector<Block> candidates;
+        for(const auto& b:blocks)
+            if(b.y>=4&&(b.type==Block_Types::Jungle_Log||b.type==Block_Types::Jungle_Leaves))
+                candidates.push_back(b);
+        if(candidates.empty())continue;
+        const auto occupied=[&](int x,int y,int z){
+            return std::any_of(blocks.begin(),blocks.end(),[&](const Block& b){return b.x==x&&b.y==y&&b.z==z;});
+        };
+        unsigned strands=0;
+        const size_t start=(size_t(variant)*7919u+23u)%candidates.size();
+        for(size_t j=0;j<candidates.size()&&strands<2;++j){
+            const auto root=candidates[(start+j)%candidates.size()];
+            const int x=root.x,z=int(root.z)+1,y=root.y;
+            if(occupied(x,y,z))continue;
+            const int length=3+int((variant+j)%4);
+            for(int i=0;i<length&&y-i>=3;++i){
+                if(occupied(x,y-i,z))break;
+                blocks.push_back({int16_t(x),int16_t(y-i),int16_t(z),Wall_Vine::block});
+            }
+            ++strands;
         }
     }
     m_templates = std::move(decoded);

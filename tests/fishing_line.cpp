@@ -36,6 +36,13 @@ int main(){
     assert(line.tick(eye,lake,wait,false)==Event::Nibble&&line.timer==24);
     for(int i=0;i<23;++i)assert(line.tick(eye,lake,wait,false)==Event::None);
     assert(line.tick(eye,lake,wait,false)==Event::Missed&&line.phase==Phase::Floating);
+    auto covered=line,covered_rain=line;
+    unsigned shade_ticks=0,shade_rain_ticks=0;
+    while(covered.phase!=Phase::Bite){assert(covered.tick(eye,lake,wait,false,Fishing_Line::No_Item_Trace{},true));++shade_ticks;}
+    while(covered_rain.phase!=Phase::Bite){assert(covered_rain.tick(eye,lake,wait,true,Fishing_Line::No_Item_Trace{},true));++shade_rain_ticks;}
+    assert(shade_ticks>=199&&shade_ticks<=201&&shade_ticks==shade_rain_ticks);
+    for(int i=0;i<23;++i)assert(covered.tick(eye,lake,wait,false,Fishing_Line::No_Item_Trace{},true)==Event::None);
+    assert(covered.tick(eye,lake,wait,false,Fishing_Line::No_Item_Trace{},true)==Event::Missed);
     auto rainy=line;
     unsigned a=0,b=0;
     while(line.phase!=Phase::Bite){assert(line.tick(eye,lake,wait,false));++a;}
@@ -45,7 +52,23 @@ int main(){
     assert(!rainy.tick(eye,[](glm::ivec3)->std::optional<Cell>{return {};},wait,true));
     auto dry=line;assert(!dry.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{};},wait,false));
     auto blocked=Fishing_Line::cast(eye,{1,0,0},0);
-    assert(!blocked.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{false,true,0};},wait,false));
+    assert(blocked.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{false,true,0};},wait,false)==Event::Grounded);
+    {
+        Fishing_Line wall;wall.position={.8f,2.5f,.5f};wall.velocity={10.f,0,0};
+        auto stone=[](glm::ivec3 p)->std::optional<Cell>{return p.x>=1?Cell{false,true,0.f,false,true,B::Stone}:Cell{};};
+        assert(wall.tick(eye,stone,wait,false)==Event::Grounded);
+        assert(wall.ground_cell==glm::ivec3(1,2,0)&&wall.position.x<1.f&&wall.position.x>.999f);
+        const auto held=wall.position;
+        for(int i=0;i<120;++i)assert(wall.tick(eye,stone,wait,false)==Event::None&&wall.position==held);
+        assert(wall.grounded_at(eye,stone)&&!wall.grounded_at({100,0,0},stone));
+        auto missing=[](glm::ivec3)->std::optional<Cell>{return {};};
+        auto removed=[](glm::ivec3)->std::optional<Cell>{return Cell{};};
+        auto unknown=wall;assert(!unknown.tick(eye,missing,wait,false)&&!wall.grounded_at(eye,missing));
+        assert(!wall.grounded_at(eye,removed));assert(wall.tick(eye,removed,wait,false)==Event::None);
+        assert(wall.phase==Phase::Flying&&wall.position.y<held.y&&wall.flight_age==1);
+        auto lava=Fishing_Line::cast(eye,{1,0,0},0);
+        assert(!lava.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{false,true,0.f,false,false,B::Lava};},wait,false));
+    }
     using Fishing_Item_Hook::entry;
     const glm::vec3 start{0,.5f,0},segment{2,0,0},lo{.9f,.4f,-.1f},hi{1.1f,.6f,.1f};
     assert(entry(start,segment,lo,hi)==.45f);
@@ -64,10 +87,27 @@ int main(){
     assert(hooked.phase==Phase::Item&&hooked.hooked_item==19);
     assert(hooked.follow(eye,glm::vec3(4,3,0))&&hooked.position.x==4.f);
     assert(!hooked.follow(eye,glm::vec3(40,3,0))&&!hooked.follow(eye,{}));
+    auto living=Fishing_Line::cast(eye,{1,0,0},0);
+    auto living_trace=[](glm::vec3,glm::vec3,float cap)->std::optional<Fishing_Item_Hook::Contact>{
+        if(cap<=0.f)return {};
+        return Fishing_Item_Hook::Contact{88,{2,3,0},.25f,true};
+    };
+    assert(living.tick(eye,lake,wait,false,living_trace)==Event::Living_Hooked);
+    assert(living.phase==Phase::Living&&living.hooked_living==88&&living.hooked_item==0);
+    assert(living.follow(eye,glm::vec3(3,3,0))&&!living.follow(eye,{}));
+    // An arriving surface swimmer can meet a line at the first water
+    // sample; a similar contact behind a hard cube remains impossible.
+    Fishing_Line surface_line;surface_line.position={.5f,.94f,.5f};surface_line.velocity={0,-2.f,0};
+    const auto surface_hook=[](glm::vec3 p,glm::vec3 d,float cap)->std::optional<Fishing_Item_Hook::Contact>{
+        if(cap<.5f)return {};
+        return Fishing_Item_Hook::Contact{99,p+d*.5f,.5f,true};
+    };
+    assert(surface_line.tick(eye,lake,wait,false,surface_hook)==Event::Living_Hooked);
+    assert(surface_line.hooked_living==99);
     auto before_wall=Fishing_Line::cast(eye,{1,0,0},0);
     int probes=0;
-    assert(!before_wall.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{false,true,0};},
-        wait,false,[&](glm::vec3 p,glm::vec3 d,float cap){++probes;return item_trace(p,d,cap);}));
+    assert(before_wall.tick(eye,[](glm::ivec3)->std::optional<Cell>{return Cell{false,true,0};},
+        wait,false,[&](glm::vec3 p,glm::vec3 d,float cap){++probes;return item_trace(p,d,cap);})==Event::Grounded);
     assert(probes==0);
     {
         auto deep=[](glm::ivec3 p)->std::optional<Cell>{
@@ -106,24 +146,24 @@ int main(){
         for(auto habitat:{Habitat::Inland,Habitat::Ocean,Habitat::Marsh})
             for(unsigned i=0;i<100;++i){
                 const auto item=Fishing_Loot::select(i,i,false,habitat);
-                assert(Fish_Food::raw(item)||item==B::Leather||item==B::Bone||item==B::Stick);
+                assert(Fish_Food::raw(item)||(i>=85&&i<95&&Fishing_Loot::group(i,false)==Fishing_Loot::Group::Junk));
             }
     }
     std::array<int,3> group{};
     for(unsigned i=0;i<100;++i) {
-        auto item=Fishing_Loot::select(i,i);
-        group[Fish_Food::raw(item)?0:item==Block_Types::Leather||item==Block_Types::Stick||
-            item==Block_Types::Bone?1:2]++;
+        const auto item=Fishing_Loot::select(i,i);
+        assert(Fish_Food::raw(item)==(i<85));
+        group[static_cast<unsigned>(Fishing_Loot::group(i,true))]++;
     }
     assert(group[0]==85&&group[1]==10&&group[2]==5);
     using Fishing_Loot::Habitat;
     for(auto habitat:{Habitat::Inland,Habitat::Ocean,Habitat::Marsh})for(bool open:{false,true}){
-        unsigned ordinary=0,silver=0,copper=0,junk=0,treasure=0;
+        unsigned ordinary=0,silver=0,copper=0,puffer=0,junk=0,treasure=0;
         for(unsigned probability=0;probability<100;++probability)for(unsigned variant=0;variant<30;++variant){
             const auto t=Fishing_Loot::select(probability,variant,open,habitat);
             if(Fish_Food::raw(t)){
                 ++ordinary;
-                silver+=t==Fish_Food::silverfin;copper+=t==Fish_Food::copperfin;
+                silver+=t==Fish_Food::silverfin;copper+=t==Fish_Food::copperfin;puffer+=t==Puffer_Fish::item;
             }else if(probability<95)++junk;
             else ++treasure;
         }
@@ -131,6 +171,7 @@ int main(){
         assert(ordinary==30*rolls && junk==300 && treasure==(open?150u:0u));
         assert(silver==rolls*(habitat==Habitat::Inland?12u:habitat==Habitat::Marsh?6u:0u));
         assert(copper==rolls*(habitat==Habitat::Ocean?15u:0u));
+        assert(puffer==rolls*(habitat==Habitat::Ocean?5u:0u));
     }
 
 }

@@ -1,4 +1,20 @@
+#include "physics/Slime_Landing.h"
+#include "utils/logging/Logger.h"
+#include <cstdlib>
+#include "physics/Soul_Sand_Surface.h"
+#include "world/enchanting/Depth_Grip.h"
+#include "world/fluids/Waterlogged.h"
+#include "world/logic/Cauldron_Quench.h"
+#include "entities/hostile/Zombie_Weapon.h"
+#include "world/crafting/Leaf_Loot.h"
+#include "mobs/Spawner_Rules.h"
+#include "rendering/Leather_Visual.h"
+#include "entities/items/Experience_Flask.h"
+#include "entities/items/Experience_Attraction.h"
+#include "world/portals/Fire_Charge.h"
+#include "world/crafting/Furnace_Experience.h"
 #include "world/enchanting/Silk_Mining.h"
+#include "world/crafting/Flint_Harvest.h"
 #include "world/storage/Silk_Text.h"
 #include "entities/effects/Tipped_Arrow_Rules.h"
 #include "world/storage/Coffer_Payload.h"
@@ -10,13 +26,17 @@
 #include "utils/configs/Config_Mobs.h"
 #include "utils/configs/Config_World.h"
 #include "entities/items/Dropped_Item.h"
+#include "mobs/village/Village_Food.h"
 #include "physics/Liquid_Physics.h"
+#include "physics/Web_Contact.h"
 #include "entities/player/Item_Stack_Transfer.h"
 #include "world/chunks/Chunk_Manager.h"
 #include "world/blocks/Block_Types.h"
 #include "world/blocks/Block_Shapes.h"
+#include "world/blocks/Snow_Layers.h"
 #include "world/logic/Copper_Button.h"
 #include "world/crafting/Crop_Manager.h"
+#include "entities/player/Poisonous_Potato.h"
 #include "world/crafting/Cocoa_Pods.h"
 #include "math/Math_Helpers.h"
 
@@ -62,7 +82,15 @@ namespace {
     }
 }
 
+template<class Emit>
+void natural_leaf_drops(Block_Types block,int fortune,std::mt19937& rng,Emit&& emit){
+    Leaf_Loot::ordinary(block,fortune,[&](unsigned n){return std::uniform_int_distribution<unsigned>(0,n-1)(rng);},
+        [&](Block_Types type){emit(Item_Stack{type,1});});
+}
+
 Item_Stack roll_block_drop(Block_Types block, std::mt19937& rng) {
+    // The shared multi-item table owns leaves. Never fall back to the block.
+    if(Plant_Harvest::leaves(block))return {};
         if(Cocoa_Pods::pod(block))return {Block_Types::Cocoa_Beans,Cocoa_Pods::beans(block)};
     const Block_Properties& props = get_block_props(block);
     if (props.drop_id == 0 || props.drop_count <= 0) return {};
@@ -138,7 +166,10 @@ void Dropped_Item_Manager::spawn_block_drops(const glm::ivec3& block_pos, Block_
               glm::vec3(speed(m_rng), 3.5f, speed(m_rng)));
     };
 
-    pop(roll_block_drop(block, m_rng));
+    if(m_tile_drops){
+        if(Plant_Harvest::leaves(block))natural_leaf_drops(block,0,m_rng,pop);
+        else pop(roll_block_drop(block, m_rng));
+    }
     for (const Item_Stack& stack : container_contents) {
         pop(stack);
     }
@@ -146,7 +177,7 @@ void Dropped_Item_Manager::spawn_block_drops(const glm::ivec3& block_pos, Block_
 
 bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types block,
     bool harvested, int fortune, const std::vector<Item_Stack>& contents,
-    std::function<void()>& commit,bool silk) {
+    std::function<void()>& commit,bool silk,uint32_t furnace_xp) {
     // The live RNG and item vector are not changed until a successful world edit.
     try {
         auto rng=m_rng;
@@ -166,8 +197,14 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
             staged.push_back(std::move(item));
         };
         using B=Block_Types;
-        if(silk&&harvested&&fortune==0&&contents.empty()&&Silk_Mining::tool_for(block)!=Tool_Type::None){
+        if(!m_tile_drops){
+            // Physical container escrow is never generated block loot.
+            for(const auto& stack:contents)pop(stack);
+        }else if(silk&&harvested&&fortune==0&&contents.empty()&&Silk_Mining::tool_for(block)!=Tool_Type::None){
             pop({block,1}); // no ordinary roll, Fortune increment or ore XP
+        } else if(Plant_Harvest::leaves(block)){
+            natural_leaf_drops(block,fortune,rng,pop);
+            for(const auto& stack:contents)pop(stack);
         } else if (Crop_Manager::is_crop_block(block)) {
             const bool mature=Crop_Manager::is_mature(block);
             const auto kind=Crop_Manager::kind_of(block);
@@ -180,28 +217,24 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
                 if(mature)pop({B::Beetroot,1});
                 pop({B::Beetroot_Seeds,mature?roll(1,4):1});
             }
-            else if(kind==Crop_Kind::Carrot||kind==Crop_Kind::Potato)
+            else if(kind==Crop_Kind::Carrot||kind==Crop_Kind::Potato){
                 pop({kind==Crop_Kind::Carrot?B::Carrot:B::Potato,mature?roll(2,4):1});
+                if(kind==Crop_Kind::Potato&&mature&&Poisonous_Potato::bonus(true,roll(0,99)))pop({Poisonous_Potato::item,1});
+            }
             else if(mature){pop({B::Wheat,1});pop({B::Wheat_Seeds,roll(1,3)});}
             else pop({B::Wheat_Seeds,1});
         } else {
-            B sapling=B::Air;
-            switch(block){
-                case B::Oak_Leaf:sapling=B::Oak_Sapling;break;
-                case B::Birch_Leaves:sapling=B::Birch_Sapling;break;
-                case B::Spruce_Leaves:sapling=B::Spruce_Sapling;break;
-                case B::Jungle_Leaves:sapling=B::Jungle_Sapling;break;
-                case B::Acacia_Leaves:sapling=B::Acacia_Sapling;break;
-                case B::Slimewood_Leaves:sapling=B::Slimewood_Sapling;break;
-                default:break;
-            }
-            if(sapling!=B::Air){
-                std::uniform_real_distribution<float> chance(0.f,1.f);
-                if(chance(rng)<.05f)pop({sapling,1});
-                if(chance(rng)<.02f)pop({B::Stick,1});
-                if(block==B::Oak_Leaf&&chance(rng)<.01f)pop({B::Apple,1});
-            }
-            if(harvested&&block==B::Melon){
+            if(harvested&&block==B::Dungeon_Spawner){
+                // The cage itself is never collectible, including Silk Touch.
+                // Only a valid Survival harvest can stage the reward.
+                const auto roll=[&](int lo,int hi){return std::uniform_int_distribution<int>(lo,hi)(rng);};
+                for(int xp=Spawner_Rules::mining_experience(roll);xp>0;){
+                    const int part=std::min(7,xp);pop({B::Experience_Orb,1},part);xp-=part;
+                }
+            }else if(harvested&&block==B::Gravel){
+                const auto roll=[&](unsigned lo,unsigned hi){return std::uniform_int_distribution<unsigned>(lo,hi)(rng);};
+                pop({Flint_Harvest::drop(fortune,roll),1});
+            }else if(harvested&&block==B::Melon){
                 const auto roll=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
                 pop({B::Melon_Slice,Gourd_Rules::melon_slices(roll,fortune)});
             }else if(harvested&&block==B::Sea_Lantern){
@@ -213,6 +246,11 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
                 const int base=roll(2,4);
                 const int bonus=roll(0,std::clamp(fortune,0,3));
                 pop({B::Glowstone_Dust,std::min(4,base+bonus)});
+            }else if(harvested&&block==static_cast<B>(1337)){
+                const auto roll=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
+                const int bonus=std::max(0,roll(0,std::clamp(fortune,0,3)+1)-1);
+                pop({B::Emerald,1+bonus});
+                pop({B::Experience_Orb,1},roll(3,7));
             }else if(harvested&&block==B::Nether_Quartz){
                 // One crystal at base. Fortune gives the vanilla ore
                 // multiplier: 1 + max(0, uniform[0, level + 1] - 1).
@@ -231,6 +269,13 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
                 pop({B::Experience_Orb,1},block==B::Diamond_Ore?5:2);
             }
         }
+        if(furnace_xp){
+            int amount=static_cast<int>(furnace_xp/100u);
+            const unsigned fraction=furnace_xp%100u;
+            if(fraction&&std::uniform_int_distribution<unsigned>(0,99)(rng)<fraction)++amount;
+            const int value=Furnace_Experience::denomination(amount);
+            while(amount>0){const int part=std::min(value,amount);pop({B::Experience_Orb,1},part);amount-=part;}
+        }
         reserve_publication(staged.size());
         commit=[this,staged=std::move(staged),rng=std::move(rng),done=false]() mutable {
             if(done)return;
@@ -246,22 +291,25 @@ bool Dropped_Item_Manager::prepare_player_drops(glm::ivec3 pos, Block_Types bloc
 bool Dropped_Item_Manager::prepare_piston_drops(
     const std::vector<std::pair<glm::ivec3,Block_Types>>& blocks,
     std::function<void()>& commit) {
+    if(!m_tile_drops){commit=[]{};return true;}
     try {
         auto rng=m_rng;
         std::vector<Dropped_Item> staged;
         staged.reserve(blocks.size());
         std::uniform_real_distribution<float> offset(-0.2f,0.2f), speed(-1.6f,1.6f), phase(0.f,6.2831853f);
         for(const auto& [pos,type]:blocks){
-            auto stack=roll_block_drop(type,rng);
-            if(stack.is_empty())continue;
             const glm::vec3 center(float(pos.x)+.5f,float(pos.y)+.5f-k_half,float(pos.z)+.5f);
-            const auto prepare=[&](glm::vec3 position,glm::vec3 velocity){
+            const auto prepare=[&](Item_Stack stack){
+                if(stack.is_empty())return;
                 Dropped_Item item;
-                item.stack=std::move(stack);item.position=position;item.velocity=velocity;
+                item.stack=std::move(stack);
+                item.position=center+glm::vec3(offset(rng),0.f,offset(rng));
+                item.velocity=glm::vec3(speed(rng),3.5f,speed(rng));
                 item.pickup_delay=Config::dropped_item_pickup_delay;item.phase=phase(rng);
                 staged.push_back(std::move(item));
             };
-            prepare(center+glm::vec3(offset(rng),0.f,offset(rng)),glm::vec3(speed(rng),3.5f,speed(rng)));
+            if(Plant_Harvest::leaves(type))natural_leaf_drops(type,0,rng,prepare);
+            else prepare(roll_block_drop(type,rng));
         }
         // This may move existing item objects. No displacement pointers have
         // been captured yet. Commit is synchronous on the simulation owner.
@@ -296,7 +344,10 @@ bool Dropped_Item_Manager::prepare_blast_drops(const std::vector<Blast_Loot>& lo
                 item.phase=phase(rng);
                 staged.push_back(std::move(item));
             };
-            if (entry.block!=Block_Types::Air) pop(roll_block_drop(entry.block,rng));
+            if(m_tile_drops){
+                if(Plant_Harvest::leaves(entry.block))natural_leaf_drops(entry.block,0,rng,pop);
+                else if(entry.block!=Block_Types::Air)pop(roll_block_drop(entry.block,rng));
+            }
             for (const auto& stack:entry.contents) pop(stack);
         }
         const auto affected=[center,radius](const Dropped_Item_Residency::Key& k){
@@ -339,6 +390,11 @@ void Dropped_Item_Manager::spawn_from_mob(const glm::vec3& mob_position, const I
           glm::vec3(speed(m_rng), 4.0f, speed(m_rng)));
 }
 
+bool Dropped_Item_Manager::prepare_tile_drop(const glm::vec3& position,const Item_Stack& stack,std::function<void()>& commit){
+    if(!m_tile_drops){commit=[]{};return true;}
+    return prepare_mob_drop(position,stack,commit);
+}
+
 bool Dropped_Item_Manager::prepare_mob_drop(const glm::vec3& position, const Item_Stack& stack,
                                           std::function<void()>& commit) {
     if (stack.is_empty()) return false;
@@ -363,13 +419,14 @@ bool Dropped_Item_Manager::prepare_mob_drop(const glm::vec3& position, const Ite
 }
 
 bool Dropped_Item_Manager::prepare_mob_rewards(const glm::vec3& pos,
-    std::span<const Item_Stack> loot, int amount, std::function<void()>& commit) {
+    std::span<const Item_Stack> loot, int amount, std::function<void()>& commit,bool compact_xp) {
     commit = {};
     if (amount < 0) return false;
     try {
         auto rng = m_rng;
         std::vector<Dropped_Item> staged;
-        const auto orb_count = size_t(amount / 7) + size_t(amount % 7 != 0);
+        const int denomination=compact_xp?Furnace_Experience::denomination(amount):7;
+        const auto orb_count = size_t(amount / denomination) + size_t(amount % denomination != 0);
         if (orb_count > staged.max_size() || loot.size() > staged.max_size() - orb_count) return false;
         staged.reserve(loot.size() + orb_count);
         std::uniform_real_distribution<float> speed(-1.2f,1.2f), v(-1.f,1.f), phase(0.f,6.2831853f);
@@ -386,7 +443,7 @@ bool Dropped_Item_Manager::prepare_mob_rewards(const glm::vec3& pos,
         while (amount > 0) {
             Dropped_Item item;
             item.stack = {Block_Types::Experience_Orb,1};
-            item.experience = std::min(amount,7);
+            item.experience = std::min(amount,denomination);
             amount -= item.experience;
             item.position = pos + glm::vec3(v(rng)*.25f,.4f,v(rng)*.25f);
             item.velocity = glm::vec3(v(rng),3.f,v(rng));
@@ -432,7 +489,7 @@ namespace {
             return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&
                 std::abs(p.x)<1.e9f&&std::abs(p.y)<1.e9f&&std::abs(p.z)<1.e9f;
         };
-        return !s.is_empty() && valid_button_anchor(item) && valid_survey_ref(s) && valid_book_payload(s) && valid_anvil_work(s) &&
+        return !s.is_empty() && valid_button_anchor(item) && valid_survey_ref(s) && valid_book_payload(s) && valid_anvil_work(s) && valid_leather_color(s) &&
             Enchanting::valid_registered_ranks(s) && Block_Registry::get_instance().is_known(static_cast<Block_ID>(s.type)) &&
             s.damage>=0 &&
             s.custom_name.size()<=4096 && item.experience>=0 &&
@@ -524,7 +581,7 @@ bool Dropped_Item_Codec::read(std::istream& in,Dropped_Item& item){
 
 bool Dropped_Item_Codec::equal(const Dropped_Item& a,const Dropped_Item& b) noexcept {
     const auto& x=a.stack;const auto& y=b.stack;
-    return x.type==y.type&&x.survey_id==y.survey_id&&x.count==y.count&&x.damage==y.damage&&x.anvil_work==y.anvil_work&&
+    return x.type==y.type&&x.survey_id==y.survey_id&&x.count==y.count&&x.damage==y.damage&&x.anvil_work==y.anvil_work&&x.leather_color==y.leather_color&&
         Enchanting::same_ranks(x,y)&&same_book_payload(x,y)&&x.custom_name==y.custom_name&&Coffer_Payload::equal(x,y)&&
         a.experience==b.experience&&a.position==b.position&&a.velocity==b.velocity&&
         a.age==b.age&&a.pickup_delay==b.pickup_delay&&a.phase==b.phase&&a.on_ground==b.on_ground&&
@@ -533,9 +590,10 @@ bool Dropped_Item_Codec::equal(const Dropped_Item& a,const Dropped_Item& b) noex
 
 void Dropped_Item_Manager::save(std::ostream& out) const {
     out.imbue(std::locale::classic());
-    out<<"OC_DROPS 1 "<<(std::count_if(m_items.begin(),m_items.end(),persistent_drop)+m_dormant.size())<<'\n';
+    const auto saveable=[](const Dropped_Item& item){return persistent_drop(item)&&!item.expired();};
+    out<<"OC_DROPS 1 "<<(std::count_if(m_items.begin(),m_items.end(),saveable)+m_dormant.size())<<'\n';
     auto write=[&](const Dropped_Item& item){if(out&&!Dropped_Item_Codec::write(out,item))out.setstate(std::ios::failbit);};
-    for(const auto& item:m_items)if(persistent_drop(item))write(item);
+    for(const auto& item:m_items)if(saveable(item))write(item);
     if(!m_dormant.for_each(write))out.setstate(std::ios::failbit);
 }
 
@@ -549,7 +607,7 @@ bool Dropped_Item_Manager::load(std::istream& in) {
         in>>std::ws;
         if(in.bad()||!in.eof())return false;
         m_items.swap(loaded);m_dormant.clear();m_thrown_hits.clear();m_pickup_sound=m_xp_sound=false;
-        m_time=m_merge_timer=0.f;
+        m_time=m_merge_timer=m_xp_pickup_delay=0.f;
         return true;
     } catch(const std::exception&) {return false;}
 }
@@ -574,7 +632,7 @@ bool Dropped_Item_Manager::load_streaming(std::istream& in,std::FILE* (*scratch_
             if(!Dropped_Item_Codec::read(in,item))return false;
             // The old active-array update removes already expired or void drops.
             // Do not park them forever in inaccessible dormant buckets.
-            if(item.age>=Config::dropped_item_lifetime||item.position.y<float(Config::world_min_y)-8.f)continue;
+            if(item.expired()||item.position.y<float(Config::world_min_y)-8.f)continue;
             const auto k=Dropped_Item_Residency::key(item.position);
             if(!k)return false;
             if(current!=k){if(!flush())return false;current=k;}
@@ -586,12 +644,12 @@ bool Dropped_Item_Manager::load_streaming(std::istream& in,std::FILE* (*scratch_
         m_dormant.replace_with_import(staged);
         std::vector<Dropped_Item>().swap(m_items);
         m_thrown_hits.clear();m_pickup_sound=m_xp_sound=false;
-        m_time=m_merge_timer=0.f;
+        m_time=m_merge_timer=m_xp_pickup_delay=0.f;
         return true;
     }catch(const std::exception&){return false;}
 }
 
-bool Dropped_Item_Manager::collides_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const {
+bool Dropped_Item_Manager::collides_at(const glm::vec3& position, const Chunk_Manager& chunk_manager, bool* cactus,bool* thermal) const {
     constexpr float epsilon = 0.001f;
 
     const int min_x = static_cast<int>(std::floor(position.x - k_half + epsilon));
@@ -601,16 +659,46 @@ bool Dropped_Item_Manager::collides_at(const glm::vec3& position, const Chunk_Ma
     const int min_z = static_cast<int>(std::floor(position.z - k_half + epsilon));
     const int max_z = static_cast<int>(std::floor(position.z + k_half - epsilon));
 
+    bool solid=false;
     for (int y = min_y; y <= max_y; ++y) {
         for (int z = min_z; z <= max_z; ++z) {
             for (int x = min_x; x <= max_x; ++x) {
-                if (get_block_props(chunk_manager.get_block_world(x, y, z)).is_solid) {
-                    return true;
+                const auto type=chunk_manager.get_block_world(x,y,z);
+                if(thermal&&!*thermal&&(type==Block_Types::Fire||type==Block_Types::Lava||type==Cauldron_Logic::block)){
+                    // Procedural fallback is never proof for destroying an item.
+                    const auto cell=Environment_Damage::resident_block(chunk_manager,x,y,z);
+                    if(cell==type){
+                        if(type==Block_Types::Fire)*thermal=true;
+                        else if(type==Block_Types::Lava){
+                            const bool column=Environment_Damage::resident_block(chunk_manager,x,y+1,z)==Block_Types::Lava;
+                            const float bottom=std::max(0.f,position.y-float(y)+epsilon);
+                            *thermal=Depth_Grip::below_waterline(bottom,chunk_manager.get_block_meta_world(x,y,z),column,false);
+                        }else if(chunk_manager.get_block_meta_world(x,y,z)==Cauldron_Logic::lava_full){
+                            *thermal=Cauldron_Quench::lava_overlap(position-glm::vec3(k_half,0,k_half),
+                                position+glm::vec3(k_half,Config::dropped_item_size,k_half),{x,y,z});
+                        }
+                    }
+                }
+                if(type==Block_Types::Soul_Sand){
+                    if(!Soul_Sand_Surface::overlaps(y,position.y,position.y+Config::dropped_item_size,epsilon))continue;
+                }else if(Shallow_Contact::low_soil(type)){
+                    if(!Shallow_Contact::overlaps(y,position.y,position.y+Config::dropped_item_size,Shallow_Contact::soil_height,epsilon))continue;
+                }else if(type==Snow_Layers::block){
+                    const float h=Snow_Layers::collision_height(chunk_manager.get_block_meta_world(x,y,z));
+                    if(h<=0.f||position.y+epsilon>=float(y)+h)continue;
+                }else if(!get_block_props(type).is_solid)continue;
+                if(!cactus)return true;
+                solid=true;
+                // A virtual/procedural fallback is sufficient for collision,
+                // never for destruction of an authoritative saved item.
+                if(type==Block_Types::Cactus){
+                    const auto c=chunk_manager.get_chunk_coords_for_world(x,y,z);
+                    if(chunk_manager.is_chunk_loaded(c.x,c.y,c.z)){*cactus=true;return true;}
                 }
             }
         }
     }
-    return false;
+    return solid;
 }
 
 const Chunk* Dropped_Item_Manager::resident_chunk_at(const glm::vec3& position, const Chunk_Manager& chunk_manager) const {
@@ -635,11 +723,24 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
         item.rest_blocks_version == resident.get_blocks_version()) return;
     item.rest_instance = item.rest_blocks_version = 0;
     const glm::vec3 start = item.position;
+    // Share the collision traversal; a failed movement into a cactus counts
+    // even when the body never overlaps it after collision projection.
+    const bool vulnerable=item.experience==0&&item.stack.type!=Block_Types::Sun_Halo;
+    auto collision=[&](glm::vec3 p,bool current=false){
+        bool cactus=false,thermal=false;
+        const bool hit=collides_at(p,chunk_manager,vulnerable?&cactus:nullptr,vulnerable?&thermal:nullptr);
+        // Cactus kills on collision; fire/liquid requires committed body
+        // overlap, not an attempted movement rejected by a solid wall.
+        if(cactus||(thermal&&(current||!hit)))item.shattered=true;
+        return hit;
+    };
     // Оказался внутри твёрдого блока (например, игрок поставил блок прямо на предмет) —
     // выталкиваем вверх, иначе он застрял бы в стене навсегда.
-    const bool embedded = collides_at(item.position, chunk_manager);
+    const bool embedded = collision(item.position,true);
+    if(item.shattered)return;
     if (embedded) {
-        for (int i = 0; i < 8 && collides_at(item.position, chunk_manager); ++i) {
+        for (int i = 0; i < 8 && collision(item.position,true); ++i) {
+            if(item.shattered)return;
             item.position.y += 0.25f;
         }
         item.velocity = glm::vec3(0.0f);
@@ -649,15 +750,57 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
         static_cast<int>(std::floor(item.position.x)),
         static_cast<int>(std::floor(item.position.y + k_half)),
         static_cast<int>(std::floor(item.position.z)));
-    const bool in_liquid = get_block_props(block_at_center).state == Block_State::Liquid;
+    bool in_liquid = get_block_props(block_at_center).state == Block_State::Liquid;
+    // The bottom of a floating drop can remain in the current while its
+    // centre is above the visible surface. Only resident free water (incl.
+    // aquatic plants) participates, using the common logical liquid height.
+    const auto water_probe=item.position+glm::vec3(0,.01f,0);
+    const glm::ivec3 water_cell(glm::floor(water_probe));
+    std::optional<Block_Types> water_type;
+    // The common dry path pays no second resident lookup when both probes
+    // share the already-read non-water cell.
+    if(Waterlogged::medium(block_at_center)==Block_Types::Water||
+       water_cell.y!=int(std::floor(item.position.y+k_half)))
+        water_type=Environment_Damage::resident_block(chunk_manager,water_cell.x,water_cell.y,water_cell.z);
+    bool water_contact=false,falling_water=false;
+    float water_surface=0.f;
+    if(water_type&&Waterlogged::medium(*water_type)==Block_Types::Water){
+        const auto above=Environment_Damage::resident_block(chunk_manager,water_cell.x,water_cell.y+1,water_cell.z);
+        const bool column=above&&Waterlogged::medium(*above)==Block_Types::Water;
+        const auto meta=chunk_manager.get_block_meta_world(water_cell.x,water_cell.y,water_cell.z);
+        const float height=*water_type==Lily_Pad::block?Lily_Pad::bottom:Depth_Grip::liquid_surface(meta,column);
+        water_surface=float(water_cell.y)+height;
+        water_contact=water_probe.y<water_surface;
+        falling_water=(meta&Block_Meta::fluid_falling_bit)!=0;
+    }
+    if(block_at_center==Block_Types::Water||water_contact)in_liquid=water_contact;
+    // Do not float a drop in the empty upper portion of a flowing lava
+    // voxel. Gravity must bring it to the same surface used by heat contact.
+    if(block_at_center==Block_Types::Lava){
+        const auto at=item.position+glm::vec3(0,k_half,0);
+        const glm::ivec3 p(glm::floor(at));
+        if(Environment_Damage::resident_block(chunk_manager,p.x,p.y,p.z)==Block_Types::Lava){
+            const bool column=Environment_Damage::resident_block(chunk_manager,p.x,p.y+1,p.z)==Block_Types::Lava;
+            in_liquid=Depth_Grip::below_waterline(at.y-float(p.y),chunk_manager.get_block_meta_world(p.x,p.y,p.z),column,false);
+        }
+    }
 
     if (in_liquid) {
         // Ореол быстро всплывает в лаве: его можно подобрать после взрыва рядом с лавой.
-        const float rise=block_at_center==Block_Types::Lava&&item.stack.type==Block_Types::Sun_Halo ? 3.f : 1.2f;
+        float rise=block_at_center==Block_Types::Lava&&item.stack.type==Block_Types::Sun_Halo ? 3.f : 1.2f;
+        glm::vec3 flow(0.f);
+        if(water_contact){
+            // Stable buoyancy near the actual waterline; a falling stream
+            // carries downward rather than pushing a drop back up the shaft.
+            rise=falling_water?-2.4f:std::clamp((water_surface-item.position.y-.08f)*8.f,-1.2f,1.2f);
+            auto sample=Liquid_Physics::sample(chunk_manager,water_probe,.02f);
+            const float length=glm::length(glm::vec2(sample.flow.x,sample.flow.z));
+            if(length>1.e-5f)flow=sample.flow*(Config::water_flow_speed/length);
+        }
         item.velocity.y += (rise - item.velocity.y) * std::min(1.0f, 4.0f * delta_time);
         const float water_drag = std::exp(-3.0f * delta_time);
-        item.velocity.x *= water_drag;
-        item.velocity.z *= water_drag;
+        item.velocity.x = flow.x+(item.velocity.x-flow.x)*water_drag;
+        item.velocity.z = flow.z+(item.velocity.z-flow.z)*water_drag;
     } else {
         item.velocity.y = std::max(Config::mob_max_fall_speed,
                                    item.velocity.y + Config::mob_gravity * delta_time);
@@ -666,6 +809,26 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
         item.velocity.x *= drag;
         item.velocity.z *= drag;
     }
+    // Only ordinary item bodies, not projectiles or experience orbs. Reuse
+    // the center sample and inspect another resident cell only when a swept
+    // movement actually crosses its boundary. Attenuate once per fixed step.
+    auto web_cell=glm::ivec3(glm::floor(item.position+glm::vec3(0,k_half,0)));
+    bool webbed=false;
+    auto slow_in_web=[&]{
+        item.velocity.x*=Web_Contact::walk_factor;
+        item.velocity.z*=Web_Contact::walk_factor;
+        item.velocity.y=Web_Contact::vertical(item.velocity.y);
+        webbed=true;
+    };
+    if(item.experience==0&&block_at_center==Web_Contact::block&&
+       chunk_manager.get_loaded_block_world(web_cell.x,web_cell.y,web_cell.z)==Web_Contact::block)slow_in_web();
+    auto enter_web=[&]{
+        if(webbed||item.experience!=0)return;
+        const auto cell=glm::ivec3(glm::floor(item.position+glm::vec3(0,k_half,0)));
+        if(cell==web_cell)return;
+        web_cell=cell;
+        if(chunk_manager.get_loaded_block_world(cell.x,cell.y,cell.z)==Web_Contact::block)slow_in_web();
+    };
     if (std::abs(item.velocity.x) < 0.01f) item.velocity.x = 0.0f;
     if (std::abs(item.velocity.z) < 0.01f) item.velocity.z = 0.0f;
 
@@ -680,20 +843,51 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
     for (int i = 0; i < steps; ++i) {
         glm::vec3 target = item.position;
         target.x += item.velocity.x * h;
-        if (collides_at(target, chunk_manager)) item.velocity.x = 0.0f; else item.position.x = target.x;
+        if (collision(target)) item.velocity.x = 0.0f; else item.position.x = target.x;
+        if(item.shattered)return;
+        enter_web();
 
         target = item.position;
         target.z += item.velocity.z * h;
-        if (collides_at(target, chunk_manager)) item.velocity.z = 0.0f; else item.position.z = target.z;
+        if (collision(target)) item.velocity.z = 0.0f; else item.position.z = target.z;
+        if(item.shattered)return;
+        enter_web();
 
         target = item.position;
         target.y += item.velocity.y * h;
-        if (collides_at(target, chunk_manager)) {
-            if (item.velocity.y < 0.0f) touched_ground = true;
-            item.velocity.y = 0.0f;
+        if (collision(target)) {
+            if(item.shattered)return;
+            const float falling=item.velocity.y;
+            float reflected=0.f;
+            // Ordinary physical stacks only; the cheap threshold prevents
+            // settled/rest-cached items from probing their floor again.
+            const float rebound=-falling*.8f;
+            if(!embedded&&!in_liquid&&!webbed&&item.experience==0&&
+               rebound>=Slime_Landing::min_rebound_speed){
+                using Support=Slime_Landing::Support;
+                const auto contact=Slime_Landing::contact(target.x,target.z,item.position.y,target.y,k_half,
+                    [&](int x,int y,int z)->std::optional<Support>{
+                        const auto tile=Environment_Damage::resident_block(chunk_manager,x,y,z);
+                        if(!tile)return {};
+                        if(*tile==Block_Types::Slime_Block)return Support::Slime;
+                        return get_block_props(*tile).is_solid?Support::Solid:Support::Empty;
+                    },[&](float feet){
+                        return !collides_at({target.x,feet,target.z},chunk_manager);
+                    });
+                if(contact&&contact->support==Support::Slime){
+                    item.position.y=contact->feet;reflected=rebound;
+                    if(std::getenv("OPTICRAFT_ITEM_BOUNCE_TRACE"))try{
+                        LOG_INFO("[Slime item] Bounce type="+std::to_string(unsigned(item.stack.type))+" speed="+std::to_string(reflected));
+                    }catch(...){}
+                }
+            }
+            if(falling<0.f)touched_ground=reflected<=0.f;
+            item.velocity.y=reflected;
         } else {
             item.position.y = target.y;
         }
+        if(item.shattered)return;
+        enter_web();
     }
     item.on_ground = touched_ground;
     if (stationary && !embedded && !in_liquid && touched_ground && item.velocity == glm::vec3(0.f) && item.position == start) {
@@ -720,7 +914,7 @@ void Dropped_Item_Manager::simulate(Dropped_Item& item, float delta_time, const 
 
 void Dropped_Item_Manager::try_pickup(Dropped_Item& item, const glm::vec3& player_position,
                                       float player_height, Inventory& inventory) {
-    if (item.recovery!=Arrow_Recovery::Normal || item.pickup_delay > 0.0f || item.collecting) return;
+    if (item.recovery!=Arrow_Recovery::Normal || item.expired() || item.pickup_delay > 0.0f || item.collecting) return;
 
     const float dx = item.position.x - player_position.x;
     const float dz = item.position.z - player_position.z;
@@ -734,11 +928,14 @@ void Dropped_Item_Manager::try_pickup(Dropped_Item& item, const glm::vec3& playe
     }
 
     if (item.experience>0) {
+        if(m_xp_pickup_delay>0.f)return;
         inventory.collect_experience_orb(item.experience);
+        m_xp_pickup_delay=.10f; // 2 ticks at 20 Hz; only committed XP starts the timer
         m_xp_sound=true;
         item.collecting=true;
         item.collect_time=0.0f;
         item.collect_from=item.position;
+        if(std::getenv("OPTICRAFT_CMDFILE"))try{LOG_INFO("[XP] Picked orb "+std::to_string(item.experience));}catch(...){}
         return;
     }
     const int accepted = inventory.try_add_stack(item.stack);
@@ -770,7 +967,9 @@ void Dropped_Item_Manager::reserve_publication(size_t additional) {
 
 bool Dropped_Item_Manager::spawn_thrown(const Item_Stack& stack, const glm::vec3& position,
                                         const glm::vec3& velocity,bool hostile,float damage,bool automated,bool guardian,
-                                        Rime_Archer::Arrow_Mark mark,Arrow_Recovery recovery,Ember_Arrow::Shot ember) {
+                                        Rime_Archer::Arrow_Mark mark,Arrow_Recovery recovery,Ember_Arrow::Shot ember,bool llama_spit,uint64_t archer_owner) {
+    if(archer_owner&&(!hostile||automated||guardian||llama_spit||stack.type!=Block_Types::Arrow||stack.count!=1))return false;
+    if(llama_spit&&(!hostile||automated||guardian||damage!=1.f||stack.type!=Block_Types::Snowball||stack.count!=1||mark!=Rime_Archer::Arrow_Mark::None||recovery!=Arrow_Recovery::Normal||ember!=Ember_Arrow::Shot::None))return false;
     if (stack.is_empty()||!std::isfinite(glm::length(velocity))||
         !Rime_Archer::valid_source(mark,hostile,automated,guardian,stack.type==Block_Types::Arrow,stack.count)) return false;
     if(!Ember_Arrow::valid_source(ember,Arrow_Ammo::arrow(stack.type),hostile,automated,guardian,
@@ -786,8 +985,8 @@ bool Dropped_Item_Manager::spawn_thrown(const Item_Stack& stack, const glm::vec3
     item.position = position;
     item.velocity = velocity;
     item.thrown = true;
-    item.hostile_throw=hostile;item.automated_throw=automated;item.guardian_throw=guardian;item.projectile_damage=damage;
-    item.arrow_mark=mark;item.recovery=recovery;item.ember=ember;
+    item.hostile_throw=hostile;item.automated_throw=automated;item.guardian_throw=guardian;item.projectile_damage=damage;item.llama_spit=llama_spit;
+    item.arrow_mark=mark;item.recovery=recovery;item.ember=ember;item.archer_owner=archer_owner;
     item.pickup_delay = std::numeric_limits<float>::max();
     m_items.push_back(item);
     return true;
@@ -799,20 +998,21 @@ std::vector<Thrown_Hit> Dropped_Item_Manager::take_thrown_hits() {
     return out;
 }
 
-void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chunk_Manager& chunks,const Projectile_Trace& mob_hit,const glm::vec3& player,float height){
+void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chunk_Manager& chunks,const Projectile_Trace& mob_hit,const Archer_Arrow_Trace& archer_hit,const glm::vec3& player,float height){
     if(item.age>=Config::potion_thrown_lifetime){item.shattered=true;return;}
     const auto cell=glm::ivec3(glm::floor(item.position+glm::vec3(0,k_half,0)));
     auto c=chunks.get_chunk_coords_for_world(cell.x,cell.y,cell.z);
     if(chunks.is_chunk_loaded(c.x,c.y,c.z)&&get_block_props(chunks.get_block_world(cell.x,cell.y,cell.z)).state==Block_State::Liquid)item.velocity*=std::exp(-3.f*dt);
-    const auto start=item.position,delta=Hostile_Extras::displacement(item.velocity,dt,Config::mob_gravity);
-    item.velocity.y+=Config::mob_gravity*dt;
+    const float gravity=item.stack.type==Fire_Charge::item?0.f:Config::mob_gravity;
+    const auto start=item.position,delta=Hostile_Extras::displacement(item.velocity,dt,gravity);
+    item.velocity.y+=gravity*dt;
     const float length=glm::length(delta);if(length<1e-6f)return;
     const auto dir=delta/length;const auto steps=Hostile_Extras::segment_steps(delta);
     bool block=false,missing=false;
     std::optional<Arrow_Button_Anchor> button;
     std::optional<Signal_Target::Impact> impact;
     std::optional<glm::vec3> impact_origin;
-    const bool find_target=Arrow_Ammo::arrow(item.stack.type)||item.stack.type==Block_Types::Snowball||item.stack.type==Block_Types::Egg;
+    const bool find_target=Arrow_Ammo::arrow(item.stack.type)||item.stack.type==Block_Types::Snowball||item.stack.type==Block_Types::Egg||item.stack.type==Experience_Flask::item;
     const bool find_button=Arrow_Ammo::arrow(item.stack.type)&&!item.hostile_throw&&!item.guardian_throw;
     for(unsigned i=1;i<=steps;++i){const auto next=start+delta*(float(i)/float(steps));
         auto lo=glm::ivec3(glm::floor(next-glm::vec3(k_half,0,k_half))),hi=glm::ivec3(glm::floor(next+glm::vec3(k_half,Config::dropped_item_size,k_half)));
@@ -868,9 +1068,16 @@ void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chu
     const float reach=glm::length(item.position-start);
     float hit=-1.f;
     bool player_hit=item.hostile_throw;
+    uint64_t archer_target=0;auto archer_domain=Archer_Target_Domain::Hostile;
     if(reach>0.f){
         if(item.hostile_throw||item.automated_throw)hit=mob_ray_aabb(start,dir,player-glm::vec3(.35f,.15f,.35f),player+glm::vec3(.35f,height,.35f),reach);
         if(item.automated_throw)player_hit=hit>=0.f;
+        if(item.archer_owner&&archer_hit){
+            const auto mob=archer_hit(start,dir,hit>=0.f?std::min(hit,reach):reach,item.archer_owner);
+            if(mob.target&&(mob.domain!=Archer_Target_Domain::Hostile||mob.target!=item.archer_owner)&&mob.distance>=0.f&&mob.distance<=reach&&(hit<0.f||mob.distance<hit)){
+                hit=mob.distance;player_hit=false;archer_target=mob.target;archer_domain=mob.domain;
+            }
+        }
         if((!item.hostile_throw||item.automated_throw)&&mob_hit&&item.stack.type!=Block_Types::Rift_Crystal){
             const float mob=mob_hit(start,dir,reach,item.guardian_throw);
             if(mob>=0.f&&(hit<0.f||mob<hit)){hit=mob;player_hit=false;}
@@ -893,7 +1100,8 @@ void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chu
         if(Rime_Archer::direct_player_arrow(item.arrow_mark,player_hit,true,item.automated_throw,
                                           item.guardian_throw,item.stack.type==Block_Types::Arrow))
             result.arrow_mark=item.arrow_mark;
-        result.recovery=item.recovery;
+        result.recovery=item.recovery;result.llama_spit=item.llama_spit;
+        result.archer_owner=item.archer_owner;result.archer_target=archer_target;result.archer_domain=archer_domain;
         if(Ember_Arrow::valid_source(item.ember,Arrow_Ammo::arrow(item.stack.type),
              player_hit,item.automated_throw,item.guardian_throw,
              item.arrow_mark!=Rime_Archer::Arrow_Mark::None,item.stack.count))result.ember=item.ember;
@@ -916,27 +1124,57 @@ void Dropped_Item_Manager::simulate_thrown(Dropped_Item& item,float dt,const Chu
     if(block){
         Thrown_Hit event{item.position,item.stack.type,item.hostile_throw,false,start,dir,reach,
             item.projectile_damage,item.automated_throw,item.guardian_throw,{},impact,impact_origin};
-        event.recovery=item.recovery;
+        event.recovery=item.recovery;event.llama_spit=item.llama_spit;
         m_thrown_hits.push_back(event);
         item.shattered=true;
     }
 }
 
 #include "world/logic/Hopper.h"
+#include "world/logic/Hopper_Intake.h"
+#include "world/logic/Cart_Overhead_Intake.h"
 Dropped_Item_Manager::Hopper_Index Dropped_Item_Manager::hopper_index() const {
     Hopper_Index index;
     for(size_t i=0;i<m_items.size();++i){const auto& item=m_items[i];
-        if(item.collecting||item.thrown||item.button_anchor||item.shattered||item.experience>0||item.stack.is_empty())continue;
-        const auto p=glm::ivec3(glm::floor(item.position));
-        index[{p.x,p.y,p.z}].push_back(i);
+        if(item.recovery!=Arrow_Recovery::Normal||item.expired()||item.collecting||item.thrown||item.button_anchor||item.shattered||item.experience>0||item.stack.is_empty())continue;
+        // One index entry per positively overlapped horizontal voxel, so a
+        // stack straddling the rim can enter either adjacent hopper. Ordinary
+        // centred drops retain one entry and hoppers still query two rows.
+        constexpr float edge=.001f;
+        const int y=int(std::floor(item.position.y));
+        for(int x=int(std::floor(item.position.x-k_half+edge));x<=int(std::floor(item.position.x+k_half-edge));++x)
+            for(int z=int(std::floor(item.position.z-k_half+edge));z<=int(std::floor(item.position.z+k_half-edge));++z)
+                index[{x,y,z}].push_back(i);
     }
     return index;
 }
-bool Dropped_Item_Manager::collect_hopper(glm::ivec3 p,Block_Entity& entity,const Hopper_Index& index){
+bool Dropped_Item_Manager::collect_hopper(glm::ivec3 p,Block_Entity& entity,const Hopper_Index& index,const Chunk_Manager* world){
+    if(entity.type!=Block_Entity_Type::Hopper)return false;
     bool moved=false;
+    const glm::vec3 base(p);
+    const auto overlaps=[](glm::vec3 lo,glm::vec3 hi,glm::vec3 a,glm::vec3 b){
+        constexpr float edge=.001f;
+        return lo.x<b.x-edge&&hi.x>a.x+edge&&lo.y<b.y-edge&&hi.y>a.y+edge&&lo.z<b.z-edge&&hi.z>a.z+edge;
+    };
+    std::optional<bool> upper_open;
     for(int y=p.y;y<=p.y+1;++y){auto it=index.find({p.x,y,p.z});if(it==index.end())continue;
-        for(auto i:it->second){auto& item=m_items[i];if(item.shattered||item.collecting||item.thrown||item.button_anchor||item.stack.is_empty())continue;
-            if(item.position.y>float(p.y)+1.5f)continue;
+        for(auto i:it->second){auto& item=m_items[i];if(item.recovery!=Arrow_Recovery::Normal||item.shattered||item.collecting||item.thrown||item.button_anchor||item.stack.is_empty())continue;
+            if(world&&!is_chunk_loaded_at(item.position,*world))continue;
+            const auto lo=item.position-glm::vec3(k_half,0,k_half);
+            const auto hi=item.position+glm::vec3(k_half,Config::dropped_item_size,k_half);
+            // Bowl interior matches the existing hopper shape; the entire
+            // voxel above its mouth is a valid intake (including high water).
+            const bool bowl=overlaps(lo,hi,base+glm::vec3(2.f/16,10.f/16,2.f/16),
+                                      base+glm::vec3(14.f/16,1,14.f/16));
+            bool upper=overlaps(lo,hi,base+glm::vec3(0,1,0),base+glm::vec3(1,2,1));
+            if(upper&&world){
+                if(!upper_open){
+                    const auto above=Environment_Damage::resident_block(*world,p.x,p.y+1,p.z);
+                    upper_open=above&&Hopper_Intake::upper_open(*above);
+                }
+                upper=*upper_open;
+            }
+            if(!bowl&&!upper)continue;
             try {
                 if(Hopper::insert_stack(item.stack,entity)>0){moved=true;if(item.stack.is_empty())item.shattered=true;}
             } catch(const std::bad_alloc&) {
@@ -947,6 +1185,125 @@ bool Dropped_Item_Manager::collect_hopper(glm::ivec3 p,Block_Entity& entity,cons
         }
     }
     return moved;
+}
+
+bool Dropped_Item_Manager::collect_cart_hopper(glm::vec3 origin,Block_Entity& entity,
+        const Hopper_Index& index,const Chunk_Manager* world){
+    if(entity.type!=Block_Entity_Type::Hopper)return false;
+    for(int i=0;i<3;++i)if(!std::isfinite(origin[i]))return false;
+    constexpr float edge=.001f;
+    const auto low=origin-glm::vec3(.65f,.125f,.65f);
+    const auto ordinary_high=origin+glm::vec3(.65f,1.20f,.65f);
+    // An overhead pickup needs resident geometry, not an inferred empty
+    // column. The extra index row is only visited for a world-aware cart.
+    const auto high=origin+glm::vec3(.65f,world?2.15f:1.20f,.65f);
+    const auto first=glm::ivec3(glm::floor(low-glm::vec3(0,Config::dropped_item_size,0)));
+    const auto last=glm::ivec3(glm::ceil(high))-glm::ivec3(1);
+    bool moved=false;
+    for(int y=first.y;y<=last.y;++y)for(int z=first.z;z<=last.z;++z)for(int x=first.x;x<=last.x;++x){
+        const auto found=index.find({x,y,z});if(found==index.end())continue;
+        for(auto i:found->second){
+            auto& item=m_items[i];
+            if(item.recovery!=Arrow_Recovery::Normal||item.shattered||item.collecting||item.thrown||item.button_anchor||item.experience>0||item.stack.is_empty())continue;
+            const auto lo=item.position-glm::vec3(k_half,0,k_half),hi=item.position+glm::vec3(k_half,Config::dropped_item_size,k_half);
+            // The grid indexes a straddling item into several cells. Pick its
+            // first overlapping indexed cell so the same stack is visited once.
+            if(x!=std::max(first.x,int(std::floor(lo.x+edge)))||z!=std::max(first.z,int(std::floor(lo.z+edge))))continue;
+            if(lo.x>=high.x-edge||hi.x<=low.x+edge||lo.y>=high.y-edge||hi.y<=low.y+edge||
+               lo.z>=high.z-edge||hi.z<=low.z+edge)continue;
+            const bool ordinary=lo.y<ordinary_high.y-edge;
+            if(world){
+                if(!is_chunk_loaded_at(item.position,*world))continue;
+                const auto clear=[&](glm::ivec3 p){
+                    const auto cell=Environment_Damage::resident_block(*world,p.x,p.y,p.z);
+                    return cell&&Hopper_Intake::upper_open(*cell);
+                };
+                const auto mouth=origin+glm::vec3(0,.45f,0);
+                const auto target=item.position+glm::vec3(0,k_half,0);
+                bool admitted=ordinary&&Hostile_Extras::clear_segment(mouth,target,clear);
+                if(!admitted){
+                    const int roof_y=int(std::floor(origin.y))+1;
+                    // At most four positively overlapped support cells, all
+                    // in the one overhead layer. An item straddling two
+                    // adjacent farm blocks may use both; a second layer or
+                    // a side wall remains a hard occluder.
+                    std::array<glm::ivec3,4> roof{};size_t roof_count=0;
+                    for(int sx=int(std::floor(std::max(lo.x,low.x)+edge));sx<=int(std::ceil(std::min(hi.x,high.x)-edge))-1;++sx)
+                    for(int sz=int(std::floor(std::max(lo.z,low.z)+edge));sz<=int(std::ceil(std::min(hi.z,high.z)-edge))-1;++sz){
+                        const auto block=Environment_Damage::resident_block(*world,sx,roof_y,sz);
+                        if(!block)continue;
+                        const auto top=Cart_Overhead_Intake::top(*block,world->get_block_meta_world(sx,roof_y,sz));
+                        if(top&&std::abs(item.position.y-(float(roof_y)+*top))<=.12f&&roof_count<roof.size())
+                            roof[roof_count++]={sx,roof_y,sz};
+                    }
+                    if(roof_count)admitted=Hostile_Extras::clear_segment(mouth,target,[&](glm::ivec3 p){
+                        return std::find(roof.begin(),roof.begin()+roof_count,p)!=roof.begin()+roof_count||clear(p);
+                    });
+                }
+                if(!admitted)continue;
+            }else if(!ordinary)continue;
+            try{
+                if(Hopper::insert_stack(item.stack,entity)>0){moved=true;if(item.stack.is_empty())item.shattered=true;}
+            }catch(const std::bad_alloc&){return moved;}
+        }
+    }
+    return moved;
+}
+
+unsigned Dropped_Item_Manager::collect_ground_equipment(const Chunk_Manager& world,
+        const std::function<bool(glm::vec3,Item_Stack&)>& accept){
+    if(m_items.empty()||!accept){m_equipment_cursor=0;return 0;}
+    const auto count=std::min<size_t>(1024,m_items.size());
+    unsigned collected=0,attempts=0;
+    for(size_t n=0;n<count&&attempts<24;++n){
+        auto& item=m_items[m_equipment_cursor++%m_items.size()];
+        if(item.shattered||item.collecting||item.thrown||item.button_anchor||item.experience||
+           item.recovery!=Arrow_Recovery::Normal||item.stack.is_empty()||item.pickup_delay>0.f||
+           item.expired())continue;
+        const auto slot=get_block_props(item.stack.type).armor_slot;
+        if(((slot<Armor_Slot::Head||slot>Armor_Slot::Feet)&&!Zombie_Weapon::supported(item.stack.type))||!is_chunk_loaded_at(item.position,world))continue;
+        ++attempts;
+        const int original_count=item.stack.count;
+        try{
+            if(accept(item.position,item.stack)){
+                if(item.stack.is_empty())item.shattered=true;
+                else if(original_count==1){
+                    item.pickup_delay=Config::dropped_item_pickup_delay;
+                    item.age=0.f;
+                }
+                ++collected;
+            }
+        }catch(const std::bad_alloc&){
+            // Equipment admission copies first and publishes by no-throw move.
+            // A failed copy leaves the physical stack intact.
+            break;
+        }
+    }
+    m_equipment_cursor%=m_items.size();
+    return collected;
+}
+
+unsigned Dropped_Item_Manager::collect_ground_village_food(const Chunk_Manager& world,
+        const std::function<bool(glm::vec3,Item_Stack&)>& accept){
+    if(m_items.empty()||!accept){m_village_food_cursor=0;return 0;}
+    const auto count=std::min<size_t>(512,m_items.size());
+    unsigned collected=0,attempts=0;
+    for(size_t n=0;n<count&&attempts<24;++n){
+        auto& item=m_items[m_village_food_cursor++%m_items.size()];
+        if(item.shattered||item.collecting||item.thrown||item.button_anchor||item.experience||
+           item.recovery!=Arrow_Recovery::Normal||item.stack.is_empty()||item.pickup_delay>0.f||
+           item.expired()||(!Village_Food::value(item.stack.type)&&item.stack.type!=Block_Types::Wheat&&item.stack.type!=Block_Types::Wheat_Seeds&&item.stack.type!=Block_Types::Beetroot_Seeds)||
+           !is_chunk_loaded_at(item.position,world))continue;
+        ++attempts;
+        try{
+            if(accept(item.position,item.stack)){
+                if(item.stack.is_empty())item.shattered=true;
+                ++collected;
+            }
+        }catch(const std::bad_alloc&){break;}
+    }
+    m_village_food_cursor%=m_items.size();
+    return collected;
 }
 
 bool Dropped_Item_Manager::refresh_residency(const Chunk_Manager& chunks){
@@ -964,9 +1321,14 @@ void Dropped_Item_Manager::update(float delta_time,
                                   const glm::vec3& player_position,
                                   float player_height,
                                   Inventory* pickup_inventory,
-                                  const Projectile_Trace& mob_hit) {
+                                  const Projectile_Trace& mob_hit,const Archer_Arrow_Trace& archer_hit) {
     m_time += delta_time;
+    m_xp_pickup_delay=std::max(0.f,m_xp_pickup_delay-delta_time);
     m_collect_target = player_position + glm::vec3(0.0f, player_height * 0.6f, 0.0f);
+    // The caller supplies no inventory for dead/spectating players. Snapshot
+    // eligibility before workers; only the serial pickup phase grants XP.
+    const bool attract_xp=pickup_inventory&&pickup_inventory->get_mode()==Game_Mode::Survival;
+    const auto xp_target=player_position+glm::vec3(0,player_height*.5f,0);
 
     // Stable item storage and read-only world during this phase. Workers never touch inventory,
     // projectile event vectors or the chunk collection. Commit follows in original item order.
@@ -974,10 +1336,11 @@ void Dropped_Item_Manager::update(float delta_time,
         auto& item = m_items[i];
         if(item.shattered)return;
         if (item.collecting) { item.collect_time += delta_time; return; }
-        if (item.thrown) return;
+        if (item.thrown||item.expired()) return;
         const Chunk* resident = resident_chunk_at(item.position, chunk_manager);
         if (!resident) return;
         item.age += delta_time;
+        if(item.expired())return;
         item.pickup_delay = std::max(0.0f, item.pickup_delay - delta_time);
         if(item.button_anchor){
             const auto a=*item.button_anchor;
@@ -987,13 +1350,19 @@ void Dropped_Item_Manager::update(float delta_time,
                (chunk_manager.get_block_meta_world(a.pos.x,a.pos.y,a.pos.z)&7u)==a.mount)return;
             item.button_anchor.reset();item.velocity=glm::vec3(0.f);
         }
+        if(attract_xp&&item.experience>0&&item.pickup_delay<=0.f){
+            if(Experience_Attraction::pull(item.position+glm::vec3(0,k_half,0),xp_target,delta_time,item.velocity)){
+                item.rest_instance=item.rest_blocks_version=0;
+            }
+        }
         simulate(item, delta_time, chunk_manager, *resident);
     });
     for (auto& item : m_items) {
-        if(item.collecting||item.shattered)continue;
+        if(item.collecting||item.shattered||item.expired())continue;
         if(!is_chunk_loaded_at(item.position,chunk_manager)){if(item.thrown)item.shattered=true;continue;}
         if (item.thrown) {
             item.age += delta_time;
+            if(item.expired())continue;
             if(item.button_anchor){
                 const auto& a=*item.button_anchor;
                 const auto q=chunk_manager.get_chunk_coords_for_world(a.pos.x,a.pos.y,a.pos.z);
@@ -1002,7 +1371,7 @@ void Dropped_Item_Manager::update(float delta_time,
                    (chunk_manager.get_block_meta_world(a.pos.x,a.pos.y,a.pos.z)&7u)!=a.mount)item.shattered=true;
                 continue;
             }
-            simulate_thrown(item, delta_time, chunk_manager, mob_hit,player_position,player_height);
+            simulate_thrown(item, delta_time, chunk_manager, mob_hit,archer_hit,player_position,player_height);
         } else if (pickup_inventory&&(pickup_inventory->get_mode()==Game_Mode::Survival||item.stack.coffer||is_player_book(item.stack.type))) {
             try_pickup(item, player_position, player_height, *pickup_inventory);
         }
@@ -1012,7 +1381,7 @@ void Dropped_Item_Manager::update(float delta_time,
         [](const Dropped_Item& item) {
             if (item.collecting) return item.collect_time >= k_collect_duration;
             if (item.shattered) return true;
-            if (item.age >= Config::dropped_item_lifetime) return true;
+            if (item.expired()) return true;
             return item.position.y < static_cast<float>(Config::world_min_y) - 8.0f; // упал в пустоту
         }), m_items.end());
 
@@ -1033,7 +1402,7 @@ Dropped_Item_Manager::Visual_Snapshot Dropped_Item_Manager::capture_visual(
         if (item.stack.is_empty() || item.shattered || (!item.collecting && !is_chunk_loaded_at(item.position,chunk_manager))) continue;
         const Block_Properties& props = get_block_props(item.stack.type);
         const bool sprite = draws_as_sprite(props);
-        const float render_half = (sprite ? k_render_sprite : k_render_cube) * 0.5f;
+        const float render_half = (sprite ? k_render_sprite : k_render_cube) * 0.5f*(item.llama_spit?.35f:1.f);
         const float t = m_time + item.phase;
         const float bob = (item.thrown||item.button_anchor) ? 0.f : 0.04f + 0.04f * std::sin(t * 2.6f);
         glm::vec3 center = item.position + glm::vec3(0.f, render_half + 0.02f + bob, 0.f);
@@ -1051,7 +1420,7 @@ Dropped_Item_Manager::Visual_Snapshot Dropped_Item_Manager::capture_visual(
         data.items.push_back({item.stack.type, item.stack.count,
             item.position, item.velocity, item.collect_from,
             item.phase, item.collect_time, light, item.thrown||item.button_anchor.has_value(), item.collecting,
-            {item.visual_identity.get(),{center.x,center.y,center.z}},m_time,m_time});
+            {item.visual_identity.get(),{center.x,center.y,center.z}},m_time,m_time,item.stack.leather_color,item.llama_spit});
     }
     return data;
 }
@@ -1062,7 +1431,7 @@ void Dropped_Item_Manager::build_mesh(std::vector<Chunk_Vertex>& out,
 }
 
 void Dropped_Item_Manager::build_visual_mesh(std::vector<Chunk_Vertex>& out,
-                                             const Visual_Snapshot& data, float alpha) {
+                                             const Visual_Snapshot& data, float alpha,std::vector<Item_Tint_Range>* tints) {
     // Immutable value snapshot: this function is safe to invoke on the render
     // thread after publication. It must not query blocks or item managers.
     static const glm::vec3 k_copy_offsets[3] = {
@@ -1073,7 +1442,7 @@ void Dropped_Item_Manager::build_visual_mesh(std::vector<Chunk_Vertex>& out,
         if (item.type == Block_Types::Air || item.count <= 0) continue;
         const Block_Properties& props = get_block_props(item.type);
         const bool sprite = draws_as_sprite(props);
-        const float render_half = (sprite ? k_render_sprite : k_render_cube) * 0.5f;
+        const float render_half = (sprite ? k_render_sprite : k_render_cube) * 0.5f*(item.llama_spit?.35f:1.f);
 
         const float t = data.time + item.phase;
         const bool interpolate = item.motion.matched && std::isfinite(alpha) && alpha < 1.f;
@@ -1121,8 +1490,11 @@ void Dropped_Item_Manager::build_visual_mesh(std::vector<Chunk_Vertex>& out,
                 const glm::vec3 right = rotate_y(glm::vec3(h, 0.0f, 0.0f), cos_yaw, sin_yaw);
                 const glm::vec3 up(0.0f, h, 0.0f);
                 const glm::vec3 normal = rotate_y(glm::vec3(0.0f, 0.0f, 1.0f), cos_yaw, sin_yaw);
+                const auto tintUV=tints?Leather_Visual::icon(item.type,item.pigment):std::nullopt;
+                const size_t first=out.size();
                 emit_quad(out, c - right - up, c + right - up, c + right + up, c - right + up,
-                          normal, props.uv_top, light);
+                          normal, tintUV?*tintUV:props.uv_top, light);
+                if(tintUV)Item_Tint::mark(tints,first,out.size(),item.pigment);
                 continue;
             }
             auto P = [&](float x, float y, float z) {
@@ -1156,7 +1528,7 @@ void Dropped_Item_Manager::stage_piston_entities(Piston_Entities::Transaction& t
 namespace {
 bool can_hook_drop(const Dropped_Item& i) {
     return !i.stack.is_empty()&&!i.experience&&!i.thrown&&!i.collecting&&!i.shattered&&
-           !i.button_anchor&&i.age<Config::dropped_item_lifetime;
+           !i.button_anchor&&!i.expired();
 }
 constexpr glm::vec3 k_hook_center{0.f,k_half,0.f};
 }

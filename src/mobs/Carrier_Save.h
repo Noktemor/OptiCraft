@@ -18,7 +18,7 @@ inline void write(std::ostream& out,glm::vec3 p,float hp,const Block_Entity* car
     out<<std::setprecision(9)<<p.x<<' '<<p.y<<' '<<p.z<<' '<<hp<<' '<<n<<' '<<std::quoted(effects);Mob_Name_Tag::write_suffix(out,name);out<<'\n';
     if(cargo)for(const auto& st:cargo->slots){
         out<<unsigned(st.type)<<' '<<st.count<<' '<<st.damage<<" 0 0 0 0 0 0 0";
-        if(!st.custom_name.empty()||st.coffer||st.survey_id||Enchanting::has_rank_data(st)||st.book||st.anvil_work)
+        if(!st.custom_name.empty()||st.coffer||st.survey_id||Enchanting::has_rank_data(st)||st.book||st.anvil_work||st.leather_color)
             out<<' '<<std::quoted(sanitize_item_name(st.custom_name));
         if(st.coffer){out<<' ';Coffer_Payload::write_hex(out,st);}
         if(st.survey_id)out<<' '<<st.survey_id;

@@ -224,3 +224,16 @@ namespace Panel_Layouts {
     }
 
 } // namespace Panel_Layouts
+
+
+Hud_Panel_Layout Panel_Layouts::beacon(int hotbar_start){
+    Hud_Panel_Layout layout;layout.size={280.f,222.f};
+    for(unsigned i=0;i<5;++i)layout.slots.push_back({{14.f+52.f*float(i),49.f},Panel_Slot_Ids::k_beacon_primary+int(i)});
+    layout.slots.push_back({{18.f,96.f},Panel_Slot_Ids::k_beacon_none});
+    layout.slots.push_back({{81.f,96.f},Panel_Slot_Ids::k_beacon_regeneration});
+    layout.slots.push_back({{145.f,96.f},Panel_Slot_Ids::k_beacon_upgrade});
+    layout.slots.push_back({{205.f,96.f},Panel_Slot_Ids::k_beacon_payment});
+    layout.slots.push_back({{246.f,96.f},Panel_Slot_Ids::k_beacon_confirm,true});
+    append_player_slots(layout,59.f,143.f,201.f,true,0,hotbar_start);
+    return layout;
+}

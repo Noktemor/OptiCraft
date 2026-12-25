@@ -1,5 +1,6 @@
 #pragma once
 #include "world/blocks/Block_Types.h"
+#include "world/crafting/Soil_Blocks.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -16,7 +17,8 @@ template<class Roll> int melon_slices(Roll&& roll,int fortune){
 
 constexpr bool fruit_soil(B soil) noexcept {
     return soil==B::Dirt||soil==B::Grass||soil==B::Farmland||
-           soil==B::Farmland_Wet||soil==B::Wild_Farmland;
+           soil==B::Farmland_Wet||soil==B::Wild_Farmland||
+           soil==Soil_Blocks::coarse_dirt||soil==Soil_Blocks::podzol;
 }
 struct Neighbor {
     B above=B::Air,below=B::Air;

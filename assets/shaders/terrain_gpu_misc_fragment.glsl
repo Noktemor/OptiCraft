@@ -121,9 +121,11 @@ vec4 daylightProfile(vec3 ray,vec3 sun){
     float elevation=smoothstep(.02,.78,y);
     float rim=(1.0-elevation)*smoothstep(-.19,.01,y);
     float sunward=smoothstep(-.18,.88,dot(ray,sun));
-    vec3 horizon=mix(vec3(.74,.86,.90),vec3(.91,.88,.76),sunward*.64);
-    vec3 upper=vec3(.28,.56,.84);
-    return vec4(mix(horizon,upper,elevation),day*(.48*rim+.75*elevation));
+    // Pale, weathered daylight: a cold slate zenith and worn linen horizon.
+    // Keep the luminous sky, rather than tinting or darkening the whole frame.
+    vec3 horizon=mix(vec3(.72,.78,.77),vec3(.94,.86,.69),sunward*.64);
+    vec3 upper=vec3(.32,.46,.64);
+    return vec4(mix(horizon,upper,elevation),day*(.62*rim+.85*elevation));
 }
 // DAYLIGHT_PROFILE_END
 vec3 atmosphericFogColor(vec3 base,vec3 delta,vec3 sun,float fogAmount){
@@ -195,6 +197,12 @@ vec3 atmosphericLightBase(float sky,float block,float ambient,vec3 n,vec3 sun,fl
         float daylight=smoothstep(.01,.34,sun.y);
         float warmth=openSky*warm*mix(.32,1.0,lit);
         skyColor=mix(skyColor,vec3(1.20,1.04,.83),warmth);
+        // Split cool ambient shadows from warm light on exposed faces.
+        // Only the sky channel participates; emitters and caves stay intact.
+        float fullDay=openSky*smoothstep(.22,.58,sun.y);
+        vec3 shadowTint=vec3(.84,.94,1.08);
+        vec3 sunTint=vec3(1.10,1.04,.88);
+        skyColor=mix(skyColor,mix(shadowTint,sunTint,smoothstep(.08,.80,lit)),fullDay*.88);
         face=mix(face,face*(.94+.19*lit),openSky*daylight*.72);
     }
     vec3 color=vec3(.03)+skyColor*(skyBrightness*(1.0-solarOcclusion))+localLightChroma(sky,block)*blockBrightness;

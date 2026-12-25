@@ -25,5 +25,14 @@ int main() {
         count+=roll<100&&Anvil_Wear::wears(roll);
     }
     assert(!Anvil_Wear::wears(std::numeric_limits<unsigned>::max())&&count==12);
-    std::cout<<"PASS stable anvil IDs and 12/100 wear rolls\n";
+    for(unsigned distance=0;distance<100;++distance){
+        const int expected=distance<2?0:std::min(int((distance-1)*2),40);
+        assert(Anvil_Wear::impact_damage(distance)==expected);
+        unsigned hits=0;
+        for(unsigned roll=0;roll<100;++roll)hits+=Anvil_Wear::wears_on_landing(distance,roll);
+        assert(hits==(distance?std::min(100u,(distance+1)*5):0u));
+        assert(Anvil_Wear::helmet_damage(expected)==(expected*3+3)/4);
+    }
+    assert(Anvil_Wear::impact_damage(std::numeric_limits<unsigned>::max())==40);
+    std::cout<<"PASS stable anvil IDs, 12/100 use wear rolls, bounded fall damage and 10000 landing wear cases\n";
 }

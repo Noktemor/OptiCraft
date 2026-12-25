@@ -1,30 +1,36 @@
 #pragma once
-// Budgeted, tick-driven granular-block simulation. Only loaded chunks are touched.
-// New block edits wake columns immediately; a rolling local probe also finds generated
-// unsupported sand/gravel after chunk streaming without scanning the entire world.
+// Tick-driven granular-block simulation. Each admitted block advances once per
+// logical tick, independent of the number of other falling blocks. Only loaded
+// chunks are touched; local discovery and external admission remain bounded.
 #include "world/blocks/Block_Types.h"
 #include "world/blocks/Color_Workshop.h"
 #include "world/blocks/Banner_Rules.h"
+#include "world/blocks/Trophy_Head.h"
+#include "world/enchanting/Anvil_Wear.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <optional>
 #include <map>
+#include <type_traits>
 
 class Falling_Blocks {
+    // The two-byte distance travels with the queue value, without another allocation. Ordinary
+    // sand, gravel and powder always carry zero; only anvils accumulate it.
+    struct Motion { Block_Types material=Block_Types::Air; uint16_t distance=0; };
 public:
     struct Cell { Block_Types type=Block_Types::Air; uint8_t meta=0; };
-    static constexpr size_t kMovesPerTick=24;
-    static constexpr size_t kChecksPerTick=128;
-    static constexpr size_t kProbePerTick=96;
+    enum class Weak_Landing { NotApplicable, Retry, Dropped };
+    static constexpr int kProbeHorizontal=15,kProbeVertical=20;
+    static constexpr unsigned kProbeInterval=5;
     static constexpr size_t kMaxQueued=16384;
 
     static bool granular(Block_Types t) {
         return t==Block_Types::Sand || t==Block_Types::Red_Sand ||
-               t==Block_Types::Gravel || t==Block_Types::Echo_Sand || Color_Workshop::powder(t);
+               t==Block_Types::Gravel || t==Block_Types::Echo_Sand || Color_Workshop::powder(t) || Anvil_Wear::is_anvil(t);
     }
+    static bool attached(Block_Types t) {return Banner_Rules::is_banner(t)||Trophy_Head::is_head(t);}
     static bool replaceable(Block_Types t) {
         return t==Block_Types::Air || t==Block_Types::Water;
     }
@@ -34,12 +40,12 @@ public:
     // Reliable callers retain their journal until both coordinates have been
     // admitted. Repeating an already admitted coordinate is harmless.
     bool try_notify(glm::ivec3 p) {
-        const bool cell=enqueue(p);
-        const bool above=p.y>=Config::world_max_y || enqueue(p+glm::ivec3(0,1,0));
+        const bool cell=enqueue(p,Motion{});
+        const bool above=p.y>=Config::world_max_y || enqueue(p+glm::ivec3(0,1,0),Motion{});
         return cell && above;
     }
-    void clear(){m_pending.clear();m_seen.clear();m_probe=0;}
-    size_t pending() const{return m_pending.size();}
+    void clear(){m_pending.clear();m_work.clear();m_probe_center.reset();m_probe_age=0;}
+    size_t pending() const{return m_pending.size()+m_work.size();}
 
     template<class Read,class Move>
     size_t tick(glm::ivec3 around,Read&& read,Move&& move){
@@ -58,28 +64,69 @@ public:
     }
     template<class Read,class Move,class Harden,class Unhang,class Land>
     size_t tick(glm::ivec3 around,Read&& read,Move&& move,Harden&& harden,Unhang&& unhang,Land&& land){
-        constexpr int horizontal=15,vertical=20;
-        constexpr uint32_t volume=horizontal*horizontal*vertical;
-        // Probe a compact 15x15x20 volume in bounded slices. No world scans or
-        // allocations proportional to draw distance / chunk count.
-        for(size_t i=0;i<kProbePerTick;++i){
-            const uint32_t u=(m_probe++ % volume);
-            glm::ivec3 p=around+glm::ivec3(int(u%horizontal)-horizontal/2,
-                                            int(u/(horizontal*horizontal))-13,
-                                            int((u/horizontal)%horizontal)-horizontal/2);
-            if(p.y>=Config::world_min_y&&p.y<=Config::world_max_y){
-                auto c=read(p);
-                if(c&&(granular(c->type)||Banner_Rules::is_banner(c->type)))enqueue(p);
+        return tick(around,read,move,harden,unhang,land,
+            [](glm::ivec3,Cell,Cell){return Weak_Landing::NotApplicable;});
+    }
+    template<class Read,class Move,class Harden,class Unhang,class Land,class Shatter>
+    size_t tick(glm::ivec3 around,Read&& read,Move&& move,Harden&& harden,Unhang&& unhang,Land&& land,Shatter&& shatter){
+        // Discover the entire nearby window together on movement (and every
+        // fifth tick while stationary, for newly published chunks). Do not
+        // trickle a falling curtain into the scheduler 96 probes at a time.
+        if(!m_probe_center||*m_probe_center!=around||++m_probe_age>=kProbeInterval){
+            m_probe_center=around;m_probe_age=0;
+            for(int y=-13;y<kProbeVertical-13;++y)
+                for(int z=-kProbeHorizontal/2;z<=kProbeHorizontal/2;++z)
+                    for(int x=-kProbeHorizontal/2;x<=kProbeHorizontal/2;++x){
+                        const glm::ivec3 p=around+glm::ivec3(x,y,z);
+                        if(p.y<Config::world_min_y||p.y>Config::world_max_y)continue;
+                        const auto c=read(p);
+                        if(c&&(granular(c->type)||attached(c->type)))enqueue(p,Motion{});
+                    }
+        }
+        // Two ordered sets separate this tick from the next. Bottom-to-top
+        // order moves a whole unsupported column without a one-tick gap per
+        // layer. A destination always belongs to the next tick.
+        if(m_work.empty())m_work.swap(m_pending);
+        else {
+            // A previous callback may have thrown: retain its untouched suffix.
+            while(!m_pending.empty()){
+                auto node=m_pending.extract(m_pending.begin());
+                auto result=m_work.insert(std::move(node));
+                if(!result.inserted&&result.node.mapped().material!=Block_Types::Air)
+                    result.position->second=result.node.mapped();
             }
         }
-        const size_t visits=std::min(kChecksPerTick,m_pending.size());
-        size_t moved=0;
-        for(size_t i=0;i<visits&&moved<kMovesPerTick;++i){
-            const auto p=m_pending.front();m_pending.pop_front();
-            const auto moving=m_seen.extract(key(p)).mapped();
+        size_t moved=0,new_wakes=0;
+        auto wake_above=[&](glm::ivec3 p){
+            if(p.y>=Config::world_max_y)return;
+            const auto above=p+glm::ivec3(0,1,0);const auto c=read(above);
+            if(!c||(!granular(c->type)&&!attached(c->type)))return;
+            // Newly exposed stacked cells join this wave. The same bounded
+            // admission applies after either movement or a committed drop.
+            const auto ak=key(above);
+            if(m_work.contains(ak))return;
+            if(new_wakes<kMaxQueued){
+                auto queued=m_pending.extract(ak);
+                if(queued.empty())m_work.try_emplace(ak,Motion{});
+                else m_work.insert(std::move(queued));
+                ++new_wakes;
+            }else enqueue(above,Motion{},true);
+        };
+        while(!m_work.empty()){
+            auto node=m_work.extract(m_work.begin());
+            const auto& k=node.key();
+            const glm::ivec3 p(k[1],k[0],k[2]);
+            const auto moving=node.mapped();
+            // Recycle the extracted tree node for a retry or destination.
+            // Continuous falls allocate no new queue node per block per tick.
+            auto rearm=[&](glm::ivec3 at,Motion motion){
+                node.key()=key(at);node.mapped()=motion;
+                auto result=m_pending.insert(std::move(node));
+                if(!result.inserted&&motion.material!=Block_Types::Air)result.position->second=motion;
+            };
             const auto a=read(p);
             if(!a)continue;
-            if(Banner_Rules::is_banner(a->type)){if(unhang(p,*a))++moved;continue;}
+            if(attached(a->type)){if(unhang(p,*a))++moved;continue;}
             if(!granular(a->type))continue;
             const bool powder=Color_Workshop::powder(a->type);
             if(powder){
@@ -92,23 +139,32 @@ public:
                 });
                 if(wet){
                     if(harden(p,Color_Workshop::hardened(a->type)))++moved;
-                    else enqueue(p);
+                    else rearm(p,moving);
                     continue;
                 }
             }
             if(p.y<=Config::world_min_y)continue;
             const auto below=p-glm::ivec3(0,1,0);
             const auto b=read(below);
-            const bool had_moved=moving==a->type;
+            const bool had_moved=moving.material==a->type;
             if(!b){
                 // Не принимаем незагруженный чанк за опору.
-                if(had_moved)enqueue(p,moving);
+                if(had_moved)rearm(p,moving);
                 continue;
             }
             if(!replaceable(b->type)){
                 if(had_moved){
-                    const auto support=m_seen.find(key(below));
-                    if(support!=m_seen.end()&&support->second==b->type)enqueue(p,moving);
+                    const auto support=m_pending.find(key(below));
+                    if(support!=m_pending.end()&&support->second.material==b->type){rearm(p,moving);continue;}
+                }
+                if(!Anvil_Wear::is_anvil(a->type)){
+                    const auto result=shatter(p,*a,*b);
+                    if(result==Weak_Landing::Retry){rearm(p,moving);continue;}
+                    if(result==Weak_Landing::Dropped){++moved;wake_above(p);continue;}
+                }
+                if(had_moved){
+                    if constexpr(std::is_invocable_v<Land,glm::ivec3,Cell,Cell,unsigned>)
+                        land(p,*b,*a,unsigned(moving.distance));
                     else land(p,*b);
                 }
                 continue;
@@ -119,32 +175,33 @@ public:
                 ++moved;
                 // Не объявляем посадку сразу после перемещения: опора
                 // могла сама сдвинуться до следующего тика.
-                enqueue(below,into_water?Block_Types::Air:destination.type);
-                if(p.y<Config::world_max_y)enqueue(p+glm::ivec3(0,1,0)); // stacked blocks
-            }else if(had_moved)enqueue(p,moving);
+                const auto distance=Anvil_Wear::is_anvil(destination.type)
+                    ?uint16_t(std::min(65535u,(had_moved?unsigned(moving.distance):0u)+1u)):uint16_t(0);
+                rearm(below,Motion{into_water?Block_Types::Air:destination.type,distance});
+                wake_above(p);
+            }else rearm(p,moving);
         }
         return moved;
     }
 private:
-    static std::array<int,3> key(glm::ivec3 p){return {p.x,p.y,p.z};}
-    bool enqueue(glm::ivec3 p,Block_Types moving=Block_Types::Air){
+    // Y-major ordering is the dependency order for gravity. New notifications
+    // for an unvisited cell merge into the current wave; actual motion always
+    // re-arms its destination in the following wave even at admission capacity.
+    using Queue=std::map<std::array<int,3>,Motion>;
+    static std::array<int,3> key(glm::ivec3 p){return {p.y,p.x,p.z};}
+    bool enqueue(glm::ivec3 p,Motion moving,bool required=false){
         if(p.y<Config::world_min_y||p.y>Config::world_max_y)return true;
         const auto k=key(p);
-        if(const auto existing=m_seen.find(k);existing!=m_seen.end()){
-            if(moving!=Block_Types::Air)existing->second=moving;
+        if(auto existing=m_pending.find(k);existing!=m_pending.end()){
+            if(moving.material!=Block_Types::Air)existing->second=moving;
             return true;
         }
-        if(m_pending.size()>=kMaxQueued)return false;
-        auto [it,inserted]=m_seen.try_emplace(k,moving);
-        if(inserted) {
-            try { m_pending.push_back(p); }
-            catch (...) { m_seen.erase(it); throw; }
-        }
+        if(moving.material==Block_Types::Air&&m_work.contains(k))return true;
+        if(!required&&pending()>=kMaxQueued)return false;
+        m_pending.try_emplace(k,moving);
         return true;
     }
-    std::deque<glm::ivec3> m_pending;
-    // Air означает обычную пробу; материал здесь есть только после
-    // зафиксированного перемещения, не после notify или стриминга.
-    std::map<std::array<int,3>,Block_Types> m_seen;
-    uint32_t m_probe=0;
+    Queue m_pending,m_work;
+    std::optional<glm::ivec3> m_probe_center;
+    unsigned m_probe_age=0;
 };

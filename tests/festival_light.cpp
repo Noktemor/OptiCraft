@@ -48,4 +48,23 @@ int main(){
     state.step(0,burst);assert(!state.frame().count);
     state.reset();
     assert(state.launch(Tone::Amber,origin,0,yes,consume)==Result::Launched);
+    state.reset();spent=published=0;
+    assert(tone_for(Block_Types::Amber_Festival_Light)==Tone::Amber);
+    assert(tone_for(Block_Types::Azure_Festival_Light)==Tone::Azure);
+    assert(tone_for(Block_Types::Ruby_Festival_Light)==Tone::Ruby);
+    assert(!tone_for(Block_Types::Stone));
+    // Independent machine edges can publish together, but an obstructed or
+    // unadmitted outlet spends nothing and does not delay manual launch.
+    assert(state.launch(Tone::Amber,origin,10,no,consume,true)==Result::Blocked);
+    assert(state.launch(Tone::Azure,origin,10,yes,abort,true)==Result::Aborted);
+    assert(state.launch(Tone::Amber,origin,10,yes,consume,true)==Result::Launched);
+    assert(state.launch(Tone::Azure,origin,10,yes,consume,true)==Result::Launched);
+    assert(state.launch(Tone::Ruby,origin,10,yes,consume)==Result::Launched);
+    assert(state.launch(Tone::Ruby,origin,10,yes,consume)==Result::Busy);
+    for(int i=3;i<int(capacity);++i)assert(state.launch(Tone(i%3),origin,10,yes,consume,true)==Result::Launched);
+    assert(state.launch(Tone::Amber,origin,10,yes,consume,true)==Result::Busy&&spent==int(capacity));
+    state.step(10+ascent_ticks,burst);state.step(10+ascent_ticks,burst);
+    assert(published==int(capacity));
+    state.step(10+lifetime_ticks,burst);assert(!state.frame().count);
+    assert(state.launch(Tone::Amber,origin,10+lifetime_ticks,yes,consume,true)==Result::Launched);
 }

@@ -37,7 +37,9 @@ int main(){
     std::mt19937 rng(1234);std::vector<Record> records;
     for(int k=0;k<30000;++k){
         auto r=make(rng,k);
-        auto v=9+k%5;std::ostringstream a,b;
+        auto v=9+k%6;
+        if(v==14)r.reinforcement_chance=uint8_t(k%13==12?255:k%11);
+        std::ostringstream a,b;
         write_legacy_row(a,r,v);
         if(!write_fast_row(b,r,v)||a.str()!=b.str()){std::cerr<<"row mismatch "<<k<<"\n"<<a.str()<<"\n"<<b.str()<<"\n";return 1;}
         if(k<1500)records.push_back(std::move(r));

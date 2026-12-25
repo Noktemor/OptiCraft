@@ -11,8 +11,8 @@
 #include <limits>
 #include "world/decoration/Wall_Map_Visual.h"
 namespace OptiCraft::Vulkan {
-struct ItemVertex {float x,y,z,u,v,nx,ny,nz,light;};
-static_assert(sizeof(ItemVertex)==36);
+struct ItemVertex {float x,y,z,u,v,nx,ny,nz,light;uint32_t pigment=0;};
+static_assert(sizeof(ItemVertex)==40);
 struct ItemDrawRange {uint32_t first=0,count=0;};
 // Dynamic item geometry uses the original gameplay mesh and block atlas.
 class VulkanItemPipeline {

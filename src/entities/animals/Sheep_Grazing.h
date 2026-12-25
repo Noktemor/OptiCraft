@@ -3,11 +3,20 @@
 #include "world/blocks/Block_Types.h"
 #include <glm/vec3.hpp>
 #include <optional>
+#include <algorithm>
 
 namespace Sheep_Grazing {
 inline constexpr float duration=1.15f;
 inline constexpr float bite_remaining=.45f;
 inline constexpr float retry_seconds=1.f;
+// Once-per-second opportunities, equivalent to approximately 1/1000
+// (adult) and 1/50 (lamb) per game tick without probing blocks every tick.
+inline constexpr float adult_opportunity=.019811135f;
+inline constexpr float lamb_opportunity=.33239203f;
+inline constexpr float lamb_growth_seconds=60.f;
+constexpr float growth_after_bite(float remaining) noexcept {
+    return std::max(0.f,remaining-lamb_growth_seconds);
+}
 struct Plan {
     glm::ivec3 cell;
     Block_Types from,to;

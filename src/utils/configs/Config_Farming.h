@@ -12,6 +12,6 @@ namespace Config {
     // Шанс (на 1000 колонок) и размер «дикой» грядки с морковью при генерации мира.
     constexpr int wild_carrot_patch_per_mille_plains = 1;
     constexpr int wild_carrot_patch_per_mille_forest = 1;
-    // Размножение: детёныш растёт 15 минут, после рождения родители отдыхают 5 минут.
-    constexpr float animal_baby_grow_seconds = 15.0f * 60.0f;
+    // Размножение: детёныш растёт 20 минут, после рождения родители отдыхают 5 минут.
+    constexpr float animal_baby_grow_seconds = 20.0f * 60.0f;
 }

@@ -1,4 +1,5 @@
 #include "world/logic/Lectern.h"
+#include "world/blocks/Glazed_Tiles.h"
 #include "world/blocks/Record_Player.h"
 #include "world/logic/Cauldron_Logic.h"
 // Ограниченный тестовый стенд: реальный Logic_Manager::step и сериализация.
@@ -56,6 +57,7 @@ Block_Registry::Block_Registry(){
  shape(Block_Types::Copper_Meter,Block_Shape::Plate);
  shape(Block_Types::Lever,Block_Shape::LeverPost);
  shape(Block_Types::Lever_On,Block_Shape::LeverPost);
+ for(unsigned id=Glazed_Tiles::first;id<=Glazed_Tiles::last;++id){m_properties[id].is_solid=true;m_properties[id].is_opaque=true;}
  m_properties[static_cast<unsigned>(Block_Types::Stone)].is_solid=true;
  m_properties[static_cast<unsigned>(Block_Types::Stone)].is_opaque=true;
  m_properties[static_cast<unsigned>(Block_Types::Observer)].is_solid=true;
@@ -97,6 +99,29 @@ static bool check(bool ok,const char* name,int& total,int& passed){
 #include "copper_commands.inl"
 int main(){
  int total=0,passed=0;
+ {
+  // Admission occurs in the arriving section before publication. It may be
+  // replayed by the arrival journal, but may not fire or duplicate a device.
+  World w;Logic_Manager l;
+  const glm::ivec3 p{48,7,8},source{47,7,8};
+  w.set(p,Block_Types::Copper_Dispenser,1);
+  w.set(source,Block_Types::Copper_Cell);
+  auto a=w.access();unsigned fired=0;
+  a.fire_actuator=[&](glm::ivec3 q,Block_Types t,uint8_t)->Logic_Manager::Actuator_Result{
+   if(q==p&&t==Block_Types::Copper_Dispenser)++fired;
+   return true;
+  };
+  l.discover_resident_block(p,Block_Types::Copper_Dispenser,1);
+  l.discover_resident_block(p,Block_Types::Copper_Dispenser,1);
+  for(int i=0;i<8;++i)l.step(a);
+  check(l.tracked_count()==1&&fired==0,"arrival replay is idempotent; private section never fires",total,passed);
+  w.loaded_chunks.insert({1,0,0});
+  for(int i=0;i<12;++i)l.step(a);
+  check(fired==1,"saved powered dispenser wakes on publication without nearby scan",total,passed);
+  l.discover_resident_block(p,Block_Types::Copper_Dispenser,1|Copper_Automation::latched);
+  for(int i=0;i<12;++i)l.step(a);
+  check(fired==1,"re-admission of latched device does not replay pulse",total,passed);
+ }
  test_circuits(total,passed);
  test_copper_commands(total,passed);
  World world;world.loaded_chunks.insert({0,0,0});world.loaded_chunks.insert({-1,0,0});
@@ -3186,6 +3211,34 @@ int main(){
    ok&=(w.blocks[key(meter)].second>>4u)==i+1u&&prev.second!=m;
   }
   check(ok,"shelf remembers last accessed slot including repeated extraction",total,passed);
+ }
+ {
+  using B=Block_Types;const glm::ivec3 base{6,8,6},src{5,8,6},head{7,8,6},forward{8,8,6},end{9,8,6},side{7,8,7},sideMoved{8,8,7},stone{7,9,6},stoneMoved{8,9,6};
+  for(unsigned id=Glazed_Tiles::first;id<=Glazed_Tiles::last;++id){
+   const B tile=static_cast<B>(id);
+   {
+    World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;auto a=w.access();
+    w.set(base,B::Sticky_Piston,1);logic.track(base);w.set(head,tile,3);w.set(src,B::Copper_Cell);
+    for(int tick=0;tick<6;++tick)logic.step(a);
+    check(w.blocks[key(head)].first==B::Piston_Head&&w.blocks[key(forward)]==std::pair<B,uint8_t>{tile,3},"glazed tile accepts axial push, retains metadata",total,passed);
+    w.set(src,B::Air);logic.notify_block_changed(src,B::Air,0,a);
+    for(int tick=0;tick<6;++tick)logic.step(a);
+    check(w.blocks[key(head)].first==B::Air&&w.blocks[key(forward)]==std::pair<B,uint8_t>{tile,3},"glazed tile rejects direct sticky pull",total,passed);
+   }
+   for(const B gel:{B::Slime_Block,B::Amber_Resin}){
+    World w;w.loaded_chunks={{0,0,0}};Logic_Manager logic;auto a=w.access();
+    w.set(base,B::Sticky_Piston,1);logic.track(base);w.set(head,gel);w.set(side,tile,2);w.set(stone,B::Stone);w.set(forward,tile,1);
+    w.set(src,B::Copper_Cell);for(int tick=0;tick<6;++tick)logic.step(a);
+    check(w.blocks[key(forward)].first==gel&&w.blocks[key(end)]==std::pair<B,uint8_t>{tile,1}&&
+          w.blocks[key(side)]==std::pair<B,uint8_t>{tile,2}&&w.blocks[key(sideMoved)].first==B::Air&&w.blocks[key(stoneMoved)].first==B::Stone,
+          "glazed side is not adhesive, but forward tile is physically pushed",total,passed);
+    w.set(src,B::Air);logic.notify_block_changed(src,B::Air,0,a);
+    for(int tick=0;tick<6;++tick)logic.step(a);
+    check(w.blocks[key(head)].first==gel&&w.blocks[key(end)]==std::pair<B,uint8_t>{tile,1}&&
+          w.blocks[key(side)]==std::pair<B,uint8_t>{tile,2}&&w.blocks[key(stone)].first==B::Stone,
+          "glazed does not attach on slime/resin retraction",total,passed);
+   }
+  }
  }
  {
   using B=Block_Types;

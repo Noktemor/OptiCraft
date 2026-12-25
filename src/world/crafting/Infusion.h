@@ -4,6 +4,8 @@
 #include <cmath>
 #include "world/crafting/Processing_Output.h"
 #include "entities/effects/Status_Effects.h"
+#include "world/blocks/Magma_Block.h"
+#include "world/fishing/Puffer_Fish.h"
 namespace Infusion {
 using B=Block_Types;
 constexpr B glass=static_cast<B>(260);
@@ -50,7 +52,7 @@ inline B result(B base,B reagent){
       case B::Apple:return B::Potion_Regeneration; case B::Sugar:return B::Potion_Speed;
       case B::Feather: case B::Rabbit_Foot:return B::Potion_Jump; case B::Slimeball:return B::Potion_Slowness;
       case B::Mushroom: case B::Spider_Eye:return B::Potion_Poison; case B::Iron_Ingot:return B::Potion_Resistance;
-      case B::Raw_Fish:return B::Potion_Breath;case B::Coal:return B::Potion_Fireward;case B::Rare_Mineral:return B::Potion_Veil;case B::Golden_Carrot: case B::Glow_Berry:return B::Potion_Night;
+      case Puffer_Fish::item: case B::Raw_Fish:return B::Potion_Breath;case Magma_Block::cream:case B::Coal:return B::Potion_Fireward;case B::Rare_Mineral:return B::Potion_Veil;case B::Golden_Carrot: case B::Glow_Berry:return B::Potion_Night;
       default:return B::Air;}}
     if(reagent==B::Rift_Crystal)switch(base){
       case B::Potion_Regeneration:return B::Potion_Regeneration_II;case B::Potion_Speed:return B::Potion_Speed_II;
@@ -81,7 +83,7 @@ constexpr float batch_seconds=20.f;
 constexpr uint8_t fuel_batches=20;
 inline constexpr auto vessels=Slots::infusion_vessels;
 inline bool fuel(B b){return b==B::Cinder_Salt;}
-inline bool vessel(B b){return b==B::Water_Flask||b==B::Alchemy_Base||is_potion(b);}
+inline bool vessel(B b){return b==B::Water_Flask||b==B::Alchemy_Base||b==Water_Splash::item||is_potion(b);}
 inline bool batch_layout(const Block_Entity& e){return e.slots.size()==Slots::infusion;}
 inline bool accepts(size_t slot,B b){
     if(slot==Slots::infusion_legacy)return base(b);
@@ -90,7 +92,12 @@ inline bool accepts(size_t slot,B b){
     return std::find(vessels.begin(),vessels.end(),slot)!=vessels.end()&&vessel(b);
 }
 inline B batch_result(B input,B material){
+    if(input==Water_Splash::item){
+        if(material==B::Fermented_Spider_Eye)return B::Weakness_Splash;
+        return B::Air;
+    }
     if(input==B::Water_Flask){
+        if(material==B::Gunpowder)return Water_Splash::item;
         if(material==B::Fermented_Spider_Eye)return B::Weakness_Draught;
         return material==B::Nether_Ember||material==B::Nether_Wart?B::Alchemy_Base:B::Air;
     }

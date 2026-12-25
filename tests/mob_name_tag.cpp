@@ -56,6 +56,15 @@ int main() {
     loaded.load(old);assert(loaded.count()==1);
     loaded.each([](const auto& row){assert(row.custom_name.empty());});
 
+    for(auto kind:{Aquatic::Kind::Dog,Aquatic::Kind::Wolf})for(unsigned color=0;color<16;++color){
+        Pet_Save::Record pet;pet.kind=kind;pet.health=8;pet.position={1,65,1};pet.collar=uint8_t(color);
+        std::stringstream stream;Pet_Save::write(stream,pet);assert(bool(stream));
+        Pet_Save::Record back;assert(Pet_Save::read(stream,back)&&back.kind==kind&&back.collar==color);
+        assert(Pet_Collar::dye(B(447+color))==int(color));
+    }
+    {Pet_Save::Record pet;pet.kind=Aquatic::Kind::Cat;pet.health=8;pet.position={1,65,1};pet.collar=1;
+     std::stringstream stream;Pet_Save::write(stream,pet);assert(!stream);
+     pet.kind=Aquatic::Kind::Wolf;pet.collar=255;std::stringstream invalid;Pet_Save::write(invalid,pet);assert(!invalid);}
     std::stringstream pets; pets<<Pet_Save::magic<<'\n';
     Pet_Save::Record cat;cat.position={0,65,1};cat.health=8;cat.custom_name=title;cat.state.sitting=true;
     Pet_Save::write(pets,cat);

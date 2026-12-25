@@ -12,7 +12,7 @@
 // Minimal block registry and deterministic tree plan; the managers themselves are real.
 Block_Registry::Block_Registry() = default;
 Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;}
-const Block_Properties& Block_Registry::get_properties(Block_Types t) const{static const Block_Properties air{}, solid=[] {Block_Properties p{};p.is_solid=true;return p;}();return t==Block_Types::Air?air:solid;}
+const Block_Properties& Block_Registry::get_properties(Block_Types t) const{static const Block_Properties air{}, solid=[] {Block_Properties p{};p.is_solid=true;return p;}();return t==Block_Types::Air||Crop_Manager::is_crop_block(t)?air:solid;}
 void Tree_Generator::place_tree(Tree_Type,int x,int y,int z,Block_Setter s,Fast_Rng&,uint64_t){s(x,y+1,z,Block_Types::Spruce_Log);s(x,y+2,z,Block_Types::Spruce_Leaves);}
 void Tree_Generator::place_spruce_medium(int x,int y,int z,Block_Setter s,Fast_Rng& r){place_tree(Tree_Type::Spruce,x,y,z,s,r);}
 void Tree_Generator::place_spruce_large(int x,int y,int z,Block_Setter s,Fast_Rng& r){place_tree(Tree_Type::Spruce,x,y,z,s,r);}

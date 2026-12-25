@@ -3,6 +3,7 @@
 #include "utils/text/Json.h"
 
 #include <filesystem>
+#include <cmath>
 
 namespace {
 std::string parent_directory(const std::string& path) {
@@ -41,15 +42,6 @@ bool Texture_Atlas::load_from_manifest(const std::string& manifest_path, bool up
     // Путь к PNG — относительно самого манифеста, чтобы можно было переносить
     // папку атласа целиком (PNG + .atlas.json) без правки путей внутри.
     const std::string texture_path = m_texture_path = parent_directory(manifest_path) + "/" + texture_field->string_value;
-    if (!m_texture.load_from_file(texture_path, true, true, upload_to_opengl)) {
-        LOG_ERROR("Texture_Atlas: failed to load texture " + texture_path + " for manifest " + manifest_path);
-        return false;
-    }
-
-    const float tex_w = static_cast<float>(m_texture.get_width());
-    const float tex_h = static_cast<float>(m_texture.get_height());
-    (void)tex_w; (void)tex_h; // используются ниже только для лога размеров
-
     const Json_Value* sprites = root.find("sprites");
     if (sprites && sprites->is_object()) {
         for (const auto& [sprite_name, rect] : sprites->object_value) {
@@ -62,6 +54,32 @@ bool Texture_Atlas::load_from_manifest(const std::string& manifest_path, bool up
             m_sprites[sprite_name] = r;
         }
     }
+
+    // Names are resolved through the manifest, never fixed atlas coordinates.
+    if(m_name=="blocks_main"){
+        std::vector<World_Material_Palette::Tile> palette;
+        for(const auto& [name,rect]:m_sprites){
+            const auto kind=World_Material_Palette::classify(name);
+            if(kind==World_Material_Palette::Kind::Unchanged)continue;
+            if(!std::isfinite(rect.x)||!std::isfinite(rect.y)||!std::isfinite(rect.w)||!std::isfinite(rect.h)||
+               rect.x<0||rect.y<0||rect.w<=0||rect.h<=0||
+               rect.x>65536||rect.y>65536||rect.w>65536||rect.h>65536||
+               rect.x!=std::floor(rect.x)||rect.y!=std::floor(rect.y)||
+               rect.w!=std::floor(rect.w)||rect.h!=std::floor(rect.h))continue;
+            palette.push_back({int(rect.x),int(rect.y),int(rect.w),int(rect.h),kind});
+        }
+        // Deterministic manifest order even when aliases are added.
+        std::ranges::sort(palette,{},[](auto a){return std::array{a.y,a.x,a.w,a.h,int(a.kind)};});
+        m_texture.set_world_palette(std::move(palette));
+    }
+    if (!m_texture.load_from_file(texture_path, true, true, upload_to_opengl)) {
+        LOG_ERROR("Texture_Atlas: failed to load texture " + texture_path + " for manifest " + manifest_path);
+        return false;
+    }
+
+    const float tex_w = static_cast<float>(m_texture.get_width());
+    const float tex_h = static_cast<float>(m_texture.get_height());
+    (void)tex_w; (void)tex_h; // используются ниже только для лога размеров
 
     LOG_INFO("Texture_Atlas loaded: " + manifest_path + " (\"" + m_name + "\", " +
              std::to_string(m_sprites.size()) + " sprites, " +

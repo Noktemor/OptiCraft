@@ -160,6 +160,19 @@ struct Hud_Panel_Slot {
 struct Hud_Panel_Label {
     std::string text;
     glm::vec2 pos;
+    std::optional<glm::vec4> color;
+};
+
+namespace Merchant_Layout {
+inline constexpr float width=402.f,height=252.f,row_y=58.f,row_pitch=24.f;
+inline constexpr unsigned visible_rows=7;
+inline constexpr float list_x=12.f,list_width=176.f,scroll_x=190.f,scroll_width=8.f;
+inline constexpr float inventory_y=height-102.f,hotbar_y=height-36.f;
+}
+struct Hud_Merchant_Row {
+    float y=0;
+    int result_id=0;
+    bool selected=false, sold=false;
 };
 
 struct Hud_Panel_Progress {
@@ -184,6 +197,9 @@ struct Hud_Panel_Layout {
     Hud_Rect preview_rect;           // в GUI-пикселях панели
     // true — модель игрока рисуется 3D поверх рамки (Game), плоский силуэт не нужен.
     bool preview_model = false;
+    std::array<Block_Types,4> preview_armor{}; // copied worn items; no Inventory access on renderer
+    std::array<uint32_t,4> preview_armor_color{};
+    std::optional<glm::vec4> preview_headwear_uv; // immutable face for the 2D mannequin only
     // Листание страниц Creative: две кнопки и подпись между ними.
     bool book_paper = false, book_sealed = false;
     bool category_tabs = false;
@@ -195,6 +211,13 @@ struct Hud_Panel_Layout {
     glm::vec2 page_next_pos{0, 0};
     std::string page_text;
     glm::vec2 page_text_pos{0, 0};
+    // Immutable merchant theme and complete hit regions, shared by both renderers.
+    bool merchant=false, merchant_ready=false;
+    float merchant_rank_progress=0;
+    unsigned merchant_rank=1;
+    unsigned merchant_scroll_offset=0,merchant_scroll_total=0;
+    Hud_Inventory_Slot merchant_badge{};
+    std::vector<Hud_Merchant_Row> merchant_rows;
 };
 
 class Hud {
@@ -251,7 +274,7 @@ public:
                            int hovered_slot,
                            const Hud_Inventory_Slot* carried_slot,
                            float cursor_x, float cursor_y,
-                           const std::string& title);
+                           const std::string& title,bool merchant_srgb=false);
 
     // --- игровой HUD ---------------------------------------------------------
     void draw_waypoint_labels(int w,int h,const glm::mat4& vp,glm::vec3 player,const std::vector<Minimap::Marker>& marks);
@@ -261,6 +284,7 @@ public:
     // Сердца и куриные ножки над хотбаром (только Survival).
     // air/max_air — воздух под водой: ряд пузырьков рисуется, только если air < max_air.
     void draw_experience(int window_width,int window_height,int level,float fraction);
+    void draw_horse_jump(int window_width,int window_height,float fraction);
     // Top-of-screen boss bars; multiple nearby bosses can stack by row.
     void draw_boss_bar(int window_width, int window_height, const std::string& name,
                        float health, float max_health, const std::string& state, int row);

@@ -24,7 +24,18 @@
 #include "world/generation/Gpu_Owned_Worldgen_Input.h"
 #include "world/generation/OwnedGpuRegionMode.h"
 #include "world/generation/Gpu_Climate_Data.h"
+#include "world/crafting/Mushroom_Shape.h"
+#include "world/crafting/Soil_Blocks.h"
+#include "world/generation/Ice_Spire.h"
+#include "world/generation/Overworld_Fossil.h"
+#include "world/generation/Natural_Lily_Pad.h"
+#include "world/generation/Natural_Double_Flower.h"
+#include "world/generation/Emerald_Ore_Placement.h"
+#include "world/generation/Nether_Magma.h"
+#include "world/blocks/Packed_Ice.h"
 #include "world/generation/Gpu_Layer_Ids.h"
+static_assert(uint32_t(Mushroom_Growth::mycelium)==Worldgen_FP32::Layers::M_Mycelium);
+static_assert(uint32_t(Soil_Blocks::coarse_dirt)==Worldgen_FP32::Layers::M_Coarse_Dirt && uint32_t(Soil_Blocks::podzol)==Worldgen_FP32::Layers::M_Podzol);
 #include "world/generation/Gpu_Village_Overlay.h"
 #include "world/generation/Village_Layout.h"
 #include "world/generation/Structure_Pack.h"
@@ -62,6 +73,9 @@ inline int floordiv_int(int a, int b) {
     return a >= 0 ? a / b : -((-a + b - 1) / b);
 }
     // Уровень моря. Вода занимает Y <= 63 везде, где поверхность ниже этого уровня.
+    constexpr bool emerald_mountain(Biome_Id b) noexcept {
+        return b==Biome_Id::Mountains||b==Biome_Id::High_Mountains||b==Biome_Id::Alpine_Meadow;
+    }
     constexpr int kSeaLevel = 63;
     constexpr std::array<uint32_t,10> cpu_material_ids{
             uint32_t(Block_Types::Stone),uint32_t(Block_Types::Deep_Stone),
@@ -85,6 +99,16 @@ inline int floordiv_int(int a, int b) {
         h *= 0xBF58476D1CE4E5B9ull;
         h ^= h >> 32;
         return h;
+    }
+
+    constexpr int mushroom_cell=19,mushroom_reach=2;
+    struct Mushroom_Site {int x,z;Block_Types species;};
+    std::optional<Mushroom_Site> mushroom_site(int gx,int gz,uint32_t seed){
+        const uint64_t h=hash_position(gx,gz,seed,0x6d81);
+        if(h%100u>=40u)return {};
+        return Mushroom_Site{gx*mushroom_cell+4+int((h>>8u)%11u),
+                             gz*mushroom_cell+4+int((h>>24u)%11u),
+                             ((h>>48u)&1u)?Block_Types::Mushroom:Block_Types::Brown_Mushroom};
     }
 
     uint64_t hash_position3(int x, int y, int z, uint32_t seed, int salt) {
@@ -1208,12 +1232,13 @@ Block_Types World_Generator::surface_block_for(int world_x, int world_z,
         Worldgen_FP32::Layers policy(m_seed,m_dimension->single_biome,uint32_t(m_biome));
         Gpu_Climate_Dispatch::Terrain t{float(column.surface_height),float(column.slope),float(column.temperature),float(column.humidity),float(column.continentalness),float(column.erosion),float(column.weirdness),float(column.mountainness)};
         return static_cast<Block_Types>(representative?
-            policy.surfaceBlockForRoll(t,uint32_t(column.biome),50):
+            policy.soilCoverForSite(policy.surfaceBlockForRoll(t,uint32_t(column.biome),50),uint32_t(column.biome),world_x,world_z):
             policy.surfaceBlock(t,uint32_t(column.biome),world_x,world_z));
     }
     // Дешёвый детерминированный бросок вместо std::mt19937 на каждый блок.
     const int chance = representative?50:deterministic_roll(world_x, world_z, m_seed, 1, 100);
     const double h = column.surface_height;
+    const auto cover=[&]{return static_cast<Block_Types>(Worldgen_FP32::Layers(m_seed,false,0).soilCoverForSite(uint32_t(Block_Types::Grass),uint32_t(column.biome),world_x,world_z));};
 
     // Дно водоёма. Песок у берега, гравий глубже — раньше всё дно было песком
     // независимо от глубины.
@@ -1257,12 +1282,13 @@ Block_Types World_Generator::surface_block_for(int world_x, int world_z,
         case Biome_Id::Beech_Forest:
         case Biome_Id::Aspen_Grove:
         case Biome_Id::Temperate_Rainforest:
-        case Biome_Id::Mushroom_Fields:
             return Block_Types::Grass;
+        case Biome_Id::Mushroom_Fields:
+            return Mushroom_Growth::mycelium;
         case Biome_Id::Steppe:
         case Biome_Id::Savanna:
         case Biome_Id::Shrubland:
-            return chance < 35 ? Block_Types::Red_Sand : Block_Types::Grass;
+            return chance < 35 ? Block_Types::Red_Sand : cover();
         case Biome_Id::Slime:
             return Block_Types::Slime_Block;
         case Biome_Id::Sky:
@@ -1270,7 +1296,7 @@ Block_Types World_Generator::surface_block_for(int world_x, int world_z,
         default:
             // Крутой склон не зарастает травой.
             if (column.slope > 6.0) return Block_Types::Stone;
-            return Block_Types::Grass;
+            return cover();
     }
 }
 
@@ -1704,7 +1730,11 @@ Block_Types World_Generator::get_block(int world_x, int world_y, int world_z) co
         return exposed_top ? Block_Types::Grass : Block_Types::Cloud_Stone;
     }
 
-    return block_in_column(column_at(world_x, world_z), world_x, world_y, world_z);
+    const auto column=column_at(world_x,world_z);
+    const auto base=block_in_column(column,world_x,world_y,world_z);
+    if(m_generation_algorithm==9 && Emerald_Ore_Placement::host(base) && emerald_mountain(column.biome) &&
+        Emerald_Ore_Placement::at(m_seed,world_x,world_y,world_z))return Emerald_Ore_Placement::ore;
+    return base;
 }
 
 bool World_Generator::is_solid(int world_x, int world_y, int world_z) const {
@@ -1916,6 +1946,33 @@ std::optional<std::array<int,5>> World_Generator::surface_visual_tree(int x,int 
         if(h>=best){best=h;bx=x+dx;bz=z+dz;}
     }
     const auto c=column_at(bx,bz);
+    if(c.biome==Biome_Id::Mushroom_Fields&&m_dimension->terrain==Terrain_Mode::Noise&&m_dimension->ground&&m_dimension->decorations){
+        // At most one real anchor in the existing representative query.
+        // Skip all nonfungal representative patches without additional work.
+        if(span<=0||span>128||int64_t(x)+span>=INT32_MAX-64||int64_t(z)+span>=INT32_MAX-64||
+           x<=INT32_MIN+64||z<=INT32_MIN+64)return {};
+        for(int gz=floor_div(z,mushroom_cell);gz<=floor_div(z+span-1,mushroom_cell);++gz)
+            for(int gx=floor_div(x,mushroom_cell);gx<=floor_div(x+span-1,mushroom_cell);++gx){
+                const auto site=mushroom_site(gx,gz,m_seed);
+                if(!site||site->x<x||site->x>=x+span||site->z<z||site->z>=z+span)continue;
+                if(auto y=natural_mushroom_height(site->x,site->z,site->species,Config::world_min_y,Config::world_max_y,true))
+                    return std::array<int,5>{site->x,*y,site->z,site->species==Block_Types::Mushroom?
+                        Mushroom_Growth::far_red:Mushroom_Growth::far_brown,0};
+            }
+        return {};
+    }
+    if(c.biome==Biome_Id::Ice_Fields&&m_dimension->terrain==Terrain_Mode::Noise&&m_dimension->ground&&m_dimension->decorations){
+        if(span<=0||span>128||int64_t(x)+span>=INT32_MAX-64||int64_t(z)+span>=INT32_MAX-64||
+           x<=INT32_MIN+64||z<=INT32_MIN+64)return {};
+        for(int gz=floor_div(z,Ice_Spire::spacing);gz<=floor_div(z+span-1,Ice_Spire::spacing);++gz)
+            for(int gx=floor_div(x,Ice_Spire::spacing);gx<=floor_div(x+span-1,Ice_Spire::spacing);++gx){
+                const auto site=Ice_Spire::anchor(gx,gz,m_seed);
+                if(!site||site->x<x||site->x>=x+span||site->z<z||site->z>=z+span)continue;
+                if(auto y=natural_ice_spire_height(site->x,site->z,site->variant,Config::world_min_y,Config::world_max_y,true))
+                    return std::array<int,5>{site->x,*y,site->z,Ice_Spire::far_kind,site->variant};
+            }
+        return {};
+    }
     if(c.height<kSeaLevel||c.slope>4.0)return {};
     const auto rule=species_rule(uint32_t(c.biome));
     if(rule.species==no_tree)return {};
@@ -2585,7 +2642,7 @@ bool World_Generator::adopt_gpu_base(
             case Block_Types::Lapis_Ore: case Block_Types::Coal_Ore: case Block_Types::Iron_Ore:
             case Block_Types::Mossy_Stone: case Block_Types::Sand: case Block_Types::Gravel:
             case Block_Types::Red_Sand: case Block_Types::Mud: case Block_Types::Snow_Block:
-            case Block_Types::Ice: case Block_Types::Grass: case Block_Types::Slime_Block:
+            case Block_Types::Ice: case Block_Types::Grass: case Block_Types::Slime_Block: case Mushroom_Growth::mycelium: case Soil_Blocks::coarse_dirt: case Soil_Blocks::podzol:
             case Block_Types::Cloud_Stone: case Block_Types::Dirt: return true;
             default: return false;
         }
@@ -2941,6 +2998,21 @@ void World_Generator::generate_prepared_chunk_impl(
                 }
             }
         }
+    }
+    // Current V9 finishes both CPU and GPU material inputs through this
+    // common packed-grid path. Only 16 candidate cells of the y=0 section
+    // are touched, using the already prepared surface biome; no extra noise.
+    static_assert(N%8==0 && H==32);
+    if(m_generation_algorithm==9&&start_y==0&&prepared->need_ground_columns){
+        for(int z=0;z<N;z+=Emerald_Ore_Placement::spacing)
+            for(int x=0;x<N;x+=Emerald_Ore_Placement::spacing){
+                const auto p=Emerald_Ore_Placement::candidate(m_seed,
+                    Emerald_Ore_Placement::cell(start_x+x),Emerald_Ore_Placement::cell(start_z+z));
+                const int lx=p.x-start_x,lz=p.z-start_z;
+                if(!emerald_mountain(prepared->columns[size_t(lz)*N+lx].biome))continue;
+                auto& b=flat[size_t(p.y)*Layer+size_t(lz)*N+lx];
+                if(Emerald_Ore_Placement::host(Block_Types(b)))b=Block_ID(Emerald_Ore_Placement::ore);
+            }
     }
     publish();
 }
@@ -4124,6 +4196,292 @@ bool World_Generator::may_decorate_chunk(int chunk_x, int chunk_y, int chunk_z) 
            chunk_min_y <= kConservativeMaxSurface + kDecorationMaxHeight;
 }
 
+std::optional<int> World_Generator::natural_mushroom_height(int x,int z,Block_Types species,int min_y,int max_y,bool visual) const {
+    const int h=int(std::floor(terrain_point(x,z).surface_height));
+    if(h<kSeaLevel||h>400||h>=Config::world_max_y-6||h+6<min_y||h+1>max_y)return {};
+    const auto c=column_at(x,z);
+    if(c.biome!=Biome_Id::Mushroom_Fields||c.height!=h||surface_block_for(x,z,c)!=Mushroom_Growth::mycelium)return {};
+    const auto plan=Mushroom_Growth::shape({x,h+1,z},species);
+    if(visual){
+        // Far sampling must not start regional hydrology or cave generation.
+        // Respect available immutable evidence; otherwise the preview is
+        // conservative about terrain intersection and provisional about wetness.
+        if(m_dimension->rivers&&m_river_network){
+            const auto river=m_river_network->try_column_at(x,z);
+            if(river&&river->river&&h>river->bed&&(h<=river->water||h<=river->top))return {};
+        }
+        if(m_dimension->caves&&m_cave_network){
+            const auto cave=m_cave_network->try_kind_at(x,h,z);
+            if(cave&&*cave!=Cave_Kind::None)return {};
+        }
+        for(const auto& [p,b]:plan){
+            if(p.y<=kSeaLevel||p.y<=get_height(p.x,p.z))return {};
+            if(p.y>=200&&m_dimension->sky_islands&&sky_island_block(p.x,p.y,p.z))return {};
+        }
+    }else{
+        if(get_block(x,h,z)!=Mushroom_Growth::mycelium)return {};
+        // Full immutable base, including neighboring sections.
+        for(const auto& [p,b]:plan)if(get_block(p.x,p.y,p.z)!=Block_Types::Air)return {};
+    }
+    return h;
+}
+
+void World_Generator::place_giant_mushrooms_in_chunk(Generation_Overlay& chunk) const {
+    // Sparse stable sites; only their intersecting sections evaluate geometry.
+    // The common overlay order writes after ordinary flora in both backends.
+    if(m_dimension->terrain!=Terrain_Mode::Noise||!m_dimension->ground||!m_dimension->decorations||
+       (m_dimension->single_biome && m_biome!=Biome_Id::Mushroom_Fields))return;
+    const int64_t ox=int64_t(chunk.get_chunk_x())*Config::chunk_size,
+                  oz=int64_t(chunk.get_chunk_z())*Config::chunk_size,
+                  oy=int64_t(chunk.get_chunk_y())*Config::chunk_height;
+    const auto safe=[](int64_t v){return v>=int64_t(std::numeric_limits<int>::min())+64 &&
+                                      v<=int64_t(std::numeric_limits<int>::max())-64;};
+    if(!safe(ox)||!safe(oz)||oy>405||oy+31<kSeaLevel)return;
+    const int x0=int(ox),z0=int(oz),y0=int(oy);
+    for(int gz=floor_div(z0-mushroom_reach,mushroom_cell);gz<=floor_div(z0+31+mushroom_reach,mushroom_cell);++gz)
+        for(int gx=floor_div(x0-mushroom_reach,mushroom_cell);gx<=floor_div(x0+31+mushroom_reach,mushroom_cell);++gx){
+            const auto site=mushroom_site(gx,gz,m_seed);
+            if(!site)continue;
+            const auto [x,z,species]=*site;
+            if(x+mushroom_reach<x0||x-mushroom_reach>x0+31||z+mushroom_reach<z0||z-mushroom_reach>z0+31)continue;
+            const auto h=natural_mushroom_height(x,z,species,y0,y0+31);
+            if(!h)continue;
+            for(const auto& [p,b]:Mushroom_Growth::shape({x,*h+1,z},species))
+                chunk.set_block(p.x-x0,p.y-y0,p.z-z0,b);
+        }
+}
+
+std::optional<int> World_Generator::natural_ice_spire_height(int x,int z,uint8_t variant,int min_y,int max_y,bool visual) const {
+    const int h=int(std::floor(terrain_point(x,z).surface_height));
+    if(h<kSeaLevel||h>400||h+Ice_Spire::height(variant)>Config::world_max_y||
+       h+Ice_Spire::height(variant)<min_y||h+1>max_y)return {};
+    const auto c=column_at(x,z);
+    if(c.biome!=Biome_Id::Ice_Fields||c.height!=h)return {};
+    const auto soil=visual?surface_block_for(x,z,c):get_block(x,h,z);
+    if(soil!=Block_Types::Snow_Block&&soil!=Block_Types::Ice)return {};
+    const auto shape=Ice_Spire::shape({x,h+1,z},variant);
+    for(const auto& p:shape){
+        if(visual){
+            // Never prepare regional river/cave data from a preliminary
+            // silhouette. Require unbroken analytic support and clear space.
+            const int top=get_height(p.x,p.z);
+            if(p.y<=top||p.y<=kSeaLevel)return {};
+            if(p.y>=200&&m_dimension->sky_islands&&sky_island_block(p.x,p.y,p.z))return {};
+            if(p.y==h+1){
+                if(top!=h)return {};
+                if(m_dimension->rivers&&m_river_network){
+                    const auto river=m_river_network->try_column_at(p.x,p.z);
+                    if(river&&river->river&&h>river->bed&&(h<=river->water||h<=river->top))return {};
+                }
+                if(m_dimension->caves&&m_cave_network){
+                    const auto cave=m_cave_network->try_kind_at(p.x,h,p.z);
+                    if(cave&&*cave!=Cave_Kind::None)return {};
+                }
+            }
+        }else{
+            if(get_block(p.x,p.y,p.z)!=Block_Types::Air)return {};
+            if(p.y==h+1&&!get_block_props(get_block(p.x,h,p.z)).is_solid)return {};
+        }
+    }
+    return h;
+}
+
+void World_Generator::place_ice_spires_in_chunk(Generation_Overlay& chunk) const {
+    if(m_dimension->terrain!=Terrain_Mode::Noise||!m_dimension->ground||!m_dimension->decorations||
+       (m_dimension->single_biome&&m_biome!=Biome_Id::Ice_Fields))return;
+    const int64_t ox=int64_t(chunk.get_chunk_x())*Config::chunk_size,oz=int64_t(chunk.get_chunk_z())*Config::chunk_size,
+                  oy=int64_t(chunk.get_chunk_y())*Config::chunk_height;
+    const auto safe=[](int64_t v){return v>=int64_t(INT32_MIN)+64&&v<=int64_t(INT32_MAX)-64;};
+    if(!safe(ox)||!safe(oz)||oy>400+Ice_Spire::max_height||oy+31<kSeaLevel)return;
+    const int x0=int(ox),z0=int(oz),y0=int(oy),reach=Ice_Spire::reach,cell=Ice_Spire::spacing;
+    for(int gz=floor_div(z0-reach,cell);gz<=floor_div(z0+31+reach,cell);++gz)
+        for(int gx=floor_div(x0-reach,cell);gx<=floor_div(x0+31+reach,cell);++gx){
+            const auto a=Ice_Spire::anchor(gx,gz,m_seed);
+            if(!a||a->x+reach<x0||a->x-reach>x0+31||a->z+reach<z0||a->z-reach>z0+31)continue;
+            if(auto h=natural_ice_spire_height(a->x,a->z,a->variant,y0,y0+31))
+                for(auto p:Ice_Spire::shape({a->x,*h+1,a->z},a->variant))
+                    chunk.set_block(p.x-x0,p.y-y0,p.z-z0,Packed_Ice::block);
+        }
+}
+
+void World_Generator::place_lily_pads_in_chunk(Generation_Overlay& chunk) const {
+    // Sparse columns, before the ordinary/native flora and structures. No
+    // second water source is created, and the far horizon does not run this.
+    if(m_dimension->id!=Dimension_Id::Overworld&&m_dimension->id!=Dimension_Id::Single_Biome)return;
+    if(m_dimension->terrain!=Terrain_Mode::Noise||!m_dimension->ground||!m_dimension->decorations)return;
+    const auto wetland=[](Biome_Id b){return b==Biome_Id::Swamp||b==Biome_Id::Mangrove_Swamp;};
+    if(m_dimension->single_biome&&!wetland(m_biome))return;
+    constexpr int low=kSeaLevel-5,high=kSeaLevel+24;
+    const int64_t ox=int64_t(chunk.get_chunk_x())*32,oy=int64_t(chunk.get_chunk_y())*32,oz=int64_t(chunk.get_chunk_z())*32;
+    const auto safe=[](int64_t v){return v>=int64_t(INT32_MIN)+128&&v<=int64_t(INT32_MAX)-128;};
+    if(oy>high||oy+31<kSeaLevel||!safe(ox)||!safe(oz))return;
+    const int x0=int(ox),y0=int(oy),z0=int(oz);
+    using namespace Natural_Lily_Pad;
+    for(int gz=floor_div(z0,spacing);gz<=floor_div(z0+31,spacing);++gz)
+        for(int gx=floor_div(x0,spacing);gx<=floor_div(x0+31,spacing);++gx){
+            const auto site=anchor(gx,gz,m_seed);if(!site)continue;
+            std::array<glm::ivec2,3> locations{};const unsigned n=points(*site,locations);
+            for(unsigned i=0;i<n;++i){
+                const auto q=locations[i];const int x=q.x,z=q.y;
+                if(x<x0||x>=x0+32||z<z0||z>=z0+32)continue;
+                const int h=get_height(x,z);
+                if(h<low||h>high||std::max(h,kSeaLevel)<y0||
+                   (h<kSeaLevel&&kSeaLevel>y0+31))continue;
+                const auto c=column_at(x,z);
+                bool valid=wetland(c.biome);
+                // A coastal swamp's submerged edge is classified as shallow
+                // water or beach by the terrain classifier. Only extend a
+                // few blocks from an actual wetland, never into deep ocean.
+                if(!valid&&!m_dimension->single_biome&&h<=kSeaLevel+1&&
+                   (c.biome==Biome_Id::Shallow_Water||c.biome==Biome_Id::Beach)){
+                    for(int dist:{4,8})for(auto d:{glm::ivec2(1,0),glm::ivec2(-1,0),glm::ivec2(0,1),glm::ivec2(0,-1)})
+                        if(!valid&&wetland(column_at(x+d.x*dist,z+d.y*dist).biome))valid=true;
+                }
+                if(!valid)continue;
+                int floor=h,top=kSeaLevel;
+                if(h>=kSeaLevel){
+                    if(!m_dimension->rivers||!m_river_network)continue;
+                    const auto river=m_river_network->column_at(x,z);
+                    if(!river.river||river.fall!=River_Network::kNoFall)continue;
+                    floor=std::min(h,river.bed);top=std::min(h,std::max(kSeaLevel,river.water));
+                }
+                if(top<y0||top>y0+31||top-floor<1||top-floor>5)continue;
+                if(get_block(x,top,z)!=Block_Types::Water||get_block(x,top+1,z)!=Block_Types::Air)continue;
+                chunk.set_block(x-x0,top-y0,z-z0,Lily_Pad::block);
+                chunk.set_meta(x-x0,top-y0,z-z0,0);
+            }
+        }
+}
+
+void World_Generator::place_double_flowers_in_chunk(Generation_Overlay& chunk) const {
+    place_double_vegetation_in_chunk(chunk,false);
+}
+
+void World_Generator::place_double_grass_in_chunk(Generation_Overlay& chunk) const {
+    place_double_vegetation_in_chunk(chunk,true);
+}
+
+void World_Generator::place_double_vegetation_in_chunk(Generation_Overlay& chunk,bool grass) const {
+    if(m_dimension->id!=Dimension_Id::Overworld&&m_dimension->id!=Dimension_Id::Single_Biome)return;
+    if(m_dimension->terrain!=Terrain_Mode::Noise||!m_dimension->ground||!m_dimension->decorations)return;
+    const auto species=[grass](Biome_Id b,uint8_t pattern)->Block_Types{
+        if(grass){
+            switch(b){
+                case Biome_Id::Plains:case Biome_Id::Steppe:case Biome_Id::Savanna:
+                case Biome_Id::Meadow:case Biome_Id::Alpine_Meadow:case Biome_Id::Shrubland:
+                    return Double_Flower::long_grass;
+                case Biome_Id::Taiga:case Biome_Id::Snowy_Taiga:case Biome_Id::Jungle:
+                case Biome_Id::Temperate_Rainforest:case Biome_Id::Swamp:
+                    return Double_Flower::large_fern;
+                case Biome_Id::Forest:case Biome_Id::Birch_Forest:case Biome_Id::Beech_Forest:
+                case Biome_Id::Aspen_Grove:case Biome_Id::Cherry_Grove:
+                    return (pattern&1u)?Double_Flower::long_grass:Double_Flower::large_fern;
+                default:return Block_Types::Air;
+            }
+        }
+        if(b==Biome_Id::Plains||b==Biome_Id::Steppe)return Double_Flower::sunflower;
+        if(b==Biome_Id::Meadow||b==Biome_Id::Cherry_Grove||b==Biome_Id::Alpine_Meadow)
+            return (pattern&1u)?Double_Flower::peony:Double_Flower::sunflower;
+        if(b==Biome_Id::Forest||b==Biome_Id::Birch_Forest||b==Biome_Id::Beech_Forest)
+            return (pattern&1u)?Double_Flower::rose_bush:Double_Flower::peony;
+        return Block_Types::Air;
+    };
+    if(m_dimension->single_biome&&species(m_biome,0)==Block_Types::Air)return;
+    const int64_t ox=int64_t(chunk.get_chunk_x())*32,oy=int64_t(chunk.get_chunk_y())*32,oz=int64_t(chunk.get_chunk_z())*32;
+    if(ox<INT32_MIN+128||ox>INT32_MAX-128||oz<INT32_MIN+128||oz>INT32_MAX-128||
+       oy>192||oy+31<kSeaLevel)return;
+    const int x0=int(ox),y0=int(oy),z0=int(oz);
+    Worldgen_FP32::Flora ordinary({});
+    using namespace Natural_Double_Flower;
+    for(int gz=floor_div(z0,spacing);gz<=floor_div(z0+31,spacing);++gz)
+        for(int gx=floor_div(x0,spacing);gx<=floor_div(x0+31,spacing);++gx){
+            const auto site=grass?grass_anchor(gx,gz,m_seed):anchor(gx,gz,m_seed);if(!site)continue;
+            std::array<glm::ivec2,6> flowerPoints{};unsigned flowerCount=0;
+            // Both patterns stay inside their own 16x16 cell. Reserve every
+            // flower candidate before emitting grass: no overlay ordering or
+            // adjacent section can replace a flower with a mismatched half.
+            if(grass)if(const auto flower=anchor(gx,gz,m_seed))
+                flowerCount=points(*flower,flowerPoints);
+            std::array<glm::ivec2,6> positions{};const auto count=points(*site,positions);
+            for(unsigned i=0;i<count;++i){
+                const int x=positions[i].x,z=positions[i].y;
+                if(x<x0||x>=x0+32||z<z0||z>=z0+32)continue;
+                if(grass&&std::find(flowerPoints.begin(),flowerPoints.begin()+flowerCount,positions[i])!=flowerPoints.begin()+flowerCount)continue;
+                // Do not replace a regular plant, crop/gourd, tree root or sparse tree.
+                auto rng=make_rng(x,z,2);std::uniform_int_distribution<int> roll(0,999);
+                if(roll(rng)<90||roll(rng)==0||ordinary.floraGourdSite(x,z,m_seed)!=0u||
+                   is_tree_anchor(x,z,m_seed,1)||is_sparse_tree_anchor(x,z,m_seed))continue;
+                bool carrot=false;
+                for(const auto d:{glm::ivec2(0),glm::ivec2(1,0),glm::ivec2(-1,0),glm::ivec2(0,1),glm::ivec2(0,-1)})
+                    if(hash_position(x-d.x,z-d.y,m_seed,77)%1000u<static_cast<uint64_t>(Config::wild_carrot_patch_per_mille_plains)){carrot=true;break;}
+                if(carrot)continue;
+                if(grass){
+                    // Reserve the immediate trunk/low branches footprint.
+                    // All regular species have anchor radius >=3. This
+                    // rejects cocoa pods on neighbouring jungle trunks
+                    // without generating a tree or querying extra columns.
+                    bool nearTree=false;
+                    for(int dz=-2;dz<=2&&!nearTree;++dz)for(int dx=-2;dx<=2;++dx){
+                        if((dx||dz)&&(is_tree_anchor(x+dx,z+dz,m_seed,3)||
+                                     is_sparse_tree_anchor(x+dx,z+dz,m_seed))){
+                            nearTree=true;break;
+                        }
+                    }
+                    if(nearTree)continue;
+                }
+                const int h=get_height(x,z);
+                if(h<kSeaLevel||h>190||h+2<y0||h+1>y0+31||h+2>Config::world_max_y)continue;
+                const auto c=column_at(x,z);const auto type=species(c.biome,site->pattern);
+                if(type==Block_Types::Air||!Double_Flower::soil_for(type,get_block(x,h,z))||
+                   get_block(x,h+1,z)!=Block_Types::Air||get_block(x,h+2,z)!=Block_Types::Air)continue;
+                // Both halves use identical complete-base evidence, even
+                // when the visible stem and blossom lie in different sections.
+                chunk.set_block(x-x0,h+1-y0,z-z0,type);
+                chunk.set_block(x-x0,h+2-y0,z-z0,Double_Flower::other(type));
+            }
+        }
+}
+
+void World_Generator::place_overworld_fossils_in_chunk(Generation_Overlay& chunk) const {
+    // A very sparse immutable underground site. Reject common sections without
+    // sampling climate, caves or the surface. Never consult live chunk storage.
+    using namespace Overworld_Fossil;
+    if(m_dimension->id!=Dimension_Id::Overworld&&m_dimension->id!=Dimension_Id::Single_Biome)return;
+    if(m_dimension->terrain!=Terrain_Mode::Noise||!m_dimension->ground||!m_dimension->decorations)return;
+    const auto eligible=[](Biome_Id b){return b==Biome_Id::Desert||b==Biome_Id::Swamp;};
+    if(m_dimension->single_biome&&!eligible(m_biome))return;
+    const int64_t ox=int64_t(chunk.get_chunk_x())*32,oy=int64_t(chunk.get_chunk_y())*32,oz=int64_t(chunk.get_chunk_z())*32;
+    const auto safe=[](int64_t v){return v>=int64_t(INT32_MIN)+128&&v<=int64_t(INT32_MAX)-128;};
+    if(oy>44+height-1||oy+31<24||!safe(ox)||!safe(oz))return;
+    const int x0=int(ox),y0=int(oy),z0=int(oz);
+    for(int gz=floor_div(z0-reach,spacing);gz<=floor_div(z0+31+reach,spacing);++gz)
+        for(int gx=floor_div(x0-reach,spacing);gx<=floor_div(x0+31+reach,spacing);++gx){
+            const auto site=anchor(gx,gz,m_seed);
+            if(!site)continue;
+            const auto r=site->root;
+            if(r.x+reach<x0||r.x-reach>x0+31||r.z+reach<z0||r.z-reach>z0+31||
+               r.y+height-1<y0||r.y>y0+31)continue;
+            if(get_height(r.x,r.z)<r.y+height+10||!eligible(column_at(r.x,r.z).biome))continue;
+            const auto cells=shape(*site);
+            size_t air=0;
+            bool valid=true;
+            for(const auto& c:cells){
+                const auto p=c.pos;
+                if(get_height(p.x,p.z)<p.y+10){valid=false;break;}
+                const auto b=get_block(p.x,p.y,p.z);
+                if(host(b))continue;
+                if(b==Block_Types::Air&&c.type==Bone_Block::block){++air;continue;}
+                valid=false;break; // liquids, non-host ores, other materials untouched
+            }
+            if(!valid||air*5>cells.size())continue;
+            for(const auto& c:cells){
+                const auto p=c.pos;
+                chunk.set_block(p.x-x0,p.y-y0,p.z-z0,c.type);
+                chunk.set_meta(p.x-x0,p.y-y0,p.z-z0,c.meta);
+            }
+        }
+}
+
 void World_Generator::decorate_column(Generation_Overlay& chunk, int world_x, int world_z) const {
     if (m_dimension->terrain != Terrain_Mode::Noise || !m_dimension->decorations) return;
 
@@ -4938,8 +5296,14 @@ void World_Generator::place_nether_features_in_chunk(Generation_Overlay& overlay
     const int64_t y64=int64_t(overlay.get_chunk_y())*H;
     const int64_t z64=int64_t(overlay.get_chunk_z())*N;
     if(x64<INT32_MIN+4096||z64<INT32_MIN+4096||x64>INT32_MAX-4096||z64>INT32_MAX-4096||
-       y64+H-1<40||y64>218)return;
+       y64<INT32_MIN+H||y64>INT32_MAX-H)return;
     const int x0=int(x64),z0=int(z64),y0=int(y64);
+    // Sparse natural magma is part of the shared ordered decoration plan,
+    // before the existing fungi, ceiling deposits and structure commands.
+    if(m_generation_algorithm==9)Nether_Magma::emit(m_seed,x0,y0,z0,
+        [this](int x,int y,int z){return dimension_block(x,y,z);},
+        [&](int x,int y,int z){overlay.set_block(x-x0,y-y0,z-z0,Magma_Block::block);});
+    if(y64+H-1<40||y64>218)return;
     // Size-bounded ceiling pockets. Every bordering chunk sees the same
     // candidate and reads procedural base voxels, never neighboring saves.
     {

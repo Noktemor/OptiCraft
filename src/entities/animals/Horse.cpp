@@ -1,3 +1,7 @@
+#include <cstdlib>
+#include "utils/logging/Logger.h"
+#include "entities/animals/Equine_Food.h"
+#include "physics/Surface_Drag.h"
 #include "core/game/Tick.h"
 #include "world/blocks/Block_Entity.h"
 #include "utils/configs/Config_Mobs.h"
@@ -5,7 +9,10 @@
 #include "utils/configs/Config_Player.h"
 #include "entities/animals/Horse.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "physics/Mob_Fall_World.h"
+#include "physics/Mob_Web_Contact.h"
 #include "world/blocks/Block_Types.h"
+#include "world/crafting/Hay_Bale.h"
 #include <algorithm>
 #include <cmath>
 #include <glm/trigonometric.hpp>
@@ -48,7 +55,7 @@ bool Horse::load_model(const std::string& glb_path) {
 }
 
 bool Horse::load_equine_model(){
-    return load_model(Equine::model(m_equine_kind));
+    return load_model(m_equine_kind==Equine::Kind::Horse?Equine_Coat::model(m_coat):Equine::model(m_equine_kind));
 }
 
 bool Horse::attach_pack(){
@@ -79,12 +86,33 @@ void Horse::seek_towards(const glm::vec3& target) {
     m_seek_timer = 0.3f;
 }
 
+bool Horse::accepts_food(Block_Types item) {return Equine_Food::accepts(item);}
+
 bool Horse::feed(Block_Types food) {
-    if (!Equine::fertile(m_equine_kind) || !accepts_food(food) || m_dying) return false;
-    if (!m_breeding.can_be_fed()) return false;
-    m_last_food = food;
-    m_breeding.start_love();
+    if(is_storm()||m_dying||!accepts_food(food)||(is_pack_animal()&&food==Block_Types::Raw_Horse_Meat))return false;
+    const auto nutrition=Equine_Food::nutrition(food);
+    const float hp=std::min(max_health(),m_health+nutrition.health);
+    const float age=std::max(0.f,m_breeding.grow_left-nutrition.growth);
+    // Evaluate eligibility BEFORE growth. A foal reaching adulthood from the
+    // same bite cannot enter love; mules gain nutrition but remain sterile.
+    const bool love=Equine::fertile(m_equine_kind)&&m_breeding.can_be_fed()&&
+        (Equine_Food::legacy_breeding(food)||(m_tamed&&Equine_Food::golden_apple(food)));
+    if(hp<=m_health&&age>=m_breeding.grow_left&&!love)return false;
+    m_health=hp;m_breeding.grow_left=age;
+    if(love){m_last_food=food;m_breeding.start_love();}
     m_ai.enter_state(Horse_State::Happy);
+    return true;
+}
+
+bool Horse::feed_hay() noexcept {
+    if(m_dying||is_storm())return false;
+    const float hp=std::min(max_health(),m_health+Hay_Bale::equine_heal);
+    const float age=std::max(0.f,m_breeding.grow_left-Hay_Bale::equine_growth_seconds);
+    if(hp<=m_health&&age>=m_breeding.grow_left)return false;
+    m_health=hp;
+    m_breeding.grow_left=age;
+    // No love, temper or m_last_food mutation; mules can benefit as well.
+    // The normal simulation update publishes the new body scale.
     return true;
 }
 
@@ -132,7 +160,7 @@ bool Horse::collides_at(const glm::vec3& position, const Chunk_Manager& chunk_ma
                     const auto key=chunk_manager.get_chunk_coords_for_world(x,y,z);
                     if(!chunk_manager.is_chunk_loaded(key.x,key.y,key.z))return true;
                 }
-                if (get_block_props(chunk_manager.get_block_world(x, y, z)).is_solid) return true;
+                if (Bed_Collision::solid(chunk_manager,x,y,z,position,half_width,half_width,Config::horse_height)) return true;
             }
         }
     }
@@ -190,6 +218,7 @@ bool Horse::take_damage(float amount, const glm::vec3& attacker_position, Death_
     amount=Horse_Barding::damage_after(amount*m_effects.damage_factor(),m_barding);
     if (m_health - amount <= 0.f && !admission()) return false;
     m_health -= amount;
+    m_rider_jump_origin.reset();
     m_invulnerable_timer = Config::horse_invulnerable_seconds;
     m_hurt_flash_timer = 0.4f;
 
@@ -260,9 +289,10 @@ Horse_Attack_Result Horse::attack(const glm::vec3& target_position) {
 //  Посадка / высадка
 // ---------------------------------------------------------------------------------------
 bool Horse::mount() {
-    if (m_dying || m_has_rider) return false;
+    if (m_dying || m_has_rider || leash) return false;
 
     m_has_rider = true;
+    m_jump_charge.reset();
     m_sprinting = false;
     m_throw_request = false;
     m_taming_time = 0.0f;
@@ -276,6 +306,7 @@ bool Horse::mount() {
 void Horse::dismount(const glm::vec3& rider_position) {
     if (!m_has_rider) return;
     m_has_rider = false;
+    m_jump_charge.reset();
     m_seat_shake = glm::vec3(0.0f);
     m_drifting = false;
     m_sprinting = false;
@@ -359,7 +390,15 @@ void Horse::update_free_motion(float dt, const Horse_Context& context, const Chu
     const bool seeking = m_seek_timer > 0.0f;
     // Пауки рядом — бежит к ним (кроме паники и страха).
     const bool hunting = context.prey_valid && state != Horse_State::Flee && state != Horse_State::Scared;
-    if (seeking && state != Horse_State::Flee && state != Horse_State::Scared) {
+    if(leash){
+        if(m_lead_goal&&Animal_Lead::pull(pos,*m_lead_goal)){
+            const auto heading=route_to(*m_lead_goal,1);
+            if(glm::length(heading)>.01f){
+                turn_towards(std::atan2(heading.x,heading.z),3.5f,dt);
+                desired=forward_of(m_yaw)*Config::horse_walk_speed*1.5f;
+            }
+        }
+    }else if (seeking && state != Horse_State::Flee && state != Horse_State::Scared) {
         const glm::vec3 to_mate(m_seek_target.x - pos.x, 0.0f, m_seek_target.z - pos.z);
         if (glm::length(to_mate) > 0.05f) {
             const glm::vec3 heading=route_to(m_seek_target,2);
@@ -523,10 +562,12 @@ void Horse::update_riding_motion(float dt, const Horse_Ride_Input& input,float c
     const float energy_factor = 0.5f + 0.5f * (m_ai.get_energy() / 100.0f);
     const float fear_factor = 1.0f - 0.5f * (m_ai.get_fear() / 100.0f);
 
-    // Прыжок всадника: нажатие пробела на земле.
-    if (input.jump && m_on_ground) {
-        m_vertical_velocity = Config::horse_ride_jump_speed * m_effects.jump_factor();
-        m_on_ground = false;
+    // Hold to charge; a release publishes exactly one grounded jump.
+    if(const auto charge=m_jump_charge.advance(dt,input.controls_active,m_on_ground,input.jump,input.jump_held)){
+        m_vertical_velocity=Horse_Jump_Charge::speed(*charge,Equine_Jump_Profile::maximum_speed(Config::horse_ride_jump_speed,m_jump_grade))*m_effects.jump_factor();
+        m_rider_jump_origin=m_mob.get_position().y;
+        m_on_ground=false;
+        if(std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Horse] Charged jump "+std::to_string(*charge)+" speed "+std::to_string(m_vertical_velocity));
     }
 
     // Бег: клик Ctrl переключает; без W бег сам выключается (бегут только вперёд).
@@ -554,7 +595,7 @@ void Horse::update_riding_motion(float dt, const Horse_Ride_Input& input,float c
     glm::vec3 lateral = m_ride_velocity - forward * speed_along;
 
     // --- Газ / тормоз ---
-    const float max_forward = Config::horse_ride_max_speed * Equine::pace(m_equine_kind) * energy_factor * m_effects.speed_factor() *
+    const float max_forward = Config::horse_ride_max_speed * Equine::pace(m_equine_kind) * Equine_Attribute_Profile::speed_scale(m_attribute_profile) * energy_factor * m_effects.speed_factor() *
                               (m_sprinting ? Config::horse_sprint_speed_multiplier : 1.0f);
     const float accel_scale = input.handbrake ? 0.5f : 1.0f;
     if (input.throttle > 0.0f) {
@@ -608,9 +649,12 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager,bool caravan_
 
     // Вода: лошадь плывёт (всплывает), течение сносит её, воздух тратится под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, Config::horse_height);
+    if(wet.body_in_liquid){m_fall.clear();m_rider_jump_origin.reset();}
+    else if(!m_on_ground)Mob_Fall::observe_world(m_fall,chunk_manager,position,Config::horse_height,false);
+    else m_fall.observe(position.y);
     if (const int events = m_breath.tick_resident(dt, wet.head_resident, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
-        take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
-        if(m_dying)return;
+        m_motion_death.damage(*this,static_cast<float>(events) * Config::drown_damage);
+        if(m_dying||m_motion_death.pending())return;
     }
     if (wet.body_in_liquid) {
         m_vertical_velocity = Liquid_Physics::swim_vertical_velocity(wet, true, false, m_vertical_velocity, dt);
@@ -619,14 +663,16 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager,bool caravan_
     }
 
     glm::vec3 horizontal = m_ride_velocity + m_knockback;
+    const float surface=Surface_Drag::moving(chunk_manager,position,m_on_ground,horizontal);
     if(caravan_motion){
         auto drive=m_ride_velocity*m_effects.speed_factor();
         const float speed=glm::length(drive);
         if(speed>caravan_follow_speed)drive*=caravan_follow_speed/speed;
-        horizontal=(drive+m_knockback*m_effects.speed_factor())*Liquid_Physics::horizontal_drag(wet)+wet.flow;
+        horizontal=(drive+m_knockback*m_effects.speed_factor())*Liquid_Physics::horizontal_drag(wet)*surface+wet.flow;
     }else{
-        horizontal=horizontal*Liquid_Physics::horizontal_drag(wet)*m_effects.speed_factor()+wet.flow;
+        horizontal=horizontal*Liquid_Physics::horizontal_drag(wet)*m_effects.speed_factor()*surface+wet.flow;
     }
+    horizontal*=Mob_Web_Contact::horizontal_factor(chunk_manager,position,Config::horse_height);
     m_knockback *= std::exp(-6.0f * dt);
     if (glm::length(m_knockback) < 0.05f) m_knockback = glm::vec3(0.0f);
 
@@ -648,17 +694,40 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager,bool caravan_
         m_on_ground = false;
     }
 
-    const float rise=m_vertical_velocity*dt;
+    const float rise=Mob_Web_Contact::vertical_delta(chunk_manager,position,Config::horse_height,dt,m_vertical_velocity,m_fall);
     const auto vertical_steps=caravan_motion?std::max(1,int(std::ceil(std::abs(rise)/.20f))):1;
     for(int step=0;step<vertical_steps;++step){
         const auto target=position+glm::vec3(0.f,rise/float(vertical_steps),0.f);
+        if(m_vertical_velocity<0.f&&!m_on_ground){
+            const auto hit=Mob_Fall::world_contact(chunk_manager,position,target.y,Config::horse_width*.5f,
+                [&](float y){return !collides_at({position.x,y,position.z},chunk_manager,true);});
+            if(hit){
+                position.y=hit->surface+Mob_Fall::epsilon;m_mob.set_position(position);
+                const auto impact=Mob_Fall::impact(m_fall,chunk_manager,*hit,position,Config::horse_height,m_vertical_velocity,wet.body_in_liquid,!is_baby());
+                m_vertical_velocity=impact.rebound;m_on_ground=impact.rebound<=0.f;
+                int damage=impact.damage;
+                if(m_rider_jump_origin&&damage>0){
+                    // Retain real impact for bounce and farmland, but an
+                    // unhindered controlled jump cannot injure its own mount.
+                    // Landing far below takeoff still produces fall damage.
+                    Mob_Fall::State takeoff;
+                    takeoff.peak=*m_rider_jump_origin;
+                    damage=std::min(damage,takeoff.land(hit->surface,hit->support));
+                }
+                m_rider_jump_origin.reset();
+                if(damage>0)m_motion_death.damage(*this,float(damage));
+                if(m_dying||m_motion_death.pending())return;
+                break;
+            }
+        }
         if(collides_at(target,chunk_manager,caravan_motion)){
-            if(m_vertical_velocity<0.f)m_on_ground=true;
+            if(m_vertical_velocity<0.f){m_on_ground=true;m_fall.clear();m_rider_jump_origin.reset();}
             m_vertical_velocity=0.f;
             break;
         }
         position.y=target.y;
         m_on_ground=false;
+        Mob_Fall::observe_world(m_fall,chunk_manager,position,Config::horse_height,false);
     }
 
     m_mob.set_position(position);
@@ -667,11 +736,17 @@ void Horse::integrate(float dt, const Chunk_Manager& chunk_manager,bool caravan_
 // ---------------------------------------------------------------------------------------
 //  Главный апдейт
 // ---------------------------------------------------------------------------------------
+void Horse::tick_breeding(float dt){
+    if(m_dying)return;
+    m_breeding.update(dt);
+    m_mob.set_scale(m_breeding.size_factor()*Equine::visual_scale(m_equine_kind));
+}
 void Horse::update(float dt, const Chunk_Manager& chunk_manager,
-                   const Horse_Context& context, const Horse_Ride_Input& ride_input, Mob_Nav::System* nav) {
+                   const Horse_Context& context, const Horse_Ride_Input& ride_input, Mob_Nav::System* nav, bool advance_age,bool defer_motion_death) {
+    m_motion_death.begin(defer_motion_death);
     m_barding_before=m_mob.get_position();
     const int regen_ticks = m_effects.update(dt);
-    if (!m_dying && regen_ticks > 0) m_health = std::min(Config::horse_max_health, m_health + static_cast<float>(regen_ticks));
+    if (!m_dying && regen_ticks > 0) m_health = std::min(max_health(), m_health + static_cast<float>(regen_ticks));
     if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     if (m_dying) {
         m_death_timer += dt;
@@ -687,8 +762,8 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
     if (m_attack_cooldown > 0) --m_attack_cooldown;
     m_hurt_flash_timer = std::max(0.0f, m_hurt_flash_timer - dt);
     m_mob.set_hurt_flash(m_hurt_flash_timer / 0.4f);
-    m_breeding.update(dt);
-    m_mob.set_scale(m_breeding.size_factor());
+    if(advance_age)tick_breeding(dt);
+    else m_mob.set_scale(m_breeding.size_factor()*Equine::visual_scale(m_equine_kind));
     m_seek_timer = std::max(0.0f, m_seek_timer - dt);
 
     // 1. Мозг.
@@ -701,7 +776,7 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
 
     // 2. Желаемое движение. Fear retains the original emergency behavior.
     const auto state=m_ai.get_state();
-    const bool controlled=context.caravan_active&&!m_has_rider&&m_tamed&&is_pack_animal()&&
+    const bool controlled=context.caravan_active&&!leash&&!m_has_rider&&m_tamed&&is_pack_animal()&&
         !is_baby()&&m_pack_cargo&&state!=Horse_State::Flee&&state!=Horse_State::Scared;
     if(controlled!=m_caravan_motion){
         m_navigation_agent.reset();
@@ -711,8 +786,8 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
     if (m_has_rider) {
         m_nav_jump_requested=false;
         m_navigation_agent.reset();
-        if (m_ai.get_state() == Horse_State::Taming) update_taming_motion(dt);
-        else update_riding_motion(dt,ride_input,context.caravan_ride_cap);
+        if (m_ai.get_state() == Horse_State::Taming) {m_jump_charge.reset();update_taming_motion(dt);}
+        else update_riding_motion(dt,can_control_rider()?ride_input:Horse_Ride_Input{},context.caravan_ride_cap);
     } else {
         m_drifting = false;
         if(controlled)update_caravan_motion(dt,context,chunk_manager,nav);
@@ -720,13 +795,13 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
     }
 
     // 2b. Удар по пауку, если он в досягаемости (без всадника, не в панике).
-    if (!m_has_rider && !controlled && context.prey_valid && !Horse_AI::is_urgent(m_ai.get_state())) {
+    if (!m_has_rider && !leash && !controlled && context.prey_valid && !Horse_AI::is_urgent(m_ai.get_state())) {
         m_pending_attack = attack(context.prey_min, context.prey_max);
     }
 
     // 3. Физика мира.
     integrate(dt, chunk_manager,controlled);
-    if(m_dying){m_pending_attack={};return;}
+    if(m_dying||m_motion_death.pending()){m_pending_attack={};return;}
 
     // 4. Визуал: курс и наклон корпуса (в повороте — внутрь, в дрифте — сильнее).
     m_mob.set_yaw_degrees(glm::degrees(m_yaw));
@@ -736,10 +811,12 @@ void Horse::update(float dt, const Chunk_Manager& chunk_manager,
     m_mob.set_roll_pivot_height(Config::horse_height * 0.5f);
     m_mob.set_roll_degrees(m_roll);
 
-    // Клипы, если модель их содержит (horse.glb пока статичная — тогда ничего не происходит).
-    const char* animation=controlled?(glm::length(m_ride_velocity)>.20f?"Walk":"Idle"):
+    // Клипы движения и отдыха; у всадника шаг определяется фактической скоростью.
+    const bool motion_clip=controlled||m_has_rider;
+    const char* animation=motion_clip?(glm::length(m_ride_velocity)>.20f?"Walk":"Idle"):
         animation_name_for_state(m_ai.get_state());
     if (m_mob.has_animation(animation)) m_mob.play_animation(animation);
+    else if(is_storm()&&m_mob.has_animation("Idle"))m_mob.play_animation("Idle");
     m_mob.update(dt);
 }
 
@@ -756,6 +833,6 @@ void Horse::on_nearby_threat(const glm::vec3& attacker, bool witnessed_kill) {
 }
 
 void Horse::restore_tamed(float hp,float yaw,const Breeding_State& breeding,Block_Types last,Block_Types a,Block_Types b) {
-    m_tamed=true;m_taming_progress=1.f;m_has_rider=false;m_health=hp;m_yaw=glm::radians(yaw);m_mob.set_yaw_degrees(yaw);m_breeding=breeding;m_mob.set_scale(breeding.size_factor());
+    m_tamed=true;m_saddled=false;m_taming_progress=1.f;m_has_rider=false;m_rider_jump_origin.reset();m_jump_charge.reset();m_health=std::clamp(hp,0.f,max_health());m_yaw=glm::radians(yaw);m_mob.set_yaw_degrees(yaw);m_breeding=breeding;m_mob.set_scale(breeding.size_factor()*Equine::visual_scale(m_equine_kind));
     m_last_food=last;m_parent_food_a=a;m_parent_food_b=b;m_ai.set_fear(0.f);m_ai.enter_state(Horse_State::Idle);
 }

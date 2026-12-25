@@ -13,7 +13,8 @@
 
 namespace OptiCraft::Vulkan {
 
-void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& registry) {
+void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& registry,
+                                  std::span<const World_Material_Palette::Tile> palette) {
     if (window_ || !window) throw std::logic_error("Vulkan game window invalid");
     window_ = window; // borrowed; Window owns and destroys it after Vulkan shutdown
     try {
@@ -41,7 +42,7 @@ void VulkanGameMirror::initialize(GLFWwindow* window,const Block_Registry& regis
         if (!std::filesystem::exists(shaders / "voxel_count.comp.spv"))
             shaders = OPTICRAFT_VULKAN_SHADER_DIR;
 #endif
-        VulkanLiveWorldRenderer::Config config;
+        VulkanLiveWorldRenderer::Config config;config.materialPalette=palette;
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(runtime_.physicalDevice(),&props);
         config.streaming.maxResident=16384;

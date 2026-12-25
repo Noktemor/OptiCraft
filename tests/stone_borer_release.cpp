@@ -51,8 +51,8 @@ int main(){
     assert(check_cell({-8'000'001,origin.y,origin.z},read,props)==S::Skip&&reads==0);
 
     using namespace Wild_Mob_Save;
-    static_assert(stone_borer_kind_id==15&&heathwatch_weaver_kind_id==14&&retired_guard_kind==13&&dune_worn_kind_id==16&&rime_archer_kind_id==17&&mine_spinner_kind_id==18&&bird_rider_kind_id==19&&storm_rider_kind_id==20&&storm_omen_kind_id==21&&hostile_kind_count==22);
-    assert(!valid_hostile_kind(13)&&valid_hostile_kind(14)&&valid_hostile_kind(15)&&valid_hostile_kind(16)&&valid_hostile_kind(17)&&valid_hostile_kind(18)&&valid_hostile_kind(19)&&valid_hostile_kind(20)&&!valid_hostile_kind(21)&&!valid_hostile_kind(22));
+    static_assert(stone_borer_kind_id==15&&heathwatch_weaver_kind_id==14&&retired_guard_kind==13&&dune_worn_kind_id==16&&rime_archer_kind_id==17&&mine_spinner_kind_id==18&&bird_rider_kind_id==19&&storm_rider_kind_id==20&&storm_omen_kind_id==21&&heathwatch_guard_kind_id==23&&hostile_kind_count==24);
+    assert(!valid_hostile_kind(13)&&valid_hostile_kind(14)&&valid_hostile_kind(15)&&valid_hostile_kind(16)&&valid_hostile_kind(17)&&valid_hostile_kind(18)&&valid_hostile_kind(19)&&valid_hostile_kind(20)&&!valid_hostile_kind(21)&&!valid_hostile_kind(22)&&valid_hostile_kind(23)&&!valid_hostile_kind(24));
     Record borer;
     borer.group=Group::Hostile;borer.kind=stone_borer_kind_id;borer.tier=2;borer.hp=6.f;
     borer.position=glm::vec3(origin)+glm::vec3(.5f,0.f,.5f);

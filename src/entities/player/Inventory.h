@@ -20,6 +20,7 @@
 #include <functional>
 #include <span>
 #include "world/blocks/Block_Types.h"
+#include "entities/items/Water_Splash.h"
 #include "entities/effects/Might_Brews.h"
 #include "entities/effects/Weakness_Brews.h"
 #include "entities/effects/Instant_Brews.h"
@@ -72,9 +73,19 @@ struct Item_Stack {
     int enchant_sweep=0; // appended after all existing aggregate fields
     std::array<uint8_t,k_future_enchant_slots> future_enchants{}; // catalog IDs 15+, no per-effect member
     uint8_t anvil_work{0}; // Previous successful work generation, not XP cost.
+    uint32_t leather_color=0; // 0 = original leather; 0x01RRGGBB = explicit RGB.
     bool is_empty() const { return count <= 0 || type == Block_Types::Air; }
 };
 
+inline constexpr bool leather_armor(Block_Types t) noexcept {
+    return t==Block_Types::Leather_Helmet||t==Block_Types::Leather_Chestplate||
+           t==Block_Types::Leather_Leggings||t==Block_Types::Leather_Boots;
+}
+inline constexpr uint32_t leather_color_flag=0x01000000u,leather_color_max=0x01ffffffu;
+inline bool valid_leather_color(const Item_Stack& s) noexcept {
+    return !s.leather_color||((s.leather_color&0xff000000u)==leather_color_flag&&
+        leather_armor(s.type)&&s.count==1&&!s.book&&!s.coffer&&!s.survey_id);
+}
 inline constexpr uint8_t max_anvil_work=6;
 inline bool valid_anvil_work(const Item_Stack& s) {
     if(!s.anvil_work)return true;
@@ -185,6 +196,7 @@ inline int effective_max_durability(const Item_Stack& stack) {
 // Размер стака: инструменты и полное ведро не стакаются, пустое — до 16.
 inline constexpr auto k_life_charm_item=static_cast<Block_Types>(960);
 inline int max_stack_for(Block_Types type) {
+    if(type==Water_Splash::item)return 1;
     if(Might_Brews::vessel(type)||Weakness_Brews::vessel(type)||Instant_Brews::index(Instant_Brews::lingering,type)>=0)return 1;
     if(is_player_book(type)||Horse_Barding::is(type)||type==Block_Types::Trail_Saddle||type==Block_Types::Root_Guide)return 1;
     if(Bowl_Meals::is_meal(type)||(type>=Block_Types::Healing_Draught&&type<=Block_Types::Healing_Splash_II)||
@@ -199,9 +211,17 @@ inline int max_stack_for(Block_Types type) {
 namespace World_Transaction { struct Inventory_Codec; }
 
 struct Recipe;
+struct Recipe_Craft_Policy {
+    const void* context=nullptr;
+    bool (*allowed)(const void*,const Recipe*) noexcept=nullptr;
+    bool permits(const Recipe* recipe) const noexcept {
+        return !recipe||!allowed||allowed(context,recipe);
+    }
+};
 struct Recipe_Craft_Notice {
     void* context=nullptr;
     void (*committed)(void*,const Recipe*) noexcept=nullptr;
+    Recipe_Craft_Policy policy{};
     void operator()(const Recipe* recipe) const noexcept {
         if(recipe&&committed)committed(context,recipe);
     }
@@ -263,6 +283,18 @@ public:
     // Creative: верхние строки — бесконечный источник блоков, взять оттуда можно
     // сколько угодно раз, а положить обратно значит просто выбросить.
     void click_panel_slot(size_t index);
+    int collect_matching_owned(); // finite cursor, genuine personal slots only
+    // Canonical drag indices: storage/hotbar first, then the four craft inputs.
+    static constexpr size_t k_craft_size = 4;
+    static constexpr size_t k_drag_slots=k_panel_slot_count+k_craft_size;
+    struct Drag_Plan { std::array<int,k_drag_slots> counts{}; int total=0; };
+    bool can_drag_into(size_t index) const noexcept;
+    Drag_Plan plan_owned_drag(std::span<const size_t> order,bool right) const noexcept;
+    int distribute_owned(std::span<const size_t> order,bool right);
+    enum class Hotbar_Target : uint8_t { Panel, Craft, Armor, Offhand, Amulet };
+    // Atomic exchange of two owned slots; the cursor is not involved.
+    bool swap_hotbar(Hotbar_Target target,size_t index,size_t hotbar);
+    bool swap_hotbar_external(Item_Stack& owned_slot,size_t hotbar);
 
     // Стак "в руке" (на курсоре). Рисуется у курсора, пока панель открыта.
     Item_Stack get_carried_stack() const { return m_carried; }
@@ -299,13 +331,13 @@ public:
     // --- Крафт 2x2 в окне инвентаря (только Survival) -------------------------
     // Ячейки 0..3 идут по строкам: [0 1 / 2 3]. Результат считается на лету через
     // Recipe_Registry (2x2 кладётся в левый верхний угол сетки 3x3).
-    static constexpr size_t k_craft_size = 4;
     Item_Stack get_craft_slot(size_t index) const;
     const Recipe* matching_craft_recipe() const;
     bool prepare_craft_grid(const std::array<Block_Types,k_craft_size>& types);
-    Item_Stack peek_craft_output() const;
+    Item_Stack peek_craft_output(Recipe_Craft_Policy policy={}) const;
     void click_craft_slot(size_t index, bool right = false);
     void click_craft_output(Recipe_Craft_Notice notice={});
+    bool craft_output_hotbar(size_t hotbar,Recipe_Craft_Notice notice={});
     // Быстрый перенос Shift+ЛКМ (Survival): хранилище <-> хотбар, ячейка сетки -> в сумку,
     // результат крафта -> крафтит сколько влезет.
     void quick_move_panel(size_t index);
@@ -353,18 +385,33 @@ public:
     };
     struct Binding_Death_Return {unsigned bag=0,dropped=0;bool retained=false;};
     Binding_Death_Return release_bound_armor_after_death(Binding_Death_Drops) noexcept;
+    struct Death_Drops {
+        void* context=nullptr;
+        // Reserve world ownership of every stack and XP before any slot changes.
+        bool (*prepare)(void*,std::span<const Item_Stack>,int,std::function<void()>&)=nullptr;
+    };
+    struct Death_Drop_Result {unsigned stacks=0;int xp=0;bool retained=false;};
+    Death_Drop_Result drop_all_after_death(Item_Stack* session_cursor,Death_Drops drops) noexcept;
     // Physical player ownership only; call after confirmed Survival death.
     unsigned retire_fading_items_after_death() noexcept;
     // Очки защиты надетой брони (сумма по надетым деталям).
     int armor_points() const;
     // Износ брони от удара: каждая надетая деталь теряет amount прочности, сломанная пропадает.
     void damage_armor(int amount = 1);
+    bool damage_armor_piece(size_t slot,int amount);
     void wear_airfoil(int amount);
 
     // Прямой доступ к реальному слоту панели (nullptr вне диапазона) — для контейнеров.
     Item_Stack* get_panel_slot_mutable(size_t index);
+    bool craft_output_to(Item_Stack& destination,Recipe_Craft_Notice notice);
     // Вернуть содержимое сетки в инвентарь (при закрытии окна).
     void return_craft_to_inventory();
+    // Merchant inputs temporarily reuse the first two persisted personal
+    // work slots. They remain owned by the player, including during saving.
+    bool prepare_trade_inputs(Block_Types primary,Block_Types secondary);
+    bool trade_inputs_ready(Block_Types primary,int count,Block_Types secondary,int extra_count)const noexcept;
+    void quick_move_trade_input(size_t index,Block_Types primary,Block_Types secondary);
+
 
     // Позиция текущего выбранного блока хотбара внутри панели — для подсветки.
     int get_selected_grid_index() const;
@@ -378,6 +425,7 @@ public:
     // То же для готового стака: сохраняет прочность инструмента.
     int try_add_stack(const Item_Stack& stack);
     bool try_add_stack_exact(const Item_Stack& stack);
+    bool try_add_hotbar_exact(size_t hotbar,const Item_Stack& stack);
     // Курсор контейнера остаётся единственным владельцем стака.
     void click_external_cursor(size_t index, Item_Stack& cursor, bool right);
     static void click_stacks(Item_Stack& slot, Item_Stack& cursor, bool right);
@@ -435,6 +483,16 @@ public:
         if (--slot.count == 0) slot = Item_Stack{};
         return true;
     }
+    // A panel can select a real resource without moving it into a second owner.
+    template<class Edit>
+    bool use_panel_after_commit(size_t index,Block_Types expected,Edit&& edit) {
+        if(m_mode==Game_Mode::Creative)return std::forward<Edit>(edit)();
+        auto* slot=get_panel_slot_mutable(index);
+        if(!slot||slot->type!=expected||slot->is_empty()||expected==Block_Types::Air)return false;
+        if(!std::forward<Edit>(edit)())return false;
+        if(--slot->count==0)*slot={};
+        return true;
+    }
     template<class Edit>
     bool place_selected_coffer(Edit&& edit) {
         auto& slot=m_hotbar[static_cast<size_t>(m_selected_index)];
@@ -476,6 +534,14 @@ public:
         return ammunition_transaction<true>(Block_Types::Bow,Block_Types::Arrow,accept,publish);
     }
     bool has_resource(Block_Types type, int amount = 1) const;
+    // Committed personal inventory only. The transient crafting grid, cursor
+    // and open container previews are not inventory acquisition events.
+    template<class Visit> void for_each_owned_stack(Visit&& visit) const {
+        for(const auto& stack:m_hotbar)if(!stack.is_empty())visit(stack);
+        for(const auto& stack:m_storage)if(!stack.is_empty())visit(stack);
+        if(!m_offhand.is_empty())visit(m_offhand);
+        for(const auto& stack:m_armor)if(!stack.is_empty())visit(stack);
+    }
     bool remove_resource(Block_Types type, int amount = 1);
     // Синхронный обмен обычных ресурсов: план всех 36 слотов, затем фиксация
     // без копирования имён, палитры, курсоров или выделения памяти.
@@ -493,7 +559,13 @@ public:
     Exchange_Result exchange_resources(Block_Types cost, int cost_count,
                                        const Item_Stack& result,
                                        Exchange_Observer observer=nullptr, void* context=nullptr,bool selected_only=false,
-                                       Exchange_Commit world_edit=nullptr, void* world_context=nullptr);
+                                       Exchange_Commit world_edit=nullptr, void* world_context=nullptr,
+                                       Block_Types extra_cost=Block_Types::Air,int extra_count=0);
+
+    Exchange_Result exchange_trade_inputs(Block_Types cost,int cost_count,const Item_Stack& output,
+        Block_Types extra_cost,int extra_count,bool shift_output,
+        Exchange_Observer observer=nullptr,void* context=nullptr,
+        Exchange_Commit prepare=nullptr,void* prepare_context=nullptr);
 
 
 private:

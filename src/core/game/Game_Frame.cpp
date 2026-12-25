@@ -7,6 +7,7 @@
 #include "rendering/Frustum.h"
 #include "physics/Liquid_Physics.h"
 #include "rendering/atlas/Atlas_Registry.h"
+#include "rendering/Leather_Visual.h"
 #include "world/navigation/Wayfarer_Compass.h"
 #include "world/navigation/Solar_Clock.h"
 #include "utils/configs/Config_Camera.h"
@@ -171,6 +172,7 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
                            status.alive&&m_player_ptr->wears_sun_halo());
     status.xp_level = m_inventory_ptr->xp_level();
     status.xp_progress = m_inventory_ptr->xp_progress();
+    status.horse_jump_charge=m_mobs.horse_jump_charge();
     status.selected_block = static_cast<std::uint16_t>(m_inventory_ptr->get_selected_block());
     status.selected_index = m_inventory_ptr->get_selected_index();
     const auto action_pose = m_player_actions.capture_pose();
@@ -202,23 +204,28 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
     const auto update_clock = [&](Hud_Inventory_Slot& slot) {
         if (slot.solar_clock) slot.icon_uv = solar_clock_uv();
     };
-    // The world landing point belongs to the dimension, not to a player bed.
-    std::optional<glm::vec4> compass_uv;
+    // Both carried and mounted compasses use the dimension landing point,
+    // never a personal bed. Each atlas frame is resolved at most once.
+    const auto dim=m_world_generator?m_world_generator->get_dimension_id():Dimension_Id::Void_Test;
+    const bool compass_surface=dim==Dimension_Id::Overworld||dim==Dimension_Id::Flat_Test||
+        dim==Dimension_Id::Superflat||dim==Dimension_Id::Single_Biome||dim==Dimension_Id::Single_Islands;
+    std::array<std::optional<glm::vec4>,Wayfarer_Compass::frame_count+1> compass_uvs{};
+    const auto compass_uv=[&](int needle)->glm::vec4 {
+        auto& uv=compass_uvs[needle];
+        if(!uv){
+            uv=get_block_props(Block_Types::Wayfarer_Compass).uv_icon;
+            const auto* atlas=Atlas_Registry::get_instance().get_atlas("blocks_main");
+            const auto* sprite=Wayfarer_Compass::atlas_frames[needle];
+            if(atlas&&atlas->has_sprite(sprite))uv=atlas->get_uv_coords(sprite);
+        }
+        return *uv;
+    };
     const auto update_compass=[&](Hud_Inventory_Slot& slot){
         if(!slot.wayfarer_compass) return;
-        if(!compass_uv){
-            compass_uv=slot.icon_uv; // no texture lookup for ordinary inventory slots
-            const auto* atlas=Atlas_Registry::get_instance().get_atlas("blocks_main");
-            const auto dim=m_world_generator?m_world_generator->get_dimension_id():Dimension_Id::Void_Test;
-            const bool surface=dim==Dimension_Id::Overworld||dim==Dimension_Id::Flat_Test||
-                dim==Dimension_Id::Superflat||dim==Dimension_Id::Single_Biome||dim==Dimension_Id::Single_Islands;
-            const auto right=Game_Frame_View::vector3(view.look.right);
-            const int needle=Wayfarer_Compass::frame(surface,double(m_spawn_position.x)-visual.feet.x,
-                double(m_spawn_position.z)-visual.feet.z,right.x,right.z);
-            const std::string sprite="oc_wayfarer_"+std::string(needle<10?"0":"")+std::to_string(needle);
-            if(atlas&&atlas->has_sprite(sprite))compass_uv=atlas->get_uv_coords(sprite);
-        }
-        slot.icon_uv=*compass_uv;
+        const auto right=Game_Frame_View::vector3(view.look.right);
+        const int needle=Wayfarer_Compass::frame(compass_surface,double(m_spawn_position.x)-visual.feet.x,
+            double(m_spawn_position.z)-visual.feet.z,right.x,right.z);
+        slot.icon_uv=compass_uv(needle);
     };
     frame.offhand=make_hud_slot(m_inventory_ptr->offhand());
     update_compass(frame.offhand);
@@ -254,7 +261,7 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
                 static_assert(Survey_Map::side==Minimap::cells);
                 map.pixels=m->colors;
                 for(auto& col:map.pixels)if(!col)col=0xc5a16a;
-                map.caption=tr(m->zoom?"survey.enlarge_title":"survey.title")+" #"+std::to_string(m->id);
+                map.caption=tr(m->zoom?"survey.enlarge_title":"survey.title")+" "+std::to_string(m->span())+" x "+std::to_string(m->span())+" #"+std::to_string(m->id);
                 map.coordinates=std::to_string(m->world_origin_x())+", "+std::to_string(m->world_origin_z());
                 if(const auto mark=m->landmark_world()){
                     const auto [x,z]=*mark;
@@ -336,14 +343,15 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
     const bool rain=m_chunk_manager_ptr&&m_world_generator&&m_weather.get_weather()==Weather::Rain&&
         m_world_generator->get_dimension().has_sky_light&&m_world_generator->get_dimension().terrain!=Terrain_Mode::Void;
     const auto precipitation_floor=[this](int x,int z,int lo,int hi)->std::optional<Rain_Visual::Floor>{
-        bool solid=false;
-        if(const auto floor=m_chunk_manager_ptr->rain_visual_floor(x,z,lo,hi,&solid))
-            return Rain_Visual::Floor{*floor,solid};
+        bool solid=false,snow=false;
+        if(const auto floor=m_chunk_manager_ptr->rain_visual_floor(x,z,lo,hi,&solid,&snow))
+            return Rain_Visual::Floor{*floor,solid,snow};
         return std::nullopt;
     };
     m_rain_sampler.update(rain,logical,m_world_session.generation(),m_tick.total_ticks(),precipitation_floor,frame.rain_columns);
     const auto receptive_top=[&](int x,int z,int lo,int hi){
         auto floor=precipitation_floor(x,z,lo,hi);
+        if(floor&&floor->snow)return std::optional<Rain_Visual::Floor>{};
         if(floor&&floor->solid){
             const auto block=inspect_block_at(x,floor->height-1,z);
             // Luminous materials have their own appearance. A sampled roof
@@ -420,12 +428,22 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
             const auto center=f.center();const auto d=center-logical;
             if(glm::dot(d,d)>112.f*112.f)continue;
             const auto p=f.cell();
-            if(!inspect_block_at(p.x,p.y,p.z))continue;
+            if(!f.each_support([&](glm::ivec3 support){const auto cell=support+Item_Frames::normals[f.side];return inspect_block_at(cell.x,cell.y,cell.z).has_value();}))continue;
             const auto light=m_chunk_manager_ptr->get_packed_light_world(p.x,p.y,p.z);
             const auto item = f.item.is_empty() ? Block_Types::Air : f.item.type;
             Item_Frame_Visual mounted{center,glm::vec3(Item_Frames::normals[f.side]),
                 item,f.angle,float(light),f.art};
+            if(auto neutral=Leather_Visual::icon(item,f.item.leather_color)){
+                mounted.item_uv=*neutral;
+                mounted.pigment=f.item.leather_color;
+            }
             if (item == Block_Types::Solar_Clock) mounted.item_uv = solar_clock_uv();
+            if(item==Block_Types::Wayfarer_Compass){
+                const int needle=Wayfarer_Compass::mounted_frame(compass_surface,
+                    double(m_spawn_position.x)-center.x,double(m_spawn_position.z)-center.z,
+                    mounted.normal.x,mounted.normal.z,mounted.angle);
+                mounted.item_uv=compass_uv(needle);
+            }
             if(item==k_filled_survey_map){
                 if(auto tile=m_survey_maps.wall_pixels(f.item.survey_id)){
                     mounted.map_slot=tile->slot;
@@ -441,11 +459,11 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
         for(const auto& s:m_armor_stands.stands()){
             const auto p=s.base();
             const auto d=p-logical;if(glm::dot(d,d)>128.f*128.f)continue;
-            const auto q=s.cell+glm::ivec3(0,1,0);
+            const auto q=glm::ivec3(glm::floor(p+glm::vec3(0,1.55f,0)));
             if(!inspect_block_at(q.x,q.y,q.z))continue;
             Armor_Stand_Visual v{p,Armor_Stands::directions[s.facing],
                 float(m_chunk_manager_ptr->get_packed_light_world(q.x,q.y,q.z)),{}};
-            for(unsigned i=0;i<4;++i)v.gear[i]=s.gear[i].is_empty()?Block_Types::Air:s.gear[i].type;
+            for(unsigned i=0;i<4;++i){v.gear[i]=s.gear[i].is_empty()?Block_Types::Air:s.gear[i].type;v.pigments[i]=s.gear[i].leather_color;}
             frame.armor_stands.push_back(v);
         }
         m_mobs.append_leads(logical, Game_Frame_View::vector3(view.look.front), *m_chunk_manager_ptr, frame.leads);
@@ -476,7 +494,7 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
             const glm::ivec3 q(glm::floor(p+glm::vec3(0,.5f,0)));
             if(!inspect_block_at(q.x,q.y,q.z))continue;
             const auto light=m_chunk_manager_ptr->get_packed_light_world(q.x,q.y,q.z);
-            frame.rail_carts.push_back({p,c.direction(),static_cast<float>(light),c.previous,0.f,0.f,static_cast<bool>(c.cargo),c.engine,c.fuel_ticks>0,c.hopper});
+            frame.rail_carts.push_back({p,c.direction(),static_cast<float>(light),c.previous,0.f,0.f,static_cast<bool>(c.cargo),c.engine,c.fuel_ticks>0,c.hopper,c.blast,c.fuse_ticks&&((c.fuse_ticks/5u)&1u)});
         }
     }
     if(m_fishing_line&&m_chunk_manager_ptr){
@@ -530,8 +548,36 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
                 panel.layout.labels.push_back({tr("sign.save"),{8.f,95.f}});
             }else{
             Panel_View v=trade?build_trade_panel():container?build_container_panel():build_inventory_panel();
+            if(trade)panel.trade_token=m_villages.trade_token();
+            panel.beacon_token=v.beacon_token;
             panel.layout=std::move(v.layout); panel.slots=std::move(v.slots); panel.title=std::move(v.title);
-            const auto carried=(!trade && container)?m_container_session.get_carried():m_inventory_ptr->get_carried_stack();
+            auto carried=(!trade && container)?m_container_session.get_carried():m_inventory_ptr->get_carried_stack();
+            if(!trade&&!container&&m_pending_inventory_drag&&!carried.is_empty()&&m_pending_inventory_drag->origin.kind==Simulation_Ui_Action_Inbox::Kind::Inventory_Click&&m_pending_inventory_drag->origin.generation==panel.generation){
+                const auto& d=*m_pending_inventory_drag;
+                const auto plan=m_inventory_ptr->plan_owned_drag({d.order.data(),d.count},d.origin.right);
+                for(size_t j=0;j<panel.layout.slots.size();++j){
+                    const auto k=inventory_drag_index(panel.layout.slots[j].id);
+                    if(!k||!plan.counts[*k])continue;
+                    auto item=*k<Inventory::k_panel_slot_count?m_inventory_ptr->get_panel_slot(*k):
+                        m_inventory_ptr->get_craft_slot(*k-Inventory::k_panel_slot_count);
+                    if(item.is_empty()){item=carried;item.count=0;}
+                    item.count+=plan.counts[*k];panel.slots[j]=make_hud_slot(item);
+                }
+                carried.count-=plan.total;if(carried.count<=0)carried={};
+            }
+            if(!trade&&container&&m_pending_inventory_drag&&!carried.is_empty()&&m_pending_inventory_drag->origin.kind==Simulation_Ui_Action_Inbox::Kind::Container_Click&&m_pending_inventory_drag->origin.generation==panel.generation){
+                const auto& d=*m_pending_inventory_drag;
+                const auto plan=m_container_session.plan_drag({d.order.data(),d.count},*m_inventory_ptr,m_world_container.paired(),d.origin.right);
+                for(size_t j=0;j<panel.layout.slots.size();++j){
+                    const int id=panel.layout.slots[j].id;if(id<0)continue;
+                    const int n=plan.at(size_t(id));if(n<=0)continue;
+                    if(auto* slot=m_container_session.collect_source(size_t(id),*m_inventory_ptr,m_world_container.paired())){
+                        auto item=*slot;if(item.is_empty()){item=carried;item.count=0;}
+                        item.count+=n;panel.slots[j]=make_hud_slot(item);
+                    }
+                }
+                carried.count-=plan.total;if(carried.count<=0)carried={};
+            }
             if(!carried.is_empty()) panel.carried=make_hud_slot(carried,!trade && !container && m_inventory_ptr->carried_is_infinite());
             for (auto& slot : panel.slots) {
                 update_compass(slot);
@@ -541,7 +587,9 @@ void Game::publish_frame_view(const Gameplay_Step_View& view,
                 update_compass(*panel.carried);
                 update_clock(*panel.carried);
             }
-            if(!trade && !container) panel.layout.preview_model=!view.vulkan && frame.player_model && frame.player_model->preview.model;
+            // The matched pixel skin is used in both inventory backends, including
+            // the cosmetic-head overlay; the full skinned body renders in world.
+            if(!trade && !container) panel.layout.preview_model=false;
             if(!trade && container && m_container_session.get_type()==Block_Entity_Type::Anvil) {
                 panel.anvil_can_edit=Anvil::target(m_container_session.get_container_slot(0));
                 panel.anvil_editing=m_anvil_name_input.editing(panel.generation);

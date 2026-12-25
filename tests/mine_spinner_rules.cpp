@@ -18,6 +18,7 @@ int main(){
             assert(poison_landed(flags&1,flags&2,a,b,c,d)==(flags==3&&(b<a||d<c)));
             ++hits;
         }
-    assert(poison_seconds==6.f&&visual_scale==.60f);
+    assert(poison_seconds(Difficulty_Rules::peaceful)==0.f&&poison_seconds(Difficulty_Rules::easy)==0.f&&
+           poison_seconds(Difficulty_Rules::normal)==7.f&&poison_seconds(Difficulty_Rules::hard)==15.f&&visual_scale==.60f);
     std::cout<<"Mine Spinner spawn distance/light and "<<hits<<" source/damage cases PASS\n";
 }

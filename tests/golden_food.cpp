@@ -1,10 +1,27 @@
 #include "entities/player/Absorption_Buffer.h"
 #include "entities/player/Golden_Food.h"
+#include "entities/player/Peaceful_Recovery.h"
+#include "core/game/Difficulty_Rules.h"
 #include "world/structures/Temple_Loot.h"
 #include "world/structures/Rift_Loot.h"
 #include <cassert>
 #include <limits>
 int main(){
+    using namespace Difficulty_Rules;
+    static_assert(parse("peaceful")==peaceful&&parse("0")==peaceful&&parse("1")==easy&&parse("2")==normal&&parse("3")==hard);
+    static_assert(!parse("4")&&!parse("no")&&next(hard)==peaceful&&next(peaceful)==easy&&next(easy)==normal&&next(normal)==hard);
+    static_assert(clamp(-50)==peaceful&&clamp(50)==hard);
+    static_assert(starvation_floor(easy)==10&&starvation_floor(normal)==1&&starvation_floor(hard)==0);
+    for(int raw=0;raw<=64;++raw){
+        assert(hostile_damage(raw,peaceful)==0&&hostile_damage(raw,normal)==raw);
+        assert(hostile_damage(raw,easy)==std::min(raw,raw/2+1)&&hostile_damage(raw,hard)==raw+raw/2);
+    }
+    Peaceful_Recovery::State recovery;int food=0,health=0;
+    for(int i=0;i<20;++i){const auto d=recovery.step(.05f,20-food,20-health);food+=d.food;health+=d.health;}
+    assert(food==2&&health==1);
+    const auto none=recovery.step(30.f,0,0);assert(none.food==0&&none.health==0);
+    const auto capped=recovery.step(30.f,3,1);assert(capped.food==3&&capped.health==1);
+    recovery.reset();assert(recovery.step(.05f,4,4).food==0);
     using B=Block_Types;
     static_assert(Golden_Food::can_eat_when_full(B::Golden_Apple));
     static_assert(Golden_Food::can_eat_when_full(B::Enchanted_Golden_Apple));

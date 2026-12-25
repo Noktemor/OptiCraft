@@ -2,6 +2,7 @@
 #include "utils/text/Localization.h"
 #include "OptiCraft_Version.h"
 #include "hud/Hud.h"
+#include "mobs/Mob_Armor_Texture.h"
 #include "hud/Hud_Ui_Clip.h"
 #include "hud/Item_Use_Pose.h"
 #include "utils/logging/Logger.h"
@@ -461,7 +462,7 @@ void Hud::draw_slot_icon(const Hud_Inventory_Slot& slot, float x, float y, float
         return;
     }
     if (!slot.as_cube && !slot.as_stairs && !slot.as_slab) {
-        quad(x, y, size, size, slot.icon_uv, glm::vec4(1.0f));
+        quad(x, y, size, size, slot.icon_uv, slot.icon_tint);
         return;
     }
 
@@ -685,6 +686,17 @@ void Hud::draw_experience(int window_width,int window_height,int level,float fra
     end_ui();
 }
 
+void Hud::draw_horse_jump(int window_width,int window_height,float fraction){
+    begin_ui(window_width,window_height);
+    const float s=float(get_gui_scale(window_width,window_height)),w=182.f*s;
+    const float x=std::floor((window_width-w)*.5f),y=window_height-29.f*s;
+    const float p=std::clamp(fraction,0.f,1.f);
+    draw_rect(x,y,w,5.f*s,glm::vec4(.13f,.095f,.045f,.94f));
+    draw_rect(x+s,y+s,(w-2.f*s)*p,3.f*s,glm::vec4(.95f,.64f,.16f,1.f));
+    if(p>0.f)draw_rect(x+s,y+s,(w-2.f*s)*p,s,glm::vec4(1.f,.86f,.47f,1.f));
+    end_ui();
+}
+
 void Hud::draw_boss_bar(int window_width, int window_height, const std::string& name,
                         float health, float max_health, const std::string& state, int row) {
     begin_ui(window_width, window_height);
@@ -707,7 +719,7 @@ void Hud::draw_boss_bar(int window_width, int window_height, const std::string& 
 void Hud::draw_effect_status(int w,int h,std::span<const Effect_Slot> effects,unsigned burn_ticks){
     if(effects.empty()&&!burn_ticks)return;
     begin_ui(w,h);const float s=float(get_gui_scale(w,h));
-    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f},{.85f,.25f,.22f},{.65f,.66f,.30f},{.66f,.53f,.72f},{.20f,.70f,.74f},{.65f,.88f,.83f}};
+    const glm::vec3 colors[]={{.9f,.3f,.5f},{.3f,.7f,.95f},{.3f,.8f,.4f},{.65f,.6f,.8f},{.5f,.7f,.25f},{.9f,.65f,.3f},{.25f,.8f,.8f},{.95f,.4f,.2f},{.68f,.73f,.82f},{.52f,.79f,.90f},{.85f,.25f,.22f},{.65f,.66f,.30f},{.66f,.53f,.72f},{.20f,.70f,.74f},{.65f,.88f,.83f},{.85f,.75f,.26f}};
     static_assert(sizeof(colors)/sizeof(*colors)==status_effect_count);
     float y=58.f*s;
     if(burn_ticks){
@@ -725,7 +737,7 @@ void Hud::draw_effect_status(int w,int h,std::span<const Effect_Slot> effects,un
         if(index>=status_effect_count)continue;
         const bool hum=effect.effect==Status_Effect::Reef_Pressure;
         const bool updraft=effect.effect==Status_Effect::Updraft;
-        const std::string name=hum?tr("effect.depth_hum"):updraft?tr("effect.updraft"):effect_name(effect.effect);
+        const std::string name=hum?tr("effect.depth_hum"):updraft?tr("effect.updraft"):effect.effect==Status_Effect::Haste?tr("effect.haste"):effect_name(effect.effect);
         const auto label=name+((hum||updraft)?"":" "+std::to_string(effect.amplifier+1))+(effect.remaining<0.f?"":("  "+std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60)));
         const float width=get_text_width(label,s)+16*s,x=4*s;
         draw_rect(x,y,width,13*s,glm::vec4(.03f,.04f,.05f,.72f));
@@ -1247,7 +1259,7 @@ void Hud::draw_chat_overlay(int window_width, int window_height,
 //  Панель слотов: инвентарь, сундук, верстак, печь
 // ---------------------------------------------------------------------------
 float Hud::get_panel_scale(int window_width, int window_height, const Hud_Panel_Layout& layout) {
-    const int gui = get_gui_scale(window_width, window_height);
+    const int gui = layout.merchant?std::max(2,get_gui_scale(window_width,window_height)):get_gui_scale(window_width, window_height);
     const int fit_h = static_cast<int>((window_height - 8) / layout.size.y);
     const int fit_w = static_cast<int>((window_width - 8) / layout.size.x);
     return static_cast<float>(std::max(1, std::min({gui, fit_h, fit_w})));
@@ -1269,6 +1281,15 @@ int Hud::get_panel_slot_at(int window_width, int window_height, const Hud_Panel_
         const Hud_Rect r{panel.x + (slot.pos.x - pad) * s, panel.y + (slot.pos.y - pad) * s,
                          (18.0f + 2.0f * pad) * s, (18.0f + 2.0f * pad) * s};
         if (r.contains(mx, my)) return static_cast<int>(i);
+    }
+    if(layout.merchant){
+        for(const auto& row:layout.merchant_rows){
+            Hud_Rect r{panel.x+Merchant_Layout::list_x*s,panel.y+row.y*s,Merchant_Layout::list_width*s,Merchant_Layout::row_pitch*s};
+            if(r.contains(mx,my)){
+                for(size_t i=0;i<layout.slots.size();++i)
+                    if(layout.slots[i].id==row.result_id)return int(i);
+            }
+        }
     }
     return -1;
 }
@@ -1318,15 +1339,96 @@ void Hud::draw_panel_screen(int window_width, int window_height,
                             int hovered_slot,
                             const Hud_Inventory_Slot* carried_slot,
                             float cursor_x, float cursor_y,
-                            const std::string& title) {
+                            const std::string& title,bool merchant_srgb) {
     begin_ui(window_width, window_height);
     const float s = get_panel_scale(window_width, window_height, layout);
     const Hud_Rect panel = get_panel_rect(window_width, window_height, layout);
 
-    draw_gradient(0, 0, static_cast<float>(window_width), static_cast<float>(window_height),
-                  glm::vec4(0.03f, 0.03f, 0.05f, 0.62f), glm::vec4(0.03f, 0.03f, 0.05f, 0.74f));
-    if(layout.category_tabs) draw_nine_slice("panel",panel.x,panel.y+24.f*s,panel.w,panel.h-48.f*s,4.f,s);
-    else draw_nine_slice("panel", panel.x, panel.y, panel.w, panel.h, 4.0f, s);
+    const bool merchant=layout.merchant;
+    // Theme values are authored in display RGB. An sRGB attachment
+    // expects linear input; do not re-encode the atlas or item icons.
+    auto theme=[&](glm::vec4 c){
+        if(merchant&&merchant_srgb){
+            auto linear=[](float x){return x<=.04045f?x/12.92f:std::pow((x+.055f)/1.055f,2.4f);};
+            c.r=linear(c.r);c.g=linear(c.g);c.b=linear(c.b);
+        }
+        return c;
+    };
+    draw_gradient(0,0,float(window_width),float(window_height),
+        theme(glm::vec4(.025f,.027f,.035f,merchant?(merchant_srgb?.93f:.78f):.62f)),theme(glm::vec4(.025f,.027f,.035f,merchant?(merchant_srgb?.96f:.87f):.74f)));
+    if(merchant){
+        // Ledger materials are original, nearest-neighbour pixel tiles.
+        // Tile at native resolution; crop the final tile instead of stretching.
+        auto box=[&](float x,float y,float w,float h,glm::vec4 color){
+            draw_rect(panel.x+x*s,panel.y+y*s,w*s,h*s,theme(color));
+        };
+        auto tiled=[&](const char* name,float x,float y,float w,float h){
+            const auto uv=sprite(name).uv;
+            for(float dy=0;dy<h;dy+=32.f)for(float dx=0;dx<w;dx+=32.f){
+                const float tw=std::min(32.f,w-dx),th=std::min(32.f,h-dy);
+                quad(panel.x+(x+dx)*s,panel.y+(y+dy)*s,tw*s,th*s,
+                     {uv.x,uv.w-(uv.w-uv.y)*th/32.f,uv.x+(uv.z-uv.x)*tw/32.f,uv.w},glm::vec4(1));
+            }
+        };
+        constexpr glm::vec4 dark{.13f,.09f,.065f,1},frame{.43f,.29f,.17f,1},
+            paper_rim{.68f,.50f,.30f,1},brass{.80f,.60f,.31f,1},jade{.36f,.70f,.46f,1};
+        box(4,5,layout.size.x,layout.size.y,glm::vec4(0,0,0,.70f));
+        draw_nine_slice("merchant_frame",panel.x,panel.y,panel.w,panel.h,8.f,s);
+        tiled("merchant_wood",8,8,layout.size.x-16,layout.size.y-16);
+        // Profession signet and header.
+        draw_sprite("merchant_seal",panel.x+15*s,panel.y+10*s,24*s,24*s);
+        box(12,39,layout.size.x-24,2,brass);
+        box(10,42,192,layout.size.y-58,dark);
+        box(12,43,188,layout.size.y-60,paper_rim);
+        tiled("merchant_paper",14,44,184,layout.size.y-62);
+        box(207,42,185,layout.size.y-58,dark);
+        box(209,43,181,layout.size.y-60,paper_rim);
+        tiled("merchant_paper",211,44,177,layout.size.y-62);
+        // Standalone exchange card inset, horizontal bands on the ledger.
+        box(215,59,169,75,frame);
+        tiled("merchant_paper",216,60,167,73);
+        box(216,60,167,1,brass);
+        box(216,132,167,1,paper_rim);
+        box(217,116,166,1,paper_rim);
+        box(222,25,165,6,dark);
+        box(223,26,163,4,glm::vec4(.31f,.22f,.14f,1));
+        box(223,26,163*std::clamp(layout.merchant_rank_progress,0.f,1.f),4,jade);
+        for(unsigned k=0;k<5;++k){
+            const float x=222+float(k)*40;
+            box(x,33,5,4,k<layout.merchant_rank?brass:frame);
+            box(x+1,34,3,2,k<layout.merchant_rank?jade:dark);
+        }
+        for(const auto& row:layout.merchant_rows){
+            const Hud_Rect rect{panel.x+Merchant_Layout::list_x*s,panel.y+row.y*s,Merchant_Layout::list_width*s,Merchant_Layout::row_pitch*s};
+            const bool hover=rect.contains(cursor_x,cursor_y);
+            box(14,row.y,174,23,frame);
+            box(15,row.y+1,172,21,row.selected?jade:hover?brass:paper_rim);
+            tiled(row.selected?"merchant_fabric":"merchant_paper",16,row.y+2,170,19);
+            if(!row.selected){
+                box(16,row.y+2,170,19,glm::vec4(.39f,.24f,.11f,row.sold?.28f:.10f));
+                box(16,row.y+2,170,1,glm::vec4(.91f,.77f,.54f,1));
+            }else box(16,row.y+2,3,19,jade);
+        }
+        if(layout.merchant_scroll_total>Merchant_Layout::visible_rows){
+            const float h=Merchant_Layout::row_pitch*Merchant_Layout::visible_rows;
+            const float thumb=h*float(Merchant_Layout::visible_rows)/float(layout.merchant_scroll_total);
+            const float top=Merchant_Layout::row_y+(h-thumb)*float(layout.merchant_scroll_offset)/
+                float(layout.merchant_scroll_total-Merchant_Layout::visible_rows);
+            box(Merchant_Layout::scroll_x,Merchant_Layout::row_y,Merchant_Layout::scroll_width,h,frame);
+            box(Merchant_Layout::scroll_x+1,Merchant_Layout::row_y+1,Merchant_Layout::scroll_width-2,h-2,dark);
+            box(Merchant_Layout::scroll_x+1,top+1,Merchant_Layout::scroll_width-2,thumb-2,brass);
+            box(Merchant_Layout::scroll_x+2,top+2,Merchant_Layout::scroll_width-4,thumb-4,paper_rim);
+        }
+        // Recessed trade arrow with brass edge and jade live center.
+        const glm::vec4 arrow=layout.merchant_ready?glm::vec4(.25f,.57f,.34f,1):glm::vec4(.49f,.40f,.29f,1);
+        box(301,88,34,7,frame);box(332,84,5,15,frame);
+        box(337,86,5,11,frame);box(342,89,4,5,frame);
+        box(302,89,33,5,arrow);box(333,86,4,11,arrow);
+        box(337,88,4,7,arrow);box(341,90,3,3,arrow);
+        // Footer carved on the wooden frame, outside the paper.
+        box(210,layout.size.y-15.f,182,1,brass);
+    }else if(layout.category_tabs)draw_nine_slice("panel",panel.x,panel.y+24.f*s,panel.w,panel.h-48.f*s,4.f,s);
+    else draw_nine_slice("panel",panel.x,panel.y,panel.w,panel.h,4.f,s);
 
     if(layout.book_paper){
         const float x=panel.x,y=panel.y;
@@ -1336,12 +1438,13 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         for(int row=0;row<8;++row)
             draw_rect(x+12*s,y+(52+12*row)*s,panel.w-24*s,s,glm::vec4(.78f,.72f,.58f,1.f));
     }
-    const glm::vec4 label_color(0.22f, 0.22f, 0.21f, 1.0f);
+    const glm::vec4 label_color=merchant?glm::vec4(.97f,.87f,.68f,1):glm::vec4(.22f,.22f,.21f,1);
     if (!title.empty()) {
-        draw_text(title, panel.x + 8.0f * s, panel.y + 6.0f * s, s, label_color, false);
+        const float title_scale=merchant&&get_text_width(title,2*s)<=156*s?2*s:s;
+        draw_text(title,panel.x+(merchant?45.f:8.f)*s,panel.y+(merchant?19.f:6.f)*s,title_scale,theme(label_color),false);
     }
     for (const Hud_Panel_Label& label : layout.labels) {
-        draw_text(label.text, panel.x + label.pos.x * s, panel.y + label.pos.y * s, s, label_color, false);
+        draw_text(label.text, panel.x + label.pos.x * s, panel.y + label.pos.y * s,s,theme(label.color.value_or(label_color)),false);
     }
 
     if (layout.player_preview) {
@@ -1351,8 +1454,25 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         // Без 3D-модели — плоский силуэт (фолбэк); с моделью её рисует Game поверх этой рамки.
         if (!layout.preview_model) {
             const float fig = 2.0f * s;
-            draw_sprite("player", std::floor(panel.x + (r.x + (r.w - 16.0f * 2.0f) * 0.5f) * s),
-                        std::floor(panel.y + (r.y + (r.h - 32.0f * 2.0f) * 0.5f) * s), 16.0f * fig, 32.0f * fig);
+            const float fx=std::floor(panel.x+(r.x+(r.w-16.0f*2.0f)*0.5f)*s);
+            const float fy=std::floor(panel.y+(r.y+(r.h-32.0f*2.0f)*0.5f)*s);
+            draw_sprite("player",fx,fy,16.0f*fig,32.0f*fig);
+            for(size_t i=0;i<layout.preview_armor.size();++i){
+                const auto type=layout.preview_armor[i];if(type==Block_Types::Air)continue;
+                const auto color=layout.preview_armor_color[i];
+                const auto material=Mob_Armor_Texture::material_index(type,color);
+                std::string sprite_name="pa_00";sprite_name[3]=char('0'+material);sprite_name[4]=char('0'+i);
+                draw_sprite(sprite_name,fx,fy,16.0f*fig,32.0f*fig,glm::vec4(Mob_Armor_Texture::tint(type,color),1.f));
+            }
+
+            if(layout.preview_headwear_uv){
+                // The fallback sprite has an eight-pixel head at x=4,y=0.
+                // Use the same block face as the item, rather than leaving
+                // a misleading bare head in the inventory while equipped.
+                Hud_Inventory_Slot face;
+                face.icon_uv=*layout.preview_headwear_uv;
+                begin_icon_batch(block_atlas);draw_slot_icon(face,fx+4.f*fig,fy,8.f*fig);end_icon_batch();
+            }
         }
     }
 
@@ -1391,12 +1511,19 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         const Hud_Panel_Slot& slot = layout.slots[i];
         const float x = panel.x + slot.pos.x * s;
         const float y = panel.y + slot.pos.y * s;
-        if (slot.output) {
-            draw_nine_slice("slot", x - 4.0f * s, y - 4.0f * s, 26.0f * s, 26.0f * s, 1.0f, s);
-        } else {
-            draw_sprite("slot", x, y, 18.0f * s, 18.0f * s);
-        }
-        if(slot.disabled){
+        if(merchant){
+            const bool preview=slot.pos.x<202.f;
+            if(!preview){
+                const float pad=slot.output?4.f:0.f;
+                const float e=18.f+2*pad;
+                draw_sprite(slot.output&&layout.merchant_ready?"merchant_result":"merchant_slot",x-pad*s,y-pad*s,e*s,e*s);
+            }else{
+                draw_sprite("merchant_slot",x,y,18*s,18*s);
+            }
+        }else if(slot.output){
+            draw_nine_slice("slot",x-4*s,y-4*s,26*s,26*s,1,s);
+        }else draw_sprite("slot",x,y,18*s,18*s);
+        if(slot.disabled && !merchant){
             draw_rect(x+s,y+s,16*s,16*s,glm::vec4(.20f,.18f,.19f,.82f));
             draw_text_centered("X",x+9*s,y+5*s,s,glm::vec4(.92f,.69f,.55f,1),false);
         }
@@ -1404,7 +1531,7 @@ void Hud::draw_panel_screen(int window_width, int window_height,
             draw_rect(x+s,y+s,16*s,16*s,glm::vec4(.73f,.38f,.37f,1));
             draw_text_centered("X",x+9*s,y+5*s,s,glm::vec4(.22f,.06f,.06f,1),false);
         }
-        if (static_cast<int>(i) == hovered_slot) {
+        if (static_cast<int>(i) == hovered_slot && (!merchant||slot.pos.x>=202.f)) {
             draw_rect(x + s, y + s, 16.0f * s, 16.0f * s, glm::vec4(1.0f, 1.0f, 1.0f, 0.5f));
         }
     }
@@ -1460,6 +1587,12 @@ void Hud::draw_panel_screen(int window_width, int window_height,
         icon_positions.emplace_back(panel.x + (slot.pos.x + 1.0f) * s, panel.y + (slot.pos.y + 1.0f) * s);
     }
     draw_slot_contents(slots, icon_positions, 16.0f * s, s, block_atlas);
+    if(merchant&&!layout.merchant_badge.empty){
+        begin_icon_batch(block_atlas);
+        draw_slot_icon(layout.merchant_badge,panel.x+19*s,panel.y+14*s,16*s);
+        end_icon_batch();
+    }
+
 
     // Подсказка под курсором.
     if (hovered_slot >= 0 && static_cast<size_t>(hovered_slot) < slots.size() &&

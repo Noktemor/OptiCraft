@@ -87,9 +87,9 @@ int main(){
     assert(larger->colors[10*side+6]==0xff440044u&&larger->colors[10*side+7]==0u);
     assert(std::count_if(larger->colors.begin(),larger->colors.end(),[](uint32_t c){return c!=0;})==1);
     assert(prior->colors==first&&maps.stage_id()==5);
-    assert(!maps.can_enlarge(larger->id,0));
+    assert(maps.can_enlarge(larger->id,0));
     auto marked=grid(3);assert(Survey_Enlarge::preview(marked,maps,0).is_empty());
-    marked=grid(4);assert(!shown.remember(marked,maps,0)&&!shown.take(marked,maps,0,cursor,player,false,token));
+    marked=grid(4);assert(shown.remember(marked,maps,0)&&!shown.take(marked,maps,0,cursor,player,false,token));
     std::array<Item_Stack,4> personal{};personal[0]=cursor;personal[1]={k_blank_survey_map,1};
     assert(Survey_Copy::plan(personal)&&!Survey_Enlarge::ingredients(personal));
     marked=grid(1);std::swap(marked[0],marked[4]);assert(!Survey_Enlarge::ingredients(marked));
@@ -109,7 +109,7 @@ int main(){
     assert(old.find(2)->landmark_world()==std::pair(15,-117)&&old.find(3)->landmark_world()==std::pair(-192,64));
     auto corrupt=scaled;
     constexpr auto row_bytes=7*4+pixel_count*4;
-    corrupt[3*4+3*row_bytes+6*4]=char(2);
+    corrupt[3*4+3*row_bytes+6*4]=char(5);
     std::istringstream bad(corrupt);
     assert(!old.open(bad)&&snapshot(old)==scaled);
     std::istringstream tail(scaled+"x");assert(!old.open(tail)&&snapshot(old)==scaled);
@@ -132,9 +132,51 @@ int main(){
     assert(parent->world_origin_x()==-384&&parent->world_origin_z()==-768);
     assert(parent->contains(floor_div(nw->world_origin_x(),8),floor_div(nw->world_origin_z(),8)));
 
+    // The actual workbench offer is re-used for three paid upgrades.
+    // Each fork has a separate ID; the old chart and all copies remain unchanged.
+    uint32_t source=4;
+    for(unsigned level=2;level<=max_zoom;++level){
+        auto* before=maps.find(source);
+        before->colors.fill(0xff234567u);
+        before->colors[0]=0;
+        const auto pixels=before->colors;
+        const int old_x=before->world_origin_x(),old_z=before->world_origin_z();
+        auto input=grid(source);
+        Item_Stack output;
+        const auto offer=shown.remember(input,maps,0);
+        const auto expected=maps.stage_id();
+        assert(offer&&shown.take(input,maps,0,output,player,false,offer)==expected);
+        assert(output.survey_id==expected&&std::ranges::all_of(input,[](const auto& i){return i.is_empty();}));
+        const auto* current=maps.find(expected);
+        assert(current&&current->zoom==level&&current->span()==(192<<level)&&current->stride()==(4<<level));
+        assert(before->colors==pixels&&current->world_origin_x()<=old_x&&current->world_origin_z()<=old_z);
+        assert(current->world_origin_x()+current->span()>=old_x+before->span());
+        assert(current->world_origin_z()+current->span()>=old_z+before->span());
+        assert(std::ranges::count(current->colors,0xff234567u)==size_t(side*side/4-1));
+        source=expected;
+    }
+    auto maximum=grid(source);
+    assert(!maps.can_enlarge(source,0)&&Survey_Enlarge::preview(maximum,maps,0).is_empty());
+    auto* maxmap=maps.find(source);unsigned far_calls=0;
+    assert(Store::survey(*maxmap,0,122,491,100,[&](int x,int z){
+        assert(floor_div(x,16)*16+8==x&&floor_div(z,16)*16+8==z);
+        ++far_calls;return 0xff654321u;
+    }));
+    assert(far_calls==9);
+    const auto all_scales=snapshot(maps);
+    restore(old,all_scales);assert(old.find(source)->span()==3072&&old.find(source)->colors==maxmap->colors);
+    for(unsigned level=2;level<=max_zoom;++level)assert(negative.try_enlarge(level+1,level,0,[]{return true;}));
+    assert(negative.find(5)->world_origin_x()==-3072&&negative.find(5)->world_origin_z()==-3072);
+    for(int x:{-10'000'128,10'000'127}){
+        Store edge;assert(edge.try_create(0,x,x));
+        for(unsigned level=1;level<=max_zoom;++level)assert(edge.try_enlarge(level+1,level,0,[]{return true;}));
+        const auto* map=edge.find(5);assert(map->world_origin_x()<=x&&x<map->world_origin_x()+map->span());
+        restore(old,snapshot(edge));
+    }
+
     Store capped;
     for(unsigned i=0;i<max_maps;++i)assert(capped.try_create(0,1,-1));
     auto pack=grid(1);
     assert(!capped.stage_id()&&Survey_Enlarge::preview(pack,capped,0).is_empty()&&capped.size()==max_maps);
-    std::cout<<"PASS exact MAP1/MAP2/MAP3/MAP4, stale and full-output nonpayment, one paid new identity, charts/copies, negative alignment, fog-safe legacy transfer and outer strip discovery\n";
+    std::cout<<"PASS exact MAP1/MAP2/MAP3/MAP4, stale and full-output nonpayment, one paid new identity, charts/copies, negative alignment, fog-safe four expansions through 3072, high-scale survey, coordinates and limit\n";
 }

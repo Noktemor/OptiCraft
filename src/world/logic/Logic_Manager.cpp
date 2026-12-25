@@ -1,3 +1,4 @@
+#include "world/blocks/Glazed_Tiles.h"
 #include "world/blocks/Cake_Rules.h"
 #include "world/crafting/Cocoa_Pods.h"
 #include "world/transport/Detector_Rail.h"
@@ -17,7 +18,9 @@
 #include "world/logic/Signal_Target.h"
 #include "world/logic/Echo_Sensor.h"
 #include "world/logic/Copper_Assembler.h"
+#ifndef OPTICRAFT_LOGIC_CORE_ONLY
 #include "world/chunks/Chunk_Manager.h"
+#endif
 #include "world/blocks/Block_Entity.h"
 #include "world/logic/Copper_Meter.h"
 #include "world/logic/Copper_Automation.h"
@@ -884,8 +887,8 @@ namespace {
 bool quiet_direct_mismatch(const Sim& sim,glm::ivec3 p,Block_Types t,uint8_t meta);
 }
 bool Logic_Manager::apply_command_edit(const World_Access& world,glm::ivec3 pos,Block_Types type,
-                                       const std::function<bool()>& commit){
-    const auto input_scope=input_edit_scope();
+                                       const std::function<bool()>& commit,Command_Edit_Phase phase){
+    const Input_Edit_Scope input_scope(m_owner_input_edit,phase==Command_Edit_Phase::Owner_Input);
     const auto edited_key=key_of(pos);
     std::optional<Previous_Block> before;
     if(copper_repeater(type)&&pos.y>=Config::world_min_y&&pos.y<=Config::world_max_y&&
@@ -2672,6 +2675,26 @@ void Logic_Manager::track_player_placement(const World_Access& world,glm::ivec3 
     admit_repeater_installation(world,pos,t);
 }
 
+bool Logic_Manager::arrival_candidate(Block_Types type) {
+    const auto shape=get_block_props(type).shape;
+    return is_node(type)||type==Block_Types::Dynamite||shape==Block_Shape::Door||Copper_Gates::single(shape);
+}
+
+void Logic_Manager::discover_resident_block(glm::ivec3 p,Block_Types type,uint8_t meta) {
+    const auto shape=get_block_props(type).shape;
+    if(type==Block_Types::Dynamite||Copper_Gates::single(shape))m_direct_consumer_rechecks.insert(key_of(p));
+    else if(shape==Block_Shape::Door)
+        m_direct_consumer_rechecks.insert(key_of(p-glm::ivec3(0,(meta&8u)?1:0,0)));
+    if(!is_node(type))return;
+    const auto k=key_of(p);
+    register_node(k);
+    // A saved button remains pressed only for its outstanding pulse.
+    // Re-admission after a journal retry must not reset an existing timer.
+    if((type==Block_Types::Button_Pressed||
+        (shape==Block_Shape::Button&&(meta&Block_Meta::active_bit)!=0u))&&!m_pulses.count(k))
+        set_button_pulse(k,button_duration(type));
+}
+
 void Logic_Manager::discover(const World_Access& world, glm::ivec3 center, int radius) {
     discover_slice(world,center,radius,-radius,radius);
 }
@@ -2684,20 +2707,7 @@ void Logic_Manager::discover_slice(const World_Access& world, glm::ivec3 center,
                 const Block_Types t = world.type(x, y, z);
                 if(t==Block_Types::Hopper && world.ensure_hopper)world.ensure_hopper({x,y,z});
                 if(t==Cauldron_Logic::block&&world.observe_cauldron)world.observe_cauldron({x,y,z});
-                const auto shape=get_block_props(t).shape;
-                if(t==Block_Types::Dynamite||Copper_Gates::single(shape))m_direct_consumer_rechecks.insert({x,y,z});
-                else if(shape==Block_Shape::Door)
-                    m_direct_consumer_rechecks.insert({x,y-((world.meta(x,y,z)&8u)?1:0),z});
-                if (!is_node(t)) continue;
-                const Copper_Logic_Key k{x, y, z};
-                register_node(k);
-                // Кнопка, сохранённая нажатой: таймер заново, иначе она залипнет навсегда.
-                if ((t == Block_Types::Button_Pressed ||
-                     (get_block_props(t).shape == Block_Shape::Button &&
-                      (world.meta(x,y,z) & Block_Meta::active_bit) != 0u)) &&
-                    m_pulses.find(k) == m_pulses.end()) {
-                    set_button_pulse(k,button_duration(t));
-                }
+                if(arrival_candidate(t))discover_resident_block({x,y,z},t,world.meta(x,y,z));
             }
         }
     }
@@ -2862,7 +2872,7 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
     const auto sticky_material=[](Block_Types t){
         return t==Block_Types::Slime_Block||t==Block_Types::Amber_Resin;
     };
-    auto add=[&](glm::ivec3 p,bool adhesive,Block_Types parent=Block_Types::Air){
+    auto add=[&](glm::ivec3 p,bool adhesive,Block_Types parent=Block_Types::Air,bool pull_root=false){
         if(p==pos)return adhesive;
         if(p.y<Config::world_min_y||p.y>Config::world_max_y)return adhesive;
         // A missing branch is unknown, not an immovable block. Retrying
@@ -2871,7 +2881,10 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
         const auto t=read(p);
         // По прямой материалы могут толкать друг друга. Граница двух
         // разных липких материалов не расширяет груз через боковую грань.
-        if(adhesive&&sticky_material(t)&&t!=parent)return true;
+        if(adhesive&&(Glazed_Tiles::push_only(t)||(sticky_material(t)&&t!=parent)))return true;
+        // Glazed tiles can be pushed along a translation path, including by
+        // another moving block, but cannot be the direct load of retraction.
+        if(pull_root&&Glazed_Tiles::push_only(t))return false;
         if(reserved(p)){
             // An adhesive neighbor only matters if it actually contains a
             // movable block; the translation path always needs exclusive access.
@@ -2899,7 +2912,7 @@ bool Logic_Manager::piston_set(const World_Access& world, glm::ivec3 pos,
     else if(type==Block_Types::Sticky_Piston&&!drop_load){
         const auto target=front+dir;
         if(!loaded(target))return false;
-        possible=add(target,false);
+        possible=add(target,false,Block_Types::Air,true);
     }
     for(size_t i=0;possible&&i<count;++i){
         const auto p=load[i].pos;
@@ -5313,6 +5326,11 @@ std::vector<glm::ivec3> Logic_Manager::take_triggered() {
     return out;
 }
 
+// LOGIC_WORLD_ADAPTER_BEGIN
+// The production core accepts World_Access and has no concrete world IO.
+// The normal game includes this adapter; the native logic fixture links
+// the very same simulation translation unit without pulling the world.
+#ifndef OPTICRAFT_LOGIC_CORE_ONLY
 Logic_Manager::World_Access make_chunk_world(Chunk_Manager& chunks) {
     Logic_Manager::World_Access result{
         [&chunks](int x, int y, int z) { return chunks.get_block_world(x, y, z); },
@@ -5407,3 +5425,4 @@ void Logic_Manager::notify_block_changed(glm::ivec3 pos, Block_Types t, uint8_t 
         if(tracked)normalize_wire_dot_on_edit(read_at_edit(),pos,t,m,previous);
     }
 }
+#endif // OPTICRAFT_LOGIC_CORE_ONLY

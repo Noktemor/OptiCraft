@@ -190,7 +190,7 @@ int main(){
     check("192 skeleton poses and 32 emitters published",exchange.acquire()->mob_draws.size()==entities &&
         exchange.acquire()->mob_effects.size()==emitters);
     check("large immutable frame remains readable",hash==std::uint64_t(iterations)*(entities+emitters+iterations-1));
-    check("entity pose data is exactly CPU-only value type",sizeof(OptiCraft::Vulkan::EntityPose)==4176);
+    check("entity pose data is exactly CPU-only value type",sizeof(OptiCraft::Vulkan::EntityPose)==4192);
     std::cout<<"BENCH copies=192 emitters=32 publish_us="<<publish_us<<" acquire_us="<<acquire_us
              <<" payload_pose_bytes="<<(entities*sizeof(OptiCraft::Vulkan::EntityPose))<<'\n';
     motion_tests();

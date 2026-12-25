@@ -1,5 +1,23 @@
 {
   "tags": {
+    "wood_slabs": [
+      "Oak Slab",
+      "Birch Slab",
+      "Spruce Slab",
+      "Jungle Slab",
+      "Acacia Slab",
+      "Slimewood Slab",
+      "Beech Slab",
+      "Redwood Slab",
+      "Mangrove Slab",
+      "Willow Slab",
+      "Skywood Slab",
+      "Glowwood Slab",
+      "Baobab Slab",
+      "Palm Slab",
+      "Cherry Slab",
+      "Aspen Slab"
+    ],
     "planks": [
       "Oak Planks",
       "Birch Planks",
@@ -4381,7 +4399,7 @@
         " B "
       ],
       "key": {
-        "B": "Brick Block"
+        "B": "Brick"
       },
       "output": {
         "item": "Flower Pot",
@@ -4392,8 +4410,8 @@
       "name": "generated_bell",
       "type": "shaped",
       "pattern": [
-        "GGG",
         " S ",
+        "GGG",
         " S "
       ],
       "key": {
@@ -5684,24 +5702,6 @@
       }
     },
     {
-      "name": "lighter",
-      "type": "shapeless",
-      "ingredients": [
-        {
-          "item": "Iron Ingot",
-          "count": 1
-        },
-        {
-          "item": "Charcoal",
-          "count": 1
-        }
-      ],
-      "output": {
-        "item": "Lighter",
-        "count": 1
-      }
-    },
-    {
       "name": "fletching_table",
       "type": "shapeless",
       "ingredients": [
@@ -5710,7 +5710,7 @@
           "count": 4
         },
         {
-          "item": "Stick",
+          "item": "Flint",
           "count": 2
         }
       ],
@@ -5928,13 +5928,28 @@
           "count": 1
         },
         {
-          "item": "Cobblestone",
+          "item": "Flint",
           "count": 1
         }
       ],
       "output": {
         "item": "Arrow",
         "count": 4
+      }
+    },
+    {
+      "name": "snow_block_from_snowballs",
+      "type": "shaped",
+      "pattern": [
+        "SS",
+        "SS"
+      ],
+      "key": {
+        "S": "Snowball"
+      },
+      "output": {
+        "item": "Snow Block",
+        "count": 1
       }
     },
     {
@@ -11421,12 +11436,12 @@
       "type": "shaped",
       "pattern": [
         "PPP",
-        "BBB",
+        "SSS",
         "PPP"
       ],
       "key": {
         "P": "#planks",
-        "B": "Book"
+        "S": "#wood_slabs"
       },
       "output": {
         "item": "Scribe Shelf",
@@ -11500,6 +11515,1483 @@
       "output": {
         "item": "Copper Lightning Rod",
         "count": 1
+      }
+    },
+    {
+      "name": "hay_bale",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Wheat",
+          "count": 9
+        }
+      ],
+      "output": {
+        "item": "Hay Bale",
+        "count": 1
+      }
+    },
+    {
+      "name": "wheat_from_hay_bale",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Hay Bale",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Wheat",
+        "count": 9
+      }
+    },
+    {
+      "name": "coarse_dirt",
+      "type": "shaped",
+      "pattern": [
+        "DG",
+        "GD"
+      ],
+      "key": {
+        "D": "Dirt",
+        "G": "Gravel"
+      },
+      "output": {
+        "item": "Coarse Dirt",
+        "count": 4
+      }
+    },
+    {
+      "name": "coarse_dirt_mirrored",
+      "type": "shaped",
+      "pattern": [
+        "GD",
+        "DG"
+      ],
+      "key": {
+        "D": "Dirt",
+        "G": "Gravel"
+      },
+      "output": {
+        "item": "Coarse Dirt",
+        "count": 4
+      }
+    },
+    {
+      "name": "bone_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Bone Meal",
+          "count": 9
+        }
+      ],
+      "output": {
+        "item": "Bone Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "bone_meal_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Bone Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Bone Meal",
+        "count": 9
+      }
+    },
+    {
+      "name": "dye_from_sunflower",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Sunflower",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Yellow Dye",
+        "count": 2
+      }
+    },
+    {
+      "name": "dye_from_peony",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Peony",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Pink Dye",
+        "count": 2
+      }
+    },
+    {
+      "name": "dye_from_rose_bush",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Rose Bush",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Red Dye",
+        "count": 2
+      }
+    },
+    {
+      "name": "flint_and_steel",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Iron Ingot",
+          "count": 1
+        },
+        {
+          "item": "Flint",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Flint And Steel",
+        "count": 1
+      }
+    },
+    {
+      "name": "tinted_pane_white",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "White Tinted Glass"
+      },
+      "output": {
+        "item": "White Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_white",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "White Dye"
+      },
+      "output": {
+        "item": "White Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_orange",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Orange Tinted Glass"
+      },
+      "output": {
+        "item": "Orange Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_orange",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Orange Dye"
+      },
+      "output": {
+        "item": "Orange Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_magenta",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Magenta Tinted Glass"
+      },
+      "output": {
+        "item": "Magenta Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_magenta",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Magenta Dye"
+      },
+      "output": {
+        "item": "Magenta Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_light_blue",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Light Blue Tinted Glass"
+      },
+      "output": {
+        "item": "Light Blue Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_light_blue",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Light Blue Dye"
+      },
+      "output": {
+        "item": "Light Blue Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_yellow",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Yellow Tinted Glass"
+      },
+      "output": {
+        "item": "Yellow Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_yellow",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Yellow Dye"
+      },
+      "output": {
+        "item": "Yellow Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_lime",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Lime Tinted Glass"
+      },
+      "output": {
+        "item": "Lime Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_lime",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Lime Dye"
+      },
+      "output": {
+        "item": "Lime Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_pink",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Pink Tinted Glass"
+      },
+      "output": {
+        "item": "Pink Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_pink",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Pink Dye"
+      },
+      "output": {
+        "item": "Pink Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_gray",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Gray Tinted Glass"
+      },
+      "output": {
+        "item": "Gray Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_gray",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Gray Dye"
+      },
+      "output": {
+        "item": "Gray Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_light_gray",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Light Gray Tinted Glass"
+      },
+      "output": {
+        "item": "Light Gray Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_light_gray",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Light Gray Dye"
+      },
+      "output": {
+        "item": "Light Gray Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_cyan",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Cyan Tinted Glass"
+      },
+      "output": {
+        "item": "Cyan Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_cyan",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Cyan Dye"
+      },
+      "output": {
+        "item": "Cyan Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_purple",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Purple Tinted Glass"
+      },
+      "output": {
+        "item": "Purple Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_purple",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Purple Dye"
+      },
+      "output": {
+        "item": "Purple Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_blue",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Blue Tinted Glass"
+      },
+      "output": {
+        "item": "Blue Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_blue",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Blue Dye"
+      },
+      "output": {
+        "item": "Blue Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_brown",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Brown Tinted Glass"
+      },
+      "output": {
+        "item": "Brown Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_brown",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Brown Dye"
+      },
+      "output": {
+        "item": "Brown Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_green",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Green Tinted Glass"
+      },
+      "output": {
+        "item": "Green Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_green",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Green Dye"
+      },
+      "output": {
+        "item": "Green Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_red",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Red Tinted Glass"
+      },
+      "output": {
+        "item": "Red Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_red",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Red Dye"
+      },
+      "output": {
+        "item": "Red Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "tinted_pane_black",
+      "type": "shaped",
+      "pattern": [
+        "GGG",
+        "GGG"
+      ],
+      "key": {
+        "G": "Black Tinted Glass"
+      },
+      "output": {
+        "item": "Black Tinted Glass Pane",
+        "count": 16
+      }
+    },
+    {
+      "name": "tinted_pane_dye_black",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "PdP",
+        "PPP"
+      ],
+      "key": {
+        "P": "Glass Pane",
+        "d": "Black Dye"
+      },
+      "output": {
+        "item": "Black Tinted Glass Pane",
+        "count": 8
+      }
+    },
+    {
+      "name": "packed_clay_from_balls",
+      "type": "shaped",
+      "pattern": [
+        "CC",
+        "CC"
+      ],
+      "key": {
+        "C": "Clay Ball"
+      },
+      "output": {
+        "item": "Packed Clay",
+        "count": 1
+      }
+    },
+    {
+      "name": "brick_block_from_bricks",
+      "type": "shaped",
+      "pattern": [
+        "BB",
+        "BB"
+      ],
+      "key": {
+        "B": "Brick"
+      },
+      "output": {
+        "item": "Brick Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "bookshelf",
+      "type": "shaped",
+      "pattern": [
+        "PPP",
+        "BBB",
+        "PPP"
+      ],
+      "key": {
+        "P": "#planks",
+        "B": "Book"
+      },
+      "output": {
+        "item": "Bookshelf",
+        "count": 1
+      }
+    },
+    {
+      "name": "coal_block",
+      "type": "shaped",
+      "pattern": [
+        "CCC",
+        "CCC",
+        "CCC"
+      ],
+      "key": {
+        "C": "Coal"
+      },
+      "output": {
+        "item": "Coal Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "coal_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Coal Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Coal",
+        "count": 9
+      }
+    },
+    {
+      "name": "torch_from_coal",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Coal",
+          "count": 1
+        },
+        {
+          "item": "Stick",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Torch",
+        "count": 4
+      }
+    },
+    {
+      "name": "iron_nuggets_from_ingot",
+      "type": "shaped",
+      "pattern": [
+        "I"
+      ],
+      "key": {
+        "I": "Iron Ingot"
+      },
+      "output": {
+        "item": "Iron Nugget",
+        "count": 9
+      }
+    },
+    {
+      "name": "iron_ingot_from_nuggets",
+      "type": "shaped",
+      "pattern": [
+        "NNN",
+        "NNN",
+        "NNN"
+      ],
+      "key": {
+        "N": "Iron Nugget"
+      },
+      "output": {
+        "item": "Iron Ingot",
+        "count": 1
+      }
+    },
+    {
+      "name": "gold_pickaxe",
+      "type": "shaped",
+      "pattern": [
+        "MMM",
+        " S ",
+        " S "
+      ],
+      "key": {
+        "M": "Gold Ingot",
+        "S": "Stick"
+      },
+      "output": {
+        "item": "Gold Pickaxe",
+        "count": 1
+      }
+    },
+    {
+      "name": "gold_axe",
+      "type": "shaped",
+      "pattern": [
+        "MM",
+        "MS",
+        " S"
+      ],
+      "key": {
+        "M": "Gold Ingot",
+        "S": "Stick"
+      },
+      "output": {
+        "item": "Gold Axe",
+        "count": 1
+      }
+    },
+    {
+      "name": "gold_shovel",
+      "type": "shaped",
+      "pattern": [
+        "M",
+        "S",
+        "S"
+      ],
+      "key": {
+        "M": "Gold Ingot",
+        "S": "Stick"
+      },
+      "output": {
+        "item": "Gold Shovel",
+        "count": 1
+      }
+    },
+    {
+      "name": "gold_sword",
+      "type": "shaped",
+      "pattern": [
+        "M",
+        "M",
+        "S"
+      ],
+      "key": {
+        "M": "Gold Ingot",
+        "S": "Stick"
+      },
+      "output": {
+        "item": "Gold Sword",
+        "count": 1
+      }
+    },
+    {
+      "name": "gold_hoe",
+      "type": "shaped",
+      "pattern": [
+        "MM",
+        " S",
+        " S"
+      ],
+      "key": {
+        "M": "Gold Ingot",
+        "S": "Stick"
+      },
+      "output": {
+        "item": "Gold Hoe",
+        "count": 1
+      }
+    },
+    {
+      "name": "dynamite_cart",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Rail Cart",
+          "count": 1
+        },
+        {
+          "item": "Dynamite",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Dynamite Cart",
+        "count": 1
+      }
+    },
+    {
+      "name": "emerald_block",
+      "type": "shaped",
+      "pattern": [
+        "EEE",
+        "EEE",
+        "EEE"
+      ],
+      "key": {
+        "E": "Emerald"
+      },
+      "output": {
+        "item": "Emerald Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "emerald_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Emerald Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Emerald",
+        "count": 9
+      }
+    },
+    {
+      "name": "magma_cream",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Slimeball",
+          "count": 1
+        },
+        {
+          "item": "Nether Ember",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Magma Cream",
+        "count": 1
+      }
+    },
+    {
+      "name": "magma_block",
+      "type": "shaped",
+      "pattern": [
+        "MM",
+        "MM"
+      ],
+      "key": {
+        "M": "Magma Cream"
+      },
+      "output": {
+        "item": "Magma Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "diamond_block",
+      "type": "shaped",
+      "pattern": [
+        "MMM",
+        "MMM",
+        "MMM"
+      ],
+      "key": {
+        "M": "Diamond"
+      },
+      "output": {
+        "item": "Diamond Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "lapis_block",
+      "type": "shaped",
+      "pattern": [
+        "MMM",
+        "MMM",
+        "MMM"
+      ],
+      "key": {
+        "M": "Lapis Lazuli"
+      },
+      "output": {
+        "item": "Lapis Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "diamond_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Diamond Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Diamond",
+        "count": 9
+      }
+    },
+    {
+      "name": "lapis_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lapis Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Lapis Lazuli",
+        "count": 9
+      }
+    },
+    {
+      "name": "iron_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Iron Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Iron Ingot",
+        "count": 9
+      }
+    },
+    {
+      "name": "gold_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Gold Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Gold Ingot",
+        "count": 9
+      }
+    },
+    {
+      "name": "copper_from_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Copper Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Copper Ingot",
+        "count": 9
+      }
+    },
+    {
+      "name": "oc_mossy_cobble_vine",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cobblestone",
+          "count": 1
+        },
+        {
+          "item": "Vine",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Mossy Stone",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_mossy_cobble_moss",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Cobblestone",
+          "count": 1
+        },
+        {
+          "item": "Moss",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Mossy Stone",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_masonry_moss_vine",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Stone Masonry",
+          "count": 1
+        },
+        {
+          "item": "Vine",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Mossy Stone Masonry",
+        "count": 1
+      }
+    },
+    {
+      "name": "oc_fire_charge_coal",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Coal",
+          "count": 1
+        },
+        {
+          "item": "Cinder Salt",
+          "count": 1
+        },
+        {
+          "item": "Gunpowder",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Fire Charge",
+        "count": 3
+      }
+    },
+    {
+      "name": "oc_fire_charge_charcoal",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Charcoal",
+          "count": 1
+        },
+        {
+          "item": "Cinder Salt",
+          "count": 1
+        },
+        {
+          "item": "Gunpowder",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Fire Charge",
+        "count": 3
+      }
+    },
+    {
+      "name": "white_bed_dye_orange",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Orange Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Orange Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_magenta",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Magenta Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Magenta Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_light_blue",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Light Blue Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Light Blue Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_yellow",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Yellow Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Yellow Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_lime",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Lime Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Lime Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_pink",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Pink Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Pink Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_gray",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Gray Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Gray Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_light_gray",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Light Gray Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Light Gray Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_cyan",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Cyan Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Cyan Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_purple",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Purple Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Purple Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_blue",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Blue Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Blue Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_brown",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Brown Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Brown Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_green",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Green Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Green Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_red",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Red Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Red Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_bed_dye_black",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "White Bed",
+          "count": 1
+        },
+        {
+          "item": "Black Dye",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Black Bed",
+        "count": 1
+      }
+    },
+    {
+      "name": "white_dye_from_bone_meal",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Bone Meal",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "White Dye",
+        "count": 1
+      }
+    },
+    {
+      "name": "blue_dye_from_lapis",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Lapis Lazuli",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Blue Dye",
+        "count": 1
+      }
+    },
+    {
+      "name": "dried_kelp_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Dried Kelp",
+          "count": 9
+        }
+      ],
+      "output": {
+        "item": "Dried Kelp Block",
+        "count": 1
+      }
+    },
+    {
+      "name": "unpack_dried_kelp_block",
+      "type": "shapeless",
+      "ingredients": [
+        {
+          "item": "Dried Kelp Block",
+          "count": 1
+        }
+      ],
+      "output": {
+        "item": "Dried Kelp",
+        "count": 9
       }
     }
   ]

@@ -87,7 +87,12 @@ void main() {
         const float px = (face == 7u) ? (1.0 - fu) : fu;
         const float pz = fu;
         p = base + (potted ? vec3(.25,.1875,.25)+.5*vec3(px,fv,pz) : vec3(px,fv,pz));
-        if (!potted && fv > 0.5) {
+        if(!potted&&(rec.z&4u)!=0u)p.y-=.0625;
+        const uint tallHalf=rec.z&3u;
+        if(!potted&&tallHalf!=0u){
+            const float halfIndex=float(tallHalf-1u);
+            p.xz+=meadowGust(base-vec3(0,halfIndex,0),cameraPosition,cloudFrame.x)*(.5*(halfIndex+fv));
+        }else if (!potted && fv > 0.5) {
             p.xz += meadowGust(base,cameraPosition,cloudFrame.x);
         }
         tc_param = vec2(fu, fv);
@@ -117,6 +122,7 @@ void main() {
             p = base + box_point;
             tc_param = (rec.y&0x8000u)!=0u ? vec2(fv,1.0-fu) : vec2(fu,fv);
             if(u_kind==3)tc_param=axis==0u?box_point.zy:axis==1u?vec2(box_point.x,1.0-box_point.z):box_point.xy;
+            if(u_kind==1&&(rec.y&0x20000u)!=0u)tc_param=axis==0u?box_point.zy:axis==1u?box_point.xz:box_point.xy;
             normal_y = (axis == 1u) ? (pos ? 1.0 : -1.0) : 0.0;
         } else {
             // Жидкость: высоты углов (fu + 2*fv) лежат в z/w, по 16 бит.

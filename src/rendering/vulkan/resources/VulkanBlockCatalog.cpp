@@ -102,6 +102,24 @@ GpuBlockCatalog GpuBlockCatalog::build(const Block_Registry& registry) {
             for (uint32_t face = 0; face < 6; ++face) {
                 bool rotated = false;
                 glm::vec4 uv = p.resolve_face_uv(int(face), uint8_t(meta), rotated);
+                if(p.orientation==Block_Orientation::Pattern) {
+                    // Vulkan +Y starts from Z/X rather than the GL X/(1-Z)
+                    // basis. Compose one additional quarter turn. With a
+                    // pre-existing turn the composition is a half-turn.
+                    if(face==Block_Face::pos_y){
+                        if(rotated){std::swap(uv.x,uv.z);std::swap(uv.y,uv.w);}
+                        rotated=!rotated;
+                    }
+                    // Opposite vertical faces reverse U in the Vulkan mesh;
+                    // -Y reverses V relative to the GL basis. Apply the
+                    // correction in the rotated coordinates, not beforehand.
+                    if(face==Block_Face::pos_x||face==Block_Face::neg_z){
+                        if(rotated)std::swap(uv.y,uv.w);else std::swap(uv.x,uv.z);
+                    }
+                    if(face==Block_Face::neg_y){
+                        if(rotated)std::swap(uv.x,uv.z);else std::swap(uv.y,uv.w);
+                    }
+                }
                 if (shared_chest_block(static_cast<Block_Types>(id))) {
                     // GL chest sprites are authored in increasing world X/Z.
                     // Vulkan opaque faces reverse U on +X/-Z, and top starts Z/X.

@@ -58,6 +58,7 @@ public:
     // Смена фазы — раз в полные сутки (один круг day/night).
     int get_day_count() const { return m_day_count; }
     void set_day_count(int days) { m_day_count = days; }
+    static int moon_phase_for_day(int days) noexcept;
     int get_moon_phase() const;   // 1..32
     int get_sun_phase() const;    // 33 - moon phase, 1..32
     // Освещённая часть диска луны для шейдера: -1 — новолуние, 0 — половина, 1 — полнолуние.

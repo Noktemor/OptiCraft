@@ -26,17 +26,28 @@ void Weather_Cycle::bind_world(uint32_t seed) {
     set_weather(Weather::Clear);
 }
 
-std::optional<Thunderstorm::Request> Weather_Cycle::update(float delta_time) {
+std::optional<Thunderstorm::Request> Weather_Cycle::update(float delta_time,bool cycle) {
     if(!std::isfinite(delta_time)||delta_time<=0.f)return {};
-    m_time_left -= delta_time;
-    if(m_time_left<=0.f){
+    if(cycle)m_time_left -= delta_time;
+    if(cycle&&m_time_left<=0.f){
         const auto previous=m_weather;
         m_weather = pick_next();
         std::uniform_real_distribution<float> duration(Config::weather_min_duration, Config::weather_max_duration);
         m_time_left = duration(m_rng);
         if(m_weather==Weather::Rain&&previous!=Weather::Rain)m_thunder.entered_rain();
     }
-    return m_thunder.tick(m_weather==Weather::Rain);
+    return m_thunder.tick(m_weather==Weather::Rain,cycle);
+}
+
+Weather_Save::State Weather_Cycle::snapshot()const noexcept{
+    const auto t=m_thunder.snapshot();
+    return {unsigned(m_weather),m_time_left,t.episode,t.remaining,t.until,t.serial,t.directed};
+}
+bool Weather_Cycle::restore(const Weather_Save::State& s)noexcept{
+    if(!Weather_Save::valid(s))return false;
+    m_weather=Weather(s.kind);m_time_left=s.seconds;
+    m_thunder.restore({s.episode,s.remaining,s.until,s.serial,s.directed});
+    return true;
 }
 
 void Weather_Cycle::set_weather(Weather weather) {

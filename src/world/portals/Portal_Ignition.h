@@ -11,7 +11,7 @@ struct Frame {
     glm::ivec3 cell(int x,int y) const { return start+glm::ivec3(along_z?0:x,y,along_z?x:0); }
 };
 inline bool is_ignition_item(Block_Types item) {
-    return item==Block_Types::Lighter || item==Block_Types::Flint_And_Steel;
+    return item==Block_Types::Flint_And_Steel;
 }
 inline bool corner(int x,int y) { return (x==0||x==3)&&(y==0||y==4); }
 inline bool rim(int x,int y) { return x==0||x==3||y==0||y==4; }

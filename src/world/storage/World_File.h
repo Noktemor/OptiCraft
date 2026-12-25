@@ -10,8 +10,18 @@
 #include "world/storage/Region_File.h"
 #include "mobs/Storm_Raid_State.h"
 #include "world/storage/Bed_Respawn_Save.h"
+#include "entities/player/Player_Vitals.h"
+#include "core/game/World_Game_Rules.h"
+#include "core/game/Difficulty_Rules.h"
+#include "core/game/Hardcore_Rules.h"
+#include "core/game/Weather_State.h"
 
 struct World_Settings {
+    World_Game_Rules::State game_rules{};
+    Hardcore_Rules::State hardcore=Hardcore_Rules::State::Normal;
+    Hardcore_Rules::Tier hardcore_tier=Hardcore_Rules::Tier::Classic;
+    std::optional<int> difficulty; // absent legacy world uses user default once
+    std::optional<Weather_Save::State> weather_state;
     std::string name{"Default World"};
     std::string generation_folder{"Classic"};
     std::uint32_t seed{Config::seed};
@@ -24,11 +34,13 @@ struct World_Settings {
     bool has_player_position{false};
     float player_x{0.0f}, player_y{0.0f}, player_z{0.0f};
     uint32_t enchant_seed{0x5A19F37Bu}; // player offer sequence, shared across dimensions
+    bool death_return_pending=false; // source death already committed; finish return to Overworld
     std::optional<Bed_Respawn::Anchor> bed_respawn; // local player, per-world and Overworld coordinates
     uint32_t player_burn_v1=0; // optional capped remaining ticks + pulse phase
     uint32_t player_absorption=0; // packed current absorption buffer, not a fresh effect
     std::uint32_t celestial_progress=0;
     std::string player_effects; // versioned fixed-tick status snapshot
+    std::optional<Player_Vitals::State> player_vitals;
     float day_time{0.0f};                // нормализованное время суток [0,1)
     bool classic_landmarks{false}; // absent in older worlds
     bool stone_borer_nests{false}; // opt-in at creation, never retrofit old worlds

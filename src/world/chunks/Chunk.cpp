@@ -1389,10 +1389,16 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
     // Виды геометрии по секциям и связность для отсечения укрытий.
     std::array<uint8_t, Config::chunk_section_count> section_kinds{};
     std::array<bool,Config::chunk_section_count> tall_shape{};
+    std::array<bool,Config::chunk_section_count> low_crop{};
+    const auto roots_below=[](Block_ID id) noexcept {
+        return (id>=62u&&id<=69u)||(id>=617u&&id<=620u)||
+               (id>=949u&&id<=956u)||(id>=1060u&&id<=1063u);
+    };
     for (size_t i = 0; i < kVoxels; ++i) {
         const size_t section=i/(kLayer*Config::chunk_section_height);
         const auto id=S.blocks[i];
         section_kinds[section] |= tab.kinds[id];
+        if((i/kLayer)%Config::chunk_section_height==0&&roots_below(id))low_crop[section]=true;
         if(i/kLayer%Config::chunk_section_height==Config::chunk_section_height-1&&
            ((tab.flags[id]>>kFlagShapeShift)&63u)==uint32_t(Block_Shape::Door))tall_shape[section]=true;
     }
@@ -1410,7 +1416,7 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
         range.has_geometry = range.kinds != 0;
         if (range.has_geometry) {
             // Квады лежат внутри Y-диапазона секции (волна воды и покачивание флоры — доли блока).
-            range.min_y = static_cast<float>(base_y + y_begin);
+            range.min_y = static_cast<float>(base_y + y_begin)-(low_crop[s]?0.0625f:0.f);
             range.max_y = static_cast<float>(base_y + y_begin + Config::chunk_section_height + int(tall_shape[s]));
         }
         meshes.gpu_kinds = static_cast<uint8_t>(meshes.gpu_kinds | range.kinds);
@@ -1430,7 +1436,8 @@ Chunk_Meshes prepare_chunk_gpu_input(const Chunk_Block_Grid& blocks,
                 int x = coord, y = b, z = a;
                 if (axis == 1) { x = a; y = coord; z = b; }
                 else if (axis == 2) { x = a; y = b; z = coord; }
-                needed = (tab.kinds[S.blocks[(static_cast<size_t>(y) * kN + z) * kN + x]] & kNeedsNeighbors) != 0;
+                const auto id=S.blocks[(static_cast<size_t>(y)*kN+z)*kN+x];
+                needed=(tab.kinds[id]&kNeedsNeighbors)!=0||(face==2&&roots_below(id));
             }
         }
         face_needed[face] = needed;

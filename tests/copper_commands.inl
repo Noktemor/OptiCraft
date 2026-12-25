@@ -11,6 +11,17 @@ static void test_copper_command_wire_shapes(int& total,int& passed){
    if(name=="native_copper_wire")return B::Copper_Wire;return {};
   });
  };
+ for(unsigned i=0;i<Glazed_Tiles::java_names.size();++i){
+    constexpr std::string_view dirs[]{"north","east","south","west"};
+    const auto name=std::string("minecraft:")+std::string(Glazed_Tiles::java_names[i]);
+    for(unsigned d=0;d<4;++d){
+        const auto got=parse(name+"[facing="+std::string(dirs[d])+"]");
+        check(got&&unsigned(got->type)==Glazed_Tiles::first+i&&got->mask==3&&got->meta==d,
+              "glazed alias accepts exact horizontal facing",total,passed);
+    }
+    check(!parse(name+"[facing=up]")&&!parse(name+"[facing=north,facing=south]"),
+          "glazed rejects vertical and duplicate facing",total,passed);
+ }
  const auto implicit=parse("minecraft:redstone_wire"),alias=parse("redstone_wire"),
    native=parse("native_copper_wire"),
    dot=parse("minecraft:redstone_wire[west=none,south=none,north=none,east=none]"),

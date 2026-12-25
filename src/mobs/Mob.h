@@ -56,7 +56,7 @@ public:
     };
     // The model cache retains GL assets until graphics shutdown. A frame
     // contains copied pose/armor values, never a Mob instance.
-    struct GL_Armor_Box { glm::vec3 center{}, size{}; Block_Types type=Block_Types::Air; };
+    struct GL_Armor_Box { glm::vec3 center{}, size{}; Block_Types type=Block_Types::Air; int8_t joint=-1; uint8_t shape=0; uint32_t leather_color=0; };
     struct GL_Draw {
         std::shared_ptr<const Mob_Model> model;
         glm::mat4 transform{1.f};
@@ -65,7 +65,7 @@ public:
         float hurt_flash=0.f;
         int world_light=-1; // packed sky/block from the owner; -1 for previews
         std::string hidden_material;
-        std::array<GL_Armor_Box,5> armor{};
+        std::array<GL_Armor_Box,12> armor{};
         Entity_Visual_Motion motion;
         std::shared_ptr<const OptiCraft::Vulkan::EntityAnimationSample> animation,previous_animation;
         bool interpolate_skeleton=false;
@@ -85,7 +85,14 @@ public:
         const glm::vec3& viewer=glm::vec3(0),const glm::vec4& held=glm::vec4(0));
     // Applies only to a renderer-owned copy of the immutable Vulkan draw.
     static void interpolate_vulkan_draw(OptiCraft::Vulkan::EntityDraw& draw,float alpha);
+    // Submit the captured armor using the already interpolated body transform.
+    static void emit_vulkan_armor(const OptiCraft::Vulkan::EntityDraw& body,const EntitySink& sink);
     Mob() = default;
+    // Shared transient ID for simulation-owned interactions and presentation.
+    // Looking up an existing hook must not allocate an ID for unrelated mobs.
+    [[nodiscard]] uint64_t interaction_id()const noexcept{return m_visual_identity.get();}
+    [[nodiscard]] uint64_t assigned_interaction_id()const noexcept{return m_visual_identity.assigned();}
+
 
     // Загружает (или берёт из общего кэша, если уже загружалась) модель
     // из .glb по пути. Возвращает false, если файл не найден/битый.
@@ -98,6 +105,9 @@ public:
     // Separate from generic additive motion slots. Only the canonical archer's legs change.
     bool set_spider_riding_pose(bool mounted) noexcept;
     bool set_bird_riding_pose(bool mounted) noexcept;
+    bool set_boat_riding_pose(bool mounted,bool skeleton) noexcept;
+    bool set_cart_quadruped_pose(bool mounted) noexcept;
+    bool cart_quadruped_pose()const noexcept{return m_cart_quadruped_pose;}
     void set_pose_offset(size_t slot,int bone,const glm::quat& rotation) noexcept;
     void enable_boss_motion(Boss_Motion_Profile profile);
     bool set_skeleton_rest(Skeleton_Wake::Rest pose);
@@ -184,7 +194,10 @@ public:
         if(m_anthropomorphic)m_equipment=std::move(loaded);
     }
     bool equip_armor_from(Item_Stack& source) {return m_anthropomorphic&&m_equipment.equip_armor_from(source);}
+    bool upgrade_armor_from(Item_Stack& source,bool release_natural=false){return m_anthropomorphic&&m_equipment.upgrade_armor_from(source,release_natural);}
+    bool equip_weapon_from(Item_Stack& source,bool release_natural=false){return m_anthropomorphic&&m_equipment.equip_weapon_from(source,release_natural);}
     const Mob_Equipment* equipment() const { return m_anthropomorphic ? &m_equipment : nullptr; }
+    bool absorb_sun_pulse() {return m_anthropomorphic&&m_equipment.absorb_sun_pulse();}
 
     // Габариты модели в её локальных координатах (до поворота по yaw, до масштаба), посчитанные
     // по РЕАЛЬНОЙ геометрии со скиннингом в bind-позе — ровно то, что рисует шейдер. Возвращает
@@ -225,6 +238,10 @@ private:
     std::shared_ptr<Mob_Model> m_model;
     struct Pose_Offset { int bone=-1; glm::quat rotation{1.f,0.f,0.f,0.f}; };
     std::array<Pose_Offset,5> m_pose_offsets{};
+    bool m_cart_quadruped_pose=false;
+    std::array<int,4> m_cart_leg_joints{-1,-1,-1,-1};
+    bool m_boat_riding_pose=false,m_boat_skeleton=false;
+    std::array<int,5> m_boat_riding_joints{-1,-1,-1,-1,-1};
     bool m_bird_riding_pose=false;
     std::array<int,2> m_bird_riding_joints{-1,-1};
     bool m_spider_riding_pose=false;
@@ -265,7 +282,7 @@ private:
         OptiCraft::Vulkan::EntityAnimationSample* capture=nullptr) const;
     glm::mat4 make_model_matrix(glm::vec3 position, float yaw_degrees,
                                  std::optional<float> roll_degrees = std::nullopt) const;
-    std::array<GL_Armor_Box,5> capture_armor() const;
+    std::array<GL_Armor_Box,12> capture_armor() const;
 };
 
 #endif //OPTICRAFT_MOB_H

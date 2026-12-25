@@ -24,8 +24,9 @@ struct alignas(16) EntityPose {
     std::array<float,16> model{};
     std::array<std::array<float,16>,EntityBones> bones{};
     std::array<float,4> options{}; // x skin count, y hurt flash, z ambient, w packed sky/block + 1 (zero: unsampled)
+    std::array<float,4> material_tint{1.f,1.f,1.f,1.f}; // per draw, no new material per pigment
 };
-static_assert(sizeof(EntityPose)==64+64*EntityBones+16);
+static_assert(sizeof(EntityPose)==64+64*EntityBones+32);
 // CPU-only immutable animation data. The rig is shared by all poses of a model;
 // samples contain no live Mob, graphics resource, or previous-frame reference.
 struct EntityRigJoint {
@@ -52,9 +53,12 @@ struct EntityAnimationSample {
     bool quaternion_root=false;
     std::array<float,4> root_rotation{1.f,0.f,0.f,0.f};
 };
+struct EntityArmorBox { std::array<float,3> center{},size{}; uint16_t type=0; int8_t joint=-1; uint8_t shape=0; uint32_t leather_color=0; };
 struct EntityDraw {
     std::shared_ptr<const EntityAsset> asset;EntityPose pose;std::string hiddenMaterial;Entity_Visual_Motion motion;
     std::shared_ptr<const EntityAnimationSample> animation,previous_animation;
     bool interpolate_skeleton=false;
+    // Local equipment volumes captured alongside the immutable body pose.
+    std::array<EntityArmorBox,12> armor{};
 };
 }

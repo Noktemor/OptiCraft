@@ -3,9 +3,13 @@
 #include <optional>
 
 namespace Slime_Landing {
-enum class Support { Empty, Slime, Solid, Amber };
+enum class Support { Empty, Slime, Solid, Amber, Hay };
 struct Contact {float feet;Support support;};
 inline constexpr float amber_damage_scale=.2f;
+inline constexpr float hay_damage_scale=.2f;
+inline constexpr float damage_scale(Support support)noexcept{
+    return support==Support::Amber?amber_damage_scale:support==Support::Hay?hay_damage_scale:1.f;
+}
 inline constexpr float contact_epsilon=.001f;
 inline constexpr float restitution=.86f;
 inline constexpr float min_rebound_speed=1.25f;

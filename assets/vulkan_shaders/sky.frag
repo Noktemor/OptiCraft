@@ -162,9 +162,11 @@ vec4 daylightProfile(vec3 ray,vec3 sun){
     float elevation=smoothstep(.02,.78,y);
     float rim=(1.0-elevation)*smoothstep(-.19,.01,y);
     float sunward=smoothstep(-.18,.88,dot(ray,sun));
-    vec3 horizon=mix(vec3(.74,.86,.90),vec3(.91,.88,.76),sunward*.64);
-    vec3 upper=vec3(.28,.56,.84);
-    return vec4(mix(horizon,upper,elevation),day*(.48*rim+.75*elevation));
+    // Pale, weathered daylight: a cold slate zenith and worn linen horizon.
+    // Keep the luminous sky, rather than tinting or darkening the whole frame.
+    vec3 horizon=mix(vec3(.72,.78,.77),vec3(.94,.86,.69),sunward*.64);
+    vec3 upper=vec3(.32,.46,.64);
+    return vec4(mix(horizon,upper,elevation),day*(.62*rim+.85*elevation));
 }
 // DAYLIGHT_PROFILE_END
 

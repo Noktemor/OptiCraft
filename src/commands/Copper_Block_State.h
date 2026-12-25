@@ -1,5 +1,6 @@
 #pragma once
 #include "world/blocks/Block_Types.h"
+#include "world/blocks/Glazed_Tiles.h"
 #include <string_view>
 #include <optional>
 #include "world/logic/Copper_Wire_Topology.h"
@@ -24,7 +25,7 @@ inline std::optional<B> alias(std::string_view name){
     if(name=="copper_bulb")return B::Memory_Lantern;
     if(name=="dropper")return B::Copper_Dropper;
     if(name=="dispenser")return B::Copper_Dispenser;
-    return {};
+    return Glazed_Tiles::java_alias(name);
 }
 template<class Lookup>
 std::optional<State> parse(std::string_view text,Lookup lookup){
@@ -37,6 +38,7 @@ std::optional<State> parse(std::string_view text,Lookup lookup){
     if(!type&&!java)type=lookup(name);
     if(!type)return {};
     const bool diode=*type==B::Repeater||*type==B::Copper_Meter;
+    const bool pattern=Glazed_Tiles::push_only(*type);
     const bool directional=*type==B::Piston||*type==B::Sticky_Piston||*type==B::Observer||
         *type==B::Copper_Dropper||*type==B::Copper_Dispenser;
     State state{*type};
@@ -64,12 +66,12 @@ std::optional<State> parse(std::string_view text,Lookup lookup){
             if(d==4||(value!="none"&&value!="side")||(wire_seen&(1u<<d)))return {};
             wire_seen|=uint8_t(1u<<d);
             if(value=="side")wire_sides|=uint8_t(1u<<d);
-        }else if(key=="facing"&&(diode||directional)){
+        }else if(key=="facing"&&(diode||directional||pattern)){
             constexpr std::string_view dirs[]{"north","east","south","west","up","down"};
             unsigned d=0;
             while(d<6&&dirs[d]!=value)++d;
-            if(d>=6||(diode&&d>=4))return {};
-            mask=diode?3:7;
+            if(d>=6||((diode||pattern)&&d>=4))return {};
+            mask=(diode||pattern)?3:7;
             // Java stores the input direction for diodes. OptiCraft stores output.
             bits=uint8_t(diode?(d+2)%4:d);
         }else if(key=="powered"&&*type==B::Repeater&&(value=="true"||value=="false")){

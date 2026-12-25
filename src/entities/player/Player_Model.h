@@ -25,13 +25,15 @@ struct Player_Model_Frame {
 
 class Player_Model {
 public:
-    static constexpr bool enabled = false; // Temporary player visual disable.
+    static constexpr bool enabled = true; // Original skinned Explorer asset.
     // Пытается загрузить модель один раз. Повторные вызовы ничего не делают.
     void ensure_loaded();
     bool is_loaded() const { return m_loaded; }
 
     // feet — ноги игрока; yaw — куда смотрит (градусы); moving — идёт ли игрок (меняет клип).
-    void update(float delta_time, const glm::vec3& feet, float yaw_degrees, bool moving);
+    // Copy visual equipment only; never mutate the actual player inventory.
+    void sync_armor(const Inventory& inventory);
+    void update(float delta_time, const glm::vec3& feet, float yaw_degrees, bool moving,float height=1.8f);
 
     [[nodiscard]] std::shared_ptr<const Player_Model_Frame> capture_frame(
         const glm::vec3& feet, float yaw, bool vulkan,int packed_light=-1) const;

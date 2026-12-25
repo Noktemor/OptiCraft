@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 namespace Pets {
-inline constexpr unsigned love_ticks=600, cooldown_ticks=6000, grow_ticks=12000, bite_ticks=20;
+inline constexpr unsigned love_ticks=600, cooldown_ticks=6000, grow_ticks=24000, bite_ticks=20;
 inline constexpr unsigned wild_budget=64;
 inline bool can_add(bool persistent, std::size_t wild_count) { return persistent || wild_count < wild_budget; }
 struct State {
@@ -14,7 +14,8 @@ struct State {
     void tick(){for(auto p:{&love,&cooldown,&baby,&bite})if(*p)--*p;}
     void bred(){love=0;cooldown=cooldown_ticks;}
 };
-inline bool meat(Block_Types b){using B=Block_Types;return b==B::Raw_Porkchop||b==B::Cooked_Porkchop||b==B::Raw_Beef||b==B::Cooked_Beef||b==B::Raw_Chicken||b==B::Cooked_Chicken||b==B::Raw_Rabbit||b==B::Cooked_Rabbit||b==B::Raw_Mutton||b==B::Cooked_Mutton||b==B::Raw_Horse_Meat||b==B::Cooked_Horse_Meat;}
+inline bool meat(Block_Types b){using B=Block_Types;return b==B::Raw_Porkchop||b==B::Cooked_Porkchop||b==B::Raw_Beef||b==B::Cooked_Beef||b==B::Raw_Chicken||b==B::Cooked_Chicken||b==B::Raw_Rabbit||b==B::Cooked_Rabbit||b==B::Raw_Mutton||b==B::Cooked_Mutton||b==B::Raw_Horse_Meat||b==B::Cooked_Horse_Meat||b==B::Rotten_Flesh;}
+inline int meat_health(Block_Types b){return meat(b)?std::max(1,get_block_props(b).food_points):0;}
 enum class Feed { None, Tame, Heal, Breed };
 inline Feed action(bool tamable,bool tame_food,bool breed_food,const State& s,bool injured){
     if(tamable&&!s.tamed)return tame_food&&!s.baby?Feed::Tame:Feed::None;

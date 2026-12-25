@@ -91,9 +91,12 @@ namespace {
     constexpr int kMoonPhasePeriod = 2 * kMoonPhaseCount;
 }
 
-int Day_Night_Cycle::get_moon_phase() const {
-    const int step = ((m_day_count % kMoonPhasePeriod) + kMoonPhasePeriod) % kMoonPhasePeriod;
+int Day_Night_Cycle::moon_phase_for_day(int days) noexcept {
+    const int step = ((days % kMoonPhasePeriod) + kMoonPhasePeriod) % kMoonPhasePeriod;
     return step < kMoonPhaseCount ? step + 1 : kMoonPhasePeriod - step;
+}
+int Day_Night_Cycle::get_moon_phase() const {
+    return moon_phase_for_day(m_day_count);
 }
 
 int Day_Night_Cycle::get_sun_phase() const {

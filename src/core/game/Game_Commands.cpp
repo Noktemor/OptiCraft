@@ -5,6 +5,7 @@
 #include "entities/effects/Environment_Damage.h"
 #include "entities/effects/Player_Blast_Motion.h"
 #include "entities/hostile/Hostile_Extras.h"
+#include "world/decoration/Armor_Stand_Blast.h"
 #include "utils/configs/Config_Camera.h"
 #include "utils/configs/Config_Capture.h"
 #include "utils/configs/Config_Effects.h"
@@ -189,7 +190,7 @@ bool Game::detonate(const glm::ivec3& center, float radius, float max_damage,Bla
     unsigned exposure=0;
     int strongest=0;
     const auto feet=m_player_ptr->get_position();
-    const bool eligible=source==Blast_Source::Stock_Queued&&m_game_mode==Game_Mode::Survival&&
+    const bool eligible=(source==Blast_Source::Stock_Queued||source==Blast_Source::Bed)&&m_game_mode==Game_Mode::Survival&&
         !m_spectator&&!m_portal_transit.landing()&&!m_world_session.transition().pending()&&
         m_player_ptr->is_alive()&&!m_player_ptr->is_riding()&&!m_player_ptr->is_flying()&&
         !m_player_ptr->is_gliding()&&Player_Blast_Motion::close_enough(feet,c,reach);
@@ -209,14 +210,26 @@ bool Game::detonate(const glm::ivec3& center, float radius, float max_damage,Bla
             motion=Player_Blast_Motion::launch(feet,c,reach,exposure,strongest,m_player_ptr->is_on_ground());
         }
     }
-    if(!m_block_interaction_ptr->explode(center,radius,*m_chunk_manager_ptr,*m_dropped_items_ptr,
-                                         m_tnt,m_falling_blocks,m_tick.current_tick()))return false;
+    Armor_Stand_Blast::Selection exposed_stands;
+    if(max_damage>0.f&&!m_armor_stands.stands().empty()&&
+       Environment_Damage::resident_block(*m_chunk_manager_ptr,center.x,center.y,center.z)){
+        exposed_stands=Armor_Stand_Blast::select(m_armor_stands,c,reach,[&](glm::ivec3 p){
+            if(p==center)return true;
+            const auto b=Environment_Damage::resident_block(*m_chunk_manager_ptr,p.x,p.y,p.z);
+            return b&&!get_block_props(*b).is_solid;
+        });
+    }
+    const bool terrain=source!=Blast_Source::Mob||game_rule(World_Game_Rules::Rule::Mob_Griefing);
+    if(!terrain&&!Environment_Damage::resident_block(*m_chunk_manager_ptr,center.x,center.y,center.z))return false;
+    if(terrain&&!m_block_interaction_ptr->explode(center,radius,*m_chunk_manager_ptr,*m_dropped_items_ptr,
+                                         m_tnt,m_falling_blocks,m_tick.current_tick(),source==Blast_Source::Bed))return false;
+    Armor_Stand_Blast::commit(m_armor_stands,exposed_stands,*m_dropped_items_ptr);
     m_audio.play(Audio::Sound::Boom,glm::vec3(center)+glm::vec3(.5f),1.f,5);
     if(m_logic.has_echo_sensors())try{
         const auto world=make_chunk_world(*m_chunk_manager_ptr);
         m_logic.notify_blast_vibration(world,center);
     }catch(const std::bad_alloc&){}
-    m_mobs.damage_in_radius(c,reach,max_damage,*m_dropped_items_ptr);
+    m_mobs.damage_in_radius(c,reach,max_damage,*m_dropped_items_ptr,false,nullptr,game_rule(World_Game_Rules::Rule::Mob_Loot),m_chunk_manager_ptr.get());
     const float d = glm::distance(m_player_ptr->get_position(), c);
     if (m_game_mode==Game_Mode::Survival && !m_spectator && d < reach) {
         const int raw=static_cast<int>(std::ceil(max_damage*(1.0f-d/reach)));

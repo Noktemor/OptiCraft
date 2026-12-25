@@ -3,6 +3,7 @@
 
 #include <glm/vec3.hpp>
 #include <optional>
+#include "audio/Precipitation_Audio.h"
 
 namespace Audio { class WorldAudio; }
 class Chunk_Manager;
@@ -21,7 +22,7 @@ public:
     };
 
     bool active() const noexcept { return m_audio_active; }
-    void invalidate_pose() noexcept { m_audio_pose_valid = false; }
+    void invalidate_pose() noexcept { m_audio_pose_valid = false;m_audio_precip.reset(); }
     bool record_at(glm::ivec3 cell) const noexcept { return m_active_record && *m_active_record == cell; }
     bool play_record(Audio::WorldAudio& audio, glm::ivec3 cell, unsigned track, glm::vec3 position);
     void stop_record_at(Audio::WorldAudio& audio, glm::ivec3 cell);
@@ -32,6 +33,7 @@ public:
               const Chunk_Manager& chunks, Mobs_Update& mobs);
 
 private:
+    Precipitation_Audio::Cache m_audio_precip;
     float m_audio_step = 0.f, m_audio_ambient_timer = 0.f, m_audio_mob_timer = 0.f;
     float m_audio_surf_timer = 0.f, m_audio_surf = 0.f, m_audio_enclosure = 0.f;
     unsigned m_audio_sequence = 0, m_audio_mob_sequence = 0;

@@ -105,7 +105,7 @@ bool internalFace(ShapeRange r,ShapeBox box,uint face) {
     return false;
 }
 // Semantic liquid ID only: foliage material is still sampled for the sprite.
-uint mediumId(uint id){return id>=182u && id<=188u ? 7u : id;}
+uint mediumId(uint id){return ((id>=182u && id<=188u)||id==1293u) ? 7u : id;}
 uint mediumAt(MiscSlot s,ivec3 p){return mediumId(blockAt(s,p));}
 bool loggedShape(uint shape,uint meta){
     return (meta&128u)!=0u&&(shape==1u||shape==2u||shape==6u||shape==7u||shape==12u);
@@ -263,8 +263,16 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
     uint meta=metaAt(s,p);
     const uint FULL=64u|(64u<<7u)|(64u<<14u);
     if(kind==K_FLORA){
-        add(job,s,slot,id,index,meta,kind,6u,0u,FULL,0u,0u,0u,0u);
-        add(job,s,slot,id,index,meta,kind,7u,0u,FULL,0u,0u,0u,0u);
+        // Bit 28 is the lowered crop-root origin, independent of material/UV.
+        uint root=0u;
+        const bool crop=(id>=62u&&id<=69u)||(id>=617u&&id<=620u)||
+            (id>=949u&&id<=956u)||(id>=1060u&&id<=1063u);
+        if(crop){
+            const uint soil=blockAt(s,p+ivec3(0,-1,0));
+            if(soil>=59u&&soil<=61u&&materials[soil].shape==38u)root=1u<<28u;
+        }
+        add(job,s,slot,id,index,meta,kind,6u|root,0u,FULL,0u,0u,0u,0u);
+        add(job,s,slot,id,index,meta,kind,7u|root,0u,FULL,0u,0u,0u,0u);
         if(mediumId(id)==id)return;
         id=mediumId(id);kind=K_LIQUID;
     }
@@ -305,7 +313,7 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                     (mat.shape==6u && (neighbor.shape==6u || neighbor.shape==8u) &&
                      (neighbor.flags&K_SHAPED)!=0u) ||
                     (mat.shape==7u && neighbor.shape==7u && (neighbor.flags&K_SHAPED)!=0u) ||
-                    (mat.shape==12u && neighbor.shape==12u && (neighbor.flags&K_SHAPED)!=0u);
+                    (mat.shape==12u && ((neighbor.shape==12u && (neighbor.flags&K_SHAPED)!=0u)||adjacent==260u||(adjacent>=784u&&adjacent<=799u)));
                 if(connects)shapeMeta|=1u<<d;
             }
         }
@@ -395,13 +403,19 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
             uint lo=8u|(h<<7u)|(8u<<14u),hi=56u|(h<<7u)|(56u<<14u);
             add(job,s,slot,liquid,index,0u,K_SHAPED,2u,lo,hi,0u,0u,0u,0u);
         }
-        if(id==424u&&meta>=1u&&meta<=14u){
-            const uint plants[14]=uint[14](9u,440u,445u,446u,441u,442u,443u,128u,129u,124u,130u,131u,132u,30u);
+        if(id==424u&&meta>=1u&&meta<=34u){
+            const uint plants[34]=uint[34](9u,440u,445u,446u,441u,442u,443u,128u,129u,124u,130u,131u,132u,30u,33u,1087u,1089u,198u,199u,192u,191u,31u,200u,444u,209u,210u,211u,212u,213u,214u,215u,216u,220u,224u);
             uint plant=plants[meta-1u];
-            const uint lo=16u|(12u<<7u)|(16u<<14u),hi=48u|(44u<<7u)|(48u<<14u);
-            const uint potted=0x04000000u|(3u<<4u); // fixed crossed sprite, top material face
-            add(job,s,slot,plant,index,0u,K_FLORA,potted|6u,lo,hi,0u,0u,0u,0u);
-            add(job,s,slot,plant,index,0u,K_FLORA,potted|7u,lo,hi,0u,0u,0u,0u);
+            if(plant==191u){
+                const uint lo=24u|(12u<<7u)|(24u<<14u),hi=40u|(44u<<7u)|(40u<<14u);
+                for(uint face=0u;face<6u;++face)
+                    add(job,s,slot,plant,index,0u,K_SHAPED,face,lo,hi,0u,0u,0u,0u);
+            }else{
+                const uint lo=16u|(12u<<7u)|(16u<<14u),hi=48u|(44u<<7u)|(48u<<14u);
+                const uint potted=0x04000000u|(3u<<4u); // fixed crossed sprite, top material face
+                add(job,s,slot,plant,index,0u,K_FLORA,potted|6u,lo,hi,0u,0u,0u,0u);
+                add(job,s,slot,plant,index,0u,K_FLORA,potted|7u,lo,hi,0u,0u,0u,0u);
+            }
         }
         bool fullDoor=false;
         if(mat.shape==9u){
@@ -418,10 +432,28 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
             for(uint face=0u;face<6u;face++){
                 if(internalFace(r,box,face))continue;
                 uint axis=face>>1u;
+                // Cutout ladder only has the two broad wall-facing sides.
+                if(mat.shape==13u&&axis!=((meta&1u)!=0u?0u:2u))continue;
                 bool positive=(face&1u)==0u;
                 uint border=positive?coord(box.hi,axis):coord(box.lo,axis);
-                if(!fullDoor&&((positive && border==64u)||(!positive && border==0u))){
+                const bool boundary=(positive&&border==64u)||(!positive&&border==0u);
+                if(!fullDoor&&boundary){
                     if(!exposed(s,p,id,face,kind))continue;
+                }
+                if(mat.shape==12u&&boundary){
+                    const ivec3 n=p+DIRS[face];const uint nid=blockAt(s,n);
+                    const Material nm=materials[nid];
+                    const bool np=nm.shape==12u&&(nm.flags&K_SHAPED)!=0u;
+                    const bool ng=nid==260u||(nid>=784u&&nid<=799u);
+                    if(axis!=1u&&(np||ng))continue;
+                    if(axis==1u&&np){
+                        if(b==0u)continue;
+                        const ivec3 d=coord(box.lo,0u)==0u?ivec3(-1,0,0):coord(box.hi,0u)==64u?ivec3(1,0,0):
+                            coord(box.lo,2u)==0u?ivec3(0,0,-1):ivec3(0,0,1);
+                        const uint nid2=blockAt(s,n+d);const Material nm2=materials[nid2];
+                        if((nm2.flags&K_OCCLUDES)!=0u||(nm2.shape==12u&&(nm2.flags&K_SHAPED)!=0u)||
+                            nid2==260u||(nid2>=784u&&nid2<=799u))continue;
+                    }
                 }
                 // Bits 4..6 carry a material face + 1 for shaped components.
                 // The physical face remains in bits 0..3.
@@ -433,7 +465,9 @@ void meshCell(uint job, uint slot, MiscSlot s, uint index) {
                 add(job,s,slot,id,index,meta,kind,face|(materialFace<<4u)|fullHeight,box.lo,box.hi,0u,0u,0u,0u);
             }
         }
-    }else if(kind==K_LIQUID){
+        if(mediumId(id)!=id){id=mediumId(id);kind=K_LIQUID;}
+    }
+    if(kind==K_LIQUID){
         // Deep, fully enclosed water does not need 25 neighbourhood samples.
         uint visible=0u;
         for(uint face=0u;face<6u;face++)

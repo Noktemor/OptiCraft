@@ -57,4 +57,22 @@ int main(){
     auto b=calls;
     sampler.update(true,eye,18,0,[](int,int,int,int)->std::optional<Floor>{return std::nullopt;},snapshot);
     assert(snapshot.empty()&&calls==b);
+    // Snow uses the same captured roof and never emits a water impact.
+    Capture winter;std::vector<Column> snow;
+    for(unsigned tick=0;tick<15;++tick)winter.update(true,{2,72,4},42,tick,
+        [](int,int,int lo,int)->std::optional<Floor>{return Floor{lo+7,true,true};},snow);
+    assert(snow.size()==span);
+    for(const auto& c:snow)assert(c.snow&&c.floor==69);
+    unsigned flakes=0;
+    weather(snow,{2,72,4},.8,1.f,[&](const Drop& d){
+        assert(d.snow&&d.top.y>d.bottom.y&&d.top.y-d.bottom.y<.09f);
+        assert(d.bottom.y>=69.f&&d.top.y<=85.f&&d.width<.05f);
+        ++flakes;
+    },[](const Splash&){assert(false);});
+    assert(flakes>300&&flakes<=span*11);
+    struct Vertex{float x,y,z,u,v,nx,ny,nz,light;};
+    std::vector<Vertex> mesh;
+    append_mesh(mesh,snow,{2,72,4},{1,0,0},.8,1.f);
+    assert(mesh.size()==flakes*6);
+    for(auto v:mesh)assert(v.light==262.f);
 }

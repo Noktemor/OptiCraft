@@ -1,3 +1,4 @@
+#include "entities/effects/Critical_Hit.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -6,6 +7,7 @@
 #define OPTICRAFT_PLAYER_H
 
 
+#include "entities/player/Peaceful_Recovery.h"
 #include "utils/configs/Config_Physics.h"
 #include "utils/profiling/Orgasm_Route.h"
 #include "utils/configs/Config_Player.h"
@@ -15,12 +17,14 @@
 #include "physics/Liquid_Physics.h"
 #include "entities/effects/Status_Effects.h"
 #include "entities/player/Absorption_Buffer.h"
+#include "entities/player/Player_Vitals.h"
 
 class Player {
 private:
     Orgasm_Trace::Route m_test_route;
     glm::vec3 m_position;
     glm::vec3 m_velocity;
+    glm::vec2 m_ground_motion{};
     glm::vec3 m_size; // Ширина, высота, глубина
 
     bool m_on_ground;
@@ -73,6 +77,7 @@ private:
     float m_saturation = Config::player_initial_saturation;
     float m_exhaustion = 0.0f;
     float m_hunger_regen_timer = 0.0f;
+    Peaceful_Recovery::State m_peaceful_recovery;
     float m_heal_fraction = 0.0f;   // дробная часть лечения от быстрого восстановления (HP целые)
     float m_starvation_timer = 0.0f;
     bool m_hunger_enabled = false;
@@ -83,7 +88,8 @@ private:
     Liquid_Physics::Breath m_breath;
     bool m_head_underwater = false;
     bool m_in_liquid = false;
-    void tick_breath(float delta_time, bool head_in_liquid);
+    bool m_attack_free_fall=false;
+    void tick_breath(float delta_time, bool head_in_liquid,bool head_resident);
 
     // Импульс от инструментов (см. apply_impulse): горизонтальная скорость, которая затухает со временем.
     // Прибавляется к движению каждый кадр, останавливается о стену.
@@ -95,6 +101,8 @@ private:
     // дистанцию падения к моменту приземления. Урон применяется только если m_fall_damage_enabled
     // (включается извне для Survival — см. set_fall_damage_enabled).
     bool m_fall_damage_enabled = false;
+    bool m_cactus_collision=false;
+    float m_cactus_cooldown=0.f;
     int m_feather_falling_level = 0;
     int m_tide_tread_level = 0;
     int m_deep_breath_level = 0;
@@ -124,6 +132,8 @@ public:
 
     // Обновление
     void update(float delta_time, const Chunk_Manager& chunk_manager);
+    bool cactus_pulse(float dt,const Chunk_Manager& chunks,bool enabled,bool sample_resting);
+    void reset_cactus_contact(){m_cactus_collision=false;m_cactus_cooldown=0.f;}
     void set_movement_input(const Input_Manager::Move_Input& input,
                             const glm::vec3& view_forward,
                             const glm::vec3& view_right);
@@ -131,7 +141,7 @@ public:
     // Полёт
     void toggle_flying() { set_flying(!m_is_flying); }
     // Выключение полёта снимает и noclip.
-    void set_flying(bool flying) { close_airfoil(); m_is_flying = flying; m_velocity = glm::vec3(0.0f);
+    void set_flying(bool flying) { close_airfoil(); m_is_flying = flying; m_velocity = glm::vec3(0.0f); m_ground_motion={};
         m_blast_motion={}; if (!flying) m_noclip = false; }
     bool is_flying() const { return m_is_flying; }
     bool is_gliding() const {return m_airfoil_open;}
@@ -192,12 +202,22 @@ public:
     // переводит истощение в потерю насыщения/еды, лечит при сытости и бьёт при полном голоде.
     void set_hunger_enabled(bool enabled) { m_hunger_enabled = enabled; }
     bool is_hunger_enabled() const { return m_hunger_enabled; }
-    void update_hunger(float delta_time);
+    void update_hunger(float delta_time,int difficulty=1,bool natural_regeneration=true);
     // Истощение копится от действий (ходьба, прыжок, добыча, удар...). В Creative игнорируется.
     void add_exhaustion(float amount);
     int get_food_level() const { return m_food_level; }
     int get_max_food() const { return Config::player_max_food; }
     float get_saturation() const { return m_saturation; }
+    Player_Vitals::State vitals_snapshot() const noexcept {
+        return {m_health,m_food_level,m_saturation,m_exhaustion,m_hunger_regen_timer,m_heal_fraction,m_starvation_timer,m_breath.air,m_breath.drown_timer};
+    }
+    bool restore_vitals(const Player_Vitals::State& s) noexcept {
+        if(!Player_Vitals::valid(s)||s.health>m_max_health)return false;
+        m_health=s.health;m_food_level=s.food;m_saturation=s.saturation;m_exhaustion=s.exhaustion;
+        m_hunger_regen_timer=s.regen_timer;m_heal_fraction=s.heal_fraction;m_starvation_timer=s.starvation_timer;
+        m_breath.air=s.air;m_breath.drown_timer=s.drown_timer;m_peaceful_recovery.reset();
+        return true;
+    }
     // Есть только пока не сыт (как в Minecraft): при полной еде ПКМ с едой ничего не делает.
     bool can_eat() const { return m_food_level < Config::player_max_food; }
     // Съеденный предмет: +очки еды (до максимума) и +насыщение (не выше текущей еды).
@@ -213,7 +233,7 @@ public:
     // чтобы не получить урон за падение, случившееся ещё в Creative/полёте.
     void reset_fall_tracking() { m_fall_start_height = m_position.y; }
     // Гасит текущую скорость — нужно после телепорта, чтобы игрок не "долетел" со старым импульсом.
-    void reset_velocity() { close_airfoil(); m_velocity = glm::vec3(0.0f); m_impulse = glm::vec3(0.0f); m_blast_motion={}; }
+    void reset_velocity() { close_airfoil(); m_velocity = glm::vec3(0.0f); m_ground_motion={}; m_impulse = glm::vec3(0.0f); m_blast_motion={}; }
 
     // Импульс от инструмента: direction — направление (нормализуется), speed — блоков/с.
     // Горизонталь уходит в m_impulse и затухает; вертикаль даётся сразу скоростью прыжка.
@@ -231,6 +251,10 @@ public:
     bool is_head_underwater() const { return m_head_underwater; }
     // Тело в жидкости (центр) — для HUD и физики.
     bool is_in_liquid() const { return m_in_liquid; }
+    bool falling_for_critical_hit() const noexcept {
+        return Critical_Hit::descent(m_on_ground,m_attack_free_fall&&!m_is_flying&&!m_airfoil_open&&!m_is_riding,
+                                    m_velocity.y,m_fall_start_height-m_position.y);
+    }
 
     // Смерть: полное восстановление здоровья и телепорт в заданную точку (точка спавна мира).
     void respawn(const glm::vec3& position);
@@ -241,7 +265,7 @@ public:
 
     // Геттеры/Сеттеры
     const glm::vec3& get_position() const { return m_position; }
-    void set_position(const glm::vec3& pos) { m_position = pos; }
+    void set_position(const glm::vec3& pos) { m_position = pos; m_cactus_collision=false; m_ground_motion={}; }
     float get_eye_height() const { return m_eye_height; }
     float get_height() const { return m_size.y; }
     bool is_on_ground() const { return m_on_ground; }

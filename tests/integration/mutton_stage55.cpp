@@ -1,3 +1,4 @@
+#include "utils/configs/Config_Player.h"
 #include "core/game/Hud_Item_Slot.h"
 #include "entities/player/Player.h"
 #include "mobs/Mobs_Update.h"

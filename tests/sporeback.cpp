@@ -1,3 +1,4 @@
+#include "Pet_Save_Test_Registry.h"
 #include "mobs/Fauna_Spawn_Rules.h"
 #include "mobs/Pet_Save.h"
 #include "mobs/Sporeback_Forage.h"
@@ -7,8 +8,8 @@
 #include <iostream>
 int main(){
     using K=Aquatic::Kind;
-    static_assert(unsigned(K::CrestedWhistler)==13&&unsigned(K::Sporeback)==14&&unsigned(K::Count)==15);
-    static_assert(Wild_Mob_Save::fauna_kind_count==15);
+    static_assert(unsigned(K::CrestedWhistler)==13&&unsigned(K::Sporeback)==14&&unsigned(K::Bat)==15&&unsigned(K::Llama)==16&&unsigned(K::Count)==17);
+    static_assert(Wild_Mob_Save::fauna_kind_count==17);
     constexpr auto kind=K::Sporeback;
     for(unsigned i=0;i<unsigned(Biome_Id::Count);++i){
         const auto b=static_cast<Biome_Id>(i);
@@ -25,7 +26,7 @@ int main(){
     Wild_Mob_Save::Record revived;
     assert(Wild_Mob_Save::read(io,revived));
     assert(revived.kind==14 && revived.hp==7 && revived.position==spore.position && revived.custom_name=="Moss");
-    spore.kind=15;assert(!Wild_Mob_Save::valid(spore));
+    spore.kind=15;assert(Wild_Mob_Save::valid(spore));spore.kind=16;assert(Wild_Mob_Save::valid(spore));spore.kind=17;assert(!Wild_Mob_Save::valid(spore));
     std::stringstream pet("14 0 64 0 3 0 0 0 0");Pet_Save::Record p;
     assert(!Pet_Save::read(pet,p));
     const glm::vec3 grazer(-3.5f,64.f,2.5f);

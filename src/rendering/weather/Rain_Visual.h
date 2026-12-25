@@ -9,10 +9,11 @@
 #include <vector>
 
 namespace Rain_Visual {
-struct Floor {int height{};bool solid{};};
+struct Floor {int height{};bool solid{};bool snow{};};
 struct Column {
     int x{}, z{}, floor{}, top{};
     bool solid{};
+    bool snow{};
 };
 constexpr int side=9;
 constexpr int span=side*side;
@@ -66,7 +67,7 @@ public:
             const int ix=gx+dx,iz=gz+dz;
             const auto& c=cache_[slot(ix)+slot(iz)*side];
             if(c.x==ix*2&&c.z==iz*2&&c.band==band&&c.floor&&c.floor->height<band+12)
-                output.push_back({c.x,c.z,c.floor->height,band+13,c.floor->solid});
+                output.push_back({c.x,c.z,c.floor->height,band+13,c.floor->solid,c.floor->snow});
         }
     }
 };
@@ -75,7 +76,7 @@ inline uint32_t hash(uint32_t v) noexcept {
 }
 inline float unit(uint32_t v) noexcept {return float(hash(v)&65535u)/65536.0f;}
 
-struct Drop {glm::vec3 bottom,top;float width,alpha;};
+struct Drop {glm::vec3 bottom,top;float width,alpha;bool snow{};};
 struct Splash {glm::vec3 center;float age,angle,alpha;};
 
 template<class Emit,class Impact>
@@ -90,6 +91,26 @@ void weather(const std::vector<Column>& columns,glm::vec3 eye,double time,float 
         const float spanY=float(c.top-c.floor);
         const float distance_fade=std::clamp((145.f-d2)/69.f,0.f,1.f);
         const float brightness=.30f+.41f*daylight;
+        if(c.snow){
+            // Original voxel flakes, slow vertical drift and independent
+            // horizontal sway. Same finite column/vertex budget as rain.
+            for(unsigned i=0;i<11;++i){
+                const uint32_t key=seed+i*70189u;
+                const float speed=.85f+.90f*unit(key+127u);
+                const double phase=double(unit(key+554u))*19.0+double(i)*4.21-time*speed;
+                const float y=float(phase-std::floor(phase/spanY)*spanY)+float(c.floor);
+                const float sway=.15f*std::sin(float(time*.8+double(unit(key+271u))*6.2831853));
+                const float x=p.x+(unit(key+271u)-.5f)*.71f+sway;
+                const float z=p.y+(unit(key+887u)-.5f)*.71f+.08f*std::sin(float(time*.67+double(i)));
+                const float width=.023f+.020f*unit(key+331u);
+                const float high=std::min(float(c.top),y+2.f*width);
+                const float a=(.40f+.35f*daylight)*distance_fade*std::clamp((float(c.top)-y)/.4f,0.f,1.f);
+                const glm::vec3 delta(x-eye.x,y-eye.y,z-eye.z);
+                if(high-y<.02f||glm::dot(delta,delta)<1.44f||a<.02f)continue;
+                emit(Drop{{x,y,z},{x,high,z},width,a,true});
+            }
+            continue; // snow never makes liquid splash arcs
+        }
         bool splashed=false;
         for(unsigned i=0;i<drops_per_column;++i){
             const uint32_t key=seed+i*70189u;
@@ -133,7 +154,8 @@ void append_mesh(std::vector<Vertex>& mesh,const std::vector<Column>& columns,
     };
     weather(columns,eye,time,daylight,[&](const Drop& d){
         const glm::vec3 r=cameraRight*d.width;
-        quad(d.bottom-r,d.bottom+r,d.top+r*.32f,d.top-r*.32f,d.alpha,260.f);
+        if(d.snow)quad(d.bottom-r,d.bottom+r,d.top+r,d.top-r,d.alpha,262.f);
+        else quad(d.bottom-r,d.bottom+r,d.top+r*.32f,d.top-r*.32f,d.alpha,260.f);
     },[&](const Splash& s){
         // Four original pixel droplets in a short expanding arc, not a decal.
         const glm::vec3 dx=cameraRight*.026f;

@@ -7,6 +7,7 @@
 #include "entities/player/Inventory.h"
 #include "mobs/Mobs_Update.h"
 #include "mobs/village/Village_System.h"
+#include "mobs/village/Village_Offer_Value.h"
 #include "mobs/village/Villager_Curse.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "world/chunks/Chunk_Manager.h"
@@ -112,30 +113,50 @@ static void exercise(Chunk_Manager& w,const fs::path& p){
     const auto zombie=B::Zombie_Spawn_Egg;
     {
         Mobs_Update skeleton;spawn(skeleton,B::Skeleton_Spawn_Egg,behind);
-        ck(skeleton.zombies_contact_villagers(v,w,first)==0&&lookup(v,first_id).health==1.f,"skeleton cannot curse");
+        ck(skeleton.zombies_contact_villagers(v,w,first,2)==0&&lookup(v,first_id).health==1.f,"skeleton cannot curse");
         Mobs_Update higher;spawn(higher,zombie,behind+glm::vec3(0,5,0));
-        ck(higher.zombies_contact_villagers(v,w,first)==0&&lookup(v,first_id).health==1.f,"different floor cannot curse");
+        ck(higher.zombies_contact_villagers(v,w,first,2)==0&&lookup(v,first_id).health==1.f,"different floor cannot curse");
         Village_System golem;golem.deserialize("VILLAGE_1 100\nG 88 8.5 8 8.5 8.5 8 8.5 100 \"\"\n");
         Mobs_Update near_golem;spawn(near_golem,zombie,behind);
         const auto before=golem.serialize();
-        ck(golem.golem_count()==1&&near_golem.zombies_contact_villagers(golem,w,first)==0&&
+        ck(golem.golem_count()==1&&near_golem.zombies_contact_villagers(golem,w,first,2)==0&&
            golem.serialize()==before,"golem cannot be cursed");
     }
     Mobs_Update mobs;spawn(mobs,zombie,behind);
     for(int y=8;y<=10;++y)ck(w.set_block_world(8,y,7,B::Stone),"author opaque wall");
-    ck(mobs.zombies_contact_villagers(v,w,first)==0&&!cursed(v,first_id)&&lookup(v,first_id).health==1.f,
+    ck(mobs.zombies_contact_villagers(v,w,first,2)==0&&!cursed(v,first_id)&&lookup(v,first_id).health==1.f,
        "opaque wall blocks resident contact");
     for(int y=8;y<=10;++y)ck(w.set_block_world(8,y,7,B::Air),"remove opaque wall");
-    ck(mobs.zombies_contact_villagers(v,w,first)==1&&v.resident_count()==2&&cursed(v,first_id)&&
+    ck(mobs.zombies_contact_villagers(v,w,first,2)==1&&v.resident_count()==2&&cursed(v,first_id)&&
        !cursed(v,second_id)&&!v.trade_open(),"same resident changes state; old trade revoked");
     ck(lookup(v,first_id).profession==int(P::Surveyor)&&lookup(v,first_id).health==14.f,"stable profession and reset health survive curse");
     Village_System cooldown_target;
     cooldown_target.deserialize("VILLAGE_1 100\n"+row(first_id,first,P::Surveyor,{12,8,12}));
-    ck(mobs.zombies_contact_villagers(cooldown_target,w,first)==0&&lookup(cooldown_target,first_id).health==20.f,
+    ck(mobs.zombies_contact_villagers(cooldown_target,w,first,2)==0&&lookup(cooldown_target,first_id).health==20.f,
        "same zombie cannot damage a second eligible target during its active cooldown");
     Mobs_Update different;spawn(different,zombie,behind);
-    ck(different.zombies_contact_villagers(cooldown_target,w,first)==0&&lookup(cooldown_target,first_id).health<20.f,
+    ck(different.zombies_contact_villagers(cooldown_target,w,first,2)==0&&lookup(cooldown_target,first_id).health<20.f,
        "same contact geometry valid for a fresh zombie; first cooldown was per attacker");
+    // Actual attacks through the existing mob owner on all three difficulties.
+    unsigned normal_turned=0;
+    for(int difficulty=0;difficulty<=2;++difficulty){
+        const int trials=difficulty==1?80:4;
+        for(int i=0;i<trials;++i){
+            Village_System other;other.deserialize(config);
+            Mobs_Update attacker;spawn(attacker,zombie,behind);
+            const auto turned=attacker.zombies_contact_villagers(other,w,first,difficulty);
+            if(difficulty==0)ck(turned==0,"easy never infects");
+            if(difficulty==2)ck(turned==1,"hard always infects");
+            if(difficulty==1)normal_turned+=turned;
+            if(turned)ck(cursed(other,first_id)&&lookup(other,first_id).profession==int(P::Surveyor),"turned keeps role");
+            else ck(other.serialize().find("R 41 ")==std::string::npos,"dead resident not saved");
+            ck(other.serialize().find("R 74 ")!=std::string::npos,"other resident preserved");
+            ck(attacker.zombies_contact_villagers(other,w,first,difficulty)==0,"no second decision after lethal strike");
+            attacker.shutdown();
+        }
+    }
+    ck(normal_turned>=25&&normal_turned<=55,"normal approximately half");
+    std::cout<<"PASS easy 0/4, normal "<<normal_turned<<"/80, hard 4/4 actual lethal strikes\n";
     std::cout<<"PASS production zombie owner: lethal turn in place, id/job, independent cooldown, wall/floor/skeleton/golem controls\n";
     write_save(v,p/"cursed.txt");Village_System active;read_save(active,p/"cursed.txt");
     ck(cursed(active,first_id)&&lookup(active,first_id).profession==int(P::Surveyor),"legacy-compatible cursed save reopened");
@@ -200,8 +221,15 @@ static void exercise(Chunk_Manager& w,const fs::path& p){
     aim(healthy,lookup(healthy,first_id).position);
     ck(!healthy.aim_is_cursed()&&healthy.interact(true,false,first,{},true,feedback)&&healthy.trade_open()&&healthy.trader()->id==first_id,
        "same qualified trade reopened on reload");
-    ck(saved_bag.try_add_stack_exact({B::Paper,20})&&healthy.trade(0,saved_bag,feedback)&&!saved_bag.has_resource(B::Paper),
-       "real original paper surveyor trade commits");
+    ck(healthy.trader()->reputation.score()==125,"actual paid cure grants major and minor positive gossip");
+    unsigned slot=0;for(;slot<2;++slot)if(Village::offer_at(P::Surveyor,slot,healthy.trader()->stock.key).cost==int(B::Paper))break;
+    if(slot==2)slot=0;
+    const auto offer=Village::offer_value(P::Surveyor,slot,healthy.trader()->stock.key);
+    const int cost=healthy.trader()->stock.price(slot,offer.offer,max_stack_for(B(offer.offer.cost)),
+        healthy.trader()->reputation.special_price(offer.offer.cost_count,offer.offer.price_multiplier));
+    ck(cost<=offer.offer.cost_count&&saved_bag.try_add_stack_exact({B(offer.offer.cost),cost})&&healthy.trade(slot,saved_bag,feedback),
+       "real cured resident trades at discounted price");
+    ck(healthy.trader()->reputation.score()==127,"exact trade gossip added to cure gratitude");
     ck(saved_bag.has_resource(B::Golden_Apple,2)&&!saved_bag.has_resource(B::Golden_Apple,3)&&!cursed(healthy,first_id),
        "remaining apples unchanged only one consumed");
     std::cout<<"PASS timed Weakness + exactly one plain apple, save/reopen with 12.5 s remaining, one recovery, original trade\n";

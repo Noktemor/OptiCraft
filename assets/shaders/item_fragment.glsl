@@ -1,4 +1,5 @@
 #version 330 core
+uniform vec3 material_tint;
 // Выпавшие предметы: тот же атлас и то же освещение, что у блоков (см. fragment.glsl),
 // плюс отсечение прозрачных пикселей — плоские спрайты (мясо, уголь) не имеют сплошного фона.
 out vec4 FragColor;
@@ -159,6 +160,9 @@ void main() {
     if(!chart && BlockLight>263.5 && BlockLight<264.5){
         FragColor=caveDust(TexCoord,Normal.xy);return;
     }
+    if(!chart && BlockLight>261.5 && BlockLight<262.5){
+        FragColor=vec4(.94,.96,1.0,TexCoord.x);return;
+    }
     if(!chart && BlockLight>257.0){
         float t=clamp(TexCoord.y,0.0,1.0);
         bool impact=BlockLight>260.5;
@@ -178,6 +182,7 @@ void main() {
         uint rgb=texelFetch(wallMaps,ivec2(slot%16,slot/16)*48+at,0).r;
         tex_color=vec4(vec3(float((rgb>>16u)&255u),float((rgb>>8u)&255u),float(rgb&255u))/255.0,1.0);
     }else tex_color=texture(textureAtlas,TexCoord);
+    tex_color.rgb*=material_tint;
     if (tex_color.a < 0.1) discard;
     // Light >255 is reserved for emissive dynamic sprites, not voxel light.
     if (!chart && BlockLight > 255.5) {

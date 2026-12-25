@@ -78,6 +78,16 @@ int main()try{
     inv.set_mode(Game_Mode::Creative);*hand={B::Shears,1};aim(creative,8.5f);
     ck(creative.use_snow_guardian_shears(inv,false,drops,feedback)==R::Removed&&hand->damage==0&&
        state(creative,45)==3&&drops.get_items().size()==3&&feedback=="Маска снежного стража снята.","creative mask has no wear and Russian localized");
+    Village_System dispenser;dispenser.deserialize(legacy);Dropped_Item_Manager physical;
+    using D=Village_System::Dispenser_Mask_Result;
+    Item_Stack tool{B::Shears,1};
+    ck(dispenser.shear_snow_guardian_at_dispenser({14,8,8},tool,physical)==D::No_Target&&tool.damage==0,"iron dispenser control");
+    ck(dispenser.shear_snow_guardian_at_dispenser({20,8,8},tool,physical)==D::No_Target&&tool.damage==0,"unmasked dispenser control");
+    ck(dispenser.shear_snow_guardian_at_dispenser({8,8,8},tool,physical)==D::Applied&&tool.damage==1&&state(dispenser,41)==3,"one real mask and wear");
+    ck(dispenser.shear_snow_guardian_at_dispenser({8,8,8},tool,physical)==D::No_Target&&tool.damage==1&&physical.get_items().size()==1,"no repeat");
+    tool.damage=effective_max_durability(tool)-1;
+    ck(dispenser.shear_snow_guardian_at_dispenser({26,8,8},tool,physical)==D::Applied&&tool.is_empty()&&state(dispenser,44)==3&&physical.get_items().size()==2,"last durability still publishes");
+    std::cout<<"PASS automatic mask owner, iron and duplicate controls, tool break and exact drop.\n";
     std::cout<<"PASS production owner: model ray, one worn shears, one carved mask, current state, repeated click, iron exclusion, save/reopen, last-durability break and creative behavior\n";
     return 0;
 }catch(const std::exception& ex){std::cerr<<"FAIL "<<ex.what()<<"\n";return 1;}

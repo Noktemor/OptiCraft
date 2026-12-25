@@ -20,6 +20,7 @@ template<class Vertex> struct ItemQuadIndexPlan {
             std::bit_cast<uint32_t>(v.x),std::bit_cast<uint32_t>(v.y),std::bit_cast<uint32_t>(v.z),
             std::bit_cast<uint32_t>(v.u),std::bit_cast<uint32_t>(v.v),std::bit_cast<uint32_t>(v.nx),
             std::bit_cast<uint32_t>(v.ny),std::bit_cast<uint32_t>(v.nz),std::bit_cast<uint32_t>(v.light)};};
+        if constexpr(requires {a.pigment;})if(a.pigment!=b.pigment)return false;
         return bits(a)==bits(b);
     }
     // Source must not alias this plan's storage.

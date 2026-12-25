@@ -28,6 +28,7 @@ constexpr const char* k_options_path = "options.txt";
 void Game::load_options() {
     std::ifstream file(k_options_path);
     m_options.read(file, m_audio, *m_input_ptr, m_minimap);
+    m_active_difficulty.store(m_options.difficulty.load(std::memory_order_relaxed),std::memory_order_relaxed);
     Hud::set_gui_scale_setting(m_options.gui_scale_setting);
     if (m_window_ptr->has_opengl()) apply_opengl_options();
     apply_graphics_settings();

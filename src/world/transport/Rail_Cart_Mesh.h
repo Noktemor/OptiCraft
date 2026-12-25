@@ -62,6 +62,12 @@ inline void append(std::vector<Chunk_Vertex>& out,const Rail_Cart_Visual& cart,f
     box({.36f,.13f,-.48f},{.45f,.52f,.48f},iron);
     box({-.36f,.13f,-.48f},{.36f,.52f,-.38f},iron);
     box({-.36f,.13f,.38f},{.36f,.52f,.48f},iron);
+    if(cart.blast){
+        const auto& block=get_block_props(Block_Types::Dynamite);
+        const auto flash=get_block_props(Block_Types::Snow_Block).uv_top;
+        box({-.31f,.14f,-.32f},{.31f,.73f,.32f},cart.blast_flash?flash:block.uv_side);
+        box({-.312f,.73f,-.322f},{.312f,.755f,.322f},cart.blast_flash?flash:block.uv_top);
+    }
     if(cart.engine){
         const auto& furnace=get_block_props(Block_Types::Furnace);
         box({-.30f,.14f,-.31f},{.30f,.68f,.31f},furnace.uv_side);

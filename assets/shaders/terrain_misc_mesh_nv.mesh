@@ -114,6 +114,7 @@ void main() {
             // Flora is represented by the two crossed planes (face values 6 and 7).
             const float px = face == 7u ? (1.0 - fu) : fu;
             p += potted ? vec3(.25,.1875,.25)+.5*vec3(px,fv,fu) : vec3(px,fv,fu);
+            if(!potted&&(rec.z&4u)!=0u)p.y-=.0625;
             if (!potted && fv > 0.5) {
                 p.xz += meadowGust(base,cameraPosition,cloudFrame.x);
             }

@@ -1,5 +1,6 @@
 #include "core/game/Thunderstorm.h"
 #include "world/blocks/Torch_Flame.h"
+#include "world/structures/Beacon_Beam.h"
 #include "rendering/weather/Rain_Visual.h"
 #include "rendering/Cave_Dust.h"
 #include "rendering/Cave_Drips.h"
@@ -53,6 +54,7 @@ struct Game_Player_Frame_Status {
     float air = 0, max_air = 0, night_vision_floor = 0;
     int xp_level = 0;
     float xp_progress = 0;
+    float horse_jump_charge = -1.f; // negative when not mounted on a tamed equine
     std::uint16_t selected_block = 0, use_item = 0;
     int selected_index = 0, use_slot = -1;
     float bow_charge = 0, drink_progress = 0;
@@ -144,7 +146,7 @@ struct Game_Frame_View {
     std::vector<Item_Frame_Visual> item_frames;
     std::vector<Wall_Map_Visual::Tile_Ptr> wall_map_tiles;
     std::vector<Sign_Text::Visual> sign_text;
-    std::vector<glm::ivec3> active_beacons;
+    std::vector<Beacon_Beam::Segment> active_beacons;
     std::vector<Torch_Flame::Emitter> torch_flames;
     Festival_Light::Frame festival_lights;
     std::optional<Thunderstorm::Visual> lightning;

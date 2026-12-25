@@ -153,6 +153,8 @@ WG_LAYER_CONST uint B_Warm_Ocean=36u;
 WG_LAYER_CONST uint M_Cloud_Stone=48u;
 WG_LAYER_CONST uint M_Dirt=2u;
 WG_LAYER_CONST uint M_Grass=1u;
+WG_LAYER_CONST uint M_Mycelium=1287u;
+WG_LAYER_CONST uint M_Coarse_Dirt=1289u,M_Podzol=1290u;
 WG_LAYER_CONST uint M_Gravel=13u;
 WG_LAYER_CONST uint M_Ice=49u;
 WG_LAYER_CONST uint M_Mud=46u;
@@ -285,8 +287,9 @@ uint surfaceBlockForRoll(Terrain column,uint biome,int chance) {
         case B_Beech_Forest:
         case B_Aspen_Grove:
         case B_Temperate_Rainforest:
-        case B_Mushroom_Fields:
             return M_Grass;
+        case B_Mushroom_Fields:
+            return M_Mycelium;
         case B_Steppe:
         case B_Savanna:
         case B_Shrubland:
@@ -300,8 +303,16 @@ uint surfaceBlockForRoll(Terrain column,uint biome,int chance) {
             return M_Grass;
     }
 }
+uint soilCoverForSite(uint material,uint biome,int world_x,int world_z) {
+    if(material!=M_Grass)return material;
+    if(biome!=B_Taiga&&biome!=B_Steppe&&biome!=B_Savanna&&biome!=B_Shrubland)return material;
+    // Globally aligned eight-block patches, including negative coordinates.
+    const int soilRoll=surfaceRoll(world_x&~7,world_z&~7,seed^0x77ab19u);
+    if(biome==B_Taiga)return soilRoll<34?M_Podzol:material;
+    return soilRoll<30?M_Coarse_Dirt:material;
+}
 uint surfaceBlock(Terrain column,uint biome,int world_x,int world_z) {
-    return surfaceBlockForRoll(column,biome,surfaceRoll(world_x, world_z, seed));
+    return soilCoverForSite(surfaceBlockForRoll(column,biome,surfaceRoll(world_x,world_z,seed)),biome,world_x,world_z);
 }
 uint mantleBlock(Terrain column,uint biome) {
     switch (biome) {

@@ -110,7 +110,7 @@ public:
     // logical world clock tick. Do not use for other simulation callbacks.
     class Input_Edit_Scope {
         bool& flag; const bool previous;
-        explicit Input_Edit_Scope(bool& f):flag(f),previous(f){flag=true;}
+        explicit Input_Edit_Scope(bool& f,bool before_tick=true):flag(f),previous(f){flag=before_tick;}
         friend class Logic_Manager;
     public:
         ~Input_Edit_Scope(){flag=previous;}
@@ -177,6 +177,10 @@ public:
     bool apply_player_repeater_edit(const World_Access& world,glm::ivec3 pos,uint8_t meta,
                                     const std::function<bool()>& commit);
     // Найти узлы в кубе вокруг center (радиус radius) и запомнить их. Дорого: вызывать раз в секунду.
+    // The chunk owner supplies authoritative cells before resident publication.
+    // Registers only positions; no gameplay action is performed until step().
+    static bool arrival_candidate(Block_Types type);
+    void discover_resident_block(glm::ivec3 p,Block_Types type,uint8_t meta);
     void discover(const World_Access& world, glm::ivec3 center, int radius);
     void discover_slice(const World_Access& world, glm::ivec3 center, int radius, int first_y, int last_y);
     // Накопить время и выполнить нужное число медно-тиков.
@@ -240,8 +244,11 @@ public:
                               std::optional<Previous_Block> previous={});
     // Command writes use normal world callbacks. Additional command timing
     // is published only after the world actually accepts the write.
+    // A server tick-function edit occurs after clock advance, unlike a
+    // player's Input phase. Replay both explicitly rather than shifting observations.
+    enum class Command_Edit_Phase {Owner_Input,Tick_Function};
     bool apply_command_edit(const World_Access& world,glm::ivec3 pos,Block_Types type,
-                            const std::function<bool()>& commit);
+                            const std::function<bool()>& commit,Command_Edit_Phase phase=Command_Edit_Phase::Owner_Input);
     // In-tick owner, before this tick's diode processing.
     void notify_chest_signal(const World_Access& world,glm::ivec3 chest);
     // Committed UI inventory edit between completed simulation ticks.

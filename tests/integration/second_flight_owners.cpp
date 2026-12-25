@@ -204,7 +204,7 @@ int main(int argc,char** argv){
         assert(chunks.set_block_meta_world(9,9,8,0));
         assert(shoot(virtual_pin,plain,Arrow_Recovery::No_Item,Source::Player,1,mouth));
         assert(next_hit(virtual_pin).button_anchor&&virtual_pin.size()==1);
-        virtual_pin.update(Config::dropped_item_lifetime+.1f,chunks,{9.5f,9.f,8.5f},1.8f,&pc,{});
+        virtual_pin.update(Config::dropped_projectile_lifetime+.1f,chunks,{9.5f,9.f,8.5f},1.8f,&pc,{});
         assert(virtual_pin.size()==0&&!pc.has_resource(plain));
         assert(shoot(virtual_pin,plain,Arrow_Recovery::No_Item,Source::Player,1,mouth));
         assert(next_hit(virtual_pin).button_anchor);

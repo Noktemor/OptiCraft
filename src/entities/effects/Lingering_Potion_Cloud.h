@@ -31,6 +31,7 @@ struct Cloud {
     static constexpr unsigned instant_capacity=(start_radius-min_radius)/use_loss+1;
     std::array<uint64_t,instant_capacity> instant_targets{};
     unsigned instant_count=0;
+    bool player_credit=false; // instant clouds are runtime-only; never serialized
     bool persistent()const{return !effect.instant()&&alive();}
     float radius()const{return float(radius_milli)*.001f;}
     bool alive()const{return age<wait_ticks+active_ticks&&radius_milli>=min_radius;}
@@ -49,7 +50,7 @@ struct Cloud {
         return delta.x*delta.x+delta.z*delta.z<=r*r;
     }
     bool apply(glm::vec3 feet,float height,Status_Effects& effects,bool player=false){
-        if(effect.instant()||!covers(feet,height))return false;
+        if(effect.instant()||!effects.accepts_timed(effect.effect)||!covers(feet,height))return false;
         if(player?player_next_age>age:entity_resume_age>age)return false;
         const uint64_t key=player?0:effects.cloud_target_key();
         if(!player&&std::any_of(recent.begin(),recent.end(),[&](const Visit& v){return v.key==key;}))return false;

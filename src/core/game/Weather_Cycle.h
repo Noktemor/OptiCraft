@@ -4,17 +4,20 @@
 #include <glm/glm.hpp>
 #include <random>
 #include "core/game/Thunderstorm.h"
+#include "core/game/Weather_State.h"
 
 enum class Weather { Clear, Cloudy, Rain };
 
 // Погода: ясно, облачно, дождь. Меняется сама через случайные интервалы (Config::weather_*).
-// Сейчас влияет на цвет неба и общую яркость сцены; сама по себе не сохраняется в мире.
+// Сейчас влияет на цвет неба и общую яркость сцены; текущая фаза и таймеры сохраняются в мире.
 class Weather_Cycle {
 public:
     Weather_Cycle();
 
     void bind_world(uint32_t seed);
-    std::optional<Thunderstorm::Request> update(float delta_time);
+    std::optional<Thunderstorm::Request> update(float delta_time,bool cycle=true);
+    Weather_Save::State snapshot()const noexcept;
+    bool restore(const Weather_Save::State&)noexcept;
     bool thundering()const noexcept {return m_thunder.active();}
     void set_thunder();
 

@@ -7,6 +7,7 @@
 #define OPTICRAFT_SMELTING_H
 
 #include <string>
+#include <cstdint>
 #include <unordered_map>
 #include "world/blocks/Block_Types.h"
 
@@ -15,6 +16,7 @@ struct Smelting_Recipe {
     Block_Types output = Block_Types::Air;
     int output_count = 1;
     float time_seconds = 10.0f; // сколько горящая печь готовит один предмет (как в Minecraft — 10 с)
+    uint16_t xp_hundredths=0; // reward per completed input, not output item
 };
 
 class Smelting_Registry {

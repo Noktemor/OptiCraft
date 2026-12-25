@@ -4,6 +4,7 @@
 
 Block_Entity_Type block_entity_type_for(Block_Types type) {
     switch (type) {
+        case Block_Types::Dungeon_Spawner: return Block_Entity_Type::Mob_Spawner;
         case Beacon_Logic::block: return Block_Entity_Type::Expedition_Beacon;
         case Block_Types::Copper_Dispenser: return Block_Entity_Type::Copper_Dispenser;
         case Block_Types::Copper_Dropper: return Block_Entity_Type::Copper_Dropper;
@@ -31,6 +32,7 @@ Block_Entity_Type block_entity_type_for(Block_Types type) {
 
 const char* block_entity_type_name(Block_Entity_Type type) {
     switch (type) {
+        case Block_Entity_Type::Mob_Spawner: return "mob_spawner";
         case Block_Entity_Type::Copper_Dispenser: return "copper_dispenser";
         case Block_Entity_Type::Copper_Dropper: return "copper_dropper";
         case Block_Entity_Type::Copper_Assembler: return "copper_assembler";
@@ -49,12 +51,14 @@ const char* block_entity_type_name(Block_Entity_Type type) {
         case Block_Entity_Type::Furnace:        return "furnace";
         case Block_Entity_Type::Anchor_Vault: // not serialized by Block_Entity_Store
         case Block_Entity_Type::Pack_Donkey:
+        case Block_Entity_Type::Pack_Llama:
         case Block_Entity_Type::None:            return "none";
     }
     return "none";
 }
 
 Block_Entity_Type block_entity_type_from_name(const std::string& name) {
+    if (name == "mob_spawner") return Block_Entity_Type::Mob_Spawner;
     if (name == "copper_dispenser") return Block_Entity_Type::Copper_Dispenser;
     if (name == "copper_dropper") return Block_Entity_Type::Copper_Dropper;
     if (name == "copper_assembler") return Block_Entity_Type::Copper_Assembler;

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "rendering/atlas/World_Material_Palette.h"
 
 class Texture {
 private:
@@ -19,6 +20,7 @@ private:
     bool m_is_loaded;
     bool m_model_nearest = true;
     bool m_model_mipmaps = false;
+    std::vector<World_Material_Palette::Tile> m_world_palette;
     std::vector<uint8_t> m_model_rgba; // unflipped glTF texture retained for Vulkan
 
 public:
@@ -58,6 +60,8 @@ public:
     int get_width() const { return m_width; }
     int get_height() const { return m_height; }
     const auto& model_rgba() const {return m_model_rgba;}
+    void set_world_palette(std::vector<World_Material_Palette::Tile> palette){m_world_palette=std::move(palette);}
+    const auto& world_palette() const noexcept{return m_world_palette;}
     bool is_loaded() const { return m_is_loaded; }
 
     // Настройки

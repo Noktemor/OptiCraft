@@ -41,9 +41,9 @@ std::vector<Game::World_Info> Game::list_worlds() const {
 
 bool Game::create_world(const std::string& name, const std::string& seed_text, Game_Mode mode,
                         const std::string& generation_folder, const std::string& dimension,
-                        const std::string& biome, std::string& error) {
+                        const std::string& biome, std::string& error,bool hardcore,Hardcore_Rules::Tier hardcore_tier) {
     const auto directory = World_Catalog::create_world(name, seed_text, mode == Game_Mode::Survival,
-        generation_folder, dimension, biome, error);
+        generation_folder, dimension, biome, error,hardcore,hardcore_tier);
     return directory && load_world(*directory);
 }
 
@@ -100,7 +100,7 @@ void Game::teardown_world() {
     m_world_frame_last_tick = UINT64_MAX;
     m_minimap.reset();m_minimap_entities.clear();
     m_expedition.reset();
-    m_advancements.reset();m_recipe_knowledge.reset();
+    m_advancements.reset();m_recipe_knowledge.reset();m_recipe_discovery_stock={};m_recipe_discovery_seen=false;
     m_advancement_glide.reset();
     m_rail_carts.reset();
     m_row_boats.reset();
@@ -132,7 +132,9 @@ void Game::teardown_world() {
     m_anchor_vault_ready=false;
     m_anchor_vault_dirty=false;
     m_chat.reset();
-    m_pending_bed_respawn.reset();
+    m_pending_bed_respawn.reset();m_death_return_retry_ticks=0;
+    m_hardcore_tier.store(Hardcore_Rules::Tier::Classic,std::memory_order_relaxed);
+    m_hardcore.store(Hardcore_Rules::State::Normal,std::memory_order_relaxed);m_hardcore_marker_warning=false;
     m_portal_transit.clear();
     m_fire.clear();
     m_player_burn.clear();
@@ -236,6 +238,16 @@ bool Game::save_world_impl(Save_Mode mode) {
         (!m_chunk_manager_ptr || !m_mobs.place_portal_companions(m_pending_portal_companions,
             m_pending_companion_landing,*m_chunk_manager_ptr))) return false;
     if (!m_chunk_manager_ptr || !m_player_ptr) return true;
+    // A checkpoint taken after a lethal hit but before the next player
+    // step may never publish a revived Hardcore survivor.
+    if(is_hardcore()&&!hardcore_dead()&&!m_player_ptr->is_alive()){
+        start_player_respawn(false);if(!hardcore_dead())return false;
+    }
+    // Closing immediately after a lethal hit must still commit the source
+    // death before saving a return to the Overworld.
+    if(!is_hardcore()&&m_game_mode==Game_Mode::Survival&&!m_spectator&&!m_player_ptr->is_alive()&&
+       !death_return_pending()&&(m_world_session.settings().dimension=="nether"||m_world_session.settings().dimension=="end"))
+        start_player_respawn(false);
     if (!flush_broken_block_effects()) {
         LOG_ERROR("Game::save_world: broken block effects pending; checkpoint cancelled");return false;
     }
@@ -324,17 +336,24 @@ bool Game::write_checkpoint_payload(Save_Mode mode) {
 
     saveTrace.mark(2);
     m_world_session.settings().generation_folder = m_generation_folder;
+    m_world_session.settings().hardcore=hardcore_state();
+    m_world_session.settings().hardcore_tier=hardcore_tier();
     m_world_session.settings().game_mode = m_game_mode == Game_Mode::Survival ? "survival" : (m_spectator ? "spectator" : "creative");
     m_world_session.settings().last_played = World_Catalog::now_string();
     // An interrupted bed search saves a valid fallback, not a dead body or
     // an unchecked destination. The independent bed anchor remains recorded.
-    const glm::vec3 p=m_pending_bed_respawn?m_spawn_position:m_player_ptr->get_position();
+    const bool respawn_snapshot=death_return_pending()||m_pending_bed_respawn||!m_player_ptr->is_alive();
+    const glm::vec3 p=respawn_snapshot?m_spawn_position:m_player_ptr->get_position();
     m_world_session.settings().has_player_position = true;
     m_world_session.settings().player_x = p.x;
     m_world_session.settings().player_y = p.y;
     m_world_session.settings().player_z = p.z;
-    m_world_session.settings().player_effects=m_player_ptr->effects().serialize();
-    m_world_session.settings().player_absorption=m_player_ptr->absorption_snapshot();
+    m_world_session.settings().player_effects=respawn_snapshot?std::string{}:m_player_ptr->effects().serialize();
+    m_world_session.settings().player_absorption=respawn_snapshot?0:m_player_ptr->absorption_snapshot();
+    m_world_session.settings().player_vitals=respawn_snapshot?Player_Vitals::State{}:m_player_ptr->vitals_snapshot();
+    if(std::getenv("OPTICRAFT_CMDFILE"))try{
+        LOG_INFO("[Player vitals] Snapshot "+Player_Vitals::encode(*m_world_session.settings().player_vitals));
+    }catch(...){}
     m_world_session.settings().player_burn_v1=m_game_mode==Game_Mode::Survival&&m_player_ptr->is_alive()
         ?m_player_burn.pack():0;
     m_world_session.settings().celestial_progress=m_mobs.celestial_progress().encode();
@@ -472,6 +491,8 @@ bool Game::write_checkpoint_payload(Save_Mode mode) {
         if(written)m_tnt.snapshot_written();
         ok=written&&ok;
     }
+    m_world_session.settings().weather_state=m_weather.snapshot();
+    m_world_session.settings().difficulty=get_difficulty();
     if (!m_day_night_cycle.is_frozen()) {
         m_world_session.settings().day_time = m_day_night_cycle.get_normalized_time();
         m_world_session.settings().day_count = m_day_night_cycle.get_day_count();
@@ -479,6 +500,7 @@ bool Game::write_checkpoint_payload(Save_Mode mode) {
     if (mode == Save_Mode::Blocking && m_carrier_cargo) close_container();
     snapshot(dimension_data_file("pets"), [&](std::ostream& out){ m_mobs.save_pets(out); });
     snapshot(dimension_data_file("bosses"), [&](std::ostream& out){ m_mobs.save_bosses(out); });
+    if(m_mobs.boat_animals_ready())snapshot(dimension_data_file("boat_animals"),[&](std::ostream& out){m_mobs.save_boat_animals(out);});
     snapshot(dimension_data_file("wild_mobs"), [&](std::ostream& out){
         if(Mesh_Trace::on()){
             const auto begin=std::chrono::steady_clock::now();
@@ -595,6 +617,7 @@ bool Game::close_world() {
     m_frame_view.invalidate();
     teardown_world();
     m_world_session.retire(World_Session::Retirement::Confirmed);
+    m_active_difficulty.store(m_options.difficulty.load(std::memory_order_relaxed),std::memory_order_relaxed);
     return true;
 }
 
@@ -633,7 +656,11 @@ bool Game::load_world(const std::string& dir) {
 
 void Game::activate_world_payload(Prepared_World_Data prepared) {
     const auto& st=m_world_session.settings();
+    m_hardcore_tier.store(st.hardcore_tier,std::memory_order_relaxed);
+    m_hardcore.store(st.hardcore,std::memory_order_relaxed);m_hardcore_marker_warning=false;
+    m_active_difficulty.store(Hardcore_Rules::difficulty(st.hardcore,st.difficulty.value_or(m_options.difficulty.load(std::memory_order_relaxed)),st.hardcore_tier),std::memory_order_relaxed);
     m_weather.bind_world(st.seed);
+    if(st.weather_state)m_weather.restore(*st.weather_state);
     m_lightning.reset();
     m_diagnostic_wal.reset();
     load_dimension_positions();
@@ -641,8 +668,10 @@ void Game::activate_world_payload(Prepared_World_Data prepared) {
     m_game_mode=st.game_mode=="survival"?Game_Mode::Survival:Game_Mode::Creative;
     m_spectator=st.game_mode=="spectator";
     m_dropped_items_ptr=std::move(prepared.drops);
+    m_dropped_items_ptr->set_tile_drops(game_rule(World_Game_Rules::Rule::Tile_Drops));
     m_deferred_break_effects=std::move(prepared.breaks);
     m_mobs.install_prepared_pets(std::move(prepared.pets));
+    m_recipe_discovery_stock={};m_recipe_discovery_seen=false;
     if(!m_recipe_knowledge.open(m_world_session.file().get_path().parent_path() / Recipe_Knowledge::filename))
         LOG_ERROR("Recipe journal is invalid; keeping the previous file unchanged.");
     if(!m_advancements.open(m_world_session.file().get_path().parent_path() / "advancements.txt"))
@@ -679,6 +708,8 @@ void Game::activate_world_payload(Prepared_World_Data prepared) {
     }
     glm::vec3 saved(st.player_x, st.player_y, st.player_z);
     setup_world_objects(st.has_player_position ? &saved : nullptr,std::move(prepared.bosses));
+    m_death_return_retry_ticks=0;
+    if(st.death_return_pending)m_player_ptr->mark_explicit_death();
     m_tnt=std::move(prepared.fuses);
     m_potion_clouds=std::move(prepared.clouds);
     m_potion_clouds_dirty=false;
@@ -695,6 +726,10 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     m_chunk_manager_ptr = std::make_unique<Chunk_Manager>(m_options.render_distance, m_simulation_backend_policy.allow_legacy_gpu_worldgen(),
         m_simulation_backend_policy.graphics_owned_legacy_worldgen());
     m_chunk_manager_ptr->set_block_change_listener([this](glm::ivec3 p,auto previous){block_change_tick_notice(p,previous);});
+    m_chunk_manager_ptr->set_attachment_arrival_listener([this](std::vector<glm::ivec3> ladders,std::vector<glm::ivec3> flowers){attachment_arrival_notice(std::move(ladders),std::move(flowers));});
+    m_chunk_manager_ptr->set_copper_arrival_listener([this](glm::ivec3 p,Block_Types type,uint8_t meta){
+        m_logic.discover_resident_block(p,type,meta);
+    });
     m_chunk_manager_ptr->set_gpu_generation_cpu_radius(get_cpu_interaction_radius());
     m_chunk_manager_ptr->set_vulkan_primary(m_window_ptr->is_vulkan());
     m_chunk_manager_ptr->set_surface_proxy_fade_allowed(m_options.chunk_fade_seconds<=0.f);
@@ -747,6 +782,11 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     }
 
     m_player_ptr = std::make_unique<Player>();
+    if(m_world_session.settings().player_vitals)
+        (void)m_player_ptr->restore_vitals(*m_world_session.settings().player_vitals);
+    if(std::getenv("OPTICRAFT_CMDFILE"))try{
+        LOG_INFO("[Player vitals] Loaded "+Player_Vitals::encode(m_player_ptr->vitals_snapshot()));
+    }catch(...){}
     m_player_ptr->restore_absorption(m_world_session.settings().player_absorption);
     m_player_burn=m_game_mode==Game_Mode::Survival
         ?Player_Burn::State::unpack(m_world_session.settings().player_burn_v1):Player_Burn::State{};
@@ -766,7 +806,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
         return true;
     },this);
     m_inventory_ptr->set_mode(m_game_mode);
-    m_mobs.set_hostiles_enabled(true);
+    m_mobs.set_peaceful_mode(Difficulty_Rules::is_peaceful(get_difficulty()));
     {
         std::ifstream inv(m_world_session.file().get_path().parent_path() / "inventory.txt");
         if (inv) {
@@ -799,6 +839,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     m_mobs.reset_timers();
     load_villagers();
     {std::ifstream wild(dimension_data_file("wild_mobs"));if(wild)m_mobs.load_wild(wild);}
+    m_mobs.set_peaceful_mode(Difficulty_Rules::is_peaceful(get_difficulty()));
     m_mobs.open_village_watch(m_world_session.settings().village_night_watch&&
                              m_world_session.settings().generation_algorithm==9u&&
                              m_world_session.settings().dimension=="overworld",dimension_data_file("village_watch"));
@@ -817,6 +858,7 @@ void Game::setup_world_objects(const glm::vec3* saved_position,Mobs_Update::Prep
     {std::ifstream carriers(dimension_data_file("carriers"));if(carriers)m_mobs.load_carriers(carriers);}
     load_rail_carts();
     load_row_boats();
+    refresh_rail_cart_residents(false);
     load_armor_stands();
     load_item_frames();
     load_sign_text();
@@ -1063,6 +1105,7 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     load_villagers();
     m_mobs.install_prepared_pets(std::move(prepared.pets));
     {std::ifstream wild(dimension_data_file("wild_mobs"));if(wild)m_mobs.load_wild(wild);}
+    m_mobs.set_peaceful_mode(Difficulty_Rules::is_peaceful(get_difficulty()));
     m_mobs.open_village_watch(m_world_session.settings().village_night_watch&&
                              m_world_session.settings().generation_algorithm==9u&&
                              m_world_session.settings().dimension=="overworld",dimension_data_file("village_watch"));
@@ -1081,6 +1124,7 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     {std::ifstream carriers(dimension_data_file("carriers"));if(carriers)m_mobs.load_carriers(carriers);}
     load_rail_carts();
     load_row_boats();
+    refresh_rail_cart_residents(false);
     load_armor_stands();
     load_item_frames();
     load_sign_text();
@@ -1115,6 +1159,7 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     }
     // Целевое измерение проверено до разрушения исходного мира.
     m_dropped_items_ptr=std::move(prepared.drops);
+    m_dropped_items_ptr->set_tile_drops(game_rule(World_Game_Rules::Rule::Tile_Drops));
     for (const glm::ivec3& position : m_chunk_manager_ptr->take_unloaded_chunk_positions()) {
         m_vulkan_feed_lifecycle.chunkUnloaded({(m_world_generator?static_cast<int32_t>(m_world_generator->get_dimension_id()):0), position.x, position.y, position.z}, m_vulkan_feed_source_generation);
     }
@@ -1145,6 +1190,10 @@ void Game::reload_world(const std::string& generation_folder,Prepared_World_Data
     m_chunk_manager_ptr = std::make_unique<Chunk_Manager>(m_options.render_distance, m_simulation_backend_policy.allow_legacy_gpu_worldgen(),
         m_simulation_backend_policy.graphics_owned_legacy_worldgen());
     m_chunk_manager_ptr->set_block_change_listener([this](glm::ivec3 p,auto previous){block_change_tick_notice(p,previous);});
+    m_chunk_manager_ptr->set_attachment_arrival_listener([this](std::vector<glm::ivec3> ladders,std::vector<glm::ivec3> flowers){attachment_arrival_notice(std::move(ladders),std::move(flowers));});
+    m_chunk_manager_ptr->set_copper_arrival_listener([this](glm::ivec3 p,Block_Types type,uint8_t meta){
+        m_logic.discover_resident_block(p,type,meta);
+    });
     m_chunk_manager_ptr->set_vulkan_primary(m_window_ptr->is_vulkan());
     m_chunk_manager_ptr->set_surface_proxy_fade_allowed(m_options.chunk_fade_seconds<=0.f);
 #if defined(OPTICRAFT_VULKAN_GAME_MIRROR)

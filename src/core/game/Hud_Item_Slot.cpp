@@ -1,8 +1,11 @@
+#include "mobs/Fauna_Egg_Items.h"
 #include "world/enchanting/Bow_Force.h"
 #include "world/enchanting/Water_Call.h"
 #include "world/enchanting/Enchanting.h"
 #include "core/game/Hud_Item_Slot.h"
+#include "rendering/atlas/Atlas_Registry.h"
 #include <algorithm>
+#include <array>
 
 #include "entities/effects/Status_Effects.h"
 #include "entities/effects/Tipped_Arrow_Rules.h"
@@ -21,6 +24,158 @@
 #include "world/transport/Detector_Rail.h"
 #include "world/transport/Powered_Rail.h"
 
+namespace {
+struct Fixed_Name_Row { Block_Types type; const char* key; unsigned phase; };
+struct Fixed_Name { const char* key = nullptr; unsigned phase = 0; };
+
+// The phases preserve precedence of the old static names around dynamic
+// potion/arrow names. Resolve a localization key before constructing strings;
+// this avoids compiling a deep cascade of std::string temporaries.
+constexpr Fixed_Name_Row fixed_name_rows[] = {
+    {Water_Splash::item, "item.splash_water_flask", 0},
+    {Block_Types::Sun_Halo, "block.sun_halo", 0},
+    {Block_Types::Moon_Amulet, "block.moon_amulet", 0},
+    {Block_Types::Moon_Mantle, "block.moon_mantle", 0},
+    {Thorn_Crown::item, "block.thorn_crown", 0},
+    {Block_Types::Knight_Challenge_Seal, "block.challenge_seal", 0},
+    {Block_Types::Rift_Watch_Sigil, "block.rift_watch_sigil", 0},
+    {Block_Types::Rift_Watch_Core, "block.rift_watch_core", 0},
+    {Block_Types::Mob_Name_Tag, "item.name_tag", 0},
+    {Block_Types::Golden_Apple, "item.golden_apple", 0},
+    {Block_Types::Enchanted_Golden_Apple, "item.enchanted_golden_apple", 0},
+    {Block_Types::Iron_Bucket, "item.iron_bucket", 0},
+    {Block_Types::Milk_Bucket, "item.milk_bucket", 0},
+    {Block_Types::Water_Bucket, "item.water_bucket", 0},
+    {Block_Types::Lava_Bucket, "item.lava_bucket", 0},
+    {Block_Types::Raw_Mutton, "item.raw_mutton", 0},
+    {Block_Types::Cooked_Mutton, "item.cooked_mutton", 0},
+    {Block_Types::Solar_Clock, "item.solar_clock", 0},
+    {Block_Types::Wayfarer_Compass, "item.wayfarer_compass", 0},
+    {Block_Types::Cake, "item.cake", 0},
+    {Block_Types::Pumpkin_Seeds, "item.pumpkin_seeds", 0},
+    {Block_Types::Melon_Seeds, "item.melon_seeds", 0},
+    {Block_Types::Pumpkin, "item.pumpkin", 0},
+    {Block_Types::Melon, "item.melon", 0},
+    {Block_Types::Melon_Slice, "item.melon_slice", 0},
+    {Block_Types::Glistering_Melon, "block.glistering_melon_slice", 0},
+    {Block_Types::Prismarine_Shard, "item.prismarine_shard", 0},
+    {Block_Types::Prismarine_Crystals, "item.prismarine_crystals", 0},
+    {Block_Types::Prismarine, "block.prismarine", 0},
+    {Block_Types::Prismarine_Bricks, "block.prismarine_bricks", 0},
+    {Block_Types::Dark_Prismarine, "block.dark_prismarine", 0},
+    {Block_Types::Sea_Lantern, "block.sea_lantern", 0},
+    {Block_Types::Eye_Of_Ender, "item.rift_lens", 0},
+    {Block_Types::End_Stone_Bricks, "block.end_stone_bricks", 0},
+    {Block_Types::Chorus_Fruit, "item.chorus_fruit", 0},
+    {Block_Types::Popped_Chorus_Fruit, "item.popped_chorus", 0},
+    {Block_Types::Purpur_Block, "block.purpur_block", 0},
+    {Block_Types::Legacy_Purpur_Perch, "block.purpur_block", 0},
+    {Block_Types::Purpur_Pillar, "block.purpur_pillar", 0},
+    {Block_Types::Purpur_Slab, "block.purpur_slab", 0},
+    {Block_Types::Purpur_Stairs, "block.purpur_stairs", 0},
+    {Block_Types::Chorus_Plant, "block.chorus_plant", 0},
+    {Block_Types::Glowstone, "block.glowstone", 0},
+    {Block_Types::Glowstone_Dust, "item.glowstone_dust", 0},
+    {Block_Types::Nether_Quartz, "block.nether_quartz_ore", 0},
+    {Block_Types::Quartz_Crystal, "block.quartz_crystal", 0},
+    {Block_Types::Quartz_Block, "block.quartz_block", 0},
+    {Block_Types::Chiseled_Quartz, "block.chiseled_quartz", 0},
+    {Block_Types::Quartz_Pillar, "block.quartz_pillar", 0},
+    {Block_Types::Quartz_Slab, "block.quartz_slab", 0},
+    {Block_Types::Quartz_Stairs, "block.quartz_stairs", 0},
+    {Block_Types::Nether_Brick_Slab, "block.nether_brick_slab", 0},
+    {Block_Types::Nether_Brick_Stairs, "block.nether_brick_stairs", 0},
+    {Block_Types::Nether_Brick_Fence, "block.nether_brick_fence", 0},
+    {Block_Types::Nether_Wart, "block.nether_wart", 0},
+    {Block_Types::Soul_Sand, "block.soul_sand", 0},
+    {Block_Types::Nether_Wart_Block, "block.nether_wart_block", 0},
+    {Block_Types::Nether_Brick, "block.nether_brick", 0},
+    {Block_Types::Nether_Bricks, "block.nether_bricks", 0},
+    {Block_Types::Red_Nether_Bricks, "block.red_nether_bricks", 0},
+    {Block_Types::Healing_Draught, "block.healing_draught", 0},
+    {Block_Types::Healing_Draught_II, "block.healing_draught_ii", 0},
+    {Block_Types::Healing_Splash, "block.splash_healing_potion", 0},
+    {Block_Types::Healing_Splash_II, "block.splash_healing_potion_ii", 0},
+    {Block_Types::Rotten_Flesh, "item.rotten_flesh", 0},
+    {Block_Types::Spider_Eye, "item.spider_eye", 0},
+    {Block_Types::Fermented_Spider_Eye, "item.fermented_spider_eye", 0},
+    {Block_Types::Harming_Draught, "item.harming_draught", 0},
+    {Block_Types::Harming_Draught_II, "item.harming_draught_ii", 0},
+    {Block_Types::Harming_Splash, "item.harming_splash", 0},
+    {Block_Types::Harming_Splash_II, "item.harming_splash_ii", 0},
+    {Block_Types::Weakness_Draught, "item.weakness_draught", 0},
+    {Block_Types::Weakness_Splash, "item.weakness_splash", 0},
+    {Block_Types::Cow_Spawn_Egg, "item.cow_spawn_egg", 1},
+    {Fauna_Egg_Items::wolf, "item.wolf_spawn_egg", 1},
+    {Fauna_Egg_Items::ocelot, "item.ocelot_spawn_egg", 1},
+    {Fauna_Egg_Items::rabbit, "item.rabbit_spawn_egg", 1},
+    {Fauna_Egg_Items::squid, "item.squid_spawn_egg", 1},
+    {Fauna_Egg_Items::villager, "item.villager_spawn_egg", 1},
+    {Fauna_Egg_Items::llama, "item.llama_spawn_egg", 1},
+    {Block_Types::Bat_Spawn_Egg, "item.bat_spawn_egg", 1},
+    {Block_Types::Pack_Donkey_Spawn_Egg, "item.pack_donkey_spawn_egg", 1},
+    {Block_Types::Anchor_Vault, "item.anchor_vault", 1},
+    {Block_Types::Chipped_Anvil, "item.anvil.chipped", 1},
+    {Block_Types::Damaged_Anvil, "item.anvil.damaged", 1},
+    {Horse_Barding::iron, "item.horse_barding.iron", 1},
+    {Horse_Barding::gilded, "item.horse_barding.gilded", 1},
+    {Horse_Barding::diamond, "item.horse_barding.diamond", 1},
+    {Block_Types::Carved_Pumpkin, "item.carved_pumpkin", 1},
+    {Block_Types::Pumpkin_Lantern, "item.pumpkin_lantern", 1},
+    {Block_Types::Updraft_Draught, "item.updraft_draught", 1},
+    {Block_Types::Rift_Mist_Flask, "item.rift_mist_flask", 1},
+    {Block_Types::Beacon_Arrow, "item.beacon_arrow", 2},
+    {k_life_charm_item, "item.life_charm", 3},
+    {Web_Contact::block, "block.mine_cobweb", 3},
+    {Animal_Lead::item, "lead.item", 3},
+    {Block_Types::Lightning_Rod, "block.lightning_rod", 3},
+    {Block_Types::Bell, "block.copper_bell", 3},
+    {Block_Types::Lectern, "block.copper_lectern", 3},
+    {Block_Types::Scribe_Shelf, "block.scribe_shelf", 3},
+    {Block_Types::Copper_Cell, "block.copper_cell", 3},
+};
+constexpr std::size_t fixed_name_extent() {
+    std::size_t n = 0;
+    for (const auto& row : fixed_name_rows)
+        n = std::max(n, std::size_t(Block_ID(row.type)) + 1);
+    return n;
+}
+constexpr auto fixed_names = [] {
+    std::array<Fixed_Name, fixed_name_extent()> result{};
+    for (const auto& row : fixed_name_rows) {
+        auto& cell = result[Block_ID(row.type)];
+        if (!cell.key) cell = {row.key, row.phase}; // first match, even for aliases
+    }
+    return result;
+}();
+
+std::string default_item_name(const Item_Stack& stack, const Block_Properties& props) {
+    const auto type = stack.type;
+    if(type==Block_Types::Wall_Art) return tr("item.wall_art");
+    if(Block_ID(type)==Village::survey_desk_id) return tr("block.survey_desk");
+    if(const char* key=Stone_Masonry::label(type)) return tr(key);
+    if(const char* key=Sandstone_Set::label(type)) return tr(key);
+    if(const char* key=Fish_Food::label(type)) return tr(key);
+    if(const int carpet=Wool_Carpet::palette_index(type);carpet>=0)
+        return tr(Wool_Carpet::labels[carpet]);
+    const auto id = Block_ID(type);
+    const auto fixed = id < fixed_names.size() ? fixed_names[id] : Fixed_Name{};
+    if(fixed.key && fixed.phase==0) return tr(fixed.key);
+    if(type==Block_Types::Weakness_Draught_Extended || type==Block_Types::Weakness_Splash_Extended)
+        return tr("item.weakness."+std::to_string(unsigned(type)));
+    if(fixed.key && fixed.phase==1) return tr(fixed.key);
+    if(is_lingering(type)) return tr("item.lingering."+std::to_string(unsigned(type)));
+    if(fixed.key && fixed.phase==2) return tr(fixed.key);
+    if(Arrow_Ammo::tipped(type)) return tr("item.tipped."+std::to_string(unsigned(type)));
+    if(fixed.key && fixed.phase==3) return tr(fixed.key);
+    if(Detector_Rail::detector(type)) return tr("block.detector_rail");
+    if(Powered_Rail::is(type)) return tr("block.powered_rail");
+    if(const char* key=Familiar_Item_Names::key(type))
+        return tr(key)+(type==k_filled_survey_map?" #"+std::to_string(stack.survey_id):"");
+    return props.name;
+}
+} // namespace
+
 // infinite_stack — Creative: там стак хранится как {блок, count = 0} («запас бесконечен», см.
 // Inventory::get_hotbar_slot / get_panel_slot), и Item_Stack::is_empty() (count <= 0) принимал
 // ВСЕ такие слоты за пустые — иконки блоков в инвентаре и хотбаре Creative просто не рисовались.
@@ -38,115 +193,17 @@ Hud_Inventory_Slot make_hud_slot(const Item_Stack& stack, bool infinite_stack) {
     if (max_durability > 0 && stack.damage > 0) {
         durability = 1.0f - static_cast<float>(stack.damage) / static_cast<float>(max_durability);
     }
-    const int carpet=Wool_Carpet::palette_index(stack.type);
-    const char* fish=Fish_Food::label(stack.type);
-    const char* sandstone=Sandstone_Set::label(stack.type);
-    const char* masonry=Stone_Masonry::label(stack.type);
-    const char* familiar=Familiar_Item_Names::key(stack.type);
     std::string display_name=stack.custom_name.empty()
-        ? (stack.type==Block_Types::Wall_Art?tr("item.wall_art"):
-           Block_ID(stack.type)==Village::survey_desk_id?tr("block.survey_desk"):
-           masonry?tr(masonry):sandstone?tr(sandstone):fish?tr(fish):carpet>=0?tr(Wool_Carpet::labels[carpet]):
-           stack.type==Block_Types::Sun_Halo?tr("block.sun_halo"):
-           stack.type==Block_Types::Moon_Amulet?tr("block.moon_amulet"):
-           stack.type==Block_Types::Moon_Mantle?tr("block.moon_mantle"):
-           stack.type==Thorn_Crown::item?tr("block.thorn_crown"):
-           stack.type==Block_Types::Knight_Challenge_Seal?tr("block.challenge_seal"):
-           stack.type==Block_Types::Rift_Watch_Sigil?tr("block.rift_watch_sigil"):
-           stack.type==Block_Types::Rift_Watch_Core?tr("block.rift_watch_core"):
-           stack.type==Block_Types::Mob_Name_Tag?tr("item.name_tag"):
-           stack.type==Block_Types::Golden_Apple?tr("item.golden_apple"):
-           stack.type==Block_Types::Enchanted_Golden_Apple?tr("item.enchanted_golden_apple"):
-           stack.type==Block_Types::Iron_Bucket?tr("item.iron_bucket"):
-           stack.type==Block_Types::Milk_Bucket?tr("item.milk_bucket"):
-           stack.type==Block_Types::Water_Bucket?tr("item.water_bucket"):
-           stack.type==Block_Types::Lava_Bucket?tr("item.lava_bucket"):
-           stack.type==Block_Types::Raw_Mutton?tr("item.raw_mutton"):
-           stack.type==Block_Types::Cooked_Mutton?tr("item.cooked_mutton"):
-           stack.type==Block_Types::Solar_Clock?tr("item.solar_clock"):
-           stack.type==Block_Types::Wayfarer_Compass?tr("item.wayfarer_compass"):
-           stack.type==Block_Types::Cake?tr("item.cake"):
-           stack.type==Block_Types::Pumpkin_Seeds?tr("item.pumpkin_seeds"):
-           stack.type==Block_Types::Melon_Seeds?tr("item.melon_seeds"):
-           stack.type==Block_Types::Pumpkin?tr("item.pumpkin"):
-           stack.type==Block_Types::Melon?tr("item.melon"):
-           stack.type==Block_Types::Melon_Slice?tr("item.melon_slice"):
-           stack.type==Block_Types::Glistering_Melon?tr("block.glistering_melon_slice"):
-           stack.type==Block_Types::Prismarine_Shard?tr("item.prismarine_shard"):
-           stack.type==Block_Types::Prismarine_Crystals?tr("item.prismarine_crystals"):
-           stack.type==Block_Types::Prismarine?tr("block.prismarine"):
-           stack.type==Block_Types::Prismarine_Bricks?tr("block.prismarine_bricks"):
-           stack.type==Block_Types::Dark_Prismarine?tr("block.dark_prismarine"):
-           stack.type==Block_Types::Sea_Lantern?tr("block.sea_lantern"):
-           stack.type==Block_Types::Eye_Of_Ender?tr("item.rift_lens"):
-           stack.type==Block_Types::End_Stone_Bricks?tr("block.end_stone_bricks"):
-           stack.type==Block_Types::Chorus_Fruit?tr("item.chorus_fruit"):
-           stack.type==Block_Types::Popped_Chorus_Fruit?tr("item.popped_chorus"):
-           (stack.type==Block_Types::Purpur_Block||stack.type==Block_Types::Legacy_Purpur_Perch)?tr("block.purpur_block"):
-           stack.type==Block_Types::Purpur_Pillar?tr("block.purpur_pillar"):
-           stack.type==Block_Types::Purpur_Slab?tr("block.purpur_slab"):
-           stack.type==Block_Types::Purpur_Stairs?tr("block.purpur_stairs"):
-           stack.type==Block_Types::Chorus_Plant?tr("block.chorus_plant"):
-           stack.type==Block_Types::Glowstone?tr("block.glowstone"):
-           stack.type==Block_Types::Glowstone_Dust?tr("item.glowstone_dust"):
-           stack.type==Block_Types::Nether_Quartz?tr("block.nether_quartz_ore"):
-           stack.type==Block_Types::Quartz_Crystal?tr("block.quartz_crystal"):
-           stack.type==Block_Types::Quartz_Block?tr("block.quartz_block"):
-           stack.type==Block_Types::Chiseled_Quartz?tr("block.chiseled_quartz"):
-           stack.type==Block_Types::Quartz_Pillar?tr("block.quartz_pillar"):
-           stack.type==Block_Types::Quartz_Slab?tr("block.quartz_slab"):
-           stack.type==Block_Types::Quartz_Stairs?tr("block.quartz_stairs"):
-           stack.type==Block_Types::Nether_Brick_Slab?tr("block.nether_brick_slab"):
-           stack.type==Block_Types::Nether_Brick_Stairs?tr("block.nether_brick_stairs"):
-           stack.type==Block_Types::Nether_Brick_Fence?tr("block.nether_brick_fence"):
-           stack.type==Block_Types::Nether_Wart?tr("block.nether_wart"):
-           stack.type==Block_Types::Soul_Sand?tr("block.soul_sand"):
-           stack.type==Block_Types::Nether_Wart_Block?tr("block.nether_wart_block"):
-           stack.type==Block_Types::Nether_Brick?tr("block.nether_brick"):
-           stack.type==Block_Types::Nether_Bricks?tr("block.nether_bricks"):
-           stack.type==Block_Types::Red_Nether_Bricks?tr("block.red_nether_bricks"):
-           stack.type==Block_Types::Healing_Draught?tr("block.healing_draught"):
-           stack.type==Block_Types::Healing_Draught_II?tr("block.healing_draught_ii"):
-           stack.type==Block_Types::Healing_Splash?tr("block.splash_healing_potion"):
-           stack.type==Block_Types::Healing_Splash_II?tr("block.splash_healing_potion_ii"):
-           stack.type==Block_Types::Rotten_Flesh?tr("item.rotten_flesh"):
-           stack.type==Block_Types::Spider_Eye?tr("item.spider_eye"):
-           stack.type==Block_Types::Fermented_Spider_Eye?tr("item.fermented_spider_eye"):
-           stack.type==Block_Types::Harming_Draught?tr("item.harming_draught"):
-           stack.type==Block_Types::Harming_Draught_II?tr("item.harming_draught_ii"):
-           stack.type==Block_Types::Harming_Splash?tr("item.harming_splash"):
-           stack.type==Block_Types::Harming_Splash_II?tr("item.harming_splash_ii"):
-           stack.type==Block_Types::Weakness_Draught?tr("item.weakness_draught"):
-           stack.type==Block_Types::Weakness_Splash?tr("item.weakness_splash"):
-           (stack.type==Block_Types::Weakness_Draught_Extended||stack.type==Block_Types::Weakness_Splash_Extended)?
-               tr("item.weakness."+std::to_string(unsigned(stack.type))):
-           stack.type==Block_Types::Pack_Donkey_Spawn_Egg?tr("item.pack_donkey_spawn_egg"):
-           stack.type==Block_Types::Anchor_Vault?tr("item.anchor_vault"):
-           stack.type==Block_Types::Chipped_Anvil?tr("item.anvil.chipped"):
-           stack.type==Block_Types::Damaged_Anvil?tr("item.anvil.damaged"):
-           stack.type==Horse_Barding::iron?tr("item.horse_barding.iron"):
-           stack.type==Horse_Barding::gilded?tr("item.horse_barding.gilded"):
-           stack.type==Horse_Barding::diamond?tr("item.horse_barding.diamond"):
-           stack.type==Block_Types::Carved_Pumpkin?tr("item.carved_pumpkin"):
-           stack.type==Block_Types::Pumpkin_Lantern?tr("item.pumpkin_lantern"):
-           stack.type==Block_Types::Updraft_Draught?tr("item.updraft_draught"):
-           stack.type==Block_Types::Rift_Mist_Flask?tr("item.rift_mist_flask"):
-           is_lingering(stack.type)?tr("item.lingering."+std::to_string(unsigned(stack.type))):
-           stack.type==Block_Types::Beacon_Arrow?tr("item.beacon_arrow"):
-           Arrow_Ammo::tipped(stack.type)?tr("item.tipped."+std::to_string(unsigned(stack.type))):
-           stack.type==k_life_charm_item?tr("item.life_charm"):
-           stack.type==Web_Contact::block?tr("block.mine_cobweb"):
-           stack.type==Animal_Lead::item?tr("lead.item"):
-           stack.type==Block_Types::Lightning_Rod?tr("block.lightning_rod"):
-           stack.type==Block_Types::Bell?tr("block.copper_bell"):
-           stack.type==Block_Types::Lectern?tr("block.copper_lectern"):
-           stack.type==Block_Types::Scribe_Shelf?tr("block.scribe_shelf"):
-           stack.type==Block_Types::Copper_Cell?tr("block.copper_cell"):
-           Detector_Rail::detector(stack.type)?tr("block.detector_rail"):
-           Powered_Rail::is(stack.type)?tr("block.powered_rail"):
-           familiar?(tr(familiar)+(stack.type==k_filled_survey_map?" #"+std::to_string(stack.survey_id):"")):props.name) : stack.custom_name;
+        ? default_item_name(stack, props) : stack.custom_name;
     if(stack.type==k_draft_book)display_name=tr("book.draft");
-    if(stack.type==k_signed_book)display_name=stack.book?std::string(Player_Book::title(*stack.book)):tr("book.signed");
+    if(stack.type==k_signed_book){
+        display_name=stack.book?std::string(Player_Book::title(*stack.book)):tr("book.signed");
+        if(stack.book){
+            const auto generation=Player_Book::generation(*stack.book);
+            if(generation==1)display_name+=" ("+tr("book.copy1")+")";
+            if(generation==2)display_name+=" ("+tr("book.copy2")+")";
+        }
+    }
     if(stack.type==Block_Types::Soot_Ink)display_name=tr("book.ink");
     if(stack.custom_name.empty()&&stack.type>=Block_Types::Might_Draught&&stack.type<=Block_Types::Might_Splash_Extended)
         display_name=tr("item.might."+std::to_string(unsigned(stack.type)));
@@ -178,6 +235,17 @@ Hud_Inventory_Slot make_hud_slot(const Item_Stack& stack, bool infinite_stack) {
     }
     Hud_Inventory_Slot slot{props.uv_icon, display_name, stack.count, false, durability};
     slot.enchanted = enchant_count > 0;
+    if(stack.leather_color&&valid_leather_color(stack)){
+        static constexpr const char* sprites[]={"oc_leather_neutral_helmet","oc_leather_neutral_chestplate","oc_leather_neutral_leggings","oc_leather_neutral_boots"};
+        const auto* atlas=Atlas_Registry::get_instance().get_atlas("blocks_main");
+        const auto index=unsigned(stack.type)-unsigned(Block_Types::Leather_Helmet);
+        if(atlas&&index<4&&atlas->has_sprite(sprites[index])){
+            slot.icon_uv=atlas->get_uv_coords(sprites[index]);
+            // Keep the darkest explicit RGB visible against a dark inventory background.
+            const auto c=stack.leather_color;
+            slot.icon_tint=glm::vec4((16.f+float((c>>16)&255u))/271.f,(16.f+float((c>>8)&255u))/271.f,(16.f+float(c&255u))/271.f,1.f);
+        }
+    }
     slot.wayfarer_compass = stack.type == Block_Types::Wayfarer_Compass;
     slot.solar_clock = stack.type == Block_Types::Solar_Clock;
     // В превью повторяем не только материал, но и базовую форму блока.

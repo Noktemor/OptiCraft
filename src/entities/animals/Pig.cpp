@@ -1,3 +1,5 @@
+#include "physics/Surface_Drag.h"
+#include "world/transport/Boat_Growth.h"
 #include "utils/logging/Logger.h"
 #include <cstdlib>
 #include "utils/configs/Config_Mobs.h"
@@ -5,6 +7,8 @@
 #include "utils/configs/Config_Player.h"
 #include "entities/animals/Pig.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "physics/Mob_Fall_World.h"
+#include "physics/Mob_Web_Contact.h"
 #include "world/blocks/Block_Types.h"
 #include <cmath>
 #include <algorithm>
@@ -46,7 +50,7 @@ bool Pig::rider_clear_at(glm::vec3 pig_feet,const Chunk_Manager& chunks) const {
     for(int y=lo.y;y<=hi.y;++y)for(int z=lo.z;z<=hi.z;++z)for(int x=lo.x;x<=hi.x;++x){
         const auto key=chunks.get_chunk_coords_for_world(x,y,z);
         if(!chunks.is_chunk_loaded(key.x,key.y,key.z)||
-           get_block_props(chunks.get_block_world(x,y,z)).is_solid)return false;
+           Bed_Collision::solid(chunks,x,y,z,pig_feet,width,width,seat.y-pig_feet.y+Config::player_height))return false;
     }
     return true;
 }
@@ -94,8 +98,7 @@ bool Pig::collides_at(const glm::vec3& position, const Chunk_Manager& chunk_mana
     for (int y = min_y; y <= max_y; ++y) {
         for (int z = min_z; z <= max_z; ++z) {
             for (int x = min_x; x <= max_x; ++x) {
-                const Block_Types type = chunk_manager.get_block_world(x, y, z);
-                if (get_block_props(type).is_solid) {
+                if (Bed_Collision::solid(chunk_manager,x,y,z,position,half_width,half_width,Config::pig_height)) {
                     return true;
                 }
             }
@@ -214,8 +217,21 @@ void Pig::seek_towards(const glm::vec3& target) {
     m_mob.set_yaw_degrees(glm::degrees(std::atan2(m_seek_dir.x, m_seek_dir.z)));
 }
 
+bool Pig::seat_in_boat(uint64_t id,glm::vec3 feet,float yaw,bool rail_cart)noexcept{
+    if(!m_mob.set_cart_quadruped_pose(rail_cart))return false;
+    if(m_boat_id!=id){
+        m_navigation_agent.reset();m_knockback={};m_vertical_velocity=0.f;m_fall.clear();m_seek_timer=0.f;
+        stop_ride_boost();
+    }
+    m_boat_id=id;m_mob.set_position(feet);m_mob.set_yaw_degrees(yaw);m_on_ground=false;return true;
+}
+void Pig::leave_boat(glm::vec3 feet)noexcept{
+    m_mob.set_cart_quadruped_pose(false);m_boat_id=0;m_mob.set_position(feet);m_navigation_agent.reset();m_knockback={};
+    m_vertical_velocity=0.f;m_fall.clear();m_on_ground=false;m_seek_timer=0.f;
+}
 void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav,
-                 const Pig_Ride::Input& ride) {
+                 const Pig_Ride::Input& ride,bool defer_motion_death) {
+    m_motion_death.begin(defer_motion_death);
     const bool mounted=ride.mounted&&m_saddled&&!is_baby();
     const bool was_mounted=m_was_mounted;
     m_was_mounted=mounted;
@@ -223,6 +239,8 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     if (!m_dying && regen_ticks > 0) m_health = std::min(Config::pig_max_health, m_health + static_cast<float>(regen_ticks));
     if(const int poison=m_effects.take_poison_ticks();!m_dying&&poison>0&&m_health>1.f)m_health=std::max(1.f,m_health-float(poison));
     m_breeding.update(delta_time);
+    if(m_boat_id&&!Boat_Growth::model_can_expand(m_mob,Config::pig_width,Config::pig_height,m_breeding.size_factor(),chunk_manager))
+        Boat_Growth::freeze_at_visible_size(m_breeding,m_mob.get_scale());
     m_mob.set_scale(m_breeding.size_factor());
     const bool was_seeking = m_seek_timer > 0.0f;
     m_seek_timer = std::max(0.0f, m_seek_timer - delta_time);
@@ -254,6 +272,11 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
         if (m_mob.has_animation(animation)) m_mob.play_animation(animation);
     }
     m_mob.set_hurt_flash(m_hurt_flash_timer / 0.4f);
+    if(m_boat_id){
+        m_knockback={};m_vertical_velocity=0.f;m_fall.clear();m_navigation_agent.reset();
+        if(m_mob.has_animation("Idle"))m_mob.play_animation("Idle");
+        m_mob.update(delta_time);return;
+    }
 
     if(!mounted)m_ai.update(delta_time);
 
@@ -271,9 +294,12 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
 
     // Вода: свинья плавает (всплывает), воздух тратится, пока голова под водой.
     const Liquid_Physics::Sample wet = Liquid_Physics::sample(chunk_manager, position, Config::pig_height);
+    if(wet.body_in_liquid)m_fall.clear();
+    else if(!m_on_ground)Mob_Fall::observe_world(m_fall,chunk_manager,position,Config::pig_height,false);
+    else m_fall.observe(position.y);
     if (const int events = m_breath.tick_resident(delta_time, wet.head_resident, wet.head_in_liquid&&!m_effects.has(Status_Effect::Water_Breathing), Config::breath_max_seconds)) {
-        take_drowning_damage(static_cast<float>(events) * Config::drown_damage);
-        if(m_dying)return;
+        m_motion_death.damage(*this,static_cast<float>(events) * Config::drown_damage);
+        if(m_dying||m_motion_death.pending())return;
     }
 
     // Гравитация — та же схема, что и у игрока (Player::update): скорость копится
@@ -326,7 +352,8 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     m_knockback *= std::exp(-6.0f * delta_time);
     if (glm::length(m_knockback) < 0.05f) m_knockback = glm::vec3(0.0f);
     // В воде замедляется и сносится течением.
-    horizontal_velocity = horizontal_velocity * Liquid_Physics::horizontal_drag(wet) * m_effects.speed_factor() + wet.flow;
+    horizontal_velocity = horizontal_velocity * Liquid_Physics::horizontal_drag(wet) * m_effects.speed_factor() * Surface_Drag::moving(chunk_manager,position,m_on_ground,horizontal_velocity) + wet.flow;
+    horizontal_velocity*=Mob_Web_Contact::horizontal_factor(chunk_manager,position,Config::pig_height);
 
     if(mounted){
         // Check the full pig+rider height in loaded chunks for every swept
@@ -362,18 +389,32 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
             auto raised_here=position;raised_here.y=step_y;
             auto raised_wanted=wanted;raised_wanted.y=step_y;
             if(clear(raised_here)&&clear(raised_wanted)&&normal_support(raised_wanted)){
-                position=raised_wanted;stepped=true;m_vertical_velocity=0.f;
+                position=raised_wanted;stepped=true;m_vertical_velocity=0.f;m_fall.clear();
             }
         }
         if(!stepped){
-            const float rise=m_vertical_velocity*dt;
+            const float rise=Mob_Web_Contact::vertical_delta(chunk_manager,position,Config::pig_height,dt,m_vertical_velocity,m_fall);
             const int vertical_steps=std::max(1,int(std::ceil(std::abs(rise)/Pig_Ride::max_step)));
             for(int i=0;i<vertical_steps&&rise!=0.f;++i){
                 const auto wanted=position+glm::vec3(0.f,rise/float(vertical_steps),0.f);
+                if(rise<0.f&&!m_on_ground){
+                    const auto hit=Mob_Fall::world_contact(chunk_manager,position,wanted.y,Config::pig_width*.5f,
+                        [&](float y){return clear({position.x,y,position.z});});
+                    if(hit){
+                        position.y=hit->surface+Mob_Fall::epsilon;m_mob.set_position(position);
+                        const auto impact=Mob_Fall::impact(m_fall,chunk_manager,*hit,position,Config::pig_height,m_vertical_velocity,wet.body_in_liquid,!is_baby());
+                        m_vertical_velocity=impact.rebound;m_on_ground=impact.rebound<=0.f;
+                        if(impact.damage>0)m_motion_death.damage(*this,float(impact.damage));
+                        if(m_dying||m_motion_death.pending()){stop_ride_boost();return;}
+                        break;
+                    }
+                }
                 if(!clear(wanted)){
-                    m_on_ground=rise<0.f;m_vertical_velocity=0.f;break;
+                    m_on_ground=rise<0.f;m_vertical_velocity=0.f;
+                    if(rise<0.f)m_fall.clear();break;
                 }
                 position=wanted;m_on_ground=false;
+                Mob_Fall::observe_world(m_fall,chunk_manager,position,Config::pig_height,false);
             }
         }
         const auto moved=glm::vec2(position.x-start.x,position.z-start.z);
@@ -419,15 +460,24 @@ void Pig::update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::
     }
 
     target = position;
-    target.y += m_vertical_velocity * delta_time;
-    if (collides_at(target, chunk_manager)) {
-        if (m_vertical_velocity < 0.0f) {
-            m_on_ground = true;
-        }
+    target.y += Mob_Web_Contact::vertical_delta(chunk_manager,position,Config::pig_height,delta_time,m_vertical_velocity,m_fall);
+    std::optional<Mob_Fall::Contact> landing;
+    if(!m_on_ground&&m_vertical_velocity<0.f)
+        landing=Mob_Fall::world_contact(chunk_manager,position,target.y,Config::pig_width*.5f,
+            [&](float y){return Mob_Fall::clear_body(chunk_manager,{position.x,y,position.z},Config::pig_width*.5f,Config::pig_height);});
+    if(landing){
+        position.y=landing->surface+Mob_Fall::epsilon;m_mob.set_position(position);
+        const auto impact=Mob_Fall::impact(m_fall,chunk_manager,*landing,position,Config::pig_height,m_vertical_velocity,wet.body_in_liquid,!is_baby());
+        m_vertical_velocity=impact.rebound;m_on_ground=impact.rebound<=0.f;
+        if(impact.damage>0)m_motion_death.damage(*this,float(impact.damage));
+        if(m_dying||m_motion_death.pending()){stop_ride_boost();return;}
+    }else if (collides_at(target, chunk_manager)) {
+        if (m_vertical_velocity < 0.0f) {m_on_ground=true;m_fall.clear();}
         m_vertical_velocity = 0.0f;
     } else {
         position.y = target.y;
         m_on_ground = false;
+        Mob_Fall::observe_world(m_fall,chunk_manager,position,Config::pig_height,false);
     }
 
     m_mob.set_position(position);

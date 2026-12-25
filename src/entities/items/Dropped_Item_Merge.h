@@ -21,7 +21,7 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
         for(const auto& d:Enchanting::catalog)if(d.legacy)
             ranks[static_cast<size_t>(d.id)]=Enchanting::read_rank(s,d);
         std::copy(s.future_enchants.begin(),s.future_enchants.end(),ranks.begin()+Enchanting::legacy_rank_count);
-        return std::make_tuple(s.type,s.damage,std::string_view(s.custom_name),s.anvil_work,ranks);
+        return std::make_tuple(s.type,s.damage,std::string_view(s.custom_name),s.anvil_work,s.leather_color,ranks);
     };
     using Identity=decltype(identity(std::declval<const Item_Stack&>()));
     struct Entry { size_t index, next; };
@@ -51,7 +51,8 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
                 const auto added=v.begin()+Enchanting::legacy_rank_count;
                 if(std::any_of(added,v.end(),[](int rank){return rank!=0;}))
                     for(auto it=added;it!=v.end();++it)h=combine(h,std::hash<int>{}(*it));
-            }else h=combine(h,std::hash<std::decay_t<decltype(v)>>{}(v));
+            }else if constexpr(std::is_same_v<std::decay_t<decltype(v)>,uint32_t>){if(v)h=combine(h,std::hash<uint32_t>{}(v));}
+            else h=combine(h,std::hash<std::decay_t<decltype(v)>>{}(v));
         };
         std::apply([&](const auto&... v){(hash_one(v),...);},key);
         return h;
@@ -68,7 +69,7 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
     std::unordered_map<Key,Group,Hash> cells;
     std::vector<size_t> active;
     auto eligible=[](const Dropped_Item& item){
-        return !item.collecting && !item.thrown && !item.button_anchor && !item.shattered && item.experience==0 && !item.stack.is_empty();
+        return item.recovery==Arrow_Recovery::Normal&&!item.expired()&&!item.collecting && !item.thrown && !item.button_anchor && !item.shattered && item.experience==0 && !item.stack.is_empty();
     };
     auto cell_of=[](const glm::vec3& p)->Cell {
         return {int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z))};
@@ -113,7 +114,8 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
                 const int moved=std::min(limit-a.stack.count,b.stack.count);
                 a.stack.count+=moved;b.stack.count-=moved;
                 a.age=std::min(a.age,b.age);
-                a.pickup_delay=std::min(a.pickup_delay,b.pickup_delay);
+                // A fresh stack cannot bypass its own pickup delay by merging.
+                a.pickup_delay=std::max(a.pickup_delay,b.pickup_delay);
                 if(b.stack.is_empty()) entries[p].next=group.live(p+1);
                 if(a.stack.count>=limit)break;
             }

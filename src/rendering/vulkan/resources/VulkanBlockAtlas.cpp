@@ -45,7 +45,8 @@ void transition(VkCommandBuffer cmd,VkImage image,uint32_t base,uint32_t count,
 }
 }
 void VulkanBlockAtlas::initialize(VkPhysicalDevice physical,VkDevice device,
-                                   const std::string& pngPath,uint32_t tileSize,bool repeat,bool linear){
+                                   const std::string& pngPath,uint32_t tileSize,bool repeat,bool linear,
+                                   std::span<const World_Material_Palette::Tile> palette){
     if(device_ || !physical || !device || !tileSize ||
        (tileSize&(tileSize-1)) || tileSize>1024)
         throw std::invalid_argument("Invalid tile size or Vulkan device for blocks atlas");
@@ -53,7 +54,11 @@ void VulkanBlockAtlas::initialize(VkPhysicalDevice physical,VkDevice device,
     stbi_set_flip_vertically_on_load(0); // static stb instance; shaders convert atlas V
     stbi_uc* image=stbi_load(pngPath.c_str(),&w,&h,&n,STBI_rgb_alpha);
     if(!image)throw std::runtime_error("Cannot decode blocks atlas PNG: "+pngPath);
-    try { if(w<=0||h<=0)throw std::runtime_error("Invalid image size");initializePixels(physical,device,uint32_t(w),uint32_t(h),image,tileSize,repeat,linear); }
+    try {
+        if(w<=0||h<=0)throw std::runtime_error("Invalid image size");
+        if(!palette.empty())World_Material_Palette::apply({image,size_t(w)*h*4},w,h,false,palette);
+        initializePixels(physical,device,uint32_t(w),uint32_t(h),image,tileSize,repeat,linear);
+    }
     catch(...){stbi_image_free(image);throw;}
     stbi_image_free(image);
 }

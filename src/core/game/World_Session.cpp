@@ -1,5 +1,6 @@
 #include "core/game/World_Session.h"
 #include "utils/logging/Logger.h"
+#include "world/storage/Hardcore_Death.h"
 #include "world/dimensions/Dimension.h"
 #include <fstream>
 
@@ -11,6 +12,17 @@ std::optional<World_Session::Metadata> World_Session::read_metadata(
     result.file=World_File(checkpoint.working()/"world.json");
     if (!result.file.load(result.settings)||result.settings.generation_algorithm!=generation||
         !find_dimension_info(result.settings.dimension)) return std::nullopt;
+    if(Hardcore_Rules::enabled(result.settings.hardcore)){
+        const auto marker=Hardcore_Death::read(checkpoint.root_path(),result.settings.seed);
+        if(marker==Hardcore_Death::Marker::Invalid){
+            LOG_ERROR("Hardcore death marker invalid; refusing to revive this world");
+            return std::nullopt;
+        }
+        if(marker==Hardcore_Death::Marker::Confirmed){
+            if(!Hardcore_Rules::dead(result.settings.hardcore))result.settings.hardcore=Hardcore_Rules::State::Dead;
+            result.settings.game_mode="spectator";result.settings.difficulty=Hardcore_Rules::base_difficulty(result.settings.hardcore_tier);
+        }
+    }
     const auto arrival=checkpoint.working()/"portal_arrival.txt";
     std::error_code ec;
     if (fs::exists(arrival,ec)) {

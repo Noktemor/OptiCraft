@@ -147,7 +147,8 @@ bool Game::initialize() {
     if (m_window_ptr->vulkan_candidate()) {
         try {
             m_vulkan_game_mirror = std::make_unique<OptiCraft::Vulkan::VulkanGameMirror>();
-            m_vulkan_game_mirror->initialize(m_window_ptr->vulkan_candidate(), Block_Registry::get_instance());
+            m_vulkan_game_mirror->initialize(m_window_ptr->vulkan_candidate(), Block_Registry::get_instance(),
+                                             blocks_atlas->get_texture().world_palette());
             m_vulkan_post_capable=m_vulkan_game_mirror->supportsPostSettings();
             const auto capacity=m_vulkan_game_mirror->residentCapacity();
             m_vulkan_chunk_feed.setTrackedBudget(capacity);

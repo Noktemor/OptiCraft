@@ -21,6 +21,14 @@ int main(){
     assert(select(a,B::Melon,1)==1u);
     a[3].loaded=false;assert(!select(a,B::Melon,1));
 
+    for(auto ground:{Soil_Blocks::coarse_dirt,Soil_Blocks::podzol}){
+        for(auto fruit:{B::Pumpkin,B::Melon}){
+            std::array<Neighbor,4> cells{};for(auto& c:cells)c={B::Air,B::Stone,true,false};
+            cells[2].below=ground;assert(select(cells,fruit,0)==2u);
+            cells[2].player=true;assert(!select(cells,fruit,0));
+            cells[2].player=false;cells[1].loaded=false;assert(!select(cells,fruit,0));
+        }
+    }
     assert(melon_slices([](int a,int){return a;},0)==3);
     assert(melon_slices([](int,int b){return b;},0)==7);
     assert(melon_slices([](int,int b){return b;},3)==9);

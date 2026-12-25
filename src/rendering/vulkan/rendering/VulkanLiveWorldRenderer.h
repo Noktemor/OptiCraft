@@ -49,6 +49,7 @@ public:
     struct Config {
         VulkanChunkStreamGpu::Config streaming{};
         VulkanChunkMeshing::Config meshing{};
+        std::span<const World_Material_Palette::Tile> materialPalette{};
     };
     VulkanLiveWorldRenderer()=default;
     ~VulkanLiveWorldRenderer(){shutdown();}

@@ -425,7 +425,7 @@ void Renderer::render_dropped_items(const std::vector<Vertex>& vertices,
                                     const glm::mat4& projection,
                                     float ambient_intensity,
                                     const glm::vec3& light_viewer,const glm::vec4& held_light,bool translucent,
-                                    std::span<const Wall_Map_Visual::Tile_Ptr> wall_maps) {
+                                    std::span<const Wall_Map_Visual::Tile_Ptr> wall_maps,std::span<const Item_Tint_Range> tints) {
     if (vertices.empty() || !m_item_shader_ptr) return;
 
     if (m_item_vao == 0) {
@@ -488,7 +488,17 @@ void Renderer::render_dropped_items(const std::vector<Vertex>& vertices,
     glDepthMask(translucent?GL_FALSE:GL_TRUE);
     if(translucent){glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);}
     glDisable(GL_CULL_FACE); // спрайты двусторонние
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+    const auto draw=[&](size_t first,size_t count,uint32_t pigment){
+        if(!count)return;
+        m_item_shader_ptr->set_vec3("material_tint",Item_Tint::rgb(pigment));
+        glDrawArrays(GL_TRIANGLES,static_cast<GLint>(first),static_cast<GLsizei>(count));
+    };
+    if(Item_Tint::valid(tints,vertices.size())){
+        size_t first=0;
+        for(auto r:tints){draw(first,r.first-first,0);draw(r.first,r.count,r.pigment);first=r.first+r.count;}
+        draw(first,vertices.size()-first,0);
+    }else draw(0,vertices.size(),0);
+    m_item_shader_ptr->set_vec3("material_tint",glm::vec3(1.f));
     glEnable(GL_CULL_FACE);
     if(translucent){glDepthMask(GL_TRUE);glDisable(GL_BLEND);}
     glBindVertexArray(0);
@@ -853,6 +863,14 @@ bool Renderer::initialize_gpu_mesher() {
                     // The combined-door material consumes the full-height sprite,
                     // independent of the physical facing of the door.
                     entry=intern_rect(props.textures.override_uv[Block_Face::pos_z]);
+                }else if(props.shape==Block_Shape::TrophyHead){
+                    bool rotate=false;
+                    glm::vec4 uv=props.resolve_face_uv(face,static_cast<uint8_t>(meta),rotate);
+                    // The GL shaped-quad basis runs U in the positive
+                    // axis on every face; Vulkan uses outside-view U.
+                    if(face==Block_Face::pos_x||face==Block_Face::pos_y||face==Block_Face::neg_z)
+                        std::swap(uv.x,uv.z);
+                    entry=intern_rect(uv)|(rotate?0x8000u:0u);
                 }else if (props.uses_meta && !misc) {
                     bool rotate = false;
                     const glm::vec4& uv = props.resolve_face_uv(face, static_cast<uint8_t>(meta), rotate);

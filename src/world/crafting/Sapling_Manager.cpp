@@ -1,3 +1,4 @@
+#include "world/crafting/Soil_Blocks.h"
 #include "world/crafting/Sapling_Manager.h"
 #include "world/crafting/Crop_Manager.h"
 #include "world/chunks/Chunk_Manager.h"
@@ -109,7 +110,7 @@ bool Sapling_Manager::is_sapling(Block_Types type) {
 Sapling_Manager::Sapling_Manager() : m_rng(std::random_device{}()) {}
 
 bool Sapling_Manager::can_grow_on(Block_Types ground) {
-    return ground == Block_Types::Grass || ground == Block_Types::Dirt ||
+    return ground == Block_Types::Grass || ground == Block_Types::Dirt || ground==Soil_Blocks::coarse_dirt || ground==Soil_Blocks::podzol ||
            ground == Block_Types::Mud || ground == Block_Types::Sand ||
            ground == Block_Types::Cloud_Stone || ground == Block_Types::Mossy_Stone;
 }
@@ -414,6 +415,7 @@ void Sapling_Manager::update(float delta_time, Chunk_Manager& chunk_manager, std
         }
 
         Group& g = git->second;
+        if(ticks<=0.f)continue;
         if (g.retry > 0.0f) {
             g.retry -= ticks;
             continue;

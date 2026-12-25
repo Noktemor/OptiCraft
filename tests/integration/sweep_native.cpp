@@ -233,7 +233,7 @@ static void exercise(Chunk_Manager& w){
                         named+=unsigned(item.stack.count);
                     xp+=item.experience;
                 }
-                ck(named==1&&xp>=4&&xp<=7,"recoverable armor and complete XP admitted exactly once");
+                ck(named==1&&xp==5,"recoverable armor and complete XP admitted exactly once");
                 std::ostringstream persisted;drops.save(persisted);
                 std::ofstream file("secondary-drops.txt");file<<persisted.str();file.close();ck(bool(file),"write actual reward save");
                 std::ifstream read("secondary-drops.txt");

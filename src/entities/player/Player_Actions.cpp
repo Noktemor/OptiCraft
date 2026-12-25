@@ -1,3 +1,5 @@
+#include "world/blocks/Shield_Banner_Rules.h"
+#include "entities/items/Experience_Flask.h"
 #include "entities/player/Player_Actions.h"
 
 #include "audio/WorldAudio.h"
@@ -55,7 +57,7 @@ Player_Actions::Held Player_Actions::read_held(const Input& input, const Player&
     const bool milk = held == B::Milk_Bucket;
     return {held, inventory.get_selected_index(), player.is_alive() && !input.spectator, milk,
             milk || is_drinkable(held),
-            is_potion(held) || held == B::Bow || held == B::Snowball || held == B::Egg || held == B::Rift_Crystal};
+            is_potion(held) || held == Water_Splash::item || held == B::Bow || held == B::Snowball || held == B::Egg || held == Experience_Flask::item || held == B::Rift_Crystal};
 }
 
 bool Player_Actions::step_shield(const Input& input, const Held& hand, const Inventory& inventory,
@@ -65,8 +67,8 @@ bool Player_Actions::step_shield(const Input& input, const Held& hand, const Inv
     auto shield_hand=Shield_Guard::Hand::None;
     if(usable&&down){
         const auto& item=get_block_props(held);
-        if(held==B::Banded_Shield)shield_hand=Shield_Guard::Hand::Main;
-        else if(inventory.offhand().type==B::Banded_Shield&&
+        if(Shield_Banner::shield(held))shield_hand=Shield_Guard::Hand::Main;
+        else if(Shield_Banner::shield(inventory.offhand().type)&&
                 (held==B::Air||(item.tool_type!=Tool_Type::None&&item.impulse_speed<=0.f&&item.impulse_speed_water<=0.f))&&
                 !holding_projectile&&!drinking)
             shield_hand=Shield_Guard::Hand::Off;
@@ -242,6 +244,7 @@ void Player_Actions::interrupt_use() noexcept {
 
 void Player_Actions::reset_for_world() noexcept {
     m_player_next_attack_tick = m_next_projectile_tick = 0;
+    clear_shield();
     interrupt_use();
 }
 

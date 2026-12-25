@@ -1,3 +1,4 @@
+#include "rendering/Item_Tint_Range.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -40,6 +41,7 @@
 #endif
 #include "rendering/capture/Isometric_Capture.h"
 #include "world/chunks/Chunk_Manager.h"
+#include "world/structures/Beacon_Logic.h"
 #include "world/blocks/Block_Interaction.h"
 #include "world/blocks/Deferred_Break_Effects.h"
 #include "world/blocks/Container_Session.h"
@@ -88,6 +90,7 @@
 #include "entities/player/Player_Actions.h"
 #include "world/progression/Advancement_Ledger.h"
 #include "world/crafting/Recipe_Knowledge.h"
+#include "world/crafting/Recipe_Discovery_Stock.h"
 #include "world/progression/Rift_Advancement.h"
 #include "world/transport/Rail_Carts.h"
 #include "world/transport/Row_Boats.h"
@@ -144,6 +147,18 @@ private:
     std::unique_ptr<Player> m_player_ptr;
     std::unique_ptr<Inventory> m_inventory_ptr;
     int m_inventory_drag_origin=-1;
+    struct Collect_Click { int slot=-1,width=0,height=0; uint64_t generation=0,ms=0; };
+    Collect_Click m_inventory_collect_click;
+    struct Pending_Inventory_Drag {
+        Simulation_Ui_Action_Inbox::Action origin;
+        std::array<size_t,64> order{};
+        size_t count=0;
+    };
+    std::optional<Pending_Inventory_Drag> m_pending_inventory_drag;
+    // Frontend-only pointer session. The simulation owns the pending targets.
+    int m_frontend_drag_button=-1;
+    glm::vec2 m_frontend_drag_cursor{};
+    uint64_t m_frontend_drag_generation=0;
     // Изометрический снимок мира (F7). Объявлен ПОСЛЕ Chunk_Manager и Renderer, поэтому
     // уничтожается раньше них (держит ссылки на оба и, пока пишется PNG, фоновый поток).
     std::unique_ptr<Isometric_Capture> m_iso_capture_ptr;
@@ -186,6 +201,7 @@ private:
     std::vector<Lingering_Potion::Cloud> m_potion_clouds;
     bool m_potion_clouds_dirty=false;
     Festival_Light::State m_festival_lights; // simulation owner
+    std::vector<Item_Tint_Range> m_item_tints;
     std::vector<Chunk_Vertex> m_dropped_items_mesh; // переиспользуемый буфер вершин, чтобы не аллоцировать каждый кадр
     Rain_Visual::Capture m_rain_sampler; // simulation thread only
     Wet_Surface::Capture m_wet_sampler;
@@ -200,6 +216,8 @@ private:
     // Application-стейте: Application лишь опрашивает is_container_open() и не хранит
     // дублирующего состояния (см. комментарий у State_Playing::handle_input).
     Container_Session m_container_session;
+    struct Beacon_Draft{unsigned primary=0;Beacon_Logic::Secondary secondary=Beacon_Logic::Secondary::None;int payment=-1;Block_Types expected=Block_Types::Air;uint32_t revision=1;};
+    std::optional<Beacon_Draft> m_beacon_draft;
     // One owner's private inventory for this world, independent of dimension.
     Block_Entity m_anchor_vault;
     bool m_anchor_vault_ready=false, m_anchor_vault_dirty=false;
@@ -239,7 +257,7 @@ private:
         std::uint64_t expedition_generation=0;
         int expedition_width=0,expedition_height=0;
         Game_Panel_Display panel;
-        bool pause_menu=false;
+        bool pause_menu=false,hardcore_death_menu=false;
         int pause_width=0,pause_height=0;
         std::array<Enchanting::Offer,3> enchant_offers{};
         uint32_t enchant_seed = 0, enchant_shelf_mask = 0;
@@ -283,6 +301,10 @@ private:
     size_t m_text_max = 32;
     float m_text_backspace_timer = 0.0f;
     Game_Options m_options;
+    std::atomic<int> m_active_difficulty{Difficulty_Rules::normal};
+    std::atomic<Hardcore_Rules::State> m_hardcore{Hardcore_Rules::State::Normal};
+    std::atomic<Hardcore_Rules::Tier> m_hardcore_tier{Hardcore_Rules::Tier::Classic};
+    bool m_hardcore_marker_warning=false;
     void load_options();
     void save_options() const;
     void save_options_with_minimap(const std::string& options) const;
@@ -306,6 +328,7 @@ private:
         std::array<Enchanting::Offer,3> enchant_offers{};
         Shelf_Circle::Snapshot enchant_shelves{};
         Anvil::Offer anvil_offer{};
+        uint64_t beacon_token=0;
     };
     Panel_View build_inventory_panel() const;
     Panel_View build_container_panel() const;
@@ -321,6 +344,9 @@ private:
         bool explicit_command=false;
     };
     std::optional<Pending_Bed_Respawn> m_pending_bed_respawn;
+    unsigned m_death_return_retry_ticks=0;
+    void begin_bed_or_spawn_respawn(bool explicit_command);
+    bool tick_death_return(); // true while the ordinary simulation actor is still absent
     Bed_Respawn::Result probe_bed_respawn(Bed_Respawn::Anchor) const;
     void start_player_respawn(bool explicit_command);
     void tick_pending_bed_respawn();
@@ -366,13 +392,16 @@ private:
 
     Minimap m_minimap;
     Survey_Map::Store m_survey_maps;
-    struct Heathwatch_Chart_Request {
+    struct Chart_Trade_Request {
         std::shared_ptr<const World_Generator> world;
-        uint64_t generation=0,trader_id=0,panel_generation=0;
+        uint64_t generation=0,trader_id=0,panel_generation=0,trade_token=0;
+        int slot=-1;
+        bool heathwatch=false,shift=false,cancelled=false;
         std::future<std::optional<glm::ivec3>> result;
     };
-    Heathwatch_Chart_Request m_heathwatch_chart_request;
-    void poll_heathwatch_chart();
+    Chart_Trade_Request m_chart_trade_request;
+    void begin_chart_trade(int slot,bool shift);
+    void poll_chart_trade();
     struct Rift_Lens_Request {
         std::shared_ptr<const World_Generator> world;
         uint64_t generation=0;
@@ -402,7 +431,7 @@ private:
     bool fill_brewing_flask(glm::vec3 eye,glm::vec3 look);
     bool consume_brew_potion(Block_Types potion,glm::vec3 eye);
     Item_Frames m_item_frames;
-    std::vector<glm::ivec3> m_beacon_views;
+    std::vector<Beacon_Beam::Segment> m_beacon_views;
     unsigned m_beacon_effect_mask=0;
     void tick_beacons();
     void load_item_frames();
@@ -412,15 +441,25 @@ private:
     void load_armor_stands();
     bool use_armor_stand(glm::vec3 eye,glm::vec3 look,Block_Types held,bool right,bool left);
     Row_Boats m_row_boats;
+    size_t m_row_boat_scan=0;
     void load_row_boats();
+    void refresh_row_boat_residents(bool allow_boarding);
+    bool boat_resident_fits(uint64_t id,glm::vec3 seat,float heading)const;
+    bool boat_animal_fits(uint64_t id,glm::vec3 seat,float heading)const;
+    bool release_row_boat_resident(size_t index);
     void dismount_row_boat(bool find_exit);
     std::optional<Row_Boats::Cell> boat_cell(glm::ivec3 at) const;
     bool boat_rider_fits(glm::vec3 feet) const;
     bool use_row_boat(glm::vec3 eye,glm::vec3 look,Block_Types held,bool right,bool left);
     Rail_Carts m_rail_carts;
+    size_t m_rail_cart_scan=0;
+    void refresh_rail_cart_residents(bool allow_boarding);
+    bool rail_animal_fits(uint64_t id,glm::vec3 seat,unsigned heading)const;
+    bool release_rail_cart_resident(size_t index);
     void dismount_rail_cart(bool find_exit);
     void load_rail_carts();
     bool use_rail_cart(glm::vec3 eye,glm::vec3 look,Block_Types held,bool right,bool left);
+    void attachment_arrival_notice(std::vector<glm::ivec3> ladders,std::vector<glm::ivec3> flowers);
     void block_change_tick_notice(glm::ivec3 p,std::optional<Logic_Manager::Previous_Block> previous);
     bool m_crypt_menu=false,m_crypt_atlas=false,m_crypt_confirm=false,m_crypt_menu_error=false;
     std::size_t m_crypt_atlas_entry=1;
@@ -430,11 +469,15 @@ private:
     Notebook_Tab m_notebook_tab=Notebook_Tab::None;
     Advancements::Ledger m_advancements;
     Recipe_Knowledge::Ledger m_recipe_knowledge;
+    Recipe_Discovery::Stock m_recipe_discovery_stock{};
+    bool m_recipe_discovery_seen=false;
+    void learn_inventory_recipes() noexcept;
     bool m_workbench_recipe_book=false;
     glm::ivec3 m_workbench_recipe_anchor{};
     std::uint64_t m_workbench_recipe_chunk_instance=0;
     std::optional<std::uint64_t> workbench_recipe_owner() const;
     void learn_crafted_recipe(const Recipe* recipe) noexcept;
+    Recipe_Craft_Policy craft_policy() const noexcept;
     Recipe_Craft_Notice craft_notice() noexcept;
     Rift_Advancement::Glide_Run m_advancement_glide;
     std::vector<std::size_t> m_recipe_matches;
@@ -497,8 +540,13 @@ private:
     void publish_panel_state() noexcept;
     void post_ui_action(Simulation_Ui_Action_Inbox::Kind kind, bool right = false, int page = 0);
     void apply_inventory_click(const Simulation_Ui_Action_Inbox::Action& action);
+    void apply_inventory_drag(const Simulation_Ui_Action_Inbox::Action& action);
+    void apply_container_drag(const Simulation_Ui_Action_Inbox::Action& action);
+    void update_frontend_drag(bool container);
+    static std::optional<size_t> inventory_drag_index(int id) noexcept;
     void apply_inventory_release(const Simulation_Ui_Action_Inbox::Action& action);
     void apply_container_click(const Simulation_Ui_Action_Inbox::Action& action);
+    void apply_container_scroll(const Simulation_Ui_Action_Inbox::Action& action);
     bool post_anvil_text(Simulation_Ui_Action_Inbox::Kind kind,char32_t codepoint=0);
     void apply_anvil_text(const Simulation_Ui_Action_Inbox::Action& action);
     void apply_inventory_page(int direction);
@@ -541,7 +589,7 @@ private:
     void apply_combat_damage(int damage,std::optional<glm::vec3> toward_attacker={},
                              std::optional<Potion_Info> projectile_effect={},
                              Melee_Affliction affliction=Melee_Affliction::None,bool rime_slow=false,bool physical_arrow=false,
-                             std::uint64_t body_contact=0);
+                             std::uint64_t body_contact=0,bool axe_strike=false,std::uint64_t pet_source=0);
     Player_Actions m_player_actions;
     bool try_priority_world_action(const Player_Actions::Input&, const Player_Actions::Held&);
     bool try_rift_watch(const Player_Actions::Input&,float entity_distance);
@@ -602,7 +650,7 @@ public:
     // biome — имя биома (biome_name) для измерений single_biome*; для остальных игнорируется.
     bool create_world(const std::string& name, const std::string& seed_text, Game_Mode mode,
                       const std::string& generation_folder, const std::string& dimension,
-                      const std::string& biome, std::string& error);
+                      const std::string& biome, std::string& error,bool hardcore=false,Hardcore_Rules::Tier hardcore_tier=Hardcore_Rules::Tier::Classic);
     bool load_world(const std::string& dir);
     bool save_world();                 // настройки, позиция игрока, изменённые чанки
     bool close_world_pending_events() const;
@@ -634,8 +682,8 @@ public:
     bool initialize_opengl_resources();
     void apply_opengl_options();
     bool park_for_frontend_overlay() { return park_simulation_for_lifecycle(); }
-    void render_pause_screen(const Hud_Screen& screen, int hovered);
-    bool has_presented_pause_screen() const;
+    void render_pause_screen(const Hud_Screen& screen, int hovered,bool hardcore_death=false);
+    bool has_presented_pause_screen(bool hardcore_death=false) const;
     void render_hud_screen(const Hud_Screen& screen, int hovered,
                            const std::vector<Hud_World_Entry>* worlds = nullptr,
                            int selected_world = -1, float scroll_px = 0.0f);
@@ -655,6 +703,7 @@ public:
     void apply_panel_frontend_effect();
     void handle_crypt_menu();
     void inventory_click(bool right);
+    void inventory_hotbar_swap(int index);
     void inventory_release();
     void inventory_change_page(int direction);
     void on_inventory_closed();
@@ -664,6 +713,9 @@ public:
     bool is_container_open() const { return m_container_session.is_open() || m_villages.trade_open() || m_sign_edit.has_value() || m_book_edit.has_value(); }
     void draw_container_overlay(const Game_Frame_View& frame);
     void container_click(bool right);
+    void container_release();
+    void container_hotbar_swap(int index);
+    void container_scroll(float wheel);
     bool handle_anvil_name_input();
     bool handle_sign_input();
     bool handle_book_input();
@@ -676,6 +728,17 @@ public:
     Game_Mode get_game_mode() const { return m_game_mode; }
     std::string get_game_mode_name() const;
     bool is_spectator() const { return m_spectator; }
+    Hardcore_Rules::State hardcore_state()const noexcept{return m_hardcore.load(std::memory_order_relaxed);}
+    Hardcore_Rules::Tier hardcore_tier()const noexcept{return m_hardcore_tier.load(std::memory_order_relaxed);}
+    bool is_hardcore()const noexcept{return Hardcore_Rules::enabled(hardcore_state());}
+    bool hardcore_dead()const noexcept{return Hardcore_Rules::dead(hardcore_state());}
+    // World owner only: the source transaction already delivered death inventory.
+    bool death_return_pending()const noexcept{return m_world_session.settings().death_return_pending;}
+    bool hardcore_awaiting_choice()const noexcept{return hardcore_state()==Hardcore_Rules::State::Dead;}
+    bool acknowledge_hardcore_observation()noexcept{
+        auto expected=Hardcore_Rules::State::Dead;
+        return m_hardcore.compare_exchange_strong(expected,Hardcore_Rules::State::Observed,std::memory_order_acq_rel);
+    }
     // Выставляет режим: Survival (без полёта), Creative (полёт с коллизиями) или наблюдатель
     // (spectator=true — Creative с полётом сквозь блоки).
     void apply_game_mode(Game_Mode mode, bool spectator);
@@ -684,8 +747,19 @@ public:
     void cycle_game_mode();
 
     // --- Настройки (меню) ------------------------------------------------------
-    int get_difficulty() const { return m_options.difficulty; }
-    void set_difficulty(int value) { m_options.difficulty = value; save_options(); }
+    unsigned max_entity_cramming()const noexcept{return m_world_session.settings().game_rules.entity_cramming;}
+    void set_max_entity_cramming(unsigned n)noexcept{if(World_Game_Rules::valid_cramming(n))m_world_session.settings().game_rules.entity_cramming=n;}
+    unsigned random_tick_speed()const noexcept{return m_world_session.settings().game_rules.random_tick_speed;}
+    void set_random_tick_speed(unsigned speed)noexcept{if(World_Game_Rules::valid_speed(speed))m_world_session.settings().game_rules.random_tick_speed=speed;}
+    bool game_rule(World_Game_Rules::Rule rule)const noexcept{return m_world_session.settings().game_rules.enabled(rule);}
+    void set_game_rule(World_Game_Rules::Rule rule,bool enabled)noexcept{
+        m_world_session.settings().game_rules.set(rule,enabled);
+        if(rule==World_Game_Rules::Rule::Tile_Drops&&m_dropped_items_ptr)m_dropped_items_ptr->set_tile_drops(enabled);
+    }
+    int get_difficulty() const { return m_active_difficulty.load(std::memory_order_relaxed); }
+    void set_difficulty(int value) {m_active_difficulty.store(Hardcore_Rules::difficulty(hardcore_state(),value,hardcore_tier()),std::memory_order_relaxed);}
+    // Only the simulation owner calls this; the frontend publishes an atomic option.
+    void apply_difficulty_policy(){const bool p=Difficulty_Rules::is_peaceful(get_difficulty());if(m_mobs.peaceful_mode()!=p)m_mobs.set_peaceful_mode(p);}
     int get_render_distance() const { return m_options.render_distance; }
     void set_render_distance(int chunks);
     int get_effective_visual_distance() const;
@@ -779,6 +853,7 @@ public:
     // Ищет ближайший биом по имени (частичное совпадение, без учёта регистра, '_' = пробел).
     bool locate_biome(const std::string& name, glm::vec3& out_pos, std::string& out_biome_name);
     // Время суток в тиках Minecraft (0..23999): 0 рассвет, 6000 полдень, 12000 закат, 18000 полночь.
+    std::string_view weather_name()const noexcept{return m_weather.thundering()?"thunder":m_weather.get_weather()==Weather::Rain?"rain":m_weather.get_weather()==Weather::Cloudy?"cloudy":"clear";}
     void set_weather(Weather weather){m_lightning.reset();m_weather.set_weather(weather);}
     bool set_thunderstorm(){
         if(m_world_session.settings().dimension!="overworld")return false;
@@ -819,7 +894,7 @@ public:
     bool activate_nether_frame(const glm::ivec3& start,bool along_z);
     bool insert_ender_eye(const glm::ivec3& frame);
     // Взрыв (динамит/кнопка): ломает блоки лучами и бьёт игрока и мобов рядом.
-    enum class Blast_Source { Other, Stock_Queued };
+    enum class Blast_Source { Other, Stock_Queued, Bed, Mob };
     bool detonate(const glm::ivec3& center, float radius, float max_damage = 14.f,
                   Blast_Source source=Blast_Source::Other);
     const std::string& get_dimension_name() const { return m_world_session.settings().dimension; }
@@ -829,9 +904,10 @@ public:
     int summon_pigs(int count) { return m_mobs.summon_pigs(count, get_player_position()); }
     int summon_cows(int count) { return m_mobs.summon_cows(count, get_player_position()); }
     int summon_horses(int count) { return m_mobs.summon_horses(count, get_player_position()); }
+    int summon_storm_horses(int count) { return m_mobs.summon_horses(count,get_player_position(),Equine::Kind::Storm); }
     int summon_chickens(int count) { return m_mobs.summon_chickens(count,get_player_position()); }
     int summon_sheep(int count) { return m_mobs.summon_sheep(count, get_player_position()); }
-    int summon_zombies(int count) { return m_mobs.summon_zombies(count, get_player_position()); }
+    int summon_zombies(int count,bool young=false) { return m_mobs.summon_zombies(count,get_player_position(),young); }
     bool summon_boss(Boss_Kind kind) { return m_chunk_manager_ptr && m_mobs.summon_boss(kind, get_player_position(), *m_chunk_manager_ptr); }
     int summon_skeletons(int count) { return m_mobs.summon_skeletons(count, get_player_position()); }
     int summon_enemy(Hostile_Kind kind,int count){return m_mobs.summon_enemy(kind,count,get_player_position());}

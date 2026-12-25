@@ -132,17 +132,19 @@ const Command_Info k_commands[] = {
     {"tpbiome",     "/tpbiome <biome>",                             "Teleport to nearest biome"},
     {"locatebiome", "/locatebiome <biome>",                         "Print coords of nearest biome"},
     {"time",        "/time set <day|noon|night|midnight|ticks>",    "Set time of day (also: add, query)"},
-    {"weather",     "/weather <clear|cloudy|rain|thunder>", "Change the current weather"},
+    {"weather",     "/weather <clear|cloudy|rain|thunder|query>", "Change the current weather"},
     {"tick",        "/tick speed <multiplier>",                    "Change simulation speed"},
     {"killall",     "/killall",                                     "Kill all mobs"},
     {"kill",        "/kill",                                        "Kill yourself (respawn)"},
     {"spawn",       "/spawn",                                       "Teleport to world spawn"},
+    {"gamerule",    "/gamerule [rule] [value]",                 "View or change world rules"},
+    {"difficulty",  "/difficulty [peaceful|easy|normal|hard]",           "Change difficulty"},
     {"gamemode",    "/gamemode <creative|survival>",                "Change game mode"},
     {"fly",         "/fly",                                         "Toggle flying"},
     {"give",        "/give <block> [count]",                        "Give item (Survival)"},
     {"testforblock", "/testforblock <x> <y> <z> <block>", "Check a loaded block (~ ok)"},
     {"setblock",    "/setblock <x> <y> <z> <block>",                "Place a block (~ ok)"},
-    {"summon",      "/summon <pig|horse|cow|sheep|chicken|zombie|dune_worn|skeleton|rime_archer|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler|sporeback> [count]", "Spawn mobs near you"},
+    {"summon",      "/summon <pig|horse|storm_horse|cow|sheep|chicken|zombie|young_zombie|dune_worn|skeleton|rime_archer|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler|sporeback|bat|llama> [count]", "Spawn mobs near you"},
     {"breed",       "/breed <pig|cow|sheep|horse|chicken>",                 "Make all adult animals of a kind ready to breed"},
     {"clear",       "/clear",                                       "Remove dropped items"},
     {"enchant",     "/enchant durability <1-3>",                    "Enchant held tool/armor (durability)"},
@@ -184,6 +186,18 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     // Имя команды и режимы/ключевые слова — без учёта регистра; имена блоков сравниваются
     // через block_key, координаты регистра не имеют.
     const std::string cmd = to_lower(args[0]);
+    if(game.death_return_pending()&&cmd!="help"&&cmd!="?"&&cmd!="volume"&&cmd!="save"){
+        reply="Waiting for return to the Overworld";return false;
+    }
+    if(game.is_hardcore()){
+        const auto sub=args.size()>1?to_lower(args[1]):std::string{};
+        const bool permitted=cmd=="help"||cmd=="?"||cmd=="volume"||cmd=="minimap"||cmd=="atlas"||
+            cmd=="expedition"||(cmd=="waypoint"&&sub!="tp")||cmd=="gamemode"||cmd=="gm"||cmd=="difficulty"||
+            (cmd=="gamerule"&&args.size()<=2)||(cmd=="time"&&sub=="query")||(cmd=="weather"&&sub=="query")||
+            cmd=="testforblock"||(cmd=="kill"&&std::getenv("OPTICRAFT_CMDFILE"));
+        if(!permitted){reply="Cheats are disabled in Hardcore";return false;}
+    }
+
 
     if(cmd=="volume"){
         if(args.size()>2){reply="Usage: /volume [0-100]";return false;}
@@ -343,6 +357,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
 
     if (cmd=="weather") {
         const auto value=args.size()==2?to_lower(args[1]):"";
+        if(value=="query"){reply="Weather: "+std::string(game.weather_name());return true;}
         if(value=="clear")game.set_weather(Weather::Clear);
         else if(value=="cloudy")game.set_weather(Weather::Cloudy);
         else if(value=="rain")game.set_weather(Weather::Rain);
@@ -351,7 +366,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
                 reply="Thunder is only available in the Overworld.";return false;
             }
         }
-        else{reply="Usage: /weather <clear|cloudy|rain|thunder>";return false;}
+        else{reply="Usage: /weather <clear|cloudy|rain|thunder|query>";return false;}
         reply="Weather: "+value;return true;
     }
 
@@ -387,6 +402,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     }
 
     if (cmd == "kill") {
+        if(game.hardcore_dead()){reply="Hardcore: you are already a spectator";return false;}
         game.kill_player();
         reply = "You died";
         return true;
@@ -396,6 +412,54 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         game.goto_spawn();
         reply = "Teleported to spawn";
         return true;
+    }
+
+    if(cmd=="gamerule"){
+        using namespace World_Game_Rules;
+        if(args.size()==1){
+            reply.clear();
+            for(auto e:entries){if(!reply.empty())reply+=", ";reply+=e.name;reply+=game.game_rule(e.rule)?"=true":"=false";}
+            reply+=", randomTickSpeed="+std::to_string(game.random_tick_speed())+", maxEntityCramming="+std::to_string(game.max_entity_cramming());
+            return true;
+        }
+        if(args[1]=="maxEntityCramming"){
+            if(args.size()>3){reply="Usage: /gamerule maxEntityCramming [0..4096]";return false;}
+            if(args.size()==3){unsigned n=0;const auto& t=args[2];const auto r=std::from_chars(t.data(),t.data()+t.size(),n);
+                if(r.ec!=std::errc{}||r.ptr!=t.data()+t.size()||!valid_cramming(n)){reply="Expected an integer from 0 to 4096";return false;}game.set_max_entity_cramming(n);}
+            reply="maxEntityCramming = "+std::to_string(game.max_entity_cramming());return true;
+        }
+        if(args[1]=="randomTickSpeed"){
+            if(args.size()>3){reply="Usage: /gamerule randomTickSpeed [0..4096]";return false;}
+            if(args.size()==3){
+                unsigned speed=0;const auto& token=args[2];
+                const auto r=std::from_chars(token.data(),token.data()+token.size(),speed);
+                if(r.ec!=std::errc{}||r.ptr!=token.data()+token.size()||!valid_speed(speed)){reply="Expected an integer from 0 to 4096";return false;}
+                game.set_random_tick_speed(speed);
+            }
+            reply="randomTickSpeed = "+std::to_string(game.random_tick_speed());return true;
+        }
+        const auto rule=parse(args[1]);
+        if(!rule){reply="Unknown game rule: "+args[1];return false;}
+        if(args.size()>3){reply="Usage: /gamerule <rule> [true|false]";return false;}
+        if(args.size()==3){
+            const auto value=to_lower(args[2]);
+            if(value!="true"&&value!="false"){reply="Expected true or false";return false;}
+            game.set_game_rule(*rule,value=="true");
+        }
+        reply=std::string(name(*rule))+(game.game_rule(*rule)?" = true":" = false");
+        return true;
+    }
+
+    if(cmd=="difficulty"){
+        const auto name=[&]{return game.is_hardcore()&&game.hardcore_tier()!=Hardcore_Rules::Tier::Classic?Hardcore_Rules::tier_name(game.hardcore_tier()):Difficulty_Rules::name(game.get_difficulty());};
+        if(args.size()==1){reply="Difficulty: "+std::string(name());return true;}
+        if(args.size()!=2){reply="Usage: /difficulty <peaceful|easy|normal|hard>";return false;}
+        const auto value=Difficulty_Rules::parse(to_lower(args[1]));
+        if(!value){reply="Usage: /difficulty <peaceful|easy|normal|hard>";return false;}
+        if(game.is_hardcore()&&*value!=Hardcore_Rules::base_difficulty(game.hardcore_tier())){reply="Hardcore difficulty is locked to hard";return false;}
+        game.set_difficulty(*value);
+        game.apply_difficulty_policy();
+        reply="Difficulty: "+std::string(name());return true;
     }
 
     if (cmd == "gamemode" || cmd == "gm") {
@@ -408,6 +472,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (mode == "spectator" || mode == "sp" || mode == "2") spectator = true;
         else { reply = "Unknown game mode: " + args[1]; return false; }
 
+        if(!Hardcore_Rules::permits_mode(game.hardcore_state(),wanted==Game_Mode::Survival,spectator)){reply="Hardcore game mode is locked";return false;}
         game.apply_game_mode(wanted, spectator);
         reply = "Game mode: " + game.get_game_mode_name();
         return true;
@@ -650,10 +715,17 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
     if (cmd == "summon") {
         std::string what = args.size() >= 2 ? to_lower(args[1]) : "pig";
         if (what.size() > 1 && what.back() == 's') what.pop_back(); // pigs -> pig, skeletons -> skeleton
-        const char* usage = "Usage: /summon <pig|horse|cow|sheep|chicken|zombie|dune_worn|skeleton|rime_archer|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler|sporeback> [count]";
-        if (what != "pig" && what != "horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "dune_worn" && what != "skeleton" && what != "rime_archer" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" && what != "ashen_wolf" && what != "dappled_ocelot" && what != "crested_whistler" && what != "sporeback") {
+        const char* usage = "Usage: /summon <pig|horse|storm_horse|cow|sheep|chicken|zombie|young_zombie|dune_worn|skeleton|rime_archer|spider|spore_crawler|rift_scarab|witch|slime|fish|jellyfish|dolphin|squid|turtle|axolotl|cat|dog|rabbit|giant_jellyfish|slime_jellyfish|emberback|bloodroot_fang|azure_phantom|echo_wailer|basalt_hopper|ashen_wolf|dappled_ocelot|crested_whistler|sporeback|bat|llama> [count]";
+        if (what != "pig" && what != "horse" && what != "storm_horse" && what != "cow" && what != "sheep" && what != "chicken" && what != "zombie" && what != "young_zombie" && what != "dune_worn" && what != "skeleton" && what != "rime_archer" && what != "spider" && what != "spore_crawler" && what != "rift_scarab" && what != "witch" && what != "slime" && what != "fish" && what != "jellyfish" && what != "dolphin" && what != "squid" && what != "turtle" && what != "axolotl" && what != "cat" && what != "dog" && what != "rabbit" && what != "giant_jellyfish" && what != "slime_jellyfish" && what != "emberback" && what != "bloodroot_fang" && what != "azure_phantom" && what != "echo_wailer" && what != "basalt_hopper" && what != "ashen_wolf" && what != "dappled_ocelot" && what != "crested_whistler" && what != "sporeback" && what != "bat" && what != "llama") {
             reply = usage;
             return false;
+        }
+        if(Difficulty_Rules::is_peaceful(game.get_difficulty())&&
+           (what=="zombie"||what=="young_zombie"||what=="dune_worn"||what=="skeleton"||what=="rime_archer"||
+            what=="spider"||what=="spore_crawler"||what=="rift_scarab"||what=="witch"||what=="slime"||
+            what=="dusk_harrow"||what=="emberback"||what=="bloodroot_fang"||what=="azure_phantom"||
+            what=="echo_wailer"||what=="basalt_hopper")){
+            reply="Hostile mobs do not spawn in Peaceful";return false;
         }
         int count = 1;
         if (args.size() >= 3 && !parse_int(args[2], count)) { reply = "Invalid count: " + args[2]; return false; }
@@ -661,10 +733,12 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         int spawned = 0;
         if (what == "pig") spawned = game.summon_pigs(count);
         else if (what == "horse") spawned = game.summon_horses(count);
+        else if (what == "storm_horse") spawned = game.summon_storm_horses(count);
         else if (what == "cow") spawned = game.summon_cows(count);
         else if (what == "sheep") spawned = game.summon_sheep(count);
         else if (what == "chicken") spawned = game.summon_chickens(count);
         else if (what == "zombie") spawned = game.summon_zombies(count);
+        else if (what == "young_zombie") spawned = game.summon_zombies(count,true);
         else if (what == "dune_worn") spawned = game.summon_enemy(Hostile_Kind::DuneWorn,count);
         else if (what == "rime_archer") spawned = game.summon_enemy(Hostile_Kind::RimeArcher,count);
         else if (what == "spider") spawned = game.summon_spiders(count);
@@ -682,6 +756,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (what == "dappled_ocelot") spawned = game.summon_aquatic(Aquatic::Kind::Ocelot,count);
         else if (what == "crested_whistler") spawned = game.summon_aquatic(Aquatic::Kind::CrestedWhistler,count);
         else if (what == "sporeback") spawned = game.summon_aquatic(Aquatic::Kind::Sporeback,count);
+        else if (what == "bat") spawned = game.summon_aquatic(Aquatic::Kind::Bat,count);
         else if (what == "fish") spawned = game.summon_aquatic(Aquatic::Kind::Fish,count);
         else if (what == "jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::Jellyfish,count);
         else if (what == "dolphin") spawned = game.summon_aquatic(Aquatic::Kind::Dolphin,count);
@@ -691,6 +766,7 @@ bool execute_command(Game& game, const std::string& input, std::string& reply) {
         else if (what == "cat") spawned = game.summon_aquatic(Aquatic::Kind::Cat,count);
         else if (what == "dog") spawned = game.summon_aquatic(Aquatic::Kind::Dog,count);
         else if (what == "rabbit") spawned = game.summon_aquatic(Aquatic::Kind::Rabbit,count);
+        else if (what == "llama") spawned = game.summon_aquatic(Aquatic::Kind::Llama,count);
         else if (what == "giant_jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::GiantJellyfish,count);
         else if (what == "slime_jellyfish") spawned = game.summon_aquatic(Aquatic::Kind::SlimeJellyfish,count);
         else spawned = game.summon_skeletons(count);
@@ -761,6 +837,15 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
             }
         } else if ((cmd == "tpbiome" || cmd == "locatebiome") && word_index == 1) {
             for (const char* biome : k_biome_hints) candidates.push_back(biome);
+        } else if (cmd=="gamerule"&&word_index==1){
+            for(auto e:World_Game_Rules::entries)candidates.emplace_back(e.name);
+            candidates.emplace_back("randomTickSpeed");candidates.emplace_back("maxEntityCramming");
+        } else if (cmd=="gamerule"&&word_index==2){
+            if(tokens.size()>1&&tokens[1]=="randomTickSpeed")candidates={"0","3","20","100"};
+            else if(tokens.size()>1&&tokens[1]=="maxEntityCramming")candidates={"0","24","48","100"};
+            else candidates={"true","false"};
+        } else if (cmd=="difficulty"&&word_index==1){
+            candidates={"peaceful","easy","normal","hard"};
         } else if ((cmd == "gamemode" || cmd == "gm") && word_index == 1) {
             candidates = {"creative", "survival"};
         } else if (cmd == "time" && word_index == 1) {
@@ -770,7 +855,7 @@ std::vector<std::string> get_command_completions(const std::string& raw_input) {
         } else if (cmd == "time" && word_index == 2 && to_lower(tokens[1]) == "set") {
             candidates = {"day", "noon", "sunset", "night", "midnight", "sunrise"};
         } else if (cmd == "summon" && word_index == 1) {
-            candidates = {"pig", "horse", "cow", "sheep", "chicken", "zombie", "dune_worn", "skeleton", "rime_archer", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish", "ashen_wolf", "dappled_ocelot", "crested_whistler", "sporeback"};
+            candidates = {"pig", "horse", "storm_horse", "cow", "sheep", "chicken", "zombie", "young_zombie", "dune_worn", "skeleton", "rime_archer", "spider", "fish", "jellyfish", "dolphin", "squid", "turtle", "axolotl", "cat", "dog", "rabbit", "giant_jellyfish", "slime_jellyfish", "ashen_wolf", "dappled_ocelot", "crested_whistler", "sporeback", "bat", "llama"};
         } else if (cmd == "breed" && word_index == 1) {
             candidates = {"pig", "horse", "cow", "sheep", "chicken"};
         } else if (cmd == "portal" && word_index == 1) {

@@ -156,7 +156,7 @@ uint64_t Status_Effects::cloud_target_key() noexcept {
     return m_cloud_target_key;
 }
 void Status_Effects::apply(Status_Effect effect, float duration, int amplifier) {
-    if (!std::isfinite(duration)||duration<=0.f||!is_timed_status_effect(effect)||
+    if (!accepts_timed(effect)||!std::isfinite(duration)||duration<=0.f||!is_timed_status_effect(effect)||
         ((effect==Status_Effect::Reef_Pressure||effect==Status_Effect::Updraft)&&amplifier!=0))return;
     if(effect==Status_Effect::Updraft)duration=std::min(duration,Updraft::duration);
     duration=std::min(duration,3600.f);amplifier=std::clamp(amplifier,0,3);
@@ -168,6 +168,14 @@ void Status_Effects::apply(Status_Effect effect, float duration, int amplifier) 
         return;
     }
     m_slots.push_back(Effect_Slot{effect, duration, amplifier});
+}
+
+void Status_Effects::set_timed_immunity(bool poison,bool regeneration) noexcept {
+    m_timed_immunity=uint8_t(unsigned(poison)|(unsigned(regeneration)<<1u));
+    if(!m_timed_immunity)return;
+    std::erase_if(m_slots,[this](const Effect_Slot& slot){return !accepts_timed(slot.effect);});
+    if(poison){m_poison_progress=0.f;m_poison_ticks=0;}
+    if(regeneration)m_regen_progress=0.f;
 }
 
 bool Status_Effects::ignite_ember() noexcept {return ignite_ember(Ember_Arrow::pulses);}
@@ -194,7 +202,7 @@ bool Status_Effects::deserialize(std::string_view data) {
        !std::isfinite(next.m_poison_progress)||next.m_poison_progress<0||next.m_poison_progress>2.f||next.m_poison_ticks<0||next.m_poison_ticks>7200)return false;
     bool retired_levitation_seen=false;
     for(unsigned i=0;i<count;++i){unsigned kind;float remaining;int tier;
-        if(!(in>>kind>>remaining>>tier)||kind>unsigned(Status_Effect::Updraft)||!std::isfinite(remaining)||remaining<=0||remaining>3600||tier<0||tier>3)return false;
+        if(!(in>>kind>>remaining>>tier)||kind>unsigned(Status_Effect::Haste)||!std::isfinite(remaining)||remaining<=0||remaining>3600||tier<0||tier>3)return false;
         if(kind==legacy_timed_status_count){
             if(retired_levitation_seen)return false;
             retired_levitation_seen=true;continue; // archived stage 35 timed effect
@@ -214,6 +222,7 @@ bool Status_Effects::deserialize(std::string_view data) {
     }
     if(!next.has(Status_Effect::Regeneration))next.m_regen_progress=0;
     if(!next.has(Status_Effect::Poison))next.m_poison_progress=0;
+    next.set_timed_immunity((m_timed_immunity&1u)!=0,(m_timed_immunity&2u)!=0);
     *this=std::move(next);return true;
 }
 void Status_Effects::set_beacon_mark() noexcept { m_beacon_mark_remaining=Beacon_Arrow::duration; }

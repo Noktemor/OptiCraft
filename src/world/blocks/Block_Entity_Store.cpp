@@ -2,6 +2,7 @@
 #include "world/logic/Book_Shelf.h"
 #include "entities/items/Item_Name.h"
 #include "world/storage/Coffer_Payload.h"
+#include "mobs/Spawner_Rules.h"
 #include "world/blocks/Block_Entity_Store.h"
 #include "world/blocks/Entity_Snapshot_Ranks.h"
 #include "world/storage/Silk_Text.h"
@@ -127,7 +128,7 @@ namespace {
                 return Block_Entity_Store_Detail::snapshot_ranks(stack,zeroShortcut);
             }else return Enchanting::rank_rows(stack);
         }();
-        if(!ranks||((ranks->count||stack.anvil_work)&&!World_Transaction::item_codec_detail::valid(stack)))return false;
+        if(!ranks||((ranks->count||stack.anvil_work||stack.leather_color)&&!World_Transaction::item_codec_detail::valid(stack)))return false;
         const std::string& name = get_block_props(stack.type).name;
         if(directFirst){
             if(!*directFirst)out<<',';
@@ -138,6 +139,7 @@ namespace {
             << ",\"count\":" << stack.count;
         if(!stack.custom_name.empty())out << ",\"custom_name\":\"" << escape_json_string(sanitize_item_name(stack.custom_name)) << "\"";
         if(stack.anvil_work)out<<",\"anvil_work_v1\":"<<unsigned(stack.anvil_work);
+        if(stack.leather_color)out<<",\"leather_color_v1\":"<<stack.leather_color;
         if(stack.survey_id)out<<",\"survey_id\":"<<stack.survey_id;
         if(ranks->count){
             out<<",\"enchantments_v2\":[";
@@ -216,6 +218,16 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
         if (entity_type == Block_Entity_Type::None) continue;
 
         Block_Entity entity = Block_Entity::make(entity_type);
+        if(entity_type==Block_Entity_Type::Mob_Spawner){
+            const auto* egg=entry.find("spawner_egg");const auto* ticks=entry.find("spawner_ticks");
+            if(egg&&egg->is_number()&&std::isfinite(egg->number_value)&&egg->number_value>=0&&egg->number_value<=65535&&std::floor(egg->number_value)==egg->number_value){
+                const auto candidate=Block_Types(unsigned(egg->number_value));
+                if(Spawner_Rules::supports(candidate)){entity.spawner_egg=candidate;entity.spawner_ticks=Spawner_Rules::initial_ticks;
+                    if(ticks&&ticks->is_number()&&std::isfinite(ticks->number_value)&&ticks->number_value>=0&&ticks->number_value<=Spawner_Rules::max_success_ticks&&std::floor(ticks->number_value)==ticks->number_value)
+                        entity.spawner_ticks=uint16_t(ticks->number_value);
+                }
+            }
+        }
         entity.paired_dx = static_cast<int8_t>(json_read_int(entry.find("paired_dx") ? *entry.find("paired_dx") : Json_Value{}, 0));
         entity.paired_dz = static_cast<int8_t>(json_read_int(entry.find("paired_dz") ? *entry.find("paired_dz") : Json_Value{}, 0));
 
@@ -240,7 +252,8 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
                 const Json_Value* count_value = slot_entry.find("count");
                 const auto* new_ranks=slot_entry.find("enchantments_v2");
                 const auto* work=slot_entry.find("anvil_work_v1");
-                const bool strict_slot=new_ranks||work||entity_type==Block_Entity_Type::Lectern||entity_type==Block_Entity_Type::Scribe_Shelf;
+                const auto* color=slot_entry.find("leather_color_v1");
+                const bool strict_slot=new_ranks||work||color||entity_type==Block_Entity_Type::Lectern||entity_type==Block_Entity_Type::Scribe_Shelf;
                 if (!slot_index_value || !item_name_value || !item_name_value->is_string()) {
                     if(strict_slot)return false;
                     continue;
@@ -254,6 +267,7 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
 
                 const size_t slot_index = static_cast<size_t>(json_read_int(*slot_index_value, -1));
                 if (slot_index >= entity.slots.size()) continue; // битые/устаревшие данные — молча пропускаем
+                if(!entity.slots[slot_index].is_empty()&&(color||entity.slots[slot_index].leather_color))return false;
 
                 const Block_ID id = registry.get_block_id(item_name_value->string_value);
                 if(id==0){
@@ -361,6 +375,11 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
                     stack.anvil_work=static_cast<uint8_t>(work->number_value);
                     if(!World_Transaction::item_codec_detail::valid(stack))return false;
                 }
+                if(color){
+                    if(!exact_integer(color,leather_color_flag,leather_color_max))return false;
+                    stack.leather_color=static_cast<uint32_t>(color->number_value);
+                    if(!World_Transaction::item_codec_detail::valid(stack))return false;
+                }
                 if(!valid_book_payload(stack)||!valid_survey_ref(stack))return false;
                 if(entity_type==Block_Entity_Type::Rift_Coffer&&stack.type==Block_Types::Rift_Coffer)return false;
                 if(entity_type==Block_Entity_Type::Record_Player&&!Record_Player::valid_disc(stack))return false;
@@ -375,6 +394,12 @@ bool load(const std::filesystem::path& path, Block_Entity_Map& out_entities) {
 
         if (entity_type == Block_Entity_Type::Furnace) {
             Furnace::sanitize_timers(entity);
+            if(const auto* xp=entry.find("furnace_xp_hundredths")){
+                const double value=xp->number_value;
+                if(!xp->is_number()||!std::isfinite(value)||value<0||
+                   value>double(UINT32_MAX)||std::floor(value)!=value)return false;
+                entity.furnace_xp_hundredths=static_cast<uint32_t>(value);
+            }
             const auto& input = entity.slots[Block_Entity_Slots::furnace_input];
             const auto* key = entry.find("furnace_input");
             // Старые снимки не содержат доказательства принадлежности прогресса.
@@ -472,11 +497,14 @@ static bool serialize_entities(Output& out,const Block_Entity_Map& entities) {
             << ",\"type\":\"" << block_entity_type_name(entity.type) << "\""
             << ",\"paired_dx\":" << static_cast<int>(entity.paired_dx)
             << ",\"paired_dz\":" << static_cast<int>(entity.paired_dz);
+        if(entity.type==Block_Entity_Type::Mob_Spawner&&Spawner_Rules::supports(entity.spawner_egg))
+            out<<",\"spawner_egg\":"<<unsigned(entity.spawner_egg)<<",\"spawner_ticks\":"<<unsigned(entity.spawner_ticks);
         if (entity.type == Block_Entity_Type::Furnace) {
             out << ",\"burn_left\":" << entity.burn_time_left
                 << ",\"burn_total\":" << entity.burn_time_total
                 << ",\"cook\":" << entity.cook_progress
                 << ",\"furnace_input\":" << static_cast<int>(entity.furnace_input);
+            if(entity.furnace_xp_hundredths)out<<",\"furnace_xp_hundredths\":"<<entity.furnace_xp_hundredths;
         }
         if(entity.type==Block_Entity_Type::Record_Player&&Record_Player::playing(entity))
             out<<",\"record_ticks_left\":"<<entity.record_ticks_left;

@@ -3,6 +3,7 @@
 #undef NDEBUG
 #endif
 #include "world/crafting/Workbench_Arrangement.h"
+#include "world/blocks/Bookshelf.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "world/blocks/Container_Session.h"
 #include <cassert>
@@ -48,7 +49,7 @@ int main(){
         for(const auto& r:registry.entries())if(r.name==name)return r;
         assert(false);std::abort();
     };
-    const auto& shelf=by_name("scribe_shelf");
+    const auto& shelf=by_name("bookshelf");
     const auto oak=type("Oak Planks"),book=type("Book");
     const auto stocks=[&](Inventory& bag){bag.set_mode(Game_Mode::Survival);slot(bag,28)={oak,6};slot(bag,32)={book,3};};
     for(bool quick:{false,true}){
@@ -73,10 +74,10 @@ int main(){
         assert(ui.has_carried()&&forbidden.calls==0);
         assert(Workbench_Arrangement::prepare(shelf,bag,table.slots)); // directly bypass UI cursor guard to test normal output owner
         ui.click_slot(ui.get_output_slot_index(),bag,nullptr,false,forbidden.monitor());
-        assert(forbidden.calls==0&&ui.get_carried().type==B::Stone&&ui.peek_crafting_output().type==B::Scribe_Shelf);
+        assert(forbidden.calls==0&&ui.get_carried().type==B::Stone&&ui.peek_crafting_output().type==Bookshelf::block);
         for(std::size_t i=0;i<Inventory::k_panel_slot_count;++i)slot(bag,i)={B::Stone,64};
         ui.quick_move(ui.get_output_slot_index(),bag,nullptr,forbidden.monitor());
-        assert(forbidden.calls==0&&table.slots[0].count==1&&ui.peek_crafting_output().type==B::Scribe_Shelf);
+        assert(forbidden.calls==0&&table.slots[0].count==1&&ui.peek_crafting_output().type==Bookshelf::block);
     }
     const auto fill_personal=[&](Inventory& bag,int n){
         bag.set_mode(Game_Mode::Survival);

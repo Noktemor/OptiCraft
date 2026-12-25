@@ -74,6 +74,7 @@ namespace {
         read("top", t.top);
         read("side", t.side);
         read("bottom", t.bottom);
+        t.pattern_half_turn=glm::vec4(t.top.z,t.top.w,t.top.x,t.top.y);
         if (read("front", t.front)) t.has_front = true;
 
         // Переопределения "по сторонам света". Сторона света — в мировых осях:
@@ -492,6 +493,8 @@ void Block_Registry::load_from_file(const std::string& path) {
                 else if (sh == "pane") properties.shape = Block_Shape::Pane;
                 else if (sh == "ladder") properties.shape = Block_Shape::Ladder;
                 else if (sh == "carpet") properties.shape = Block_Shape::Carpet;
+                else if (sh == "lily_pad") properties.shape = Block_Shape::LilyPad;
+                else if (sh == "trophy_head") properties.shape = Block_Shape::TrophyHead;
                 else if (sh == "snow_layer") properties.shape = Block_Shape::SnowLayer;
                 else if (sh == "sign") properties.shape = Block_Shape::Sign;
                 else if (sh == "hanging_sign") properties.shape = Block_Shape::HangingSign;
@@ -533,6 +536,7 @@ void Block_Registry::load_from_file(const std::string& path) {
                 const std::string o = lower(trim(v->string_value));
                 if (o == "axis") properties.orientation = Block_Orientation::Axis;
                 else if (o == "facing") properties.orientation = Block_Orientation::Facing;
+                else if (o == "pattern") properties.orientation = Block_Orientation::Pattern;
                 else if (o != "none") LOG_WARN("Block_Registry: unknown orientation '" + o + "' for '" + properties.name + "'");
             }
 
@@ -671,6 +675,14 @@ const glm::vec4& Block_Properties::resolve_face_uv(int face, uint8_t meta, bool&
         if (face == back) return art.back;
     }
 
+    if (orientation == Block_Orientation::Pattern) {
+        // Rotate the same tiled material by horizontal facing. The opposite
+        // orientation uses the identical atlas rectangle with both axes
+        // reversed; existing quarter-rotation code handles odd directions.
+        rotate_quarter=(direction&1u)!=0u;
+        return (direction&2u)?t.pattern_half_turn:t.top;
+    }
+
     if (orientation == Block_Orientation::Axis) {
         // Торцы — на гранях вдоль оси, кора — на остальных.
         const bool along_x = direction == Block_Meta::axis_x;
@@ -688,6 +700,19 @@ const glm::vec4& Block_Properties::resolve_face_uv(int face, uint8_t meta, bool&
     if(shape==Block_Shape::Rail&&orientation==Block_Orientation::Facing&&
        (face==Block_Face::pos_y||face==Block_Face::neg_y))
         rotate_quarter=(meta&1u)!=0u;
+    if(shape==Block_Shape::TrophyHead){
+        // The named compass textures are local to this particular head,
+        // unlike the world-axis overrides of other block families.
+        constexpr int local_faces[]{Block_Face::neg_z,Block_Face::pos_x,
+                                    Block_Face::pos_z,Block_Face::neg_x};
+        for(unsigned world=0;world<4;++world)if(face==local_faces[world]){
+            const unsigned local=(world+4u-direction)&3u;
+            if(local==0u)return t.has_front?t.front:t.side;
+            const int original=local_faces[local];
+            return t.has_override[original]?t.override_uv[original]:t.side;
+        }
+        return face==Block_Face::pos_y?t.top:t.bottom;
+    }
     if (t.has_override[face]) return t.override_uv[face];
 
     if (orientation == Block_Orientation::Facing && t.has_front) {

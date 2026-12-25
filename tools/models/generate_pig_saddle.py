@@ -30,6 +30,7 @@ def box(lo,hi,col):
         for k in range(4):
             p=list(lo);p[a]=lo[a] if f%2 else hi[a]
             p[u]=hi[u] if k&1 else lo[u];p[v]=hi[v] if k&2 else lo[v]
+            p[1]-=.130 # seat underside y=.8715, slightly embedded in the .875 back
             positions.append(p);normals.append(d);uvs.append(((c%4*16+1.5+12*(k&1))/64,(c//4*16+1.5+12*(k>>1))/32))
         indices.extend(start+k for k in ((0,1,3,0,3,2) if f in (1,3,4) else (0,3,1,0,2,3)))
 

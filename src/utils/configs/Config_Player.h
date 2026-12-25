@@ -15,7 +15,7 @@ namespace Config {
     constexpr float player_step_height = 0.5f;             // подъём без прыжка: полублок (ступеньки, плиты)
     constexpr float player_sneak_edge_drop = 0.6f;         // Shift: не шагать туда, где под ногами пусто глубже этого
     constexpr float player_fly_speed = 8.0f;
-    constexpr float player_fly_max_speed = 500.0f; // Ctrl while flying: traversal boost
+    // Предельные скорости находятся в Config_Player_Limits.h.
     constexpr float double_jump_window_seconds = 0.35f;
     // Бег: удержание Ctrl на земле при движении вперёд. В полёте Ctrl включает отдельное ускорение.
     constexpr float player_sprint_speed_multiplier = 1.3f;
@@ -50,7 +50,6 @@ namespace Config {
     // Урон от голода при еде == 0: 1 HP раз в starvation_interval секунд. Здоровье, ниже
     // которого голод не добивает: 0 — голод убивает (как на Hard), 1 — как на Normal.
     constexpr float starvation_interval = 4.0f;
-    constexpr int starvation_health_floor = 0;
     // Сколько секунд удерживать ПКМ, чтобы съесть один предмет (32 тика = 1.6 с в Minecraft).
     constexpr float eat_duration = 1.6f;
 
@@ -82,8 +81,6 @@ namespace Config {
     constexpr float melee_speed_bonus_per_speed = 0.12f;
     // Урон мобов по игроку растёт так же, но от скорости игрока сверх ходьбы (см. Hostile_Mob).
     constexpr float mob_speed_bonus_per_speed = 0.1f;
-    // Абсолютный потолок горизонтальной скорости игрока (блоков/с), включая импульсы инструментов.
-    constexpr float player_max_speed = 50.0f;
 
     // --- Броня (Survival) -------------------------------------------------------------------
     // Каждое очко защиты снижает урон от мобов на (1/25), но не больше чем на 20 очков (80%).

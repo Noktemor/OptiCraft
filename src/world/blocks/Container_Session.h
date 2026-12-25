@@ -24,13 +24,14 @@
 #include <cassert>
 #include "world/blocks/Block_Entity.h"
 #include "world/crafting/Recipe.h"
+#include "world/crafting/Item_Craft_Transform.h"
 #include "world/crafting/Smelting.h"
 #include "world/crafting/Infusion.h"
 #include "world/enchanting/Enchanting.h"
 #include "world/enchanting/Fading_Trace.h"
 #include "world/enchanting/Anvil.h"
 #include "world/blocks/Cake_Rules.h"
-#include "world/survey/Survey_Copy.h"
+#include "world/crafting/Document_Copy.h"
 #include "world/survey/Survey_Enlarge.h"
 #include "entities/player/Inventory.h"
 #include "entities/player/Item_Stack_Transfer.h"
@@ -83,11 +84,12 @@ public:
 
     // Только для верстака: что получится, если скрафтить прямо сейчас (для превью
     // в HUD, до фактического клика) — пусто, если рецепт не подобрался.
-    Item_Stack peek_crafting_output() const {
+    Item_Stack peek_crafting_output(Recipe_Craft_Policy policy={}) const {
         if (!has_output_slot()) return {};
-        if(const auto copy=Survey_Copy::plan(m_entity->slots))return m_entity->slots[copy->source];
+        if(auto dye=Item_Craft_Transform::plan(m_entity->slots))return std::move(*dye);
+        if(const auto copy=Document_Copy::plan(m_entity->slots))return Document_Copy::output(m_entity->slots,*copy);
         const Recipe* recipe = find_matching_recipe();
-        if (!recipe) return {};
+        if (!recipe||!policy.permits(recipe)) return {};
         return Item_Stack{ recipe->output_type, recipe->output_count };
     }
 
@@ -129,11 +131,11 @@ public:
             return 0;
         }
     }
-    bool take_displayed_anvil_output(Inventory& inventory,bool quick,uint64_t token) {
+    bool take_displayed_anvil_output(Inventory& inventory,bool quick,uint64_t token,int hotbar=-1) {
         if (!token || token!=m_anvil_display_token || !anvil_display_matches()) return false;
-        return take_anvil_output(inventory,quick);
+        return take_anvil_output(inventory,quick,hotbar);
     }
-    bool take_anvil_output(Inventory& inventory,bool quick) {
+    bool take_anvil_output(Inventory& inventory,bool quick,int hotbar=-1) {
         if (!valid_anvil() || (!quick&&!m_carried.is_empty())) return false;
         const bool creative=inventory.get_mode()==Game_Mode::Creative;
         try {
@@ -145,7 +147,8 @@ public:
             if(!o.payable(inventory.xp_level(),creative) || (Anvil::ordinary_stack_rename_target(input)?!whole_stack_rename:o.result.count!=1) || o.donor_count<0 ||
                 (o.donor_count>0 && (m_entity->slots[1].is_empty() || m_entity->slots[1].count<o.donor_count))) return false;
             // После успешной выдачи остаются только гарантированные операции владельца симуляции.
-            if(quick){if(!inventory.try_add_stack_exact(o.result))return false;}
+            if(hotbar>=0){if(has_carried()||!inventory.try_add_hotbar_exact(size_t(hotbar),o.result))return false;}
+            else if(quick){if(!inventory.try_add_stack_exact(o.result))return false;}
             else m_carried=std::move(o.result);
             if(!creative){const bool paid=inventory.spend_levels(o.cost);assert(paid);(void)paid;}
             m_entity->slots[0]={};
@@ -163,6 +166,7 @@ public:
     // An accepted click transferred this actual stack to the player,
     // including when the former container has since been detached.
     bool retire_fading_cursor_after_death() noexcept { return Fading_Trace::erase_owned(m_carried); }
+    Item_Stack* death_cursor()noexcept{return &m_carried;}
 
     // index — как описано в комментарии класса. paired — вторая половина двойного
     // сундука (см. Chunk_Manager::get_paired_block_entity), может быть nullptr.
@@ -246,6 +250,106 @@ public:
         inventory.click_external_cursor(index, m_carried, right);
     }
 
+    bool take_crafting_hotbar(Inventory& inventory,size_t hotbar,Recipe_Craft_Notice notice={}){
+        if(!has_output_slot()||has_carried()||inventory.has_carried_stack()||hotbar>=Inventory::k_hotbar_size)return false;
+        return commit_crafting_output(notice,[&](Item_Stack&& result){return inventory.try_add_hotbar_exact(hotbar,result);});
+    }
+
+    // Only ordinary owned slots can participate in a collect gesture. In
+    // particular, do not bypass payment/XP for computed or furnace outputs,
+    // or editing constraints of specialized interfaces.
+    static bool collect_owner(Block_Entity_Type type) noexcept {
+        using E=Block_Entity_Type;
+        switch(type){
+            case E::Chest:case E::Signal_Chest:case E::Hopper:
+            case E::Copper_Dispenser:case E::Copper_Dropper:case E::Copper_Assembler:
+            case E::Crafting_Table:case E::Anchor_Vault:case E::Rift_Coffer:
+            case E::Pack_Donkey:case E::Pack_Llama:return true;
+            default:return false;
+        }
+    }
+    Item_Stack* collect_source(size_t index,Inventory& inventory,Block_Entity* paired=nullptr) noexcept {
+        if(!m_entity||!collect_owner(m_entity->type)||inventory.get_mode()!=Game_Mode::Survival||index==k_output_slot)return nullptr;
+        if(paired==m_entity||!paired||!shared_chest_entity(m_entity->type)||paired->type!=m_entity->type)paired=nullptr;
+        const auto own=m_entity->slots.size(),other=paired?paired->slots.size():0;
+        if(index<own)return m_entity->assembler_disabled(index)?nullptr:&m_entity->slots[index];
+        if(index<own+other)return &paired->slots[index-own];
+        return inventory.get_panel_slot_mutable(index-own-other);
+    }
+    int collect_matching_owned(Inventory& inventory,Block_Entity* paired=nullptr){
+        if(!m_entity||!collect_owner(m_entity->type)||inventory.get_mode()!=Game_Mode::Survival||m_carried.is_empty()||inventory.has_carried_stack())return 0;
+        if(paired==m_entity||!paired||!shared_chest_entity(m_entity->type)||paired->type!=m_entity->type)paired=nullptr;
+        try{
+            std::vector<Item_Stack*> sources;
+            const size_t count=m_entity->slots.size()+(paired?paired->slots.size():0)+Inventory::k_panel_slot_count;
+            sources.reserve(count);
+            for(size_t i=0;i<count;++i)if(auto* s=collect_source(i,inventory,paired))sources.push_back(s);
+            return Item_Stack_Transfer::collect_matching(sources,m_carried);
+        }catch(const std::bad_alloc&){return 0;} // No debit until all sources are staged.
+    }
+
+    Item_Stack* drag_target(size_t index,Inventory& inventory,Block_Entity* paired=nullptr) noexcept{
+        if(!m_entity||inventory.has_carried_stack()||m_carried.is_empty())return nullptr;
+        // Coffer contents can never contain another coffer; the player's own
+        // slots in the same panel still accept the genuine cursor.
+        if(m_entity->type==Block_Entity_Type::Rift_Coffer&&index<m_entity->slots.size()&&m_carried.type==Block_Types::Rift_Coffer)return nullptr;
+        auto* s=collect_source(index,inventory,paired);
+        return Item_Stack_Transfer::can_distribute(m_carried,s)?s:nullptr;
+    }
+    Item_Stack_Transfer::Distribution plan_drag(std::span<const size_t> order,Inventory& inventory,Block_Entity* paired,bool right){
+        return Item_Stack_Transfer::plan_distribution(order,m_carried,right,[&](size_t i){return drag_target(i,inventory,paired);});
+    }
+    int distribute_owned(std::span<const size_t> order,Inventory& inventory,Block_Entity* paired,bool right){
+        const auto p=plan_drag(order,inventory,paired,right);
+        return Item_Stack_Transfer::commit_distribution(p,m_carried,[&](size_t i){return drag_target(i,inventory,paired);});
+    }
+
+    // Number keys exchange two real owners; computed recipe/anvil outputs
+    // are not storage slots and remain on their existing transaction path.
+    bool swap_hotbar(size_t index,Inventory& inventory,size_t hotbar,Block_Entity* paired=nullptr){
+        if(!m_entity||has_carried()||hotbar>=Inventory::k_hotbar_size||inventory.has_carried_stack()||
+           index==k_output_slot)return false;
+        if(paired==m_entity)paired=nullptr;
+        const size_t own=m_entity->slots.size(),other=paired?paired->slots.size():0;
+        if(index>=own+other)return inventory.swap_hotbar(Inventory::Hotbar_Target::Panel,index-own-other,hotbar);
+        Block_Entity* owner=index<own?m_entity:paired;
+        const size_t local=index<own?index:index-own;
+        if(!owner||local>=owner->slots.size())return false;
+        const auto incoming=inventory.get_hotbar_slot(hotbar);
+        using E=Block_Entity_Type;using B=Block_Types;
+        switch(owner->type){
+            case E::Chest:case E::Signal_Chest:case E::Hopper:
+            case E::Copper_Dispenser:case E::Copper_Dropper:case E::Crafting_Table:
+            case E::Anchor_Vault:case E::Pack_Donkey:case E::Pack_Llama:break;
+            case E::Rift_Coffer:
+                if(incoming.type==B::Rift_Coffer)return false;
+                break;
+            case E::Copper_Assembler:
+                if(owner->assembler_disabled(local))return false;
+                break;
+            case E::Anvil:
+                if(!valid_anvil()||(!incoming.is_empty()&&!(local==0?Anvil::target(incoming):Anvil::donor(incoming))))return false;
+                break;
+            case E::Enchanting_Table:
+                if(!incoming.is_empty()&&((local==0&&!Enchanting::supports(Enchanting::Kind::Unbreaking,incoming))||
+                   (local==1&&incoming.type!=B::Lapis_Lazuli)))return false;
+                break;
+            case E::Infusion_Station:
+                if(!incoming.is_empty()&&(!Infusion::accepts(local,incoming.type)||
+                   (std::find(Infusion::vessels.begin(),Infusion::vessels.end(),local)!=Infusion::vessels.end()&&incoming.count!=1)))return false;
+                break;
+            case E::Furnace:
+                if(local==Block_Entity_Slots::furnace_output&&!incoming.is_empty())return false;
+                if(local==Block_Entity_Slots::furnace_fuel&&!incoming.is_empty()&&
+                    (incoming.type==B::Iron_Bucket?incoming.count!=1:Smelting_Registry::get_instance().get_fuel_time(incoming.type)<=0.f))return false;
+                break;
+            default:return false; // other specialized displays are not generic slots
+        }
+        if(!inventory.swap_hotbar_external(owner->slots[local],hotbar))return false;
+        if(owner->type==E::Anvil){if(local==0)m_anvil_name.reset();invalidate_anvil_display();}
+        return true;
+    }
+
     // Shift+ЛКМ: из контейнера — в сумку игрока, из сумки — в контейнер (оба режима).
     // index — как в click_slot.
     void quick_move(size_t index, Inventory& inventory, Block_Entity* paired = nullptr,
@@ -256,13 +360,18 @@ public:
         if (m_entity->type==Block_Entity_Type::Anvil && index==k_output_slot) {take_anvil_output(inventory,true);return;}
         if (has_output_slot() && index == get_output_slot_index()) {
             for (int guard = 0; guard < 64; ++guard) {
-                if(const auto copy=Survey_Copy::plan(m_entity->slots)){
-                    if(!inventory.try_add_stack_exact(m_entity->slots[copy->source]))return;
-                    m_entity->slots[copy->blank]={};
+                if(auto dye=Item_Craft_Transform::plan(m_entity->slots)){
+                    if(!inventory.try_add_stack_exact(*dye))return;
+                    Item_Craft_Transform::pay(m_entity->slots);return;
+                }
+                if(const auto copy=Document_Copy::plan(m_entity->slots)){
+                    const auto result=Document_Copy::output(m_entity->slots,*copy);
+                    if(result.is_empty()||!inventory.try_add_stack_exact(result))return;
+                    Document_Copy::pay(m_entity->slots,*copy);
                     continue;
                 }
                 const Recipe* recipe = find_matching_recipe();
-                if (!recipe) return;
+                if (!recipe||!notice.policy.permits(recipe)) return;
                 if (!inventory.try_add_stack_exact({recipe->output_type, recipe->output_count})) return;
                 Cake_Rules::pay_grid(recipe->output_type,m_entity->slots);
                 notice(recipe);
@@ -363,32 +472,30 @@ private:
         return recipe&&Cake_Rules::valid_grid(recipe->output_type,grid)?recipe:nullptr;
     }
 
-    void click_crafting_output(Recipe_Craft_Notice notice) {
-        // Как в Minecraft: клик по слоту результата ничего туда не кладёт — только
-        // забирает готовый предмет (и только если рука пуста или там уже лежит то же
-        // самое и есть место), одновременно списывая по 1 штуке каждого ингредиента
-        // из сетки. Само устройство рецептов — см. Recipe_Registry.
-        const auto copy=Survey_Copy::plan(m_entity->slots);
-        const Recipe* recipe=copy?nullptr:find_matching_recipe();
-        if(!copy&&!recipe)return;
-
-        Item_Stack result=copy?m_entity->slots[copy->source]:Item_Stack{recipe->output_type,recipe->output_count};
-        if (result.is_empty() || result.count > max_stack_for(result.type)) return;
-        if (!m_carried.is_empty() &&
-            !(Item_Stack_Transfer::same(m_carried, result) &&
-              m_carried.count + result.count <= max_stack_for(result.type))) {
-            return; // рука занята чем-то несовместимым — забрать некуда
-        }
-
-        if(copy)m_entity->slots[copy->blank]={};
+    template<class Accept>
+    bool commit_crafting_output(Recipe_Craft_Notice notice,Accept&& accept){
+        const auto dye=Item_Craft_Transform::plan(m_entity->slots);
+        const auto copy=dye?std::nullopt:Document_Copy::plan(m_entity->slots);
+        const Recipe* recipe=(copy||dye)?nullptr:find_matching_recipe();
+        if((!copy&&!recipe&&!dye)||!notice.policy.permits(recipe))return false;
+        Item_Stack result=dye?*dye:copy?Document_Copy::output(m_entity->slots,*copy):Item_Stack{recipe->output_type,recipe->output_count};
+        if(result.is_empty()||result.count>max_stack_for(result.type)||!accept(std::move(result)))return false;
+        // Exact destination admission happens first; these payment paths
+        // are the same no-allocation owner edits as Shift crafting.
+        if(dye)Item_Craft_Transform::pay(m_entity->slots);
+        else if(copy)Document_Copy::pay(m_entity->slots,*copy);
         else Cake_Rules::pay_grid(recipe->output_type,m_entity->slots);
-
-        if (m_carried.is_empty()) {
-            m_carried = std::move(result);
-        } else {
-            m_carried.count += result.count;
-        }
         notice(recipe);
+        return true;
+    }
+    void click_crafting_output(Recipe_Craft_Notice notice) {
+        commit_crafting_output(notice,[&](Item_Stack&& result){
+            if(!m_carried.is_empty()&&!(Item_Stack_Transfer::same(m_carried,result)&&
+               m_carried.count+result.count<=max_stack_for(result.type)))return false;
+            if(m_carried.is_empty())m_carried=std::move(result);
+            else m_carried.count+=result.count;
+            return true;
+        });
     }
 };
 

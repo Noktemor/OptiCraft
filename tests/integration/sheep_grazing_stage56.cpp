@@ -40,7 +40,7 @@ int main(int argc,char** argv){
         }
         assert(w.is_chunk_loaded(0,0,0));
     };
-    const V turf{8,8,11},leaf{11,8,11},stone{14,8,11},flowers{17,8,11},removed{20,8,11},shared{23,8,11},high{26,18,11};
+    const V turf{8,8,11},leaf{11,8,11},stone{14,8,11},flowers{17,8,11},removed{20,8,11},shared{23,8,11},high{26,13,11};
     const V down(0,1,0);
     std::stringstream persisted;
     {
@@ -62,13 +62,15 @@ int main(int argc,char** argv){
         Dropped_Item_Manager drops;
         for(int i=0;i<5;++i)(void)m.update_tick(.05f,v,w,drops);
         auto r=records(m);
-        assert(r.size()==8&&r.at("Air").position.y>14.f);
+        assert(r.size()==8&&r.at("Air").position.y>11.f);
         assert(type(turf-down)==B::Grass&&type(shared-down)==B::Grass&&!r.at("Turf").wool);
         // A player changes this patch after the chewing pose begins.
         put(removed-down,B::Stone);
         for(int i=0;i<17;++i)(void)m.update_tick(.05f,v,w,drops);
         r=records(m);
         assert(r.at("Turf").wool&&r.at("Plant").wool&&r.at("Turf").fleece_color==9&&r.at("Plant").fleece_color==9);
+        // The test drop is high enough to be airborne, but not lethal under
+        // the later shared mob fall-damage rules.
         assert(!r.at("Stone").wool&&!r.at("Removed").wool&&!r.at("Flowers").wool&&!r.at("Air").wool);
         assert(r.at("First").wool!=r.at("Second").wool);
         assert(type(turf-down)==B::Dirt&&type(shared-down)==B::Dirt);

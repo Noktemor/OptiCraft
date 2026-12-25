@@ -31,13 +31,19 @@ Block_Types splash_variant(Block_Types type);
 Block_Types extended_variant(Block_Types type);
 bool is_extended_potion(Block_Types type);
 
-inline const char* effect_name(Status_Effect effect){switch(effect){case Status_Effect::Regeneration:return "Regeneration";case Status_Effect::Speed:return "Speed";case Status_Effect::Jump_Boost:return "Jump Boost";case Status_Effect::Slowness:return "Slowness";case Status_Effect::Poison:return "Poison";case Status_Effect::Resistance:return "Resistance";case Status_Effect::Water_Breathing:return "Water Breathing";case Status_Effect::Fire_Resistance:return "Fire Resistance";case Status_Effect::Invisibility:return "Invisibility";case Status_Effect::Night_Vision:return "Night Vision";case Status_Effect::Strength:return "Strength";case Status_Effect::Hunger:return "Hunger";case Status_Effect::Weakness:return "Weakness";case Status_Effect::Reef_Pressure:return "Depth Hum";case Status_Effect::Updraft:return "Updraft";case Status_Effect::Instant_Health:return "Instant Health";case Status_Effect::Instant_Damage:return "Instant Damage";default:return "Unknown";}}
+inline const char* effect_name(Status_Effect effect){switch(effect){case Status_Effect::Regeneration:return "Regeneration";case Status_Effect::Speed:return "Speed";case Status_Effect::Jump_Boost:return "Jump Boost";case Status_Effect::Slowness:return "Slowness";case Status_Effect::Poison:return "Poison";case Status_Effect::Resistance:return "Resistance";case Status_Effect::Water_Breathing:return "Water Breathing";case Status_Effect::Fire_Resistance:return "Fire Resistance";case Status_Effect::Invisibility:return "Invisibility";case Status_Effect::Night_Vision:return "Night Vision";case Status_Effect::Strength:return "Strength";case Status_Effect::Hunger:return "Hunger";case Status_Effect::Weakness:return "Weakness";case Status_Effect::Reef_Pressure:return "Depth Hum";case Status_Effect::Updraft:return "Updraft";case Status_Effect::Haste:return "Haste";case Status_Effect::Instant_Health:return "Instant Health";case Status_Effect::Instant_Damage:return "Instant Damage";default:return "Unknown";}}
 
 class Status_Effects {
 public:
     // Same tier refreshes duration; stronger tier replaces; weaker tier cannot extend a stronger effect.
     // Reef_Pressure is environmental and admits only tier 0.
     void apply(Status_Effect effect, float duration, int amplifier);
+    // Intrinsic owner traits are not serialized and survive clearing/loading.
+    bool accepts_timed(Status_Effect effect) const noexcept {
+        return !(effect==Status_Effect::Poison&&(m_timed_immunity&1u))&&
+               !(effect==Status_Effect::Regeneration&&(m_timed_immunity&2u));
+    }
+    void set_timed_immunity(bool poison,bool regeneration) noexcept;
     void clear() noexcept;
     void clear_updraft() noexcept;
     float updraft_remaining() const noexcept;
@@ -78,6 +84,7 @@ public:
 
 private:
     std::vector<Effect_Slot> m_slots;
+    uint8_t m_timed_immunity=0; // species, not a potion or saved field
     bool m_equipment_fire_resistance=false; // Не таймер зелья и не часть сохранения.
     uint64_t m_cloud_target_key=0;
     float m_poison_progress=0.f;

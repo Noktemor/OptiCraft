@@ -1,3 +1,5 @@
+#include "physics/Soul_Sand_Surface.h"
+#include "physics/Surface_Drag.h"
 #include "mobs/Cold_Family.h"
 #include "mobs/Mobs_Update.h"
 #include "entities/effects/Environment_Damage.h"
@@ -34,7 +36,9 @@ bool dry(Cell c){
 std::optional<float> support(Cell c){
     if(!dry(c))return {};
     const auto& p=get_block_props(c.type);
-    if(p.shape==Block_Shape::SnowLayer)return float((c.meta&7u)+1u)/8.f;
+    if(c.type==B::Soul_Sand)return Soul_Sand_Surface::height;
+    if(Shallow_Contact::low_soil(c.type))return Shallow_Contact::soil_height;
+    if(p.shape==Block_Shape::SnowLayer)return Snow_Layers::collision_height(c.meta);
     if(p.is_solid&&p.shape==Block_Shape::None)return 1.f;
     return {};
 }
@@ -48,6 +52,10 @@ bool body(const Chunk_Manager& chunks,glm::vec3 feet,bool calf){
         if(!c||!dry(*c))return false;
         const auto& p=get_block_props(c->type);
         if(!p.is_solid&&p.shape!=Block_Shape::SnowLayer)continue;
+        if(Shallow_Contact::layered(c->type)){
+            if(Shallow_Contact::overlaps(y,feet.y,feet.y+h,Shallow_Contact::height(c->type,c->meta)))return false;
+            continue;
+        }
         if(p.shape==Block_Shape::None)return false;
         Shape_Box boxes[16];
         const auto n=shape_boxes(p.shape,c->meta,boxes);
@@ -100,7 +108,7 @@ bool move(Animal& a,glm::vec3 target,float speed,float dt,const Chunk_Manager& c
     glm::vec3 d=target-a.get_position(); d.y=0.f;
     const float distance=glm::length(d);
     if(distance<.15f)return false;
-    const float step=std::min({distance,speed*std::clamp(a.effects().speed_factor(),.25f,1.8f)*dt,.16f});
+    const float step=std::min({distance,speed*std::clamp(a.effects().speed_factor(),.25f,1.8f)*Surface_Drag::ground(chunks,a.get_position(),true)*dt,.16f});
     const glm::vec3 unit=d/distance;
     // Short resident-only body sweeps with a bounded side step. Never
     // teleport through a wall, force generation, or jump an unknown drop.

@@ -1,3 +1,4 @@
+#include "world/storage/Hardcore_Death.h"
 #include "core/game/World_Catalog.h"
 
 #include "world/storage/World_File.h"
@@ -89,7 +90,14 @@ std::vector<World_Info> list_worlds() {
         item.info.dir = dir;
         item.info.name = st.name;
         item.info.detail = st.name + " (" + dir + (st.last_played.empty() ? "" : ", " + st.last_played) + ")";
-        item.info.detail2 = tr("worlds.detail", {tr(st.game_mode == "survival" ? "mode.survival" : "mode.creative"),
+        if(Hardcore_Rules::enabled(st.hardcore)){
+            const auto marker=Hardcore_Death::read(entry.path(),st.seed);
+            if(marker==Hardcore_Death::Marker::Invalid)continue;
+            if(marker==Hardcore_Death::Marker::Confirmed&&!Hardcore_Rules::dead(st.hardcore))st.hardcore=Hardcore_Rules::State::Dead;
+        }
+        const auto mode=Hardcore_Rules::enabled(st.hardcore)?Hardcore_Rules::locale_key(st.hardcore,st.hardcore_tier):
+            st.game_mode=="survival"?"mode.survival":st.game_mode=="spectator"?"mode.spectator":"mode.creative";
+        item.info.detail2 = tr("worlds.detail", {tr(mode),
                                                  st.generation_folder, std::to_string(st.seed)});
         item.played = st.last_played;
         items.push_back(std::move(item));
@@ -106,7 +114,8 @@ std::vector<World_Info> list_worlds() {
 
 std::optional<std::string> create_world(const std::string& name, const std::string& seed_text, bool survival,
                         const std::string& generation_folder, const std::string& dimension,
-                        const std::string& biome, std::string& error) {
+                        const std::string& biome, std::string& error,bool hardcore,Hardcore_Rules::Tier hardcore_tier) {
+    if(!Hardcore_Rules::valid_tier(unsigned(hardcore_tier))||(!hardcore&&hardcore_tier!=Hardcore_Rules::Tier::Classic)){error="Invalid hardcore profile";return std::nullopt;}
     std::string clean = trim(name);
     if (clean.empty()) clean = tr("create.world_name_default");
 
@@ -143,7 +152,9 @@ std::optional<std::string> create_world(const std::string& name, const std::stri
     st.mine_broods = st.generation_algorithm == 9u && st.classic_landmarks &&
         dim->id == Dimension_Id::Overworld && dim->ground && dim->terrain == Terrain_Mode::Noise;
     st.stone_borer_nests = true;
-    st.game_mode = survival ? "survival" : "creative";
+    st.game_mode = (survival||hardcore) ? "survival" : "creative";
+    if(hardcore){st.hardcore=Hardcore_Rules::State::Alive;st.hardcore_tier=hardcore_tier;st.difficulty=Hardcore_Rules::base_difficulty(hardcore_tier);
+        st.game_rules.set(World_Game_Rules::Rule::Keep_Inventory,false);}
     st.last_played = now_string();
 
     const std::string dir = unique_dir_name(sanitize_dir_name(clean));

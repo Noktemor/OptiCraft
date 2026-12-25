@@ -8,20 +8,26 @@
 #include <cassert>
 #include <cmath>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include "rendering/Renderer.h"
 #include "rendering/atlas/Atlas_Registry.h"
+#include "world/storage/World_File.h"
+#include "world/generation/World_Generator.h"
 
 int main(int argc,char** argv){
-    assert(argc==2&&glfwInit());
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_CORE_PROFILE);glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
+    const bool exportWorld=argc==3&&std::string(argv[1])=="--world";
+    assert(argc==2||exportWorld);
     constexpr int W=1024,H=580;
-    auto* window=glfwCreateWindow(W,H,"OptiCraft daylight comparison",nullptr,nullptr);assert(window);
-    glfwMakeContextCurrent(window);assert(gladLoadGL((GLADloadfunc)glfwGetProcAddress));
-    assert(Atlas_Registry::get_instance().load_all("assets/atlases",true)>0);
-    Renderer r;assert(r.initialize());r.set_gpu_compatibility_mode(true);r.set_occlusion_enabled(false);r.set_gpu_sync_residency(true);
+    if(!exportWorld){
+        assert(glfwInit());
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,4);glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_CORE_PROFILE);glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
+        auto* window=glfwCreateWindow(W,H,"OptiCraft daylight comparison",nullptr,nullptr);assert(window);
+        glfwMakeContextCurrent(window);assert(gladLoadGL((GLADloadfunc)glfwGetProcAddress));
+    }
+    assert(Atlas_Registry::get_instance().load_all("assets/atlases",!exportWorld)>0);
     Chunk_Block_Grid blocks;Chunk_Light_Grid light;
     using B=Block_Types;
     constexpr int lake=7;
@@ -56,6 +62,35 @@ int main(int argc,char** argv){
         if(h>lake && blocks.get(x,h,z)==B::Grass && blocks.get(x,h+1,z)==B::Air &&
            (x*31+z*17+x*z)%9==1)blocks.set(x,h+1,z,(x+z)%5==0?B::Dandelion:B::Tall_Grass);
     }
+    if(exportWorld){
+        const auto root=std::filesystem::path(argv[2]);
+        assert(!std::filesystem::exists(root)&&std::filesystem::create_directories(root));
+        World_File file(root/"world.json");
+        World_Settings settings;settings.name="Scenic palette";settings.seed=31337;settings.generation_algorithm=9;settings.hydrology_revision=2;
+        settings.game_mode="creative";settings.difficulty=-1;settings.has_player_position=true;
+        settings.player_x=17.5f;settings.player_y=718.0f;settings.player_z=34.5f;
+        assert(file.save(settings));
+        World_Generator gen("Classic",settings.seed,Dimension_Id::Overworld);gen.set_generation_algorithm(9);gen.set_hydrology_revision(2);
+        const auto key=gen.get_storage_key();
+        for(int cx=-1;cx<=1;++cx)for(int cz=-1;cz<=1;++cz){
+            if(cx==0&&cz==0){assert(file.save_chunk(cx,22,cz,key,blocks));continue;}
+            Chunk_Block_Grid other;
+            for(int x=0;x<32;++x)for(int z=0;z<32;++z){
+                const int wx=cx*32+x,wz=cz*32+z;
+                const int h=5+int(1.25f*std::sin(wx*.13f)*std::cos(wz*.18f));
+                for(int y=0;y<=h;++y)other.set(x,y,z,y==h?B::Grass:y>h-2?B::Dirt:B::Stone);
+            }
+            if(cx==0&&cz==1){
+                // Fixed terrace under the camera; the pond and trees lie north.
+                for(int x=13;x<=22;++x)for(int z=2;z<=6;++z)for(int y=6;y<=13;++y)
+                    other.set(x,y,z,y==13?B::Grass:B::Stone);
+            }
+            assert(file.save_chunk(cx,22,cz,key,other));
+        }
+        assert(file.flush_chunks(key));
+        std::cout<<"PASS exported deterministic scenic world.\n";return 0;
+    }
+    Renderer r;assert(r.initialize());r.set_gpu_compatibility_mode(true);r.set_occlusion_enabled(false);r.set_gpu_sync_residency(true);
     for(int x=0;x<32;++x)for(int z=0;z<32;++z){
         unsigned sky=15;
         for(int y=31;y>=0;--y){

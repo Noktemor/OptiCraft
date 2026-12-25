@@ -43,7 +43,7 @@ public:
     uint64_t submit(std::weak_ptr<Reply> reply, const glm::vec3& from, const glm::vec3& to,
                     Search_Settings settings, int priority);
     bool passable(const Chunk_Manager& world, const glm::vec3& feet, float width, float height,
-                  Travel travel) const;
+                  Travel travel, bool exact_snow = false) const;
     float lod_delay(const glm::vec3& from, bool active) const;
 
 private:

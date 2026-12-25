@@ -9,6 +9,7 @@ layout(location=0) in vec2 texCoord;
 layout(location=1) in vec3 n;
 layout(location=2) in float light;
 layout(location=3) in vec3 worldPos;
+layout(location=4) flat in uint itemPigment;
 layout(location=0) out vec4 color;
 layout(push_constant) uniform View {mat4 vp; vec4 eyeAmbient; vec4 fogColorStart; vec4 fogEnd; vec4 heldLight;} camera;
 
@@ -166,6 +167,9 @@ void main(){
         vec4 dust=caveDust(texCoord,n.xy);
         color=vec4(profileDisplayToLinear(dust.rgb),dust.a);return;
     }
+    if(!chart && !farWater && !farShelter && light>261.5 && light<262.5){
+        color=vec4(profileDisplayToLinear(vec3(.94,.96,1.0)),texCoord.x);return;
+    }
     if(!chart && !farWater && !farShelter && light>257.0){
         float t=clamp(1.0-texCoord.y,0.0,1.0);
         bool impact=light>260.5;
@@ -206,6 +210,7 @@ void main(){
             c=textureLod(atlas,pixel/dims,0.0);
         }
     }else c=texture(atlas,texCoord);
+    if(itemPigment!=0u)c.rgb*= (vec3(16.0)+vec3(float((itemPigment>>16u)&255u),float((itemPigment>>8u)&255u),float(itemPigment&255u)))/271.0;
     if(c.a<0.1)discard;
     float mapLight=chart?float(wallTag%256):((farWater||farShelter)?240.0:light);
     vec2 channels=objectLightChannels(mapLight);

@@ -33,6 +33,7 @@ namespace Panel_Layouts {
         constexpr int k_inventory_amulet_base = 305; // 305..306 — амулеты
         constexpr int k_inventory_amulet_count = 2;
         constexpr int k_inventory_offhand = 304;
+        constexpr int k_beacon_primary=700,k_beacon_regeneration=710,k_beacon_upgrade=711,k_beacon_confirm=712,k_beacon_payment=713,k_beacon_none=714;
         constexpr int k_container_output = -2;        // результат верстака / выход печи в сессии
         constexpr int k_creative_palette_base = 400;  // 400..426 — палитра Creative (27 слотов текущей страницы)
         constexpr int k_creative_palette_count = 45;
@@ -53,6 +54,7 @@ namespace Panel_Layouts {
     Hud_Panel_Layout chest(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,size_t columns=9);
     Hud_Panel_Layout crafting_table(size_t slot_count, bool show_player_storage, int player_id_offset, int hotbar_start,bool show_output=true);
     // flame/arrow — заполненность индикаторов 0..1.
+    Hud_Panel_Layout beacon(int hotbar_start);
     Hud_Panel_Layout anvil(int player_offset, int hotbar_start);
     Hud_Panel_Layout enchanting_table(int player_offset, int hotbar_start);
     Hud_Panel_Layout infusion(float batch,float legacy,unsigned charges,unsigned bottles,int hotbar_start);

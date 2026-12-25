@@ -26,7 +26,7 @@ void Game_Options::read(std::istream& file, Audio::WorldAudio& audio, Input_Mana
             else if (key == "diagnostic_wal") diagnostic_wal_enabled = value == "1";
             else if (key == "gui_scale") gui_scale_setting = std::clamp(std::stoi(value), 0, 4);
             else if (key == "mouse_sensitivity") input.set_mouse_sensitivity(std::clamp(std::stof(value), 0.05f, 1.0f));
-            else if (key == "difficulty") difficulty = std::clamp(std::stoi(value), 0, 2);
+            else if (key == "difficulty") difficulty.store(Difficulty_Rules::clamp(std::stoi(value)),std::memory_order_relaxed);
             else if (key == "pack_caravan_limit") {
                 int n=0;
                 const auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),n);
@@ -69,7 +69,7 @@ void Game_Options::write(std::ostream& file, float volume, float sensitivity, bo
          << "diagnostic_wal=" << (diagnostic_wal_enabled ? 1 : 0) << "\n"
          << "gui_scale=" << gui_scale_setting << "\n"
          << "mouse_sensitivity=" << sensitivity << "\n"
-         << "difficulty=" << difficulty << "\n"
+         << "difficulty=" << difficulty.load(std::memory_order_relaxed) << "\n"
          << "pack_caravan_limit=" << Pack_Caravan::clamp_limit(pack_caravan_limit) << "\n"
          << "render_distance=" << render_distance << "\n"
          << "flora_distance=" << flora_distance << "\n"

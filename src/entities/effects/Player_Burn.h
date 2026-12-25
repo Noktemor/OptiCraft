@@ -27,6 +27,17 @@ public:
     [[nodiscard]] constexpr unsigned until_pulse() const noexcept { return m_until_pulse; }
     constexpr void clear() noexcept {m_remaining=0;m_until_pulse=0;}
 
+    // A transient attack extends the fire lease without postponing the
+    // next already-scheduled pulse. Unlike standing in a heat source,
+    // a strike does not own the following simulation tick.
+    constexpr bool ignite_strike(int strongest_ward) noexcept {
+        const auto lease=duration(1,strongest_ward);
+        if(!m_remaining)m_until_pulse=pulse_period;
+        const bool extended=lease>m_remaining;
+        m_remaining=std::max(m_remaining,lease);
+        return extended;
+    }
+
     // One call for a resident, alive, unprotected body in a fixed game step.
     // A source owns the tick even when the existing contact cadence did not
     // admit damage: either direct or lingering, never both. A stronger prior

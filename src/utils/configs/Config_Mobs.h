@@ -25,7 +25,7 @@ namespace Config {
     constexpr int horse_drop_min = 1;
     constexpr int horse_drop_max = 3;
     // Кожа: падает вместе с мясом у коров и лошадей (Survival, при убийстве).
-    constexpr int cow_leather_min = 1;
+    constexpr int cow_leather_min = 0;
     constexpr int cow_leather_max = 2;
     constexpr int horse_leather_min = 1;
     constexpr int horse_leather_max = 2;
@@ -162,7 +162,7 @@ namespace Config {
     constexpr float horse_taming_seconds = 5.0f;
     // Езда и дрифт. Скорости — блоки/сек, повороты — рад/сек, grip — скорость гашения
     // бокового скольжения (чем больше, тем «цепче»; при ручнике grip падает почти до нуля).
-    constexpr float horse_ride_jump_speed = 8.5f;    // начальная вертикальная скорость прыжка по пробелу (~1.8 блока)
+    constexpr float horse_ride_jump_speed = 12.5f;   // максимальная скорость заряженного прыжка (~3.9 блока)
     constexpr float horse_ride_max_speed = 13.0f;
     constexpr float horse_ride_reverse_speed = 3.0f;
     constexpr float horse_ride_accel = 12.0f;

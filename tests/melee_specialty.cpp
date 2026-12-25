@@ -35,7 +35,8 @@ int main(){
     constexpr std::array by_id{
         F::Undead,F::Undead,F::Arthropod,F::Ordinary,F::Arthropod,F::Ordinary,F::Ordinary,F::Ordinary,
         F::Ordinary,F::Ordinary,F::Ordinary,F::Ordinary,F::Ordinary,F::Ordinary,F::Ordinary,F::Arthropod,
-        F::Undead,F::Undead,F::Arthropod,F::Undead,F::Undead,F::Ordinary
+        F::Undead,F::Undead,F::Arthropod,F::Undead,F::Undead,F::Ordinary,
+        F::Ordinary,F::Ordinary // Heathwatch Wisp and Guard retain ordinary damage taxonomy
     };
     static_assert(by_id.size()==unsigned(H::Count));
     for(unsigned i=0;i<by_id.size();++i)assert(family(H(i))==by_id[i]);

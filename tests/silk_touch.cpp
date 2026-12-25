@@ -77,7 +77,11 @@ int main(int argc,char** argv){
     assert(Enchanting::apply(shovel_silk,K::Silk_Touch,1)&&Enchanting::apply(axe_silk,K::Silk_Touch,1));
     assert(Silk_Mining::captures(B::Grass,0,shovel_silk,true)&&!Silk_Mining::captures(B::Grass,0,silk,true));
     assert(Silk_Mining::captures(B::Melon,0,axe_silk,true)&&!Silk_Mining::captures(B::Melon,0,silk,true));
-    for(B b:{B::Grass,B::Water,B::Chest,B::Ice,static_cast<B>(260)})
+    assert(Silk_Mining::captures(B::Oak_Leaf,0,axe_silk,true)&&Silk_Mining::captures(B::Palm_Leaves,Leaf_Decay::persistent_bit,axe_silk,true));
+    assert(!Silk_Mining::captures(B::Oak_Leaf,0,silk,true)&&!Silk_Mining::captures(B::Oak_Leaf,1,axe_silk,true));
+    assert(Silk_Mining::captures(B::Ice,0,silk,true)&&!Silk_Mining::captures(B::Ice,0,shovel_silk,true));
+    assert(Silk_Mining::captures(Glass_Panes::glass,0,silk,true)); // glass harvesting was added in stage 592
+    for(B b:{B::Grass,B::Water,B::Chest})
         assert(!Silk_Mining::captures(b,0,silk,true));
     bool offered=false;
     for(unsigned seed=0;seed<80;++seed){

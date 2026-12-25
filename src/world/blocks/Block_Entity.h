@@ -29,8 +29,8 @@ enum class Block_Entity_Type : uint8_t {
     Furnace = 3,
     Enchanting_Table = 4,
     Infusion_Station = 5, Anvil = 6, Hopper = 7, Copper_Dispenser = 8, Copper_Dropper = 9, Rift_Coffer = 10, Record_Player = 11, Expedition_Beacon = 12, Copper_Assembler = 13, Signal_Chest = 14,
-    Lectern = 17, Scribe_Shelf = 18,
-    Anchor_Vault = 15, Pack_Donkey = 16 // UI-only; never per-cell block entities.
+    Lectern = 17, Scribe_Shelf = 18, Mob_Spawner = 19,
+    Anchor_Vault = 15, Pack_Donkey = 16, Pack_Llama = 20 // UI-only; never per-cell block entities.
 };
 
 inline constexpr bool shared_chest_entity(Block_Entity_Type type) {
@@ -80,9 +80,12 @@ struct Block_Entity {
     // An absent field in older saves means immediately ready.
     uint8_t hopper_cooldown_ticks = 0;
     int8_t record_playlist_slot = -1; // last slot visited in the chest above
+    Block_Types spawner_egg = Block_Types::Air;
+    uint16_t spawner_ticks = 0;
     uint16_t record_ticks_left = 0; // тики записи, независимо от аудиоустройства
     // Рецепт, которому принадлежит накопленный прогресс печи.
     Block_Types furnace_input = Block_Types::Air;
+    uint32_t furnace_xp_hundredths=0; // earned on committed smelts; independent of output slot
     Block_Types infusion_input = Block_Types::Air, infusion_reagent = Block_Types::Air;
     float brew_progress=0.f;
     std::array<Block_Types,3> brew_inputs{};
@@ -131,6 +134,10 @@ struct Block_Entity {
             case Block_Entity_Type::Pack_Donkey:
                 entity.slots.resize(Block_Entity_Slots::pack_donkey);
                 break;
+            case Block_Entity_Type::Pack_Llama:
+                entity.slots.resize(3);
+                break;
+            case Block_Entity_Type::Mob_Spawner:
             case Block_Entity_Type::Expedition_Beacon:
             case Block_Entity_Type::None:
                 break;
@@ -146,7 +153,7 @@ Block_Entity_Type block_entity_type_for(Block_Types type);
 
 constexpr bool indexed_block_entity(Block_Entity_Type type) noexcept {
     return type==Block_Entity_Type::Furnace||type==Block_Entity_Type::Infusion_Station||
-        type==Block_Entity_Type::Expedition_Beacon||type==Block_Entity_Type::Record_Player;
+        type==Block_Entity_Type::Expedition_Beacon||type==Block_Entity_Type::Record_Player||type==Block_Entity_Type::Mob_Spawner;
 }
 
 const char* block_entity_type_name(Block_Entity_Type type); // "chest"/"crafting_table"/"furnace" — для сериализации

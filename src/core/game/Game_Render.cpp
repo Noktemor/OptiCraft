@@ -125,13 +125,22 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     const auto render_now=Game_Frame_View::Clock::now();
     const float entity_alpha=entity_frame?entity_frame->motion_alpha_at(render_now):1.f;
     const Player_Visual_Pose render_pose=frame_view->visual_pose_at(render_now);
-    const glm::vec3 player_model_offset=render_pose.feet-frame_view->vector3(frame_view->visual_feet);
     const glm::vec3 camera_position=render_pose.eye();
     // Orientation and projection belong to the frontend, not the tick. Keep
     // the simulation's retained position, but use the latest mouse/viewport
     // state on every presented frame. Action rays still use tick input.
     const glm::vec3 camera_front=m_camera_ptr->get_front(),
                     camera_up=m_camera_ptr->get_up(), camera_right=m_camera_ptr->get_right();
+    // First-person camera sits slightly ahead of the visual torso. The offset
+    // is presentation-only, shared by both backends; it does not alter the feet,
+    // collision volume, interaction rays or streaming coordinates.
+    const glm::vec3 body_forward=glm::normalize(glm::vec3(camera_front.x,0.f,camera_front.z));
+    // At steep downward pitch, reveal the legs instead of filling the
+    // mining view with the very near chest. Smoothly ease the purely visual
+    // offset so there is no abrupt shift as the camera pitches.
+    const float downward=glm::clamp(-camera_front.y,0.f,1.f);
+    const float clearance=.28f+.23f*glm::smoothstep(.58f,.97f,downward);
+    const glm::vec3 player_model_offset=render_pose.feet-frame_view->vector3(frame_view->visual_feet)-body_forward*clearance;
     const auto view=glm::lookAt(camera_position,camera_position+camera_front,camera_up);
     const auto projection=frame_view->far_horizon?
         glm::perspective(glm::radians(m_camera_ptr->get_fov()),aspect_ratio,m_camera_ptr->get_near_clip(),
@@ -251,7 +260,7 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
         m_vulkan_game_mirror->setChunkFade(m_options.chunk_fade_seconds);
     }
 #endif
-    m_dropped_items_mesh.clear();
+    m_dropped_items_mesh.clear();m_item_tints.clear();
     // Replace only the resident cells that actually added animated geometry.
     // A closed chest takes the unmodified terrain path, with no dynamic mesh.
     std::array<glm::ivec4,4> chest_cells{};
@@ -318,9 +327,9 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     for(const auto& line:frame_view->leads)Animal_Lead::append(m_dropped_items_mesh,line);
     for(const auto& cart:frame_view->rail_carts)Rail_Cart_Mesh::append(m_dropped_items_mesh,cart,entity_alpha);
     for(const auto& boat:frame_view->row_boats)Rail_Cart_Mesh::append(m_dropped_items_mesh,boat,entity_alpha,true);
-    for(const auto& stand:frame_view->armor_stands)Armor_Stand_Mesh::append(m_dropped_items_mesh,stand);
-    for(const auto& frame:frame_view->item_frames)Item_Frame_Mesh::append(m_dropped_items_mesh,frame);
-    for(const auto& beacon:frame_view->active_beacons)Beacon_Mesh::append(m_dropped_items_mesh,beacon);
+    for(const auto& stand:frame_view->armor_stands)Armor_Stand_Mesh::append(m_dropped_items_mesh,stand,&m_item_tints);
+    for(const auto& frame:frame_view->item_frames)Item_Frame_Mesh::append(m_dropped_items_mesh,frame,&m_item_tints);
+    for(const auto& beacon:frame_view->active_beacons)Beacon_Mesh::append(m_dropped_items_mesh,beacon,&m_item_tints);
     const float particle_seconds=(float(frame_view->simulation_tick%120000u)+entity_alpha)*.05f;
     for(const auto& torch:frame_view->torch_flames)
         Torch_Particles::append(m_dropped_items_mesh,torch,camera_right,camera_up,particle_seconds);
@@ -397,7 +406,7 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
                     effect_particles.append(emitter.effects,emitter.feet,emitter.height,emitter.radius,emitter.cloud);
             }
             // Тело игрока: видно при взгляде вниз (голова скрыта, см. Player_Model).
-            if (player_frame.show_body() && frame_view->player_model) {
+            if (player_frame.show_body() && !player_frame.spectator && frame_view->player_model) {
                 const auto transform=glm::translate(glm::mat4(1.f),player_model_offset)*frame_view->player_model->world.transform;
                 Mob::render_gl_draw(frame_view->player_model->world,*mob_shader,view,projection,worldLightAmbient,&transform,1.f,camera_position,objectHeldLight);
             }
@@ -421,9 +430,9 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
 
     // Выпавшие предметы: одна динамическая геометрия на все, тем же атласом, что и блоки.
     if (entity_frame)
-        Dropped_Item_Manager::build_visual_mesh(m_dropped_items_mesh, entity_frame->dropped_items,entity_alpha);
+        Dropped_Item_Manager::build_visual_mesh(m_dropped_items_mesh, entity_frame->dropped_items,entity_alpha,&m_item_tints);
     m_renderer_ptr->render_dropped_items(m_dropped_items_mesh,view,projection,
-                    worldLightAmbient,camera_position,objectHeldLight,false,frame_view->wall_map_tiles);
+                    worldLightAmbient,camera_position,objectHeldLight,false,frame_view->wall_map_tiles,m_item_tints);
     m_renderer_ptr->render_dropped_items(m_rain_mesh,view,projection,worldLightAmbient,camera_position,{},true);
 
     } // legacy GL world, entities and dropped-item passes
@@ -436,24 +445,26 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
                 auto draw=source;  // retained immutable source survives future publications
                 Mob::interpolate_vulkan_draw(draw,entity_alpha);
                 draw.pose.options[2]=env.ambient; // current render lighting
+                Mob::emit_vulkan_armor(draw,[this](auto&& piece){m_vulkan_game_mirror->submitEntity(std::move(piece));});
                 m_vulkan_game_mirror->submitEntity(std::move(draw));
             }
             for(const auto& emitter:entity_frame->mob_effects)
                 effect_particles.append(emitter.effects,emitter.feet,emitter.height,emitter.radius,emitter.cloud);
         }
-        if(player_frame.show_body() && frame_view->player_model && frame_view->player_model->vulkan_world.asset) {
+        if(player_frame.show_body() && !player_frame.spectator && frame_view->player_model && frame_view->player_model->vulkan_world.asset) {
             auto draw=frame_view->player_model->vulkan_world;
             // Column-major affine transform, matching the GL world translation.
             draw.pose.model[12]+=player_model_offset.x;
             draw.pose.model[13]+=player_model_offset.y;
             draw.pose.model[14]+=player_model_offset.z;
             draw.pose.options[2]=env.ambient;
+            Mob::emit_vulkan_armor(draw,[this](auto&& piece){m_vulkan_game_mirror->submitEntity(std::move(piece));});
             m_vulkan_game_mirror->submitEntity(std::move(draw));
         }
         if (entity_frame)
-            Dropped_Item_Manager::build_visual_mesh(m_dropped_items_mesh,entity_frame->dropped_items,entity_alpha);
+            Dropped_Item_Manager::build_visual_mesh(m_dropped_items_mesh,entity_frame->dropped_items,entity_alpha,&m_item_tints);
         m_dropped_items_mesh.insert(m_dropped_items_mesh.end(),opaque_accessories.begin(),opaque_accessories.end());
-        m_vulkan_game_mirror->submitItems(m_dropped_items_mesh,frame_view->wall_map_tiles);
+        m_vulkan_game_mirror->submitItems(m_dropped_items_mesh,frame_view->wall_map_tiles,m_item_tints);
         m_vulkan_game_mirror->submitRain(m_rain_mesh);
     }
 #endif
@@ -493,7 +504,7 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
     }
     if(show_gameplay_hud&&player_frame.alive&&!player_frame.spectator&&frame_view->guard_progress>0.f)
         m_hud_ptr->draw_raised_shield(m_window_ptr->get_width(),m_window_ptr->get_height(),
-            m_renderer_ptr->get_texture_atlas(),get_block_props(Block_Types::Banded_Shield).uv_icon,
+            m_renderer_ptr->get_texture_atlas(),frame_view->guard_offhand?frame_view->offhand.icon_uv:get_block_props(static_cast<Block_Types>(player_frame.selected_block)).uv_icon,
             frame_view->guard_offhand,frame_view->guard_progress);
     // Хотбар всегда на экране во время игры (как в Minecraft — виден и на паузе/инвентаре),
     // а не только когда show_gameplay_hud (это относится к прицелу/подсветке блока).
@@ -569,7 +580,9 @@ void Game::render_gameplay(bool show_gameplay_hud, bool render_panels) {
         if(player_frame.bow_charge>0.f||player_frame.drink_progress>0.f)m_hud_ptr->draw_action_progress(m_window_ptr->get_width(),m_window_ptr->get_height(),player_frame.bow_charge>0.f?player_frame.bow_charge:player_frame.drink_progress,glm::vec4(.35f,.75f,.95f,1.f));
         // Сердца и ножки — только в Survival (в Creative игрок неуязвим и не голодает).
         if (player_frame.survival) {
-            m_hud_ptr->draw_experience(m_window_ptr->get_width(),m_window_ptr->get_height(),
+            if(player_frame.horse_jump_charge>=0.f)
+                m_hud_ptr->draw_horse_jump(m_window_ptr->get_width(),m_window_ptr->get_height(),player_frame.horse_jump_charge);
+            else m_hud_ptr->draw_experience(m_window_ptr->get_width(),m_window_ptr->get_height(),
                 player_frame.xp_level,player_frame.xp_progress);
             m_hud_ptr->draw_player_status(
                 m_window_ptr->get_width(),

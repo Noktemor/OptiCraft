@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <algorithm>
 #include "world/blocks/Block_Types.h"
 
 namespace Anvil_Wear {
@@ -18,4 +19,16 @@ constexpr Block_Types advanced(Block_Types block) noexcept {
     }
 }
 constexpr bool wears(unsigned roll) noexcept { return roll<chance_percent; }
+// Falling damage is based on the travelled whole blocks, not queue length.
+constexpr int impact_damage(unsigned distance) noexcept {
+    return distance>1?int(std::min(distance-1u,20u)*2u):0;
+}
+constexpr unsigned fall_wear_chance(unsigned distance) noexcept {
+    return distance?5u*(std::min(distance,19u)+1u):0u;
+}
+constexpr bool wears_on_landing(unsigned distance,unsigned roll) noexcept {
+    return roll<fall_wear_chance(distance);
+}
+constexpr int helmet_damage(int raw) noexcept {return (raw*3+3)/4;}
+
 }

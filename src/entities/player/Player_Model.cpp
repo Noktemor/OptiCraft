@@ -2,6 +2,7 @@
 #include "utils/logging/Logger.h"
 
 #include <filesystem>
+#include <algorithm>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace {
@@ -21,9 +22,27 @@ void Player_Model::ensure_loaded() {
         Logger::warning(std::string("Player_Model: failed to load ") + k_model_path);
         return;
     }
+    m_mob.set_anthropomorphic(true);
     // Голова (и её дочерние кости) скрыта в виде от первого лица.
     m_mob.set_hidden_bones_matching("head");
     if (m_mob.has_animation("Idle")) m_mob.play_animation("Idle");
+}
+
+void Player_Model::sync_armor(const Inventory& inventory) {
+    if(!m_loaded)return;
+    // The helmet is not drawn on the headless first-person body.
+    // Inventory keeps full gameplay state; this owner carries only visual identity.
+    for(size_t i=1;i<Inventory::k_armor_count;++i){
+        const auto slot=static_cast<Mob_Equipment_Slot>(size_t(Mob_Equipment_Slot::Helmet)+i);
+        const auto item=inventory.get_armor_slot(i);
+        Item_Stack appearance{};
+        if(!item.is_empty()&&get_block_props(item.type).armor_slot==static_cast<Armor_Slot>(size_t(Armor_Slot::Head)+i)){
+            appearance.type=item.type;appearance.count=1;appearance.leather_color=item.leather_color;
+        }
+        const auto& old=m_mob.equipment()->get(slot);
+        if(old.type!=appearance.type||old.leather_color!=appearance.leather_color)
+            m_mob.equip(slot,appearance);
+    }
 }
 
 void Player_Model::set_walking(bool walking) {
@@ -32,9 +51,10 @@ void Player_Model::set_walking(bool walking) {
     if (m_mob.has_animation(clip)) m_mob.play_animation(clip);
 }
 
-void Player_Model::update(float delta_time, const glm::vec3& feet, float yaw_degrees, bool moving) {
+void Player_Model::update(float delta_time, const glm::vec3& feet, float yaw_degrees, bool moving,float height) {
     if (!m_loaded) return;
     if (moving != m_walking) set_walking(moving);
+    m_mob.set_scale(std::clamp(height/1.8f,.5f,1.f));
     m_mob.set_position(feet);
     m_mob.set_yaw_degrees(yaw_degrees);
     m_mob.update(delta_time);

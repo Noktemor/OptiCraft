@@ -19,6 +19,7 @@ int main(){
     assert(Heathwatch_Chart::buy(bag,maps,-200,95)==R::Insufficient&&maps.stage_id()==1);
     for(size_t n=0;n<bag.k_panel_slot_count;++n)*bag.get_panel_slot_mutable(n)={B::Stone,64};
     *bag.get_panel_slot_mutable(0)={currency,price+1};
+    *bag.get_panel_slot_mutable(2)={Ocean_Chart::compass,2};
     assert(Heathwatch_Chart::buy(bag,maps,-200,95)==R::Full&&maps.stage_id()==1);
     assert(bag.get_panel_slot(0).count==price+1&&bag.total_xp()==0);
     *bag.get_panel_slot_mutable(1)={};

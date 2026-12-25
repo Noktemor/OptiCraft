@@ -16,7 +16,7 @@ inline constexpr size_t max_coffer_bytes=coffer_slots*(Player_Book::max_bytes+18
 static_assert(max_coffer_bytes<=UINT16_MAX);
 inline bool coffer_bytes_valid(std::string_view bytes);
 inline bool valid(const Item_Stack& s) {
-    if(!valid_book_payload(s)||!valid_survey_ref(s)||!valid_anvil_work(s)||!Enchanting::valid_registered_ranks(s))return false;
+    if(!valid_book_payload(s)||!valid_survey_ref(s)||!valid_anvil_work(s)||!valid_leather_color(s)||!Enchanting::valid_registered_ranks(s))return false;
     if(s.coffer&&(s.type!=Block_Types::Rift_Coffer||s.count!=1||!coffer_bytes_valid(*s.coffer)))return false;
     const auto e=enchantments(s);
     if(s.type==Block_Types::Air) return s.count==0&&s.damage==0&&s.custom_name.empty()&&!Enchanting::has_rank_data(s);
@@ -32,12 +32,14 @@ inline constexpr uint8_t water_call_tag=101;
 inline constexpr uint8_t wide_swing_tag=102;
 inline constexpr uint8_t rank_list_tag=103;
 inline constexpr uint8_t anvil_work_tag=104,anvil_work_version=1;
+inline constexpr uint8_t leather_color_tag=105,leather_color_version=1;
 inline bool put_stack(std::string& out,const Item_Stack& s) {
     if(!valid(s)) return false;
     if(s.type==Block_Types::Air) {detail::put(out,uint8_t{0});return true;}
     const auto ranks=Enchanting::rank_rows(s);
     if(!ranks) return false;
     const uint8_t tag=s.book?11:s.survey_id?3:s.coffer?2:1;
+    if(s.leather_color){detail::put(out,leather_color_tag);detail::put(out,leather_color_version);detail::put(out,s.leather_color);}
     if(s.anvil_work){
         detail::put(out,anvil_work_tag);
         detail::put(out,anvil_work_version);
@@ -64,7 +66,13 @@ inline bool put_stack(std::string& out,const Item_Stack& s) {
 }
 inline bool get_stack(detail::Reader& r,Item_Stack& output,bool can_contain_coffer=true) {
     uint8_t tag,bow_force=0,water_call=0,sweep=0;
-    if(!r.get(tag)||tag>anvil_work_tag)return false;
+    if(!r.get(tag)||tag>leather_color_tag)return false;
+    uint32_t color=0;
+    if(tag==leather_color_tag){
+        uint8_t version;
+        if(!r.get(version)||version!=leather_color_version||!r.get(color)||
+           color<leather_color_flag||color>leather_color_max||!r.get(tag)||!tag||tag>anvil_work_tag)return false;
+    }
     uint8_t work=0;
     if(tag==anvil_work_tag){
         uint8_t version=0;
@@ -119,7 +127,7 @@ inline bool get_stack(detail::Reader& r,Item_Stack& output,bool can_contain_coff
         if(s.type!=Block_Types::Rift_Coffer||!r.get(size)||size>max_coffer_bytes||!r.take(size,bytes)||!coffer_bytes_valid(bytes))return false;
         s.coffer=std::make_shared<const std::string>(bytes);
     }
-    s.anvil_work=work;
+    s.anvil_work=work;s.leather_color=color;
     if(ranks.count&&!Enchanting::restore_rank_rows(s,{ranks.rows.data(),ranks.count}))return false;
     if(!valid(s))return false;
     output=std::move(s);

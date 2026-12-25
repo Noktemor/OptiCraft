@@ -1,3 +1,5 @@
+#include "world/logic/Cauldron_Quench.h"
+#include "world/blocks/Glass_Panes.h"
 #include "utils/configs/Config_Physics.h"
 #include "physics/Liquid_Physics.h"
 #include "entities/effects/Environment_Damage.h"
@@ -16,6 +18,14 @@ std::optional<Block_Types> Environment_Damage::resident_block(const Chunk_Manage
     const auto c=chunks.get_chunk_coords_for_world(x,y,z);
     const auto* chunk=chunks.get_chunk(c.x,c.y,c.z);if(!chunk)return {};
     return chunk->get_block(x-c.x*Config::chunk_size,y-c.y*Config::chunk_height,z-c.z*Config::chunk_size);
+}
+int Environment_Damage::contact_box(const Chunk_Manager& chunks,glm::vec3 lo,glm::vec3 hi,const Status_Effects& effects){
+    return contact_box(lo,hi,effects.has(Status_Effect::Fire_Resistance),[&](int x,int y,int z)->std::optional<Block_Types>{
+        const auto type=resident_block(chunks,x,y,z);
+        if(type==Cauldron_Logic::block&&Cauldron_Quench::lava_overlap(lo,hi,{x,y,z})&&
+           chunks.get_block_meta_world(x,y,z)==Cauldron_Logic::lava_full)return Block_Types::Lava;
+        return type;
+    });
 }
 namespace Liquid_Physics {
 
@@ -43,8 +53,11 @@ namespace Liquid_Physics {
             }else if(shape==Block_Shape::Fence||shape==Block_Shape::Wall||shape==Block_Shape::Pane){
                 bool c[4]{};
                 for(int d=0;d<4;++d){
-                    const auto& q=props(p+k_horizontal[d]);
-                    c[d]=shapes_connect(shape,q.shape,q.is_solid&&!q.is_transparent&&q.shape==Block_Shape::None);
+                    const auto n=p+k_horizontal[d];
+                    const auto type=Environment_Damage::resident_block(chunks,n.x,n.y,n.z).value_or(Block_Types::Air);
+                    const auto& q=get_block_props(type);
+                    c[d]=shapes_connect(shape,q.shape,(q.is_solid&&!q.is_transparent&&q.shape==Block_Shape::None)||
+                        (shape==Block_Shape::Pane&&Glass_Panes::full_glass(type)));
                 }
                 meta=shape_connection_meta(shape,c[0],c[1],c[2],c[3]);
             }
@@ -69,11 +82,13 @@ namespace Liquid_Physics {
     bool point_in_water(const Chunk_Manager& chunks,glm::vec3 at) {
         const glm::ivec3 p(glm::floor(at));
         const auto type=Environment_Damage::resident_block(chunks,p.x,p.y,p.z).value_or(Block_Types::Air);
+        if(type==Lily_Pad::block)return at.y-float(p.y)<Lily_Pad::bottom;
         return Waterlogged::medium(type)==Block_Types::Water||inside_logged(chunks,p,at-glm::vec3(p),type);
     }
 
     namespace {
         bool below_waterline(const Chunk_Manager& chunks,glm::ivec3 p,glm::vec3 local,Block_Types type) {
+            if(type==Lily_Pad::block)return local.y<Lily_Pad::bottom;
             const bool free=Waterlogged::medium(type)==Block_Types::Water;
             if (!free&&!inside_logged(chunks,p,local,type)) return false;
             const auto above=Environment_Damage::resident_block(chunks,p.x,p.y+1,p.z);
@@ -122,11 +137,11 @@ namespace Liquid_Physics {
         const auto foot=feet+glm::vec3(0,.06f,0);
         const glm::ivec3 fc(glm::floor(foot));
         const auto foot_type=Environment_Damage::resident_block(chunks,fc.x,fc.y,fc.z).value_or(Block_Types::Air);
-        s.body_in_liquid = is_liquid(Waterlogged::medium(body))||body_logged||inside_logged(chunks,fc,foot-glm::vec3(fc),foot_type);
-        s.head_in_liquid = (head&&Waterlogged::medium(*head)==Block_Types::Water) ||
+        s.body_in_liquid = (body==Lily_Pad::block?point_in_water(chunks,bp):is_liquid(Waterlogged::medium(body)))||body_logged||inside_logged(chunks,fc,foot-glm::vec3(fc),foot_type);
+        s.head_in_liquid = (head&&(*head==Lily_Pad::block?point_in_water(chunks,hp):Waterlogged::medium(*head)==Block_Types::Water)) ||
             (head&&inside_logged(chunks,hc,hp-glm::vec3(hc),*head));
         // Water within a shape is a still source locally.
-        if (!is_liquid(Waterlogged::medium(body))) return s;
+        if (!is_liquid(Waterlogged::medium(body))||(body==Lily_Pad::block&&!point_in_water(chunks,bp))) return s;
 
         // Течение: тянет к соседним клеткам жидкости с меньшим уровнем (только между жидкостями).
         const int here = fluid_amount(chunks, x, body_y, z);

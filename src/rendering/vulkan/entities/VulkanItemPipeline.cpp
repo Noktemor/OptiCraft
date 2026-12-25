@@ -62,11 +62,12 @@ void VulkanItemPipeline::recreate(VkRenderPass pass,std::span<const uint32_t> vs
         stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=vs;
         stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=fs;
         VkVertexInputBindingDescription binding{0,uint32_t(farFormat_?sizeof(FarItemQuad):sizeof(ItemVertex)),farFormat_?VK_VERTEX_INPUT_RATE_INSTANCE:VK_VERTEX_INPUT_RATE_VERTEX};
-        const std::array<VkVertexInputAttributeDescription,4> attributes{{
+        const std::array<VkVertexInputAttributeDescription,5> attributes{{
             {0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(ItemVertex,x)},
             {1,0,VK_FORMAT_R32G32_SFLOAT,offsetof(ItemVertex,u)},
             {2,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(ItemVertex,nx)},
-            {3,0,VK_FORMAT_R32_SFLOAT,offsetof(ItemVertex,light)}}};
+            {3,0,VK_FORMAT_R32_SFLOAT,offsetof(ItemVertex,light)},
+            {4,0,VK_FORMAT_R32_UINT,offsetof(ItemVertex,pigment)}}};
         std::array<VkVertexInputAttributeDescription,4> farAttributes{{
             {0,0,VK_FORMAT_R32G32B32A32_SFLOAT,offsetof(FarItemQuad,x0)},
             {1,0,VK_FORMAT_R32G32B32A32_SFLOAT,offsetof(FarItemQuad,y)},

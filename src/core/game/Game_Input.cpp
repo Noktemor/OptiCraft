@@ -189,6 +189,8 @@ void Game::apply_ride_levels(bool jump,bool sprint_toggle) {
     ride.throttle=levels.forward;
     ride.vertical=slime?float(levels.space_held)-float(levels.ctrl_held):0.f;
     ride.jump=jump;
+    ride.jump_held=levels.space_held;
+    ride.controls_active=true;
     ride.sprint_toggle=sprint_toggle;
     ride.handbrake=levels.ctrl_held && levels.ctrl_held_seconds>=Config::horse_drift_hold_seconds;
     m_mobs.set_ride_input(ride);
@@ -227,16 +229,16 @@ void Game::clear_menu_frame() {
     m_renderer_ptr->clear_screen(Config::clear_color_r, Config::clear_color_g, Config::clear_color_b);
 }
 
-bool Game::has_presented_pause_screen() const {
+bool Game::has_presented_pause_screen(bool hardcore_death) const {
     const auto& targets=m_frame_input_targets.shown();
-    return targets.pause_menu && targets.pause_width==m_window_ptr->get_width() &&
+    return targets.pause_menu && targets.hardcore_death_menu==hardcore_death && targets.pause_width==m_window_ptr->get_width() &&
         targets.pause_height==m_window_ptr->get_height();
 }
 
-void Game::render_pause_screen(const Hud_Screen& screen,int hovered) {
+void Game::render_pause_screen(const Hud_Screen& screen,int hovered,bool hardcore_death) {
     render_hud_screen(screen,hovered);
     auto& targets=m_frame_input_targets.draft();
-    targets.pause_menu=true;
+    targets.pause_menu=true;targets.hardcore_death_menu=hardcore_death;
     targets.pause_width=m_window_ptr->get_width();
     targets.pause_height=m_window_ptr->get_height();
 }

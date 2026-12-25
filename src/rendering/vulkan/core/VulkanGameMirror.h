@@ -1,3 +1,4 @@
+#include "rendering/Item_Tint_Range.h"
 #pragma once
 
 #include "rendering/vulkan/rendering/VulkanLiveWorldRenderer.h"
@@ -19,7 +20,8 @@ public:
     VulkanGameMirror(const VulkanGameMirror&) = delete;
     VulkanGameMirror& operator=(const VulkanGameMirror&) = delete;
 
-    void initialize(GLFWwindow* window,const Block_Registry& registry);
+    void initialize(GLFWwindow* window,const Block_Registry& registry,
+                    std::span<const World_Material_Palette::Tile> palette={});
     void beginGameFrame();
     void setWorld(const glm::mat4& gameOpenGlViewProjection,const glm::vec3& sky,const glm::vec3& eye,float ambient,float fogEnd,const glm::vec3& sunDirection,const std::array<float,4>& heldLight,const glm::vec4& waterFog=glm::vec4(0.f));
     void setMenuClear(const glm::vec3& color);
@@ -41,10 +43,12 @@ public:
     }
     void setSceneLights(std::span<const ScenePointLight> lights){pointLights_.assign(lights.begin(),lights.end());}
     void submitUi(std::span<const UiVertex> vertices,bool blocks){ui_.append(vertices,blocks);}
-    template<class Vertex> void submitItems(const std::vector<Vertex>& vertices,std::span<const Wall_Map_Visual::Tile_Ptr> maps={}){
+    template<class Vertex> void submitItems(const std::vector<Vertex>& vertices,std::span<const Wall_Map_Visual::Tile_Ptr> maps={},std::span<const Item_Tint_Range> tints={}){
         wallMapTiles_.assign(maps.begin(),maps.end());
         items_.clear();items_.reserve(vertices.size());
-        for(const auto& v:vertices)items_.push_back({v.x,v.y,v.z,v.u,v.v,v.nx,v.ny,v.nz,v.light});
+        if(!Item_Tint::valid(tints,vertices.size()))tints={};
+        size_t cursor=0,index=0;
+        for(const auto& v:vertices)items_.push_back({v.x,v.y,v.z,v.u,v.v,v.nx,v.ny,v.nz,v.light,Item_Tint::at(tints,cursor,index++)});
     }
     template<class Vertex> void submitRain(const std::vector<Vertex>& vertices){
         rain_.clear();rain_.reserve(vertices.size());

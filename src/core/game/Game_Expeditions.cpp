@@ -1,3 +1,4 @@
+#include "world/crafting/Recipe_Discovery.h"
 #include "utils/profiling/Profiler.h"
 #include "core/game/Game.h"
 
@@ -261,10 +262,37 @@ void Game::refresh_recipe_matches() {
     }
 }
 
+Recipe_Craft_Policy Game::craft_policy() const noexcept {
+    return {this,[](const void* self,const Recipe* recipe) noexcept {
+        const auto& game=*static_cast<const Game*>(self);
+        return game.m_game_mode!=Game_Mode::Survival||
+            !game.game_rule(World_Game_Rules::Rule::Limited_Crafting)||
+            (recipe&&game.m_recipe_knowledge.known(recipe->name));
+    }};
+}
+
 Recipe_Craft_Notice Game::craft_notice() noexcept {
     return {this,[](void* self,const Recipe* recipe) noexcept {
         static_cast<Game*>(self)->learn_crafted_recipe(recipe);
-    }};
+    },{this,[](const void* self,const Recipe* recipe) noexcept {
+        const auto& game=*static_cast<const Game*>(self);
+        const bool allowed=game.craft_policy().permits(recipe);
+        if(!allowed&&std::getenv("OPTICRAFT_CMDFILE"))try{
+            LOG_INFO("[Recipe book] Limited crafting refused "+recipe->name);
+        }catch(...){}
+        return allowed;
+    }}};
+}
+
+void Game::learn_inventory_recipes() noexcept {
+    if(!m_inventory_ptr||!milestone_actor_active()||!m_recipe_knowledge.available())return;
+    try{
+        const auto stock=Recipe_Discovery::capture(*m_inventory_ptr);
+        if(m_recipe_discovery_seen&&stock==m_recipe_discovery_stock)return;
+        const auto count=Recipe_Discovery::discover(stock,m_recipe_knowledge,Recipe_Registry::get_instance());
+        m_recipe_discovery_stock=stock;m_recipe_discovery_seen=true;
+        if(count&&std::getenv("OPTICRAFT_CMDFILE"))LOG_INFO("[Recipe book] Material discoveries "+std::to_string(count));
+    }catch(...){} // A later owner tick retries; material acquisition is never vetoed.
 }
 
 void Game::learn_crafted_recipe(const Recipe* recipe) noexcept {
@@ -310,7 +338,7 @@ bool Game::arrange_notebook_recipe(){
     std::array<Item_Stack,Inventory::k_panel_slot_count> owned{};
     for(std::size_t i=0;i<owned.size();++i)owned[i]=m_inventory_ptr->get_panel_slot(i);
     auto selectable=[](const Item_Stack& s){
-        return !s.is_empty()&&!s.damage&&!s.anvil_work&&s.custom_name.empty()&&!Enchanting::has_rank_data(s)&&!s.book;
+        return !s.is_empty()&&!s.damage&&!s.anvil_work&&!s.leather_color&&s.custom_name.empty()&&!Enchanting::has_rank_data(s)&&!s.book;
     };
     const auto assign=[&](auto&& self,std::size_t n)->bool {
         if(n==wants.size())return true;
@@ -443,6 +471,8 @@ Crypt_Menu Game::make_crypt_menu() const {
         if(day)out.text[2]=tr("achievement.done",{std::to_string(*day)});
         else if(need!=Advancements::Id::Count&&!m_advancements.day(need))
             out.text[2]=tr("achievement.locked",{achievement_term("title",Advancements::entries[static_cast<unsigned>(need)].key)});
+        else if(id==Advancements::Id::Breed_All)out.text[2]=tr("achievement.breed_all.progress",{std::to_string(m_advancements.bred_count()),std::to_string(Husbandry::required_count)});
+        else if(id==Advancements::Id::Hunt_All)out.text[2]=tr("achievement.hunt_all.progress",{std::to_string(m_advancements.hunted_count()),std::to_string(Hunting::required_count)});
         else out.text[2]=tr("achievement.pending");
         out.text[3]=std::to_string(page+1)+"/"+std::to_string(Advancements::visible_ids.size())+
             "   |   "+(entry.rift_step?tr("achievement.rift_route",{std::to_string(entry.rift_step)}):

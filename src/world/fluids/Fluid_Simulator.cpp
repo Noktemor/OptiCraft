@@ -264,6 +264,16 @@ namespace {
         const Block_Types fluid = logged(cell)?Block_Types::Water:Waterlogged::medium(cell.type);
         const Block_Properties& params = get_block_props(fluid);
         Fluid_State state = state_of(cell, fluid);
+        if(cell.type==Lily_Pad::block){
+            const auto above=read_cell(chunks,pos+k_up);
+            if(above.loaded&&above.type!=Block_Types::Air){
+                // A covered leaf cannot remain at a joined waterline.
+                if(chunks.set_plant_block_world(pos,Block_Types::Water,Waterlogged::level(cell.meta)))
+                    sim.schedule(pos,params.fluid_tick_delay);
+                return;
+            }
+        }
+
 
         if (!state.source) {
             const Fluid_State fresh = compute_new_state(chunks, pos, fluid, params);

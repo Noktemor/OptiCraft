@@ -54,6 +54,8 @@ bool Texture::load_from_file(const std::string& path, bool flip_vertically, bool
         return false;
     }
     if (!has_metadata) { m_width=width; m_height=height; m_channels=channels; }
+    if(!m_world_palette.empty())
+        World_Material_Palette::apply({data,size_t(width)*height*4},width,height,flip_vertically,m_world_palette);
 
     glGenTextures(1, &m_texture_id);
     glBindTexture(GL_TEXTURE_2D, m_texture_id);

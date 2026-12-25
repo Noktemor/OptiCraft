@@ -1,3 +1,4 @@
+#include "Pet_Save_Test_Registry.h"
 #include "mobs/Bird_Perch.h"
 #include "mobs/Fauna_Spawn_Rules.h"
 #include "mobs/Pet_Save.h"
@@ -15,7 +16,13 @@ int main(){
     const auto feed=[&](Block_Types b){
         return Pets::action(Aquatic::tamable(kind),Aquatic::tame_food(kind,b),Aquatic::breed_food(kind,b),pet,false);
     };
-    assert(feed(Block_Types::Wheat_Seeds)==Pets::Feed::Tame);
+    for(auto seed:{Block_Types::Wheat_Seeds,Block_Types::Melon_Seeds,Block_Types::Pumpkin_Seeds,Block_Types::Beetroot_Seeds})
+        assert(feed(seed)==Pets::Feed::Tame);
+    assert(Aquatic::toxic_food(kind,Block_Types::Cookie));
+    for(unsigned k=0;k<unsigned(K::Count);++k)
+        assert(Aquatic::toxic_food(K(k),Block_Types::Cookie)==(K(k)==kind));
+    assert(!Aquatic::toxic_food(kind,Block_Types::Cocoa_Beans));
+    assert(feed(Block_Types::Cookie)==Pets::Feed::None);
     assert(feed(Block_Types::Raw_Fish)==Pets::Feed::None);
     pet.tamed=pet.sitting=true;
     assert(feed(Block_Types::Wheat_Seeds)==Pets::Feed::None);

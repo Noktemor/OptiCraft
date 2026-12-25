@@ -526,7 +526,7 @@ inline constexpr std::pair<uint16_t,uint32_t> minimap_palette[] = {
     {525,0x828a94u},
     {526,0x2c725cu},
     {527,0x627c59u},
-    {528,0x813f2fu},
+    {528,0x414c22u},
     {529,0xf57529u},
     {530,0x98734au},
     {531,0x835c3eu},

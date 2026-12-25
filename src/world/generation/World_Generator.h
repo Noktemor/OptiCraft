@@ -203,6 +203,12 @@ public:
     void place_oceans_in_chunk(Generation_Overlay& chunk) const;
     void place_fortresses_in_chunk(Generation_Overlay& chunk) const;
     void place_nether_features_in_chunk(Generation_Overlay& chunk) const;
+    void place_giant_mushrooms_in_chunk(Generation_Overlay& chunk) const;
+    void place_ice_spires_in_chunk(Generation_Overlay& chunk) const;
+    void place_overworld_fossils_in_chunk(Generation_Overlay& chunk) const;
+    void place_lily_pads_in_chunk(Generation_Overlay& chunk) const;
+    void place_double_flowers_in_chunk(Generation_Overlay& chunk) const;
+    void place_double_grass_in_chunk(Generation_Overlay& chunk) const;
     void place_clay_beds_in_chunk(Generation_Overlay& chunk) const;
     void place_sandstone_beds_in_chunk(Generation_Overlay& chunk) const;
     void place_end_chorus_in_chunk(Generation_Overlay& chunk) const;
@@ -412,6 +418,7 @@ public:
     };
 
 private:
+    void place_double_vegetation_in_chunk(Generation_Overlay& chunk,bool grass) const;
     struct Subsurface_Coordinates {
         // The same X/Z multiplications are used by every Y in this column. Hoisted into
         // the immutable prepared column to avoid repeating them for every subsurface voxel.
@@ -543,6 +550,8 @@ private:
     Biome_Id biome_at(int world_x, int world_y, int world_z, const Column& column, Cave_Kind cave) const;
 
     Fast_Rng make_rng(int world_x, int world_z, int salt = 0) const;
+    std::optional<int> natural_ice_spire_height(int x,int z,uint8_t variant,int min_y,int max_y,bool visual=false) const;
+    std::optional<int> natural_mushroom_height(int x,int z,Block_Types species,int min_y,int max_y,bool visual=false) const;
     Block_Types surface_block_for(int world_x, int world_z, const Column& column,bool representative=false) const;
     template<class Material_Column>
     Block_Types subsurface_block_for(int world_x, int world_y, int world_z,

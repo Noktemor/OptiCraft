@@ -3,6 +3,7 @@
 #include "entities/animals/Horse_Barding.h"
 #include "utils/configs/Config_Mobs.h"
 #include "world/chunks/Chunk.h"
+#include "world/blocks/Wool_Carpet.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,19 +16,25 @@ struct Pose {
     float light=15.f;
     float roll=0.f; // degrees, matching Mob::make_model_matrix
     bool panniers=false;
+    bool llama=false;
+    Block_Types carpet=Block_Types::Air;
+    bool saddle=false;
 };
 inline void append(std::vector<Chunk_Vertex>& out,const Pose& pose,float alpha) {
     const char* tile=nullptr;
+    const bool draped=pose.llama&&Wool_Carpet::is(pose.carpet);
+    const bool saddle=pose.saddle&&!pose.llama;
     if(pose.panniers)tile="oc_pack_donkey_bag";
+    else if(draped)tile=nullptr;
     else switch(pose.armor){
         case Horse_Barding::iron: tile="oc_barding_iron_plate"; break;
         case Horse_Barding::gilded: tile="oc_barding_gilded_plate"; break;
         case Horse_Barding::diamond: tile="oc_barding_diamond_plate"; break;
-        default:return;
+        default:if(!saddle)return; break;
     }
     const auto* atlas=Atlas_Registry::get_instance().get_atlas("blocks_main");
     if(!atlas)return;
-    const auto rect=atlas->get_uv_coords(tile);
+    auto rect=draped?get_block_props(pose.carpet).uv_top:atlas->get_uv_coords(tile?tile:"oc_equine_saddle_leather");
     if(rect.x==rect.z||rect.y==rect.w)return;
     const auto origin=glm::mix(pose.before,pose.now,std::clamp(alpha,0.f,1.f));
     const float rad=glm::radians(pose.yaw),s=std::sin(rad),c=std::cos(rad);
@@ -53,6 +60,38 @@ inline void append(std::vector<Chunk_Vertex>& out,const Pose& pose,float alpha) 
             else out.insert(out.end(),{q[0],q[3],q[1],q[0],q[2],q[3]});
         }
     };
+    if(saddle){
+        const auto gear_rect=rect;
+        rect=atlas->get_uv_coords("oc_equine_saddle_leather");
+        if(rect.x!=rect.z&&rect.y!=rect.w){
+            box({-.255f,1.16f,-.255f},{.255f,1.282f,.255f});
+            box({-.22f,1.282f,-.25f},{.22f,1.335f,-.13f});
+            box({-.215f,1.282f,.14f},{.215f,1.322f,.25f});
+            box({-.307f,1.03f,-.21f},{-.24f,1.21f,.20f});
+            box({.24f,1.03f,-.21f},{.307f,1.21f,.20f});
+        }
+        rect=atlas->get_uv_coords("oc_equine_saddle_strap");
+        if(rect.x!=rect.z&&rect.y!=rect.w){
+            box({-.317f,.80f,-.065f},{-.278f,1.16f,.065f});
+            box({.278f,.80f,-.065f},{.317f,1.16f,.065f});
+        }
+        rect=gear_rect;
+        if(!tile&&!draped)return;
+    }
+    if(draped){
+        box({-.385f,1.254f,-.36f},{.385f,1.282f,.31f});
+        box({-.397f,.80f,-.36f},{-.374f,1.26f,.31f});
+        box({ .374f,.80f,-.36f},{ .397f,1.26f,.31f});
+        if(!pose.panniers)return;
+        rect=atlas->get_uv_coords("oc_pack_donkey_bag");
+        if(rect.x==rect.z||rect.y==rect.w)return;
+    }
+    if(pose.panniers&&pose.llama){
+        box({-.57f,.68f,-.38f},{-.347f,1.17f,.38f});
+        box({ .347f,.68f,-.38f},{ .57f,1.17f,.38f});
+        box({-.38f,draped?1.284f:1.255f,-.31f},{.38f,draped?1.31f:1.28f,.31f});
+        return;
+    }
     if(pose.panniers){
         box({-.414f,.76f,-.465f},{-.237f,1.14f,.225f});
         box({ .237f,.76f,-.465f},{ .414f,1.14f,.225f});

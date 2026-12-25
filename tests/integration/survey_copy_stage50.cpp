@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "entities/player/Inventory.h"
 #include "rendering/atlas/Atlas_Registry.h"
 #include "world/blocks/Container_Session.h"

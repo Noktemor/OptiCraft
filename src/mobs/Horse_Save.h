@@ -1,5 +1,9 @@
 #pragma once
+#include "entities/animals/Equine_Jump_Profile.h"
+#include "entities/animals/Equine_Attribute_Profile.h"
+#include "entities/animals/Equine_Coat.h"
 #include "mobs/Mob_Name_Tag.h"
+#include "mobs/Animal_Lead.h"
 #include "world/storage/Inventory_Codec.h"
 #include <vector>
 #include "entities/animals/Breeding.h"
@@ -30,16 +34,29 @@ struct Record {
     bool donkey=false;
     std::vector<Item_Stack> cargo;
     bool mule=false;
-    Equine::Kind kind() const noexcept {return mule?Equine::Kind::Mule:donkey?Equine::Kind::Donkey:Equine::Kind::Horse;}
+    bool storm=false;
+    Animal_Lead::State leash;uint8_t coat=0,jump_grade=0,attributes=0;
+    bool saddle=false;
+    Equine::Kind kind() const noexcept {return storm?Equine::Kind::Storm:mule?Equine::Kind::Mule:donkey?Equine::Kind::Donkey:Equine::Kind::Horse;}
 };
 
 inline bool armor_state(const Record& r) noexcept {
+    if(!Equine_Attribute_Profile::valid(r.attributes)||(r.storm&&r.attributes))return false;
+    const float max_hp=Equine_Attribute_Profile::maximum_health(Config::horse_max_health,r.attributes);
+    if(r.attributes&&r.hp>max_hp)return false;
+    if(!Equine_Jump_Profile::valid(r.jump_grade)||(r.storm&&r.jump_grade))return false;
+    if(!Equine_Coat::valid(r.coat)||(r.coat&&r.kind()!=Equine::Kind::Horse))return false;
+    if(!Animal_Lead::valid(r.leash)||(r.storm&&r.leash))return false;
+    if(r.saddle&&(r.storm||r.breeding.is_baby()))return false;
+    if(r.storm)return !r.donkey&&!r.mule&&!r.pending_death&&r.armor==Block_Types::Air&&r.cargo.empty()&&
+        r.hp>0.f&&r.hp<=max_hp&&r.breeding.grow_left==0.f&&r.breeding.love_left==0.f&&r.breeding.cooldown_left==0.f&&
+        r.last==Block_Types::Air&&r.a==Block_Types::Air&&r.b==Block_Types::Air;
     if(r.mule&&(r.donkey||r.breeding.love_left!=0.f||r.breeding.cooldown_left!=0.f))return false;
     if(Equine::carries_pack(r.kind()))return r.armor==Block_Types::Air&&(r.cargo.empty()||(r.cargo.size()==pack_slots&&!r.breeding.is_baby()))&&
-        (r.pending_death?r.cargo.size()==pack_slots&&r.hp==0.f:(r.hp>0.f&&r.hp<=Config::horse_max_health));
+        (r.pending_death?(r.cargo.size()==pack_slots||bool(r.leash)||r.saddle)&&r.hp==0.f:(r.hp>0.f&&r.hp<=max_hp));
     if(!r.cargo.empty())return false;
-    if(r.armor==Block_Types::Air)return !r.pending_death;
-    return Horse_Barding::is(r.armor)&&(r.pending_death?r.hp==0.f:(r.hp>0.f&&r.hp<=Config::horse_max_health));
+    if(r.armor==Block_Types::Air)return !r.pending_death||((r.leash||r.saddle)&&r.hp==0.f);
+    return Horse_Barding::is(r.armor)&&(r.pending_death?r.hp==0.f:(r.hp>0.f&&r.hp<=max_hp));
 }
 inline void write(std::ostream& o,const Record& r){
     if(!armor_state(r)){o.setstate(std::ios::failbit);return;}
@@ -52,7 +69,12 @@ inline void write(std::ostream& o,const Record& r){
         <<r.yaw<<' '<<r.breeding.grow_left<<' '<<r.breeding.love_left<<' '<<r.breeding.cooldown_left<<' '
         <<unsigned(r.last)<<' '<<unsigned(r.a)<<' '<<unsigned(r.b)<<' '<<std::quoted(r.effects);
     Mob_Name_Tag::write_suffix(o,r.custom_name);
+    if(r.coat)o<<" coat "<<unsigned(r.coat);
+    if(r.jump_grade)o<<" jump "<<unsigned(r.jump_grade);
+    if(r.attributes)o<<" traits "<<unsigned(r.attributes);
+    if(r.saddle)o<<" saddle "<<(r.pending_death?1:0);
     if(r.armor!=Block_Types::Air)o<<" barding "<<unsigned(r.armor)<<' '<<(r.pending_death?1:0);
+    if(r.storm)o<<" storm 0";
     if(Equine::carries_pack(r.kind())){
         o<<(r.mule?" mule ":" donkey ")<<(r.pending_death?1:0)<<' '<<r.cargo.size();
         if(!payload.empty()){
@@ -61,6 +83,7 @@ inline void write(std::ostream& o,const Record& r){
             for(unsigned char b:payload){o.put(hex[b>>4]);o.put(hex[b&15]);}
         }
     }
+    if(r.leash)o<<" lead "<<unsigned(r.leash.mode)<<' '<<r.leash.paid<<' '<<r.leash.anchor.x<<' '<<r.leash.anchor.y<<' '<<r.leash.anchor.z<<' '<<r.pending_death;
     o<<'\n';
 }
 
@@ -98,14 +121,43 @@ inline bool read_row(const std::string& row,const std::locale& locale,Record& de
             i>>std::ws;
         }
         if(!i.eof()){
+            const auto read_lead=[&](bool previous_tag){
+                unsigned mode=0,paid=0,dead=0;
+                if(!(i>>mode>>paid>>r.leash.anchor.x>>r.leash.anchor.y>>r.leash.anchor.z>>dead)||
+                   mode<1||mode>2||paid>1||dead>1||(previous_tag&&r.pending_death!=bool(dead)))return false;
+                r.leash.mode=Animal_Lead::Mode(mode);r.leash.paid=bool(paid);r.pending_death=bool(dead);
+                return Animal_Lead::valid(r.leash);
+            };
             std::string tag,id,state;
             if(!(i>>std::setw(8)>>tag))return false;
-            if(tag=="barding"){
+            if(tag=="coat"){
+                unsigned coat;if(!(i>>coat)||!Equine_Coat::valid(coat)||coat==0)return false;r.coat=uint8_t(coat);
+                i>>std::ws;if(i.eof())tag.clear();else if(!(i>>std::setw(8)>>tag))return false;
+            }
+            if(tag=="jump"){
+                unsigned grade;if(!(i>>grade)||!Equine_Jump_Profile::valid(grade)||grade==0)return false;r.jump_grade=uint8_t(grade);
+                i>>std::ws;if(i.eof())tag.clear();else if(!(i>>std::setw(8)>>tag))return false;
+            }
+            if(tag=="traits"){
+                unsigned traits;if(!(i>>traits)||!Equine_Attribute_Profile::valid(traits)||traits==0)return false;r.attributes=uint8_t(traits);
+                i>>std::ws;if(i.eof())tag.clear();else if(!(i>>std::setw(8)>>tag))return false;
+            }
+            if(tag=="saddle"){
+                unsigned dead;if(!(i>>dead)||dead>1)return false;r.saddle=true;r.pending_death=bool(dead);
+                i>>std::ws;if(i.eof())tag.clear();else if(!(i>>std::setw(8)>>tag))return false;
+            }
+            if(tag.empty()){}
+            else if(tag=="lead"){
+                if(!read_lead(r.saddle))return false;
+            }else if(tag=="barding"){
                 if(!(i>>std::setw(5)>>id>>std::setw(3)>>state))return false;
                 if(id=="1234")r.armor=Horse_Barding::iron;
                 else if(id=="1235")r.armor=Horse_Barding::gilded;
                 else if(id=="1236")r.armor=Horse_Barding::diamond;
                 else return false;
+            }else if(tag=="storm"){
+                if(!(i>>std::setw(3)>>state)||state!="0")return false;
+                r.storm=true;
             }else if(tag=="donkey"||tag=="mule"){
                 if(!(i>>std::setw(3)>>state>>std::setw(4)>>id))return false;
                 r.donkey=tag=="donkey";r.mule=tag=="mule";
@@ -125,14 +177,22 @@ inline bool read_row(const std::string& row,const std::locale& locale,Record& de
                     if(!data.remaining.empty())return false;
                 }else if(id!="0")return false;
             }else return false;
-            if(state!="0"&&state!="1")return false;
-            r.pending_death=state=="1";
+            if(!tag.empty()&&tag!="lead"){
+                if(state!="0"&&state!="1")return false;
+                if(r.saddle&&r.pending_death!=(state=="1"))return false;
+                r.pending_death=state=="1";
+                i>>std::ws;
+                if(!i.eof()){
+                    std::string next;
+                    if(!(i>>std::setw(8)>>next)||next!="lead"||!read_lead(true))return false;
+                }
+            }
             i>>std::ws;
             if(!i.eof())return false;
         }
     }
-    if(!armor_state(r)||(!Equine::carries_pack(r.kind())&&r.armor==Block_Types::Air&&r.hp<=0.f))return false;
-    r.hp=std::min(r.hp,Config::horse_max_health);
+    if(!armor_state(r)||(!Equine::carries_pack(r.kind())&&r.armor==Block_Types::Air&&r.hp<=0.f&&!(r.pending_death&&(r.leash||r.saddle))))return false;
+    r.hp=std::min(r.hp,Equine_Attribute_Profile::maximum_health(Config::horse_max_health,r.attributes));
     dest=std::move(r);return true;
 }
 inline bool read(std::istream& in,Record& dest){

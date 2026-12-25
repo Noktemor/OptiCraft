@@ -16,6 +16,7 @@ constexpr B full(B liquid_type) noexcept {
 }
 struct Plan {B result;B cell;bool steam=false;uint8_t meta=0;};
 constexpr std::optional<Plan> collect(B type,uint8_t meta,Block_Shape shape=Block_Shape::None) noexcept {
+    if(type==Lily_Pad::block)return {}; // collect the leaf before scooping its source
     if(Waterlogged::aquatic(type))
         return source(B::Water,meta)?std::optional<Plan>{Plan{B::Water_Bucket,B::Air}}:std::nullopt;
     if(Waterlogged::wet(shape,meta))return Plan{B::Water_Bucket,type,false,Waterlogged::drain(meta)};

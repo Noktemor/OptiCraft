@@ -1,7 +1,12 @@
 #include "entities/animals/Sheep_Grazing.h"
 #include <cassert>
+#include <cmath>
 
 int main(){
+    using namespace Sheep_Grazing;
+    static_assert(growth_after_bite(120.f)==60.f&&growth_after_bite(23.f)==0.f);
+    assert(std::abs(adult_opportunity-(1.f-std::pow(.999,20)))<1e-6);
+    assert(std::abs(lamb_opportunity-(1.f-std::pow(.98,20)))<1e-6);
     using B=Block_Types;
     using V=glm::ivec3;
     const V feet{31,64,32},under=feet-V(0,1,0);

@@ -1,4 +1,5 @@
 #include "entities/animals/Pig_Ride.h"
+#include "entities/animals/Horse_Jump_Charge.h"
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -13,4 +14,18 @@ int main(){
     const auto diag=guidance({true,true,{-3,9,4}});
     require(std::abs(glm::length(diag)-drive_speed)<.0001f&&diag.x<0&&diag.y==0&&diag.z>0);
     require(seat_at({1,2,3})==glm::vec3(1,2+seat_height,3));
+    Horse_Jump_Charge::State jump;
+    require(!jump.advance(.05f,true,true,true,true));
+    for(int i=0;i<9;++i)require(!jump.advance(.05f,true,true,false,true));
+    require(jump.progress()>.999f);
+    auto peak=jump.advance(.05f,true,true,false,false);
+    require(peak&&*peak>.999f&&!jump.charging);
+    require(!jump.advance(.05f,true,true,false,false));
+    auto tap=jump.advance(.05f,true,true,true,false);
+    require(tap&&*tap==0.f);
+    require(!jump.advance(.05f,true,true,true,true));
+    require(!jump.advance(.05f,false,true,false,false)&&!jump.charging);
+    require(!jump.advance(.05f,true,false,true,true));
+    require(!jump.advance(.05f,true,true,false,true));
+    require(Horse_Jump_Charge::power(3.f)<1.f&&Horse_Jump_Charge::power(3.f)>.8f);
 }

@@ -77,6 +77,11 @@ void Smelting_Registry::load_from_file(const std::string& path) {
             const double raw_time = duration.is_number() ? duration.number_value : 10.0;
             if (!std::isfinite(raw_time) || raw_time <= 0.0 || raw_time > std::numeric_limits<float>::max()) continue;
             recipe.time_seconds = std::max(0.1f, static_cast<float>(raw_time));
+            if(const auto* xp=entry.find("xp_hundredths")){
+                const double value=xp->number_value;
+                if(!xp->is_number()||!std::isfinite(value)||value<0||value>1000||std::floor(value)!=value)continue;
+                recipe.xp_hundredths=static_cast<uint16_t>(value);
+            }
             m_recipes[static_cast<Block_ID>(recipe.input)] = recipe;
         }
     }

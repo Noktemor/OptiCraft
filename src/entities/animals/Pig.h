@@ -16,6 +16,7 @@
 #include "utils/configs/Config_Mobs.h"
 #include <glm/glm.hpp>
 #include "mobs/Death_Admission.h"
+#include "mobs/Motion_Death.h"
 #include "entities/effects/Status_Effects.h"
 #include <memory>
 #include <random>
@@ -26,6 +27,7 @@
 #include "mobs/navigation/Navigation_System.h"
 #include "entities/animals/Breeding.h"
 #include "physics/Liquid_Physics.h"
+#include "physics/Mob_Fall_Landing.h"
 #include "world/blocks/Block_Types.h"
 class Chunk_Manager;
 
@@ -39,7 +41,7 @@ public:
     bool load_model(const std::string& glb_path);
 
     void update(float delta_time, const Chunk_Manager& chunk_manager, Mob_Nav::System* nav = nullptr,
-                const Pig_Ride::Input& ride = {});
+                const Pig_Ride::Input& ride = {},bool defer_motion_death=false);
     bool saddled() const noexcept { return m_saddled; }
     void set_saddled(bool value) noexcept;
     glm::vec3 get_seat_position() const noexcept { return Pig_Ride::seat_at(get_position()); }
@@ -51,7 +53,21 @@ public:
     void render(const Shader& shader, const glm::mat4& view, const glm::mat4& projection, float ambient_intensity) const;
 
     const glm::vec3& get_position() const { return m_mob.get_position(); }
-    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; }
+    uint64_t boat_id()const noexcept{return m_boat_id;}
+    bool seat_in_boat(uint64_t id,glm::vec3 feet,float yaw,bool rail_cart=false)noexcept;
+    void leave_boat(glm::vec3 feet)noexcept;
+    // A snowball contact contributes only a small horizontal impulse.
+    // Do not clear fall history, rider jump state or vertical velocity.
+    void projectile_nudge(glm::vec3 velocity) noexcept {
+        m_knockback={velocity.x,0.f,velocity.z};
+        m_navigation_agent.reset();
+    }
+    void fishing_pull(glm::vec3 velocity) noexcept {
+        m_knockback={velocity.x,0.f,velocity.z};
+        m_vertical_velocity=std::max(m_vertical_velocity,velocity.y);
+        m_navigation_agent.reset();m_on_ground=false;m_fall.clear();
+    }
+    void piston_displace(glm::vec3 delta,bool slime) { m_mob.set_position(get_position()+delta); m_navigation_agent.reset(); m_on_ground=false; m_fall.clear(); if(slime&&delta.y!=0)m_vertical_velocity=delta.y>0?20.f:-20.f; }
     const Pig_AI& get_ai() const { return m_ai; }
 
     // --- Бой -------------------------------------------------------------------------
@@ -75,6 +91,7 @@ public:
     void heal_potion(int hp) noexcept {if(hp>0&&!is_dying())m_health=std::min(float(Config::pig_max_health),m_health+float(hp));}
     Status_Effects& effects() { return m_effects; }
     const Status_Effects& effects() const { return m_effects; }
+    float take_motion_death() noexcept{return m_motion_death.take();}
     bool is_dying() const { return m_dying; }
     // Мгновенная смерть без дропа и без учёта неуязвимости (команда /killall).
     // Возвращает true, если свинья была жива.
@@ -92,6 +109,7 @@ public:
     Breeding_State& breeding() { return m_breeding; }
     const Breeding_State& breeding() const { return m_breeding; }
     bool is_baby() const { return m_breeding.is_baby(); }
+    std::optional<glm::ivec3> take_farmland_impact() noexcept {return m_fall.take_farmland();}
     // Идти к точке (партнёру) — вызывается каждый кадр, пока ищет пару.
     void seek_towards(const glm::vec3& target);
     Animal_Lead::State leash;
@@ -111,6 +129,7 @@ public:
 private:
     Pig_AI m_ai;
     Mob m_mob;
+    uint64_t m_boat_id=0;
     bool m_saddled=false,m_was_mounted=false;
     Pig_Boost::Pulse m_ride_boost;
     std::unique_ptr<Mob> m_saddle_visual;
@@ -125,6 +144,7 @@ private:
     float m_hurt_flash_timer = 0.0f;   // красная вспышка после удара
     float m_panic_timer = 0.0f;        // > 0 — убегает по m_walk_direction с повышенной скоростью
     glm::vec3 m_knockback{0.0f};       // горизонтальная скорость отбрасывания, затухает сама
+    Motion_Death m_motion_death;
     bool m_dying = false;
     float m_death_timer = 0.0f;
     Breeding_State m_breeding;
@@ -144,6 +164,7 @@ private:
     // свинья касается земли — так же, как у игрока (Player::m_velocity.y).
     float m_vertical_velocity = 0.0f;
     bool m_on_ground = false;
+    Mob_Fall::State m_fall;
     Liquid_Physics::Breath m_breath;   // свинья плавает (всплывает), воздух тратится под водой
 
     // Возвращает имя анимационного клипа для состояния ИИ — используется,

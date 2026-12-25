@@ -45,10 +45,13 @@ public:
     void command() noexcept {
         remaining_=1200;until_=14;directed_=true;
     }
-    std::optional<Request> tick(bool rain) noexcept {
+    struct State {std::uint32_t episode,remaining,until;std::uint64_t serial;bool directed;};
+    State snapshot()const noexcept{return {episode_,remaining_,until_,serial_,directed_};}
+    void restore(State s)noexcept{episode_=s.episode;remaining_=s.remaining;until_=s.until;serial_=s.serial;directed_=s.directed;}
+    std::optional<Request> tick(bool rain,bool cycle=true) noexcept {
         if(!rain){stop();return {};}
         if(!active())return {};
-        if(!--remaining_){stop();return {};}
+        if(cycle&&!--remaining_){stop();return {};}
         if(--until_)return {};
         ++serial_;
         const auto key=mix(seed_^mix(static_cast<uint32_t>(serial_))^mix(episode_)^0x59292f1fu);

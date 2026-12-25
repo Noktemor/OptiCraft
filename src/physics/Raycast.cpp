@@ -1,3 +1,4 @@
+#include "world/blocks/Glass_Panes.h"
 #include "utils/configs/Config_World.h"
 #include "physics/Raycast.h"
 #include "world/chunks/Chunk_Manager.h"
@@ -102,9 +103,11 @@ Raycast_Hit Raycast::cast(const glm::vec3& origin,
             }
             if (props.shape == Block_Shape::Fence || props.shape == Block_Shape::Wall || props.shape == Block_Shape::Pane) {
                 const auto connected = [&](int ox, int oz) {
-                    const auto& neighbor = get_block_props(chunk_manager.get_block_world(x + ox, y, z + oz));
+                    const auto neighbor_type=chunk_manager.get_block_world(x+ox,y,z+oz);
+                    const auto& neighbor=get_block_props(neighbor_type);
                     return shapes_connect(props.shape, neighbor.shape,
-                        neighbor.is_solid && !neighbor.is_transparent && neighbor.shape == Block_Shape::None);
+                        (neighbor.is_solid && !neighbor.is_transparent && neighbor.shape == Block_Shape::None)||
+                        (props.shape==Block_Shape::Pane&&Glass_Panes::full_glass(neighbor_type)));
                 };
                 shape_meta = shape_connection_meta(props.shape, connected(0,-1), connected(1,0),
                                                     connected(0,1), connected(-1,0));

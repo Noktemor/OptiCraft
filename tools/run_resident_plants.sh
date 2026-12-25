@@ -4,30 +4,27 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "${1:-$here}" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/glm" "$tmp/world/chunks"
-cat > "$tmp/glm/glm.hpp" <<'CPP'
-#pragma once
-#include <algorithm>
-#include <cstdint>
-namespace glm {
-struct ivec2 {int x{},y{};};
-struct ivec3 {int x{},y{},z{};constexpr ivec3()=default;constexpr explicit ivec3(int a):x(a),y(a),z(a){} constexpr ivec3(int a,int b,int c):x(a),y(b),z(c){} constexpr bool operator==(const ivec3&)const=default;};
-inline ivec3 operator+(ivec3 a,ivec3 b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
-inline ivec3 operator-(ivec3 a,ivec3 b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
-inline ivec3 min(ivec3 a,ivec3 b){return {std::min(a.x,b.x),std::min(a.y,b.y),std::min(a.z,b.z)};}
-inline ivec3 max(ivec3 a,ivec3 b){return {std::max(a.x,b.x),std::max(a.y,b.y),std::max(a.z,b.z)};}
-struct vec4 {float x{},y{},z{},w{};constexpr vec4(float v=0):x(v),y(v),z(v),w(v){}};
-}
-CPP
+mkdir -p "$tmp/world/chunks"
+# Use the project's normal GLM headers: current crop code shares worldgen types.
 cat > "$tmp/world/chunks/Chunk_Manager.h" <<'CPP'
 #pragma once
 #include "world/blocks/Block_Types.h"
 #include "math/Hash_Utils.h"
+#include "world/chunks/Chunk.h"
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
+class World_Generator;
+// Discovery is outside these transaction fixtures; no speculative chunk.
+struct Test_Chunk {const Chunk_Block_Grid& get_blocks()const{static Chunk_Block_Grid g;return g;}};
 class Chunk_Manager {
 public:
+    const Test_Chunk* get_chunk(int,int,int)const{return nullptr;}
+    const World_Generator* world_generator()const{return nullptr;}
+    bool precipitation_open_column(glm::ivec3)const{return false;}
+    bool light_stable_for_simulation()const{return true;}
+    bool place_player_block_world(glm::ivec3 p,Block_Types t,uint8_t m){return set_plant_block_world(p,t,m);}
+
     std::unordered_set<glm::ivec3,Chunk_Key_Hash> loaded;
     std::unordered_map<glm::ivec3,Block_Types,Chunk_Key_Hash> blocks;
     std::unordered_map<glm::ivec3,uint8_t,Chunk_Key_Hash> meta;
@@ -59,5 +56,5 @@ public:
     void set_blocks_world_batch(const std::vector<std::pair<glm::ivec3,Block_Types>>& writes,std::vector<glm::ivec3>& changed){for(auto [p,b]:writes)if(set_block_world(p.x,p.y,p.z,b))changed.push_back(p);}
 };
 CPP
-"${CXX:-g++}" -std=c++20 -O2 -DNDEBUG ${CXXFLAGS:-} -I"$tmp" -I"$root/src" "${PLANT_TEST_SOURCE:-$here/tests/resident_plants.cpp}" "$root/src/world/crafting/Crop_Manager.cpp" "$root/src/world/crafting/Sapling_Manager.cpp" -o "$tmp/test"
+"${CXX:-g++}" -std=c++20 -O2 -DNDEBUG -ffunction-sections -fdata-sections ${CXXFLAGS:-} -I"$tmp" -I"$root/src" -I"$root/external/opensimplex" -I"$root/external/glad/include" -I"$root/external/stb" -I"$root/external/cgltf" "${PLANT_TEST_SOURCE:-$here/tests/resident_plants.cpp}" "$root/src/world/crafting/Crop_Manager.cpp" "$root/src/world/crafting/Sapling_Manager.cpp" -Wl,--gc-sections -o "$tmp/test"
 "$tmp/test"

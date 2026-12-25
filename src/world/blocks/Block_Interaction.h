@@ -1,7 +1,6 @@
 #ifndef OPTICRAFT_BLOCK_INTERACTION_H
 #define OPTICRAFT_BLOCK_INTERACTION_H
 
-#include "utils/configs/Config_Player.h"
 #include <glm/glm.hpp>
 #include <optional>
 #include <functional>
@@ -126,7 +125,7 @@ public:
     // False: no primary blast writes or drops; the charge can retry.
     bool explode(const glm::ivec3& center, float radius, Chunk_Manager& chunk_manager,
                  Dropped_Item_Manager& items, Tnt_Queue& tnt, Falling_Blocks& falling,
-                 uint64_t tick);
+                 uint64_t tick,bool consume_source_bed=false);
 
     // Primary edits are already committed. Never remove a notification before
     // its mandatory secondary effects have been acknowledged.
@@ -167,7 +166,9 @@ private:
     bool m_is_mining = false;
     glm::ivec3 m_mining_pos{0};
     Block_Types m_mining_type = Block_Types::Air;
+    Item_Stack m_mining_held{};
     float m_mining_time = 0.0f;
+    float m_mining_elapsed = 0.0f;
     float m_break_progress = 0.0f;
     bool m_entity_targeted = false;
 

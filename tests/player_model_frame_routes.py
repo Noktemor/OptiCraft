@@ -11,9 +11,9 @@ pub=g[g.index('void Game::publish_frame_view('):g.index('void Game::reset_player
 preview=g[g.index('void Game::draw_inventory_overlay('):g.index('void Game::post_ui_action(')]
 shutdown=g[g.index('void Game::shutdown()'):]
 checks={
-'production player stays disabled':'enabled = false' in h,
+'production player can load Explorer':'enabled = true' in h and (root/'assets/mobs/player.glb').exists(),
 'player pose published with immutable frame':'std::shared_ptr<const Player_Model_Frame> player_model' in f and 'frame.player_model=m_player_model.capture_frame' in pub,
-'disabled capture bypasses allocation':'if constexpr (Player_Model::enabled)' in pub and 'if (!enabled || !m_loaded) return {};' in p,
+'missing asset or disabled capture bypasses allocation':'if constexpr (Player_Model::enabled)' in pub and 'if (!enabled || !m_loaded) return {};' in p,
 'preview and world capture separate instance':'Mob pose=source;' in p and 'frame.world=std::move(draw)' in p and 'frame.preview=std::move(draw)' in p,
 'no live player model in render':'m_player_model.' not in r and 'frame_view->player_model->world' in r and 'frame_view->player_model->vulkan_world' in r,
 'preview consumes retained frame only':'m_player_model.' not in preview and 'Player_Model::render_preview(*frame.player_model' in preview,

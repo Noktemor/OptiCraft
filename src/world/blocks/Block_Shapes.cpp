@@ -1,3 +1,4 @@
+#include "world/blocks/Lily_Pad.h"
 #include "world/blocks/Torch_Mount.h"
 #include "world/blocks/Block_Shapes.h"
 #include "world/blocks/Door_Profile.h"
@@ -313,14 +314,19 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             out[0] = {glm::vec3(1.0f/16,0,1.0f/16),glm::vec3(15.0f/16,(meta&4u)?0.5f/16:1.0f/16,15.0f/16)};
             return 1;
         case Block_Shape::Ladder: {
-            // Wall attachment: a thin panel, 2 bits facing.
-            out[0] = {glm::vec3(0,0,0),glm::vec3(1,1,1.0f/16)};
-            for (int k=0;k<(meta&3u);++k) {
-                Shape_Box& b=out[0];const float a=b.lo.x,c=b.hi.x;
-                b.lo.x=b.lo.z;b.hi.x=b.hi.z;b.lo.z=1.0f-c;b.hi.z=1.0f-a;
+            // Meta points from the plate toward its supporting wall.
+            constexpr float t=1.f/16.f;
+            switch(meta&3u){
+                case 1:out[0]={{1.f-t,0,0},{1,1,1}};break; // +X
+                case 2:out[0]={{0,0,1.f-t},{1,1,1}};break; // +Z
+                case 3:out[0]={{0,0,0},{t,1,1}};break;     // -X
+                default:out[0]={{0,0,0},{1,1,t}};break;    // -Z
             }
             return 1;
         }
+        case Block_Shape::LilyPad:
+            out[0]={glm::vec3(1.f/16,Lily_Pad::bottom,1.f/16),
+                    glm::vec3(15.f/16,Lily_Pad::top,15.f/16)};return 1;
         case Block_Shape::Carpet:
             out[0] = {glm::vec3(0),glm::vec3(1,1.0f/16,1)};return 1;
         case Block_Shape::Cake: {
@@ -491,6 +497,17 @@ int shape_boxes(Block_Shape shape, uint8_t meta, Shape_Box out[16]) {
             out[2]={glm::vec3(8.0f/16,7.0f/16,7.0f/16),glm::vec3(10.0f/16,11.0f/16,9.0f/16)};
             out[3]={glm::vec3(7.0f/16,11.0f/16,6.0f/16),glm::vec3(11.0f/16,14.0f/16,10.0f/16)};
             return 4;
+        case Block_Shape::TrophyHead: {
+            const bool wall=(meta&4u)!=0;
+            if(!wall){out[0]={{.25f,0.f,.25f},{.75f,.5f,.75f}};return 1;}
+            // Local north front, rear attached to the positive-Z wall.
+            out[0]={{.25f,.25f,.5f},{.75f,.75f,1.f}};
+            for(unsigned turn=0;turn<(meta&3u);++turn){
+                auto& b=out[0];const float lx=b.lo.x,hx=b.hi.x;
+                b.lo.x=1.f-b.hi.z;b.hi.x=1.f-b.lo.z;b.lo.z=lx;b.hi.z=hx;
+            }
+            return 1;
+        }
         case Block_Shape::Banner: {
             // All bounds are exact multiples of one texel in the 1/64 mesh table.
             constexpr float u=1.f/64.f;

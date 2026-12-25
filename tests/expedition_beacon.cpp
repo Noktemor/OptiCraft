@@ -27,7 +27,28 @@ int main(){
         assert(!in_range(glm::vec3(r+.6f,.5f,.5f),{},i));
     }
     assert(!in_range(glm::vec3(.5f),{},0));
-    assert(focus(2,2)==0&&focus(2,3)==2&&focus(255,4)==0);
+    assert(focus(2,1)==0&&focus(2,2)==2&&focus(255,4)==0);
+    assert(focus(3,1)==3&&focus(4,2)==0&&focus(4,3)==4);
+    for(int tier=1;tier<=4;++tier){
+        int configurations=0;
+        for(unsigned id=0;id<5;++id)for(auto extra:{Secondary::None,Secondary::Regeneration,Secondary::Upgrade}){
+            if(!valid_choice(id,extra,tier))continue;
+            const auto meta=configuration(id,extra);assert(configured(meta)&&focus(meta,tier)==id&&secondary(meta,tier)==extra);
+            ++configurations;
+        }
+        assert(configurations==(tier==1?2:tier==2?4:tier==3?5:15));
+        assert(effect_seconds(tier)==9+2*tier);
+    }
+    assert(configured(16)&&secondary(16,4)==Secondary::None&&!regeneration(16,4));
+    assert(!configured(24)&&!configured(31));
+    assert(!configured(unconfigured)&&selected_power(unconfigured,4)==no_power&&!regeneration(unconfigured,4));
+    assert(configured(0)&&selected_power(0,1)==0&&selected_power(4,1)==no_power&&selected_power(4,3)==4);
+    assert(upgraded(11,4)&&!regeneration(11,4)&&!upgraded(11,3));
+    assert(regeneration(3,4)&&!regeneration(3,3));
+    assert(in_range(glm::vec3(20.5f,100.5f,20.5f),{},1));
+    assert(!in_range(glm::vec3(20.6f,100.5f,.5f),{},1));
+    assert(in_range(glm::vec3(.5f,-19.5f,.5f),{},1)&&!in_range(glm::vec3(.5f,-19.6f,.5f),{},1));
+    assert(payment(Block_Types::Diamond)&&payment(Block_Types::Emerald)&&!payment(Block_Types::Stone));
     int entity=3;
     Resident_Tick_Index<int> index;
     index.insert({-1,1,2},{-32,37,64},entity,false);

@@ -60,7 +60,8 @@ int main(){
         const unsigned index=i%status_effect_count;
         const auto effect=index<legacy_timed_status_count?static_cast<Status_Effect>(index):
             index==legacy_timed_status_count?Status_Effect::Weakness:
-            index==legacy_timed_status_count+1?Status_Effect::Reef_Pressure:Status_Effect::Updraft;
+            index==legacy_timed_status_count+1?Status_Effect::Reef_Pressure:
+            index==legacy_timed_status_count+2?Status_Effect::Updraft:Status_Effect::Haste;
         source[i]={effect,float(i+1),(effect==Status_Effect::Reef_Pressure||effect==Status_Effect::Updraft)?0:int(i%4)};
     }
     status.capture_effects(source);

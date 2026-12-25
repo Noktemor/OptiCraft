@@ -1,3 +1,4 @@
+#include "rendering/Item_Tint_Range.h"
 //
 // Created by noktemor on 11.02.2026.
 //
@@ -660,7 +661,7 @@ public:
                               float ambient_intensity,
                               const glm::vec3& light_viewer=glm::vec3(0),
                               const glm::vec4& held_light=glm::vec4(0),bool translucent=false,
-                              std::span<const Wall_Map_Visual::Tile_Ptr> wall_maps={});
+                              std::span<const Wall_Map_Visual::Tile_Ptr> wall_maps={},std::span<const Item_Tint_Range> tints={});
 
     // Шейдер мобов (skinning) — см. assets/shaders/mob_vertex.glsl / mob_fragment.glsl
     // и src/mobs/Mob.cpp. Нужен вызывающему коду (Game), чтобы передать его в Mob::render().

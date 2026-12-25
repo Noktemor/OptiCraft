@@ -3,6 +3,10 @@
 #include "utils/configs/Config_World.h"
 #include "world/storage/Region_File.h"
 #include "world/storage/Packed_Block_Rle.h"
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+#include "world/storage/Rust_Chunk_Storage.h"
+#include <cstdio>
+#endif
 
 #include "utils/logging/Logger.h"
 
@@ -50,8 +54,38 @@ namespace {
     // умер бы, и следующий вызов заново открывал бы файл и перечитывал индекс.
     std::unordered_map<std::string, std::shared_ptr<Region_File>> g_registry;
 
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    bool rust_storage_enabled() noexcept {
+        static const bool enabled=[]{
+            const char* v=std::getenv("OPTICRAFT_REGION_RUST_STORAGE");
+            const bool selected=!v||v[0]!='0';
+            if(selected)std::fputs("[Region_File] Rust Chunk_Storage codec enabled\n",stderr);
+            return selected;
+        }();
+        return enabled;
+    }
+    template<class Range>
+    constexpr void check_rust_range_layout() {
+        static_assert(sizeof(Range)==8 && alignof(Range)==alignof(uint32_t));
+        static_assert(offsetof(Range,first_sector)==0 && offsetof(Range,sector_count)==4);
+    }
+    template<class Range>
+    bool rust_rebuild_free(std::vector<Range>& used,std::vector<Range>& free,uint32_t& next) {
+        check_rust_range_layout<Range>();
+        free.resize(used.size());
+        Oc_Chunk_Storage_Free_Built result{};
+        if(!oc_chunk_storage_build_free(used.data(),used.size(),free.data(),free.size(),&result)){
+            free.clear();return false;
+        }
+        free.resize(result.len);next=result.next;return true;
+    }
+#endif
     // CRC-32/ISO-HDLC. A checksum detects accidental corruption, not malicious edits.
     uint32_t crc32(const uint8_t* data, size_t size, uint32_t previous = 0) {
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        uint32_t checked=0;
+        if(rust_storage_enabled()&&oc_chunk_storage_crc32(data,size,previous,&checked))return checked;
+#endif
         static constexpr auto table = [] {
             std::array<uint32_t, 256> t{};
             for (uint32_t i = 0; i < t.size(); ++i) {
@@ -232,6 +266,79 @@ void Region_File::flush_all() {
     for (auto& file : alive) file->flush();
 }
 
+Region_File::Region_Stream::~Region_Stream(){close();}
+void Region_File::Region_Stream::open(const std::filesystem::path& p,std::ios::openmode mode){
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()&&mode==(std::ios::binary|std::ios::in|std::ios::out)){
+        m_rust_path=true;m_pos=0;
+#ifdef _WIN32
+        const auto bytes=p.u8string();
+#else
+        const auto& bytes=p.native();
+#endif
+        m_rust=oc_chunk_storage_open_file(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size());
+        m_good=m_rust!=nullptr;return;
+    }
+#endif
+    m_rust_path=false;m_cpp.open(p,mode);
+}
+void Region_File::Region_Stream::close(){
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(m_rust_path){
+        if(m_rust)oc_chunk_storage_close_file(m_rust);
+        m_rust=nullptr;m_pos=0;m_good=true;return;
+    }
+#endif
+    if(m_cpp.is_open())m_cpp.close();
+}
+void Region_File::Region_Stream::clear(){
+    if(m_rust_path)m_good=true;else m_cpp.clear();
+}
+void Region_File::Region_Stream::seekg(std::streamoff offset,std::ios::seekdir dir){
+    if(m_rust_path){
+        if(!m_good||!m_rust||dir!=std::ios::beg||offset<0){m_good=false;return;}
+        m_pos=static_cast<uint64_t>(offset);return;
+    }
+    m_cpp.seekg(offset,dir);
+}
+void Region_File::Region_Stream::seekp(std::streamoff offset,std::ios::seekdir dir){
+    if(m_rust_path){seekg(offset,dir);return;}m_cpp.seekp(offset,dir);
+}
+void Region_File::Region_Stream::read(char* out,std::streamsize size){
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(m_rust_path){
+        if(!m_good||!m_rust||size<0||!oc_chunk_storage_read_at(m_rust,m_pos,reinterpret_cast<uint8_t*>(out),static_cast<size_t>(size))){
+            m_good=false;return;
+        }
+        m_pos+=static_cast<uint64_t>(size);return;
+    }
+#endif
+    m_cpp.read(out,size);
+}
+void Region_File::Region_Stream::write(const char* data,std::streamsize size){
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(m_rust_path){
+        if(!m_good||!m_rust||size<0||!oc_chunk_storage_write_at(m_rust,m_pos,reinterpret_cast<const uint8_t*>(data),static_cast<size_t>(size))){
+            m_good=false;return;
+        }
+        m_pos+=static_cast<uint64_t>(size);return;
+    }
+#endif
+    m_cpp.write(data,size);
+}
+void Region_File::Region_Stream::flush(){
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(m_rust_path){
+        // Unbuffered data: fsync the exact open handle, not a second open of the path.
+        if(!m_good||!m_rust||!oc_chunk_storage_sync_file(m_rust))m_good=false;
+        return;
+    }
+#endif
+    m_cpp.flush();
+}
+bool Region_File::Region_Stream::is_open()const{return m_rust_path?m_rust!=nullptr:m_cpp.is_open();}
+bool Region_File::Region_Stream::good()const{return m_rust_path?m_good:m_cpp.good();}
+
 Region_File::Region_File(std::filesystem::path path)
     : m_path(std::move(path))
 {}
@@ -301,6 +408,18 @@ bool Region_File::create_empty_locked() {
         }
     }
 
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()){
+#ifdef _WIN32
+        const auto bytes=m_path.u8string();
+#else
+        const auto& bytes=m_path.native();
+#endif
+        if(!oc_chunk_storage_create_file(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size())){
+            LOG_ERROR("Region_File: cannot create " + m_path.string());return false;
+        }
+    }else
+#endif
     {
         std::ofstream create(m_path, std::ios::binary | std::ios::app);
         if (!create) {
@@ -326,7 +445,19 @@ bool Region_File::create_empty_locked() {
         return false;
     }
     if (!sync_locked()) { m_stream.close(); m_stream.clear(); return false; }
-    if (!Durable_File::sync_parent(m_path)) { m_stream.close(); m_stream.clear(); return false; }
+    bool parent_synced=false;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()){
+#ifdef _WIN32
+        const auto bytes=m_path.u8string();
+#else
+        const auto& bytes=m_path.native();
+#endif
+        parent_synced=oc_chunk_storage_sync_parent(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size());
+    }else
+#endif
+    parent_synced=Durable_File::sync_parent(m_path);
+    if(!parent_synced){m_stream.close();m_stream.clear();return false;}
     m_generation = 1;
     m_header_slot = 0;
     m_open = true;
@@ -337,6 +468,9 @@ bool Region_File::create_empty_locked() {
 bool Region_File::sync_locked() {
     m_stream.flush();
     if (!m_stream) { m_stream.clear(); return false; }
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled())return true; // Region_Stream::flush synced the actual Rust handle.
+#endif
     return Durable_File::sync(m_path);
 }
 
@@ -357,16 +491,32 @@ bool Region_File::read_header_locked() {
         m_stream.read(reinterpret_cast<char*>(header), k_header_size);
         if (!m_stream || std::memcmp(header, "OPCR", 4) != 0) continue;
         ++observed;
-        const uint32_t version = read_u32(header + 4);
-        const bool checked = version == 2 || version == 3 || version == 4 || version == k_version;
-        if ((!checked && (version != 1 || slot != 0)) || read_u32(header + 8) != k_sector_size) continue;
-        if (checked && (read_u32(header + 48) != crc32(header, 48) || !read_u64(header + 36))) continue;
-        if (read_u32(header + 24) != Config::chunk_size || read_u32(header + 28) != Config::chunk_height ||
-            read_u32(header + 32) != Config::chunk_size) continue;
-        if (!read_index_locked(read_u64(header + 12), read_u32(header + 20), version, read_u32(header + 44))) continue;
+        uint32_t version=0,index_count=0,index_crc=0;
+        uint64_t index_offset=0,generation=0;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        static_assert(k_version==5 && k_header_size==64);
+        if(rust_storage_enabled()){
+            Oc_Chunk_Storage_Header decoded{};
+            if(!oc_chunk_storage_parse_header(header,sizeof(header),slot,k_sector_size,
+                 Config::chunk_size,Config::chunk_height,&decoded))continue;
+            version=decoded.version;index_count=decoded.index_count;index_crc=decoded.index_crc;
+            index_offset=decoded.index_offset;generation=decoded.generation;
+        }else
+#endif
+        {
+            version=read_u32(header+4);
+            const bool checked=version==2||version==3||version==4||version==k_version;
+            if ((!checked && (version != 1 || slot != 0)) || read_u32(header + 8) != k_sector_size) continue;
+            if (checked && (read_u32(header + 48) != crc32(header, 48) || !read_u64(header + 36))) continue;
+            if (read_u32(header + 24) != Config::chunk_size || read_u32(header + 28) != Config::chunk_height ||
+                read_u32(header + 32) != Config::chunk_size) continue;
+            index_offset=read_u64(header+12);index_count=read_u32(header+20);
+            index_crc=read_u32(header+44);generation=checked?read_u64(header+36):0;
+        }
+        if (!read_index_locked(index_offset,index_count,version,index_crc)) continue;
         auto& snap = snapshots[slot];
         snap.valid = true;
-        snap.generation = checked ? read_u64(header + 36) : 0;
+        snap.generation = generation;
         snap.first = m_index_first_sector;
         snap.count = m_index_sector_count;
         snap.entries = std::move(m_index);
@@ -398,15 +548,22 @@ bool Region_File::read_header_locked() {
     }
     auto used = current.ranges;
     used.insert(used.end(), m_backup_ranges.begin(), m_backup_ranges.end());
-    std::sort(used.begin(), used.end(), less);
-    m_free_list.clear();
-    uint32_t cursor = 1;
-    for (const auto& range : used) {
-        if (range.first_sector < cursor) return false;
-        if (range.first_sector > cursor) m_free_list.push_back({cursor, range.first_sector - cursor});
-        cursor = range.first_sector + range.sector_count;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()){
+        if(!rust_rebuild_free(used,m_free_list,m_next_sector))return false;
+    }else
+#endif
+    {
+        std::sort(used.begin(), used.end(), less);
+        m_free_list.clear();
+        uint32_t cursor = 1;
+        for (const auto& range : used) {
+            if (range.first_sector < cursor) return false;
+            if (range.first_sector > cursor) m_free_list.push_back({cursor, range.first_sector - cursor});
+            cursor = range.first_sector + range.sector_count;
+        }
+        m_next_sector = cursor;
     }
-    m_next_sector = cursor;
     m_index = std::move(current.entries);
     // Only inspect the selected commit. Older roots must never grant admission.
     // The full payload CRC is intentionally deferred to the background reader.
@@ -440,17 +597,26 @@ bool Region_File::read_header_locked() {
 bool Region_File::write_header_locked(uint64_t index_offset, uint32_t index_count,
                                      uint64_t generation, unsigned slot, uint32_t index_crc) {
     uint8_t header[k_header_size]{};
-    std::memcpy(header, "OPCR", 4);
-    write_u32(header + 4, k_version);
-    write_u32(header + 8, k_sector_size);
-    write_u64(header + 12, index_offset);
-    write_u32(header + 20, index_count);
-    write_u32(header + 24, static_cast<uint32_t>(Config::chunk_size));
-    write_u32(header + 28, static_cast<uint32_t>(Config::chunk_height));
-    write_u32(header + 32, static_cast<uint32_t>(Config::chunk_size));
-    write_u64(header + 36, generation);
-    write_u32(header + 44, index_crc);
-    write_u32(header + 48, crc32(header, 48));
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()){
+        const Oc_Chunk_Storage_Header fields{index_offset,generation,index_count,index_crc,k_version};
+        if(!oc_chunk_storage_write_header(&fields,k_sector_size,Config::chunk_size,Config::chunk_height,
+             header,sizeof(header)))return false;
+    }else
+#endif
+    {
+        std::memcpy(header, "OPCR", 4);
+        write_u32(header + 4, k_version);
+        write_u32(header + 8, k_sector_size);
+        write_u64(header + 12, index_offset);
+        write_u32(header + 20, index_count);
+        write_u32(header + 24, static_cast<uint32_t>(Config::chunk_size));
+        write_u32(header + 28, static_cast<uint32_t>(Config::chunk_height));
+        write_u32(header + 32, static_cast<uint32_t>(Config::chunk_size));
+        write_u64(header + 36, generation);
+        write_u32(header + 44, index_crc);
+        write_u32(header + 48, crc32(header, 48));
+    }
     m_stream.seekp(slot * k_header_slot_stride, std::ios::beg);
     m_stream.write(reinterpret_cast<const char*>(header), k_header_size);
     return static_cast<bool>(m_stream);
@@ -468,22 +634,65 @@ bool Region_File::read_index_locked(uint64_t index_offset, uint32_t index_count,
     std::vector<Free_Range> used;
     const auto read_table = [&](uint64_t offset, uint32_t count, uint32_t stride,
                                 bool check_crc, uint32_t expected, std::vector<uint8_t>& out) {
-        const uint64_t bytes = uint64_t(count) * stride;
         if (!count) { out.clear(); return !check_crc || expected == 0; }
-        if (offset < k_sector_size || offset % k_sector_size || offset > file_size ||
-            bytes > file_size - offset || offset / k_sector_size > UINT32_MAX ||
-            (offset + bytes + k_sector_size - 1) / k_sector_size > UINT32_MAX ||
-            bytes > std::numeric_limits<size_t>::max() || bytes > uint64_t(std::numeric_limits<std::streamsize>::max())) return false;
+        uint64_t bytes=0;
+        uint32_t first=0,sectors=0;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled()){
+            Oc_Chunk_Storage_Table_Range range{};
+            constexpr uint64_t max_bytes=std::min<uint64_t>(std::numeric_limits<size_t>::max(),
+                std::numeric_limits<std::streamsize>::max());
+            if(!oc_chunk_storage_table_range(offset,count,stride,k_sector_size,file_size,max_bytes,&range))return false;
+            bytes=range.bytes;first=range.first;sectors=range.count;
+        }else
+#endif
+        {
+            bytes=uint64_t(count)*stride;
+            if (offset < k_sector_size || offset % k_sector_size || offset > file_size ||
+                bytes > file_size - offset || offset / k_sector_size > UINT32_MAX ||
+                (offset + bytes + k_sector_size - 1) / k_sector_size > UINT32_MAX ||
+                bytes > std::numeric_limits<size_t>::max() || bytes > uint64_t(std::numeric_limits<std::streamsize>::max())) return false;
+            first=static_cast<uint32_t>(offset/k_sector_size);
+            sectors=static_cast<uint32_t>((bytes+k_sector_size-1)/k_sector_size);
+        }
         out.resize(static_cast<size_t>(bytes));
         m_stream.clear();
         m_stream.seekg(static_cast<std::streamoff>(offset));
         m_stream.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(bytes));
         if (!m_stream || (check_crc && crc32(out.data(), out.size()) != expected)) return false;
-        used.push_back({static_cast<uint32_t>(offset / k_sector_size), static_cast<uint32_t>((bytes + k_sector_size - 1) / k_sector_size)});
+        used.push_back({first,sectors});
         return true;
     };
     const uint32_t entry_stride=version>=4?k_index_entry_size:k_legacy_index_entry_size;
     const auto parse_entries = [&](const std::vector<uint8_t>& table, const Key* group) {
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled()){
+            static_assert(k_index_entry_size==56 && k_legacy_index_entry_size==32 && k_page_limit==512);
+            constexpr std::array<uint64_t,9> limits{
+                max_payload_bytes,max_payload_bytes,max_payload_bytes,max_payload_bytes,max_payload_bytes,max_payload_bytes,
+                max_payload_bytes+Initial_Sky_Cache::max_bytes,
+                max_payload_bytes+4+Initial_Sky_Cache::max_bytes+Resolved_Block_Light_Cache::max_bytes,
+                max_payload_bytes+8+Initial_Sky_Cache::max_bytes+Resolved_Block_Light_Cache::max_bytes+Resolved_Sky_Light_Cache::max_bytes};
+            const std::array<int32_t,3> coord=group?std::array<int32_t,3>{group->x,group->y,group->z}:std::array<int32_t,3>{};
+            std::array<Oc_Chunk_Storage_Entry_Row,k_page_limit> rows{};
+            for(size_t i=0;i<table.size();){
+                const size_t count=std::min<size_t>((table.size()-i)/entry_stride,rows.size());
+                if(!count||!oc_chunk_storage_parse_entries(table.data()+i,count*entry_stride,version,k_sector_size,file_size,
+                    limits.data(),group?coord.data():nullptr,rows.data(),count))return false;
+                for(size_t j=0;j<count;++j){
+                    const auto& row=rows[j];Entry entry;
+                    entry.first_sector=row.first;entry.sector_count=row.sectors;entry.payload_bytes=row.payload;
+                    entry.format=row.format;entry.checksum=row.checksum;entry.checksummed=(row.flags&1)!=0;
+                    entry.procedural_cache=(row.flags&2)!=0;
+                    entry.optical_digest={row.optical_low,row.optical_high};entry.optical_tag=row.optical_tag;
+                    if(!m_index.emplace(Key{row.x,row.y,row.z},entry).second)return false;
+                    used.push_back({row.first,row.sectors});
+                }
+                i+=count*entry_stride;
+            }
+            return true;
+        }
+#endif
         for (size_t i = 0; i < table.size(); i += entry_stride) {
             const uint8_t* p = table.data() + i;
             Key key{read_i32(p), read_i32(p+4), read_i32(p+8)};
@@ -525,15 +734,30 @@ bool Region_File::read_index_locked(uint64_t index_offset, uint32_t index_count,
     if (index_count) { m_index_first_sector = used.back().first_sector; m_index_sector_count = used.back().sector_count; }
     if (version >= 3) {
         std::vector<uint8_t> local;
-        for (size_t i = 0; i < root.size(); i += stride) {
-            const auto* p = root.data() + i;
-            const Key key{read_i32(p), read_i32(p+4), read_i32(p+8)};
-            const Page page{read_u32(p+12), read_u32(p+16), read_u32(p+20),entry_stride};
-            if (!page.count || page.count > k_page_limit || !m_pages.emplace(key, page).second ||
-                !read_table(uint64_t(page.first)*k_sector_size, page.count, entry_stride, true, page.crc, local) ||
-                !parse_entries(local, &key)) return false;
+        const auto read_page=[&](const Key& key,const Page& page){
+            return page.count && page.count<=k_page_limit && m_pages.emplace(key,page).second &&
+                read_table(uint64_t(page.first)*k_sector_size,page.count,entry_stride,true,page.crc,local) &&
+                parse_entries(local,&key);
+        };
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        static_assert(k_directory_entry_size==24 && k_page_limit==512);
+        if(rust_storage_enabled()){
+            std::vector<Oc_Chunk_Storage_Directory_Row> rows(index_count);
+            if(!oc_chunk_storage_parse_directory(root.data(),root.size(),rows.data(),rows.size()))return false;
+            for(const auto& r:rows)
+                if(!read_page({r.x,r.y,r.z},{r.first,r.count,r.crc,entry_stride}))return false;
+        }else
+#endif
+        for (size_t i=0;i<root.size();i+=stride) {
+            const auto* p=root.data()+i;
+            if(!read_page({read_i32(p),read_i32(p+4),read_i32(p+8)},
+                          {read_u32(p+12),read_u32(p+16),read_u32(p+20),entry_stride}))return false;
         }
+
     } else if (!parse_entries(root, nullptr)) return false;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled())return rust_rebuild_free(used,m_free_list,m_next_sector);
+#endif
     std::sort(used.begin(), used.end(), [](const Free_Range& a, const Free_Range& b) { return a.first_sector < b.first_sector; });
     uint32_t cursor = 1;
     for (const auto& range : used) {
@@ -601,6 +825,16 @@ uint32_t Region_File::allocate_sectors_locked(uint32_t sector_count) {
     // дыры в его префиксе. Заголовок изменяется отдельно, его копия уже в памяти.
     const auto snapshot_limit = m_checkpoint_sector_limit.lock();
     const uint32_t min_sector = snapshot_limit ? *snapshot_limit : 0;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()){
+        check_rust_range_layout<Free_Range>();
+        Oc_Chunk_Storage_Allocation result{};
+        if(!oc_chunk_storage_allocate(m_free_list.data(),m_free_list.size(),sector_count,min_sector,m_next_sector,&result))return 0;
+        m_free_list.resize(result.len);
+        if(result.gap_count)release_sectors_locked(result.gap_first,result.gap_count);
+        m_next_sector=result.next;return result.first;
+    }
+#endif
     for (size_t i = 0; i < m_free_list.size(); ++i) {
         if (m_free_list[i].first_sector < min_sector || m_free_list[i].sector_count < sector_count) continue;
 
@@ -625,6 +859,15 @@ void Region_File::release_sectors_locked(uint32_t first_sector, uint32_t sector_
     if (sector_count == 0) return;
 
     m_free_list.push_back({first_sector, sector_count});
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    if(rust_storage_enabled()){
+        check_rust_range_layout<Free_Range>();
+        size_t merged=0;
+        if(oc_chunk_storage_merge_free(m_free_list.data(),m_free_list.size(),&merged)){
+            m_free_list.resize(merged);return;
+        }
+    }
+#endif
     std::sort(m_free_list.begin(), m_free_list.end(),
               [](const Free_Range& a, const Free_Range& b) {
                   return a.first_sector < b.first_sector;
@@ -1283,6 +1526,9 @@ bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks, bool req
     // Декодирует блоки из буфера нужной ширины: wide — по uint16 на воксель, иначе по байту.
     const auto decode = [&flat](const uint8_t* data, size_t length, bool rle, bool wide) -> bool {
         const size_t count = flat.size();
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled())return oc_chunk_storage_decode_blocks(data,length,rle,wide,flat.data(),count);
+#endif
         if (wide) {
             if (rle) return decompress_rle<Block_ID>(data, length, flat.data(), count);
             if (length != count * sizeof(Block_ID)) return false;
@@ -1328,40 +1574,47 @@ bool Region_File::read_locked(const Key& key, Chunk_Block_Grid& blocks, bool req
     }
     if (entry.format == k_format_blocks_meta || entry.format == k_format_blocks_meta16 ||
         entry.format == k_format_initial_sky16 || entry.format == k_format_resolved_light16 || entry.format == k_format_resolved_sky16) {
-        if (total < 1 + 4) return false;
-        const uint8_t encoding = p[0];
-        if (encoding > 1) return false;
-        uint32_t blocks_len = 0;
-        std::memcpy(&blocks_len, p + 1, sizeof(blocks_len));
-        size_t offset = 1 + 4;
-        if (offset + blocks_len + 4 > total) return false;
-        if (!decode(p + offset, blocks_len, encoding == 1, entry.format != k_format_blocks_meta)) return false;
-        if (!sanitize()) return false;
-        blocks.assign_flat(flat.data());   // сбрасывает метаданные — их читаем ПОСЛЕ
-        offset += blocks_len;
-
-        uint32_t meta_count = 0;
-        std::memcpy(&meta_count, p + offset, sizeof(meta_count));
-        offset += 4;
-        if (offset + uint64_t(meta_count) * 3 > total) return false;
-        if (require_recovery) {
-            const uint64_t end = offset + uint64_t(meta_count)*3;
-            if (meta_count > Chunk_Block_Grid::voxel_count || end + recovery_marker.size() != total ||
-                !std::equal(recovery_marker.begin(),recovery_marker.end(),p+end)) return false;
+        uint8_t encoding=0;
+        size_t blocks_len=0,offset=0;
+        uint32_t meta_count=0;
+        bool ordered=true;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled()){
+            Oc_Chunk_Storage_Meta_Layout layout{};
+            if(!oc_chunk_storage_parse_meta(p,total,Chunk_Block_Grid::voxel_count,require_recovery,&layout))
+                return false;
+            encoding=layout.encoding;blocks_len=layout.blocks_len;
+            offset=layout.meta_offset;meta_count=layout.meta_count;ordered=layout.ordered!=0;
+        }else
+#endif
+        {
+            if(total<1+4)return false;
+            encoding=p[0];if(encoding>1)return false;
+            uint32_t n=0;std::memcpy(&n,p+1,sizeof(n));blocks_len=n;
+            offset=1+4+blocks_len;
+            if(offset+4>total)return false;
+            std::memcpy(&meta_count,p+offset,sizeof(meta_count));offset+=4;
+            if(offset+uint64_t(meta_count)*3>total)return false;
+            if(require_recovery){
+                const uint64_t end=offset+uint64_t(meta_count)*3;
+                if(meta_count>Chunk_Block_Grid::voxel_count||end+recovery_marker.size()!=total||
+                    !std::equal(recovery_marker.begin(),recovery_marker.end(),p+end))return false;
+            }
+            uint16_t previous=0;
+            for(uint32_t k=0;k<meta_count;++k){
+                uint16_t index=0;std::memcpy(&index,p+offset+size_t(k)*3,sizeof(index));
+                if(require_recovery&&index>=Chunk_Block_Grid::voxel_count)return false;
+                ordered&=index>=previous;previous=index;
+            }
         }
+        if(!decode(p+1+4,blocks_len,encoding==1,entry.format!=k_format_blocks_meta))return false;
+        if(!sanitize())return false;
+        blocks.assign_flat(flat.data());
         const auto meta_index=[&](uint32_t k){
             uint16_t index=0;
             std::memcpy(&index,p+offset+size_t(k)*3,sizeof(index));
             return index;
         };
-        bool ordered=true;
-        uint16_t previous=0;
-        for(uint32_t k=0;k<meta_count;++k){
-            const uint16_t index=meta_index(k);
-            if(require_recovery&&index>=Chunk_Block_Grid::voxel_count)return false;
-            ordered&=index>=previous;
-            previous=index;
-        }
         if(ordered){
             for(uint32_t k=0;k<meta_count;++k)
                 blocks.set_meta_by_index(meta_index(k),p[offset+size_t(k)*3+2]);
@@ -1477,27 +1730,59 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
         const char* v=std::getenv("OPTICRAFT_REGION_PACKED_RLE");return !v||v[0]!='0';
     }();
     auto encoded=Packed_Block_Rle::Result::Invalid;
+    const uint8_t* encoded_data=nullptr;
+    size_t encoded_size=0;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+    // Borrowed Rust scratch is valid through this whole write: no second
+    // encode occurs before the bytes are copied or committed by the owner.
+    const auto take_rust=[&](Oc_Chunk_Storage_Encoded result){
+        if(result.status==0&&result.data&&result.len&&result.len<raw_bytes){
+            encoded_data=result.data;encoded_size=result.len;
+            return Packed_Block_Rle::Result::Rle;
+        }
+        return result.status==1?Packed_Block_Rle::Result::Raw:Packed_Block_Rle::Result::Invalid;
+    };
+#endif
     if(packed_rle){
         // Scratch belongs to this writer thread, never the stored snapshot.
         // At most one section's packed words (64 KiB).
         static thread_local std::vector<uint64_t> words;
         if(blocks.palette_index_bits())blocks.copy_palette_words(words);
         else words.clear();
-        encoded=Packed_Block_Rle::encode(blocks.palette_index_bits(),blocks.palette(),words,
-            Chunk_Block_Grid::voxel_count,m_scratch_compress);
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled()){
+            const auto& palette=blocks.palette();
+            encoded=take_rust(oc_chunk_storage_encode_packed(blocks.palette_index_bits(),palette.data(),palette.size(),
+                words.data(),words.size(),Chunk_Block_Grid::voxel_count));
+        }else
+#endif
+        {
+            encoded=Packed_Block_Rle::encode(blocks.palette_index_bits(),blocks.palette(),words,
+                Chunk_Block_Grid::voxel_count,m_scratch_compress);
+            if(encoded==Packed_Block_Rle::Result::Rle){encoded_data=m_scratch_compress.data();encoded_size=m_scratch_compress.size();}
+        }
     }
     bool use_rle=encoded==Packed_Block_Rle::Result::Rle;
     if(!use_rle){
         flat.resize(Chunk_Block_Grid::voxel_count);
         blocks.unpack(flat.data());
         if(encoded==Packed_Block_Rle::Result::Invalid){
-            compress_rle<Block_ID>(flat.data(),flat.size(),m_scratch_compress);
-            use_rle=m_scratch_compress.size()<raw_bytes;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+            if(rust_storage_enabled())encoded=take_rust(oc_chunk_storage_encode_flat(flat.data(),flat.size()));
+#endif
+            if(encoded==Packed_Block_Rle::Result::Invalid){
+                compress_rle<Block_ID>(flat.data(),flat.size(),m_scratch_compress);
+                if(m_scratch_compress.size()<raw_bytes){
+                    encoded=Packed_Block_Rle::Result::Rle;
+                    encoded_data=m_scratch_compress.data();encoded_size=m_scratch_compress.size();
+                }
+            }
+            use_rle=encoded==Packed_Block_Rle::Result::Rle;
         }
     }
-    const uint8_t* block_bytes=use_rle?m_scratch_compress.data():
+    const uint8_t* block_bytes=use_rle?encoded_data:
         reinterpret_cast<const uint8_t*>(flat.data());
-    const uint32_t block_len = static_cast<uint32_t>(use_rle ? m_scratch_compress.size() : raw_bytes);
+    const uint32_t block_len = static_cast<uint32_t>(use_rle ? encoded_size : raw_bytes);
 
     const uint8_t* payload = block_bytes;
     uint32_t payload_bytes = block_len;
@@ -1526,6 +1811,25 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
         previous_container!=m_index.end() && previous_container->second.format==k_format_blocks_meta16 &&
         previous_container->second.payload_bytes==block_len+9;
     if (meta_count || recovery || with_sky || with_resolved || with_final_sky || prefix_candidate || retain_empty_container) {
+        bool rust_wrapped=false;
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled()){
+            const size_t base=1+4+block_len+4+size_t(meta_count)*3;
+            const bool keep_recovery=recovery&&base+recovery_marker.size()<=max_payload_bytes;
+            const uint32_t flags=uint32_t(keep_recovery)|uint32_t(with_sky)*2u|
+                                 uint32_t(with_resolved)*4u|uint32_t(with_final_sky)*8u;
+            const auto packed=oc_chunk_storage_wrap_meta(uint8_t(use_rle),block_bytes,block_len,
+                entries.data(),entries.size(),
+                with_sky?sky->data():nullptr,with_sky?sky->size():0,
+                with_resolved?resolved->data():nullptr,with_resolved?resolved->size():0,
+                with_final_sky?resolved_sky->data():nullptr,with_final_sky?resolved_sky->size():0,flags);
+            if(packed.status==0&&packed.data&&packed.len<=UINT32_MAX){
+                payload=packed.data;payload_bytes=static_cast<uint32_t>(packed.len);
+                recovery=keep_recovery;rust_wrapped=true;
+            }
+        }
+#endif
+        if(!rust_wrapped){
         meta_payload.reserve(1 + 4 + block_len + 4 + static_cast<size_t>(meta_count) * 3 +
                              (with_sky?sky->size():0)+(with_resolved?resolved->size():0)+(with_final_sky?8+resolved_sky->size():with_resolved?4:0));
         meta_payload.push_back(use_rle ? 1 : 0);
@@ -1556,6 +1860,7 @@ bool Region_File::write_locked(const Key& key, const Chunk_Block_Grid& blocks, b
         if(with_final_sky)meta_payload.insert(meta_payload.end(),resolved_sky->begin(),resolved_sky->end());
         payload = meta_payload.data();
         payload_bytes = static_cast<uint32_t>(meta_payload.size());
+        }
         format = with_final_sky?k_format_resolved_sky16:with_resolved?k_format_resolved_light16:with_sky?k_format_initial_sky16:k_format_blocks_meta16;
     }
 
@@ -1726,16 +2031,31 @@ bool Region_File::flush_locked() {
             const auto& keys = m_groups.at(group);
             if (keys.empty() || keys.size() > k_page_limit) return abandon();
             table.resize(keys.size()*k_index_entry_size);
-            size_t i = 0;
-            for (const auto& key : keys) {
-                const auto& entry = m_index.at(key);
-                auto* p = table.data() + i++*k_index_entry_size;
-                write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
-                write_u32(p+12, entry.first_sector); write_u32(p+16, entry.sector_count);
-                write_u32(p+20, entry.payload_bytes);
-                write_u32(p+24, entry.format | (entry.checksummed ? checksum_flag : 0u) | (entry.procedural_cache ? procedural_flag : 0u));
-                write_u32(p+28, entry.checksum);
-                write_u64(p+32,entry.optical_digest[0]);write_u64(p+40,entry.optical_digest[1]);write_u64(p+48,entry.optical_tag);
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+            if(rust_storage_enabled()){
+                std::array<Oc_Chunk_Storage_Entry_Row,k_page_limit> rows{};
+                size_t i=0;
+                for(const auto& key:keys){
+                    const auto& entry=m_index.at(key);
+                    rows[i++]={key.x,key.y,key.z,entry.first_sector,entry.sector_count,entry.payload_bytes,
+                        entry.format,entry.checksum,uint32_t(entry.checksummed)|uint32_t(entry.procedural_cache)*2,
+                        entry.optical_digest[0],entry.optical_digest[1],entry.optical_tag};
+                }
+                if(!oc_chunk_storage_write_entries(rows.data(),i,table.data(),table.size()))return abandon();
+            }else
+#endif
+            {
+                size_t i = 0;
+                for (const auto& key : keys) {
+                    const auto& entry = m_index.at(key);
+                    auto* p = table.data() + i++*k_index_entry_size;
+                    write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
+                    write_u32(p+12, entry.first_sector); write_u32(p+16, entry.sector_count);
+                    write_u32(p+20, entry.payload_bytes);
+                    write_u32(p+24, entry.format | (entry.checksummed ? checksum_flag : 0u) | (entry.procedural_cache ? procedural_flag : 0u));
+                    write_u32(p+28, entry.checksum);
+                    write_u64(p+32,entry.optical_digest[0]);write_u64(p+40,entry.optical_digest[1]);write_u64(p+48,entry.optical_tag);
+                }
             }
             Page page{0, static_cast<uint32_t>(keys.size()), crc32(table.data(), table.size())};
             if (!write_table(table, page.first)) return abandon();
@@ -1746,11 +2066,22 @@ bool Region_File::flush_locked() {
         }
         if (next_pages.size() != m_groups.size()) return abandon();
         table.resize(next_pages.size()*k_directory_entry_size);
-        size_t i = 0;
-        for (const auto& [key, page] : next_pages) {
-            auto* p = table.data() + i++*k_directory_entry_size;
-            write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
-            write_u32(p+12, page.first); write_u32(p+16, page.count); write_u32(p+20, page.crc);
+#if defined(OPTICRAFT_RUST_CHUNK_STORAGE)
+        if(rust_storage_enabled()){
+            std::vector<Oc_Chunk_Storage_Directory_Row> rows;
+            rows.reserve(next_pages.size());
+            for(const auto& [key,page]:next_pages)
+                rows.push_back({key.x,key.y,key.z,page.first,page.count,page.crc});
+            if(!oc_chunk_storage_write_directory(rows.data(),rows.size(),table.data(),table.size()))return abandon();
+        }else
+#endif
+        {
+            size_t i = 0;
+            for (const auto& [key, page] : next_pages) {
+                auto* p = table.data() + i++*k_directory_entry_size;
+                write_i32(p, key.x); write_i32(p+4, key.y); write_i32(p+8, key.z);
+                write_u32(p+12, page.first); write_u32(p+16, page.count); write_u32(p+20, page.crc);
+            }
         }
         uint32_t index_first_sector = 0;
         if (!write_table(table, index_first_sector) || !sync_locked()) return abandon();

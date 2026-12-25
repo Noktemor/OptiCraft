@@ -158,7 +158,7 @@ namespace {
 
     // None means there is no such top-level field. An empty engaged value
     // means it exists but is malformed; each field decoder fails closed.
-    std::optional<std::string_view> read_exact_top_bounded_string(std::string_view input,std::string_view key){
+    std::optional<std::string_view> read_exact_top_bounded_string(std::string_view input,std::string_view key,size_t max_bytes=72){
         size_t i=0,depth=0;char previous=0;bool seen=false;
         std::optional<std::string_view> value;
         while(i<input.size()){
@@ -182,7 +182,7 @@ namespace {
                     if(j==input.size()||input[j++]!='"')return std::string_view{};
                     const size_t begin=j;
                     while(j<input.size()&&input[j]!='"'){
-                        if(input[j]=='\\'||static_cast<unsigned char>(input[j])<32||j-begin>=72)return std::string_view{};
+                        if(input[j]=='\\'||static_cast<unsigned char>(input[j])<32||j-begin>=max_bytes)return std::string_view{};
                         ++j;
                     }
                     if(j==input.size())return std::string_view{};
@@ -315,8 +315,51 @@ bool World_File::load(World_Settings& settings) const {
     settings.enchant_seed=read_uint32_field(contents,"enchant_seed").value_or(0x5A19F37Bu);
     settings.player_absorption=read_uint32_field(contents,"player_absorption").value_or(0);
     settings.player_effects=read_string_field(contents,"player_effects").value_or("");
+    const auto vitals=read_exact_top_bounded_string(contents,"player_vitals_v1",128);
+    settings.player_vitals=vitals?Player_Vitals::decode(*vitals):std::nullopt;
     const auto stored_bed=read_exact_top_bounded_string(contents,"bed_respawn_v1");
     settings.bed_respawn=stored_bed?Bed_Respawn::decode(*stored_bed):std::nullopt;
+    bool difficultyPresent=false;
+    const auto difficultyId=read_exact_top_unsigned(contents,"difficulty_v1",&difficultyPresent);
+    settings.difficulty=difficultyId?Difficulty_Rules::from_world_id(*difficultyId):std::nullopt;
+    if(difficultyPresent&&!settings.difficulty)return false;
+    bool hardcorePresent=false;
+    const auto hardcore=read_exact_top_unsigned(contents,"hardcore_v1",&hardcorePresent);
+    if(hardcorePresent&&(!hardcore||!Hardcore_Rules::valid(*hardcore)))return false;
+    settings.hardcore=static_cast<Hardcore_Rules::State>(hardcore.value_or(0));
+    bool hardcoreTierPresent=false;
+    const auto hardcoreTier=read_exact_top_unsigned(contents,"hardcore_tier_v1",&hardcoreTierPresent);
+    if(hardcoreTierPresent&&(!hardcoreTier||!Hardcore_Rules::valid_tier(*hardcoreTier)||!Hardcore_Rules::enabled(settings.hardcore)))return false;
+    settings.hardcore_tier=static_cast<Hardcore_Rules::Tier>(hardcoreTier.value_or(0));
+    if(Hardcore_Rules::enabled(settings.hardcore)){
+        settings.game_mode=Hardcore_Rules::mode(settings.hardcore);
+        settings.difficulty=Hardcore_Rules::base_difficulty(settings.hardcore_tier);
+    }
+    bool deathReturnPresent=false;
+    const auto deathReturn=read_exact_top_unsigned(contents,"death_return_v1",&deathReturnPresent);
+    if(deathReturnPresent&&(!deathReturn||*deathReturn!=1))return false;
+    settings.death_return_pending=deathReturnPresent;
+    if(settings.death_return_pending&&(settings.hardcore!=Hardcore_Rules::State::Normal||
+       settings.game_mode!="survival"||(settings.dimension!="nether"&&settings.dimension!="end"&&settings.dimension!="overworld")))return false;
+    bool gameRulesPresent=false;
+    const auto disabledRules=read_exact_top_unsigned(contents,"game_rules_disabled_v1",&gameRulesPresent);
+    if(gameRulesPresent&&!disabledRules)return false;
+    settings.game_rules.disabled=disabledRules.value_or(0);
+    bool speedPresent=false;
+    const auto speed=read_exact_top_unsigned(contents,"random_tick_speed_v1",&speedPresent);
+    if(speedPresent&&!speed)return false;
+    settings.game_rules.random_tick_speed=speed.value_or(World_Game_Rules::default_random_tick_speed);
+    bool crammingPresent=false;
+    const auto cramming=read_exact_top_unsigned(contents,"entity_cramming_v1",&crammingPresent);
+    if(crammingPresent&&!cramming)return false;
+    settings.game_rules.entity_cramming=cramming.value_or(World_Game_Rules::default_entity_cramming);
+    bool limitedPresent=false;
+    const auto limited=read_exact_top_unsigned(contents,"limited_crafting_v1",&limitedPresent);
+    if(limitedPresent&&(!limited||*limited>1))return false;
+    settings.game_rules.limited_crafting=limited.value_or(0)!=0;
+    if(!settings.game_rules.valid())return false;
+    const auto weather=read_exact_top_bounded_string(contents,"weather_v1",128);
+    settings.weather_state=weather?Weather_Save::decode(std::string(*weather)):std::nullopt;
     settings.player_burn_v1=Player_Burn::State::unpack(read_exact_top_unsigned(contents,"player_burn_v1").value_or(0)).pack();
     settings.celestial_progress=read_uint32_field(contents,"celestial_progress").value_or(0);
     if (const auto dt = read_float_field(contents, "day_time")) settings.day_time = *dt;
@@ -330,6 +373,15 @@ bool World_File::load(World_Settings& settings) const {
 
 bool World_File::save(const World_Settings& settings) const {
     if(settings.hydrology_revision!=1&&(settings.hydrology_revision!=2||settings.generation_algorithm!=9))return false;
+    if(settings.player_vitals&&!Player_Vitals::valid(*settings.player_vitals))return false;
+    if(!settings.game_rules.valid()||(settings.weather_state&&!Weather_Save::valid(*settings.weather_state)))return false;
+    if(settings.difficulty&&!Difficulty_Rules::world_id(*settings.difficulty))return false;
+    if(!Hardcore_Rules::valid(unsigned(settings.hardcore))||!Hardcore_Rules::valid_tier(unsigned(settings.hardcore_tier))||
+       (!Hardcore_Rules::enabled(settings.hardcore)&&settings.hardcore_tier!=Hardcore_Rules::Tier::Classic)||
+       (Hardcore_Rules::enabled(settings.hardcore)&&(settings.game_mode!=Hardcore_Rules::mode(settings.hardcore)||
+       settings.difficulty!=Hardcore_Rules::base_difficulty(settings.hardcore_tier))))return false;
+    if(settings.death_return_pending&&(settings.hardcore!=Hardcore_Rules::State::Normal||
+       settings.game_mode!="survival"||(settings.dimension!="nether"&&settings.dimension!="end"&&settings.dimension!="overworld")))return false;
     return Atomic_File::replace(m_path, [&](std::ostream& file) {
         file << "{\n"
              << "  \"name\": \"" << escape_json(settings.name) << "\",\n"
@@ -376,9 +428,19 @@ bool World_File::save(const World_Settings& settings) const {
                  << "  \"player_y\": " << settings.player_y << ",\n"
                  << "  \"player_z\": " << settings.player_z << ",\n";
         }
+        if(Hardcore_Rules::enabled(settings.hardcore))file << "  \"hardcore_v1\": " << unsigned(settings.hardcore) << ",\n";
+        if(Hardcore_Rules::enabled(settings.hardcore)&&settings.hardcore_tier!=Hardcore_Rules::Tier::Classic)file << "  \"hardcore_tier_v1\": " << unsigned(settings.hardcore_tier) << ",\n";
+        if(settings.difficulty)file << "  \"difficulty_v1\": " << *Difficulty_Rules::world_id(*settings.difficulty) << ",\n";
+        if(settings.weather_state)file << "  \"weather_v1\": \"" << Weather_Save::encode(*settings.weather_state) << "\",\n";
+        if(settings.game_rules.disabled)file << "  \"game_rules_disabled_v1\": " << settings.game_rules.disabled << ",\n";
+        if(settings.game_rules.random_tick_speed!=World_Game_Rules::default_random_tick_speed)file << "  \"random_tick_speed_v1\": " << settings.game_rules.random_tick_speed << ",\n";
+        if(settings.game_rules.entity_cramming!=World_Game_Rules::default_entity_cramming)file << "  \"entity_cramming_v1\": " << settings.game_rules.entity_cramming << ",\n";
+        if(settings.game_rules.limited_crafting)file << "  \"limited_crafting_v1\": 1,\n";
         file << "  \"enchant_seed\": " << settings.enchant_seed << ",\n";
         file << "  \"player_absorption\": " << settings.player_absorption << ",\n";
         file << "  \"player_effects\": \"" << escape_json(settings.player_effects) << "\",\n";
+        if(settings.player_vitals)file << "  \"player_vitals_v1\": \"" << Player_Vitals::encode(*settings.player_vitals) << "\",\n";
+        if(settings.death_return_pending)file << "  \"death_return_v1\": 1,\n";
         if(settings.bed_respawn&&Bed_Respawn::valid(*settings.bed_respawn))
             file << "  \"bed_respawn_v1\": \"" << Bed_Respawn::encode(*settings.bed_respawn) << "\",\n";
         if(const auto active=Player_Burn::State::unpack(settings.player_burn_v1).pack())

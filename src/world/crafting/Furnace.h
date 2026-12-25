@@ -4,6 +4,7 @@
 #include "world/crafting/Processing_Output.h"
 #include <cmath>
 #include <algorithm>
+#include <limits>
 
 namespace Furnace {
 struct Events { bool ignited = false, completed = false; };
@@ -31,7 +32,8 @@ inline Events tick(Block_Entity& e, float dt, const Smelting_Registry& recipes) 
         e.furnace_input = key;
         e.cook_progress = 0.f;
     }
-    const bool can_smelt = valid && Processing_Output::fits(output, recipe->output, recipe->output_count);
+    const bool can_smelt = valid && Processing_Output::fits(output, recipe->output, recipe->output_count)&&
+                           recipe->xp_hundredths<=std::numeric_limits<uint32_t>::max()-e.furnace_xp_hundredths;
     if (!e.is_burning() && can_smelt && !fuel.is_empty()) {
         const float time = recipes.get_fuel_time(fuel.type);
         const bool lava_bucket=fuel.type==Block_Types::Lava_Bucket;
@@ -54,6 +56,7 @@ inline Events tick(Block_Entity& e, float dt, const Smelting_Registry& recipes) 
                    fuel.type==Block_Types::Iron_Bucket&&fuel.count==1)
                     fuel={Block_Types::Water_Bucket,1};
                 Processing_Output::consume_one(input);
+                e.furnace_xp_hundredths+=recipe->xp_hundredths;
                 e.cook_progress = 0.f;
                 events.completed = true;
             }

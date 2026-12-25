@@ -101,6 +101,8 @@ public:
         for(const auto& body:{a,b})if(!clear_box({body.lo+push.delta,body.hi+push.delta},m_obstructed))return m_valid=false;
         m_moves.emplace_back([apply=std::move(apply),push]{apply(push);});return true;
     }
+    Push preview(Box body)const{return m_sweep.displacement(body);}
+    void reject()noexcept{m_valid=false;}
     bool valid() const{return m_valid;}
     void commit(){if(m_valid)for(auto& move:m_moves)move();m_moves.clear();}
 private:

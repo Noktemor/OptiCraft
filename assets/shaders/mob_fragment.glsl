@@ -6,6 +6,7 @@ in vec3 Normal;
 in vec3 FragPos;
 
 uniform sampler2D albedo_texture;
+uniform vec3 material_tint;
 // День/ночь — так же, как у блоков (см. fragment.glsl), чтобы мобы не
 // выбивались освещением из общей сцены.
 uniform float ambient;
@@ -110,7 +111,7 @@ void main() {
         shade=max(objectLightmap(objectLightChannels(float(world_light)),ambient,normal),
                   objectHeldLight(FragPos,normal,light_viewer,held_light));
     }
-    vec3 lit_color = tex_color.rgb * shade;
+    vec3 lit_color = tex_color.rgb * material_tint * shade;
     lit_color = mix(lit_color, vec3(1.0, 0.15, 0.15), clamp(hurt_flash, 0.0, 1.0) * 0.55);
 
     if(water_fog.w>0.0)lit_color=waterOptics(lit_color,water_fog.rgb,distance(FragPos,light_viewer),water_fog.w);

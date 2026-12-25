@@ -14,7 +14,7 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
     std::map<Cell,std::vector<size_t>> cells;
     std::vector<size_t> active;
     auto eligible=[](const Dropped_Item& item){
-        return !item.collecting && !item.thrown && !item.shattered && item.experience==0 && !item.stack.is_empty();
+        return item.recovery==Arrow_Recovery::Normal&&!item.expired()&&!item.collecting && !item.thrown && !item.button_anchor && !item.shattered && item.experience==0 && !item.stack.is_empty();
     };
     auto cell_of=[](const glm::vec3& p)->Cell {
         return {int(std::floor(p.x)),int(std::floor(p.y)),int(std::floor(p.z))};
@@ -48,7 +48,8 @@ void merge(std::vector<Dropped_Item>& items, IsResident&& is_resident) {
                 const int moved=std::min(limit-a.stack.count,b.stack.count);
                 a.stack.count+=moved;b.stack.count-=moved;
                 a.age=std::min(a.age,b.age);
-                a.pickup_delay=std::min(a.pickup_delay,b.pickup_delay);
+                // A fresh stack cannot bypass its own pickup delay by merging.
+                a.pickup_delay=std::max(a.pickup_delay,b.pickup_delay);
                 if(a.stack.count>=limit)break;
             }
         }

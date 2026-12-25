@@ -18,7 +18,7 @@ Block_Registry& Block_Registry::get_instance(){static Block_Registry r;return r;
 const Block_Properties& Block_Registry::get_properties(B t)const{return m_properties.at(static_cast<unsigned>(t));}
 const Block_Properties& Block_Registry::get_properties(Block_ID t)const{return m_properties.at(t);}
 static bool equal(const Dropped_Item& a,const Dropped_Item& b){
- return Item_Stack_Transfer::same(a.stack,b.stack)&&a.stack.count==b.stack.count&&a.position==b.position&&a.velocity==b.velocity&&a.age==b.age&&a.pickup_delay==b.pickup_delay&&a.phase==b.phase&&a.experience==b.experience&&a.on_ground==b.on_ground&&a.thrown==b.thrown&&a.shattered==b.shattered&&a.collecting==b.collecting&&a.rest_instance==b.rest_instance&&a.rest_blocks_version==b.rest_blocks_version;
+ return Item_Stack_Transfer::same(a.stack,b.stack)&&a.stack.count==b.stack.count&&a.position==b.position&&a.velocity==b.velocity&&a.age==b.age&&a.pickup_delay==b.pickup_delay&&a.phase==b.phase&&a.experience==b.experience&&a.on_ground==b.on_ground&&a.recovery==b.recovery&&a.thrown==b.thrown&&a.shattered==b.shattered&&a.collecting==b.collecting&&a.rest_instance==b.rest_instance&&a.rest_blocks_version==b.rest_blocks_version;
 }
 static bool equal(const std::vector<Dropped_Item>& a,const std::vector<Dropped_Item>& b){return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),[](auto& x,auto& y){return equal(x,y);});}
 static Dropped_Item make(int i){Dropped_Item d;d.stack={B::Stone,1};d.position={.1f,.2f,.3f};d.age=float(i%37);d.pickup_delay=float(i%11)*.1f;d.velocity={float(i%3),0.f,0.f};d.phase=float(i);return d;}
@@ -26,7 +26,16 @@ int main(int argc,char**){int passed=0,total=0;auto check=[&](bool b,const char*
  auto resident=[](glm::vec3){return true;};(void)max_stack_for(B::Stone);
  auto compare=[&](const auto& source,auto predicate){auto a=source,b=source;Dropped_Item_Merge_Reference::merge(a,predicate);Dropped_Item_Merge::merge(b,predicate);check(equal(a,b),"exact reference equality");};
  std::mt19937 rng(20261210);
- for(int scene=0;scene<1000;++scene){std::vector<Dropped_Item> input;int n=1+rng()%250;for(int i=0;i<n;++i){auto d=make(i);auto& s=d.stack;s.type=(rng()%9==0)?B::Arrow:B::Stone;s.count=1+rng()%64;s.damage=rng()%3;s.enchant_fortune=rng()%3;s.custom_name=std::to_string(rng()%5);if(scene%3==0){s.damage=0;s.enchant_fortune=0;s.custom_name.clear();}if(scene%4!=0)d.position={float(int(rng()%41)-20)*.1f,float(int(rng()%41)-20)*.1f,float(int(rng()%41)-20)*.1f};d.collecting=rng()%29==0;d.thrown=rng()%31==0;d.shattered=rng()%37==0;d.experience=rng()%41==0?1:0;input.push_back(std::move(d));}compare(input,[scene](glm::vec3 p){return scene%2==0||p.x>=-.5f;});}
+ for(int scene=0;scene<1000;++scene){std::vector<Dropped_Item> input;int n=1+rng()%250;for(int i=0;i<n;++i){auto d=make(i);auto& s=d.stack;s.type=(rng()%9==0)?B::Arrow:B::Stone;s.count=1+rng()%64;s.damage=rng()%3;s.enchant_fortune=rng()%3;s.custom_name=std::to_string(rng()%5);if(scene%3==0){s.damage=0;s.enchant_fortune=0;s.custom_name.clear();}if(scene%4!=0)d.position={float(int(rng()%41)-20)*.1f,float(int(rng()%41)-20)*.1f,float(int(rng()%41)-20)*.1f};d.collecting=rng()%29==0;d.thrown=rng()%31==0;d.shattered=rng()%37==0;d.experience=rng()%41==0?1:0;if(rng()%43==0)d.recovery=Arrow_Recovery::No_Item;input.push_back(std::move(d));}compare(input,[scene](glm::vec3 p){return scene%2==0||p.x>=-.5f;});}
+ {
+  auto a=make(0),b=make(1);a.stack.count=60;b.stack.count=10;a.age=19;b.age=2;a.pickup_delay=.1f;b.pickup_delay=4.f;
+  std::vector<Dropped_Item> v{a,b};Dropped_Item_Merge::merge(v,resident);
+  check(v.size()==2&&v[0].stack.count==64&&v[1].stack.count==6&&v[0].age==2&&v[0].pickup_delay==4&&v[1].pickup_delay==4,"partial merge keeps restrictive delay and youngest age");
+  a=make(0);b=make(1);a.pickup_delay=5;b.pickup_delay=0;v={a,b};Dropped_Item_Merge::merge(v,resident);
+  check(v.size()==1&&v[0].stack.count==2&&v[0].pickup_delay==5,"complete merge cannot shorten delay");
+  b.recovery=Arrow_Recovery::No_Item;v={a,b};Dropped_Item_Merge::merge(v,resident);
+  check(v.size()==2&&v[1].recovery==Arrow_Recovery::No_Item,"unrecoverable projectile never merges into inventory loot");
+ }
  // Every metadata field prevents merging independently.
  for(int f=0;f<10;++f){auto a=make(0),b=make(1);switch(f){case 0:b.stack.type=B::Chest;break;case 1:b.stack.damage=1;break;case 2:b.stack.custom_name="different";break;case 3:b.stack.enchant_durability=1;break;case 4:b.stack.enchant_efficiency=1;break;case 5:b.stack.enchant_fortune=1;break;case 6:b.stack.enchant_sharpness=1;break;case 7:b.stack.enchant_protection=1;break;case 8:b.stack.enchant_looting=1;break;case 9:b.stack.enchant_feather_falling=1;break;}std::vector<Dropped_Item> v{a,b};Dropped_Item_Merge::merge(v,resident);check(v.size()==2&&v[0].stack.count==1&&v[1].stack.count==1,"metadata separation");}
  std::vector<Dropped_Item> fault;for(int i=0;i<100;++i){auto d=make(i);d.stack.custom_name=std::string(40,'a'+i%7);fault.push_back(std::move(d));}auto expected=fault;Dropped_Item_Merge_Reference::merge(expected,resident);auto v=fault;allocations=0;Dropped_Item_Merge::merge(v,resident);auto count=allocations;check(equal(v,expected),"fault fixture no fault");for(long j=0;j<count;++j){v=fault;fail=j;Dropped_Item_Merge::merge(v,resident);fail=-1;check(equal(v,fault),"allocation failure leaves vector unchanged");}

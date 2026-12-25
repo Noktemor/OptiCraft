@@ -1,10 +1,21 @@
 #pragma once
 #include "mobs/Aquatic_Mob.h"
+#include "mobs/Rabbit_Coat.h"
 #include "world/generation/World_Generator.h"
 namespace Fauna {
+inline constexpr Rabbit_Coat::Climate rabbit_climate(Biome_Id b){
+    switch(b){
+        case Biome_Id::Snowy_Taiga:case Biome_Id::Tundra:case Biome_Id::Ice_Fields:return Rabbit_Coat::Climate::Cold;
+        case Biome_Id::Desert:case Biome_Id::Stone_Desert:case Biome_Id::Badlands:return Rabbit_Coat::Climate::Dry;
+        default:return Rabbit_Coat::Climate::Temperate;
+    }
+}
 inline bool marine(Biome_Id b){return b==Biome_Id::Ocean||b==Biome_Id::Cold_Ocean||b==Biome_Id::Warm_Ocean||b==Biome_Id::Coral_Reef;}
 inline bool fauna_biome(Aquatic::Kind k,Biome_Id b){
+    if(k==Aquatic::Kind::Llama)return b==Biome_Id::Mountains||b==Biome_Id::High_Mountains||b==Biome_Id::Plateau||b==Biome_Id::Savanna;
     using K=Aquatic::Kind;
+    if(k==K::Rabbit&&rabbit_climate(b)!=Rabbit_Coat::Climate::Temperate)return true;
+    if(k==K::Bat)return b!=Biome_Id::Sky&&b!=Biome_Id::Solar&&b!=Biome_Id::Flooded_Underground;
     if(k==K::Sporeback)return b==Biome_Id::Mushroom_Fields;
     if(k==K::SlimeJellyfish)return b==Biome_Id::Slime;
     // Дикие виды имеют отдельные природные ареалы; домашние виды не заменяют их.
@@ -24,6 +35,6 @@ inline bool fauna_biome(Aquatic::Kind k,Biome_Id b){
         default:return false;
     }
 }
-inline int local_budget(Aquatic::Habitat h,bool ocean){return h==Aquatic::Habitat::Water?(ocean?10:5):h==Aquatic::Habitat::Air?1:h==Aquatic::Habitat::Bird?3:5;}
+inline int local_budget(Aquatic::Habitat h,bool ocean){return h==Aquatic::Habitat::Water?(ocean?10:5):h==Aquatic::Habitat::Air?1:h==Aquatic::Habitat::Bird?3:h==Aquatic::Habitat::Cave?4:5;}
 inline int allowance(const Aquatic::Stats& s,int population,int local,int same,int budget,bool fish){return std::max(0,std::min({s.school,s.cap-population,budget-local,(fish?4:2)-same}));}
 }

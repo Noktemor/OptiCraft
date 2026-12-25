@@ -1,3 +1,4 @@
+#include "world/blocks/Wall_Vine.h"
 #include "world/generation/Tree_Generator.h"
 #include "world/crafting/Cocoa_Pods.h"
 #include "world/generation/Tree_Pack.h"
@@ -235,6 +236,10 @@ void Tree_Generator::place_jungle_tree(int x, int y, int z, Block_Setter setter,
         const auto delta=Cocoa_Pods::directions[side];
         setter(x+delta.x,y+2,z+delta.z,Cocoa_Pods::block(Cocoa_Pods::mature_age,side));
     }
+    // Match the same north-facing mount when the optional tree pack is absent.
+    // South-side branches start above y+5, cocoa occupies y+2.
+    if((roll>>12u)%3u!=1u)
+        for(int i=3;i<=4+int((roll>>18u)&1u);++i)setter(x,y+i,z+1,Wall_Vine::block);
 }
 
 // Acacia: intentionally bent trunk and a flat umbrella crown.

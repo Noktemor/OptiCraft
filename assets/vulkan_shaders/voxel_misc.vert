@@ -103,6 +103,7 @@ void main(){
     if(face>=6u){
         p=vec3(face==6u?uv.x:1.0-uv.x,uv.y,uv.x);
         if(potted)p=mix(low,high,p);
+        else if((a.w&(1u<<28u))!=0u)p.y-=.0625;
         normal=vec3(0,1,0); // two-sided flora pass
     }else{
         // Direction order: +X,-X,+Y,-Y,+Z,-Z. Textures use U across
@@ -142,6 +143,10 @@ void main(){
     // On the sides of liquid blocks, keep the V coordinate proportional to
     // the actual Y position: sloping water is not stretched to a full tile.
     vec2 textureUv=uv;
+    if((kind&16u)!=0u&&mat.shape==12u&&face<6u){
+        const uint axis=face>>1u;
+        textureUv=axis==0u?p.zy:axis==1u?p.xz:p.xy;
+    }
     if((kind&8u)!=0u && face<6u && (face>>1u)!=1u)textureUv.y=clamp(p.y,0.0,1.0);
     uint uvFace=min(face,5u);
     // Cloth occupies [12,56]/64; the beam, pole and wall bracket use the timber tile.
@@ -177,7 +182,11 @@ void main(){
     float coverage=chunkAppearance(uint(cellSlot.metaB.z),sceneHeader);
     appearance=vec2(coverage,coverage<1.0?chunkAppearanceHash(origin+cell):0.0);
     worldPosition=origin+localPosition;
-    if(face>=6u && !potted && uv.y>0.5){
+    if(face>=6u&&!potted&&((a.y>=1294u&&a.y<=1299u)||(a.y>=1322u&&a.y<=1325u))){
+        const float halfIndex=float(a.y&1u);
+        worldPosition.xz+=meadowGust(origin+cell-vec3(0,halfIndex,0),projection.eyeAmbient.xyz,
+            uintBitsToFloat(sceneHeader.y))*(.5*(halfIndex+uv.y));
+    }else if(face>=6u && !potted && uv.y>0.5){
         worldPosition.xz+=meadowGust(origin+cell,projection.eyeAmbient.xyz,uintBitsToFloat(sceneHeader.y));
     }
     // localPosition stays in the stationary voxel for light/AO sampling.

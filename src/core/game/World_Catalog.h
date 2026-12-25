@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "core/game/Hardcore_Rules.h"
 
 namespace World_Catalog {
 struct World_Info {
@@ -20,7 +21,7 @@ std::string now_string();
 std::vector<World_Info> list_worlds();
 std::optional<std::string> create_world(const std::string& name, const std::string& seed_text,
     bool survival, const std::string& generation_folder, const std::string& dimension,
-    const std::string& biome, std::string& error);
+    const std::string& biome, std::string& error,bool hardcore=false,Hardcore_Rules::Tier hardcore_tier=Hardcore_Rules::Tier::Classic);
 }
 
 #endif

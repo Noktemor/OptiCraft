@@ -7,7 +7,7 @@
 
 namespace Silk_Text {
 inline bool horizontal_space(int ch){return ch==' '||ch=='\t';}
-inline bool starts_suffix(int ch){return ch=='s'||ch=='b'||ch=='p'||ch=='f'||ch=='m'||ch=='d'||ch=='w'||ch=='e'||ch=='a';}
+inline bool starts_suffix(int ch){return ch=='s'||ch=='b'||ch=='p'||ch=='f'||ch=='m'||ch=='d'||ch=='w'||ch=='e'||ch=='a'||ch=='l';}
 inline void write_book_hex(std::ostream& out,const Item_Stack& s){
  constexpr char hex[]="0123456789abcdef";for(unsigned char c:*s.book){out.put(hex[c>>4]);out.put(hex[c&15]);}
 }
@@ -41,6 +41,15 @@ inline bool read_anvil_work(std::istream& in,uint8_t& work){
     work=static_cast<uint8_t>(generation);
     return true;
 }
+inline void write_leather_color(std::ostream& out,uint32_t color){
+    out<<"1 "<<((color>>16)&255u)<<' '<<((color>>8)&255u)<<' '<<(color&255u);
+}
+inline bool read_leather_color(std::istream& in,uint32_t& color){
+    unsigned version,r,g,b;
+    if(!read_decimal(in,version)||version!=1||!read_decimal(in,r)||!read_decimal(in,g)||
+       !read_decimal(in,b)||r>255||g>255||b>255)return false;
+    color=leather_color_flag|(r<<16)|(g<<8)|b;return true;
+}
 inline bool read_rank_rows(std::istream& in,Enchanting::Rank_List& rows){
     Enchanting::Rank_List next{};
     unsigned count;
@@ -55,16 +64,17 @@ inline bool read_rank_rows(std::istream& in,Enchanting::Rank_List& rows){
 }
 inline void write_suffix(std::ostream& out,const Item_Stack& stack){
     const auto ranks=Enchanting::rank_rows(stack);
-    if(!ranks||!valid_anvil_work(stack)){out.setstate(std::ios::failbit);return;}
+    if(!ranks||!valid_anvil_work(stack)||!valid_leather_color(stack)){out.setstate(std::ios::failbit);return;}
     if(ranks->count){out<<" e2 ";write_rank_rows(out,*ranks);}
     if(stack.book){out<<" pages ";write_book_hex(out,stack);}
     if(stack.anvil_work)out<<" aw 1 "<<unsigned(stack.anvil_work);
+    if(stack.leather_color){out<<" lc ";write_leather_color(out,stack.leather_color);}
 }
 // Only consume horizontal whitespace. Legacy dropped items are parsed in a
 // stream of sequential records, so lookahead must never eat the next row.
 inline bool read_suffix(std::istream& in,Item_Stack& dest){
     Item_Stack stack=dest;
-    bool v2=false,work_seen=false;
+    bool v2=false,work_seen=false,color_seen=false;
     const auto at_line_end=[](int ch){
         return ch=='\r'||ch=='\n'||ch==std::char_traits<char>::eof();
     };
@@ -74,6 +84,11 @@ inline bool read_suffix(std::istream& in,Item_Stack& dest){
         if(at_line_end(in.peek()))break;
         std::string tag;
         if(!(in>>std::setw(10)>>tag))return false;
+        if(color_seen)return false;
+        if(tag=="lc"){
+            if(stack.leather_color||!read_leather_color(in,stack.leather_color))return false;
+            color_seen=true;continue;
+        }
         if(work_seen)return false;
         if(tag=="aw"){
             if(stack.anvil_work||!read_anvil_work(in,stack.anvil_work))return false;
@@ -115,7 +130,7 @@ inline bool read_suffix(std::istream& in,Item_Stack& dest){
             default:return false;
         }
     }
-    if(!valid_book_payload(stack)||!valid_anvil_work(stack)||!Enchanting::valid_registered_ranks(stack))return false;
+    if(!valid_book_payload(stack)||!valid_anvil_work(stack)||!valid_leather_color(stack)||!Enchanting::valid_registered_ranks(stack))return false;
     dest=std::move(stack);
     return true;
 }
